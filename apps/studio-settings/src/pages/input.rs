@@ -15,7 +15,6 @@ use crowbar_ui::{
     section_header,
 };
 use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -108,7 +107,6 @@ impl InputState {
 pub struct InputPage {
     pub state: InputState,
     fulcrum: Arc<dyn FulcrumControl>,
-    config_file: Option<PathBuf>,
     refresh_focus: FocusHandle,
     natural_scroll_focus: FocusHandle,
 }
@@ -118,7 +116,6 @@ impl InputPage {
         Self {
             state: InputState::new(),
             fulcrum,
-            config_file: None,
             refresh_focus: tab_focus(cx),
             natural_scroll_focus: tab_focus(cx),
         }
@@ -129,10 +126,9 @@ impl InputPage {
             return;
         };
         let fulcrum = Arc::clone(&self.fulcrum);
-        let config_file = self.config_file.clone();
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            input_config::apply_and_save_with(fulcrum.as_ref(), config_file.as_deref(), &clean)
+            input_config::apply_and_save_with(fulcrum.as_ref(), None, &clean)
                 .map(|live| (clean, live))
         });
         cx.spawn(async move |this, cx| {
@@ -174,11 +170,10 @@ impl SettingsPage for InputPage {
             return;
         }
         let fulcrum = Arc::clone(&self.fulcrum);
-        let config_file = self.config_file.clone();
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            input_config::load_live_or_saved_with(fulcrum.as_ref(), config_file.as_deref())
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { input_config::load_live_or_saved_with(fulcrum.as_ref(), None) });
         cx.spawn(async move |this, cx| {
             let (settings, live) = task.await;
             let _ = this.update(cx, |this, cx| {

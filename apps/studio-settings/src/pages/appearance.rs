@@ -261,6 +261,12 @@ pub struct AppearancePage {
     reduced_motion_handle: FocusHandle,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppearanceToggle {
+    Studio,
+    ReducedMotion,
+}
+
 impl AppearancePage {
     pub fn new(
         store: Store,
@@ -497,7 +503,7 @@ impl AppearancePage {
         &self,
         id: &'static str,
         handle: &FocusHandle,
-        is_studio: bool,
+        toggle: AppearanceToggle,
         title: &'static str,
         description: &'static str,
         value: bool,
@@ -551,10 +557,11 @@ impl AppearancePage {
             )
             .child(toggle_pill(value, p))
             .on_click(cx.listener(move |this, _, window, cx| {
-                let changed = if is_studio {
-                    this.pages.appearance.state.toggle_studio()
-                } else {
-                    this.pages.appearance.state.toggle_reduced_motion()
+                let changed = match toggle {
+                    AppearanceToggle::Studio => this.pages.appearance.state.toggle_studio(),
+                    AppearanceToggle::ReducedMotion => {
+                        this.pages.appearance.state.toggle_reduced_motion()
+                    }
                 };
                 if changed {
                     window.focus(&focus_click);
@@ -781,7 +788,7 @@ impl SettingsPage for AppearancePage {
                     .child(self.toggle_row(
                         "toggle-studio",
                         &self.studio_handle,
-                        true,
+                        AppearanceToggle::Studio,
                         "Studio Mode",
                         "Use neutral grays for visual work. This does not calibrate your display.",
                         self.state.draft.studio,
@@ -793,7 +800,7 @@ impl SettingsPage for AppearancePage {
                     .child(self.toggle_row(
                         "toggle-reduced-motion",
                         &self.reduced_motion_handle,
-                        false,
+                        AppearanceToggle::ReducedMotion,
                         if session::on_crowbaros() {
                             "Reduced motion preference"
                         } else {

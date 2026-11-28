@@ -14,6 +14,74 @@ use crowbar_ui::{
 use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
 use std::sync::{Arc, mpsc};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioOp {
+    Default,
+    Mute,
+    Volume,
+}
+
+impl AudioOp {
+    fn log_name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Mute => "mute",
+            Self::Volume => "volume",
+        }
+    }
+
+    fn done_status(self) -> &'static str {
+        match self {
+            Self::Default => "Default audio device updated.",
+            Self::Mute => "Mute state updated.",
+            Self::Volume => "Volume updated.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndpointKind {
+    Sink,
+    Source,
+}
+
+impl EndpointKind {
+    fn step_id(self) -> &'static str {
+        match self {
+            Self::Sink => "sound-sink-step",
+            Self::Source => "sound-source-step",
+        }
+    }
+
+    fn default_id(self) -> &'static str {
+        match self {
+            Self::Sink => "sound-sink-default",
+            Self::Source => "sound-source-default",
+        }
+    }
+
+    fn minus_id(self) -> &'static str {
+        match self {
+            Self::Sink => "sound-sink-minus",
+            Self::Source => "sound-source-minus",
+        }
+    }
+
+    fn plus_id(self) -> &'static str {
+        match self {
+            Self::Sink => "sound-sink-plus",
+            Self::Source => "sound-source-plus",
+        }
+    }
+
+    fn mute_id(self) -> &'static str {
+        match self {
+            Self::Sink => "sound-sink-mute",
+            Self::Source => "sound-source-mute",
+        }
+    }
+}
+
 /// Pure, GPUI-independent state machine for the Sound page.
 pub struct SoundState {
     pub async_state: AsyncState<SoundSnapshot>,
@@ -40,13 +108,13 @@ impl SoundState {
         }
     }
 
-    /// Applies an external PipeWire watcher snapshot only when it actually changed.
-    /// Returns `true` when the snapshot changed and the UI should redraw.
+    /// Applies an external PipeWire watcher snapshot only when it actually changed,
+    /// preserving any in-flight mutation busy-lock or inline error.
     pub fn apply_synced_snapshot(&mut self, snapshot: SoundSnapshot) -> bool {
         if self.async_state.value() == Some(&snapshot) {
             return false;
         }
-        self.async_state.finish_ready(snapshot);
+        self.async_state.sync_value(snapshot);
         true
     }
 
@@ -56,17 +124,13 @@ impl SoundState {
 
     pub fn finish_mutation(
         &mut self,
-        op: &'static str,
+        op: AudioOp,
         result: Result<SoundSnapshot, SoundError>,
     ) -> Result<(), String> {
         match result {
             Ok(snapshot) => {
-                let status = match op {
-                    "default" => "Default audio device updated.",
-                    "mute" => "Mute state updated.",
-                    _ => "Volume updated.",
-                };
-                self.async_state.finish_mutation_ok(snapshot, status);
+                self.async_state
+                    .finish_mutation_ok(snapshot, op.done_status());
                 Ok(())
             }
             Err(err) => {
@@ -154,7 +218,7 @@ impl SoundPage {
     fn mutate_sound(
         &mut self,
         id: u32,
-        op: &'static str,
+        op: AudioOp,
         action: impl FnOnce(&dyn AudioBackend) -> Result<(), SoundError> + Send + 'static,
         cx: &mut Context<Settings>,
     ) {
@@ -171,8 +235,11 @@ impl SoundPage {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 match this.pages.sound.state.finish_mutation(op, result) {
-                    Ok(()) => log::info!("STUDIO event=sound-updated id={id} op={op}"),
-                    Err(msg) => log::warn!("STUDIO event=sound-update-failed id={id} op={op} {msg}"),
+                    Ok(()) => log::info!("STUDIO event=sound-updated id={id} op={}", op.log_name()),
+                    Err(msg) => log::warn!(
+                        "STUDIO event=sound-update-failed id={id} op={} {msg}",
+                        op.log_name()
+                    ),
                 }
                 cx.notify();
             });
@@ -182,7 +249,7 @@ impl SoundPage {
 
     fn audio_endpoint_row(
         &self,
-        kind: &'static str,
+        kind: EndpointKind,
         index: usize,
         endpoint: &AudioEndpoint,
         p: Palette,
@@ -208,14 +275,7 @@ impl SoundPage {
         for step in 1..=20usize {
             let step_vol = (step as f32) * 0.05;
             let active = !muted && step <= filled_steps;
-            let seg_id = (
-                if kind == "sink" {
-                    "sound-sink-step"
-                } else {
-                    "sound-source-step"
-                },
-                index * 32 + step,
-            );
+            let seg_id = (kind.step_id(), index * 32 + step);
             track = track.child(
                 div()
                     .id(seg_id)
@@ -227,7 +287,7 @@ impl SoundPage {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pages.sound.mutate_sound(
                             id,
-                            "volume",
+                            AudioOp::Volume,
                             move |b| b.set_volume(id, step_vol),
                             cx,
                         );
@@ -269,28 +329,16 @@ impl SoundPage {
                     .child(if endpoint.is_default {
                         badge("Default", p, true).into_any_element()
                     } else {
-                        action_chip(
-                            (
-                                if kind == "sink" {
-                                    "sound-sink-default"
-                                } else {
-                                    "sound-source-default"
-                                },
-                                index,
-                            ),
-                            "Set default",
-                            p,
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pages.sound.mutate_sound(
-                                id,
-                                "default",
-                                move |b| b.set_default(id),
-                                cx,
-                            );
-                        }))
-                        .into_any_element()
+                        action_chip((kind.default_id(), index), "Set default", p, false)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pages.sound.mutate_sound(
+                                    id,
+                                    AudioOp::Default,
+                                    move |b| b.set_default(id),
+                                    cx,
+                                );
+                            }))
+                            .into_any_element()
                     }),
             )
             .child(
@@ -299,57 +347,33 @@ impl SoundPage {
                     .items_center()
                     .gap_2()
                     .child(
-                        action_chip(
-                            (
-                                if kind == "sink" {
-                                    "sound-sink-minus"
-                                } else {
-                                    "sound-source-minus"
-                                },
-                                index,
-                            ),
-                            "−",
-                            p,
-                            false,
-                        )
-                        .w(px(34.))
-                        .px_0()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let target = (current_vol - 0.05).max(0.0);
-                            this.pages.sound.mutate_sound(
-                                id,
-                                "volume",
-                                move |b| b.set_volume(id, target),
-                                cx,
-                            );
-                        })),
+                        action_chip((kind.minus_id(), index), "−", p, false)
+                            .w(px(34.))
+                            .px_0()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let target = (current_vol - 0.05).max(0.0);
+                                this.pages.sound.mutate_sound(
+                                    id,
+                                    AudioOp::Volume,
+                                    move |b| b.set_volume(id, target),
+                                    cx,
+                                );
+                            })),
                     )
                     .child(track)
                     .child(
-                        action_chip(
-                            (
-                                if kind == "sink" {
-                                    "sound-sink-plus"
-                                } else {
-                                    "sound-source-plus"
-                                },
-                                index,
-                            ),
-                            "+",
-                            p,
-                            false,
-                        )
-                        .w(px(34.))
-                        .px_0()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let target = (current_vol + 0.05).min(1.0);
-                            this.pages.sound.mutate_sound(
-                                id,
-                                "volume",
-                                move |b| b.set_volume(id, target),
-                                cx,
-                            );
-                        })),
+                        action_chip((kind.plus_id(), index), "+", p, false)
+                            .w(px(34.))
+                            .px_0()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let target = (current_vol + 0.05).min(1.0);
+                                this.pages.sound.mutate_sound(
+                                    id,
+                                    AudioOp::Volume,
+                                    move |b| b.set_volume(id, target),
+                                    cx,
+                                );
+                            })),
                     )
                     .child(
                         div()
@@ -367,14 +391,7 @@ impl SoundPage {
                     )
                     .child(
                         action_chip(
-                            (
-                                if kind == "sink" {
-                                    "sound-sink-mute"
-                                } else {
-                                    "sound-source-mute"
-                                },
-                                index,
-                            ),
+                            (kind.mute_id(), index),
                             if muted { "Unmute" } else { "Mute" },
                             p,
                             muted,
@@ -382,7 +399,7 @@ impl SoundPage {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.pages.sound.mutate_sound(
                                 id,
-                                "mute",
+                                AudioOp::Mute,
                                 move |b| b.set_mute(id, !muted),
                                 cx,
                             );
@@ -491,7 +508,7 @@ impl SettingsPage for SoundPage {
                 if i > 0 {
                     out_card = out_card.child(divider(p));
                 }
-                out_card = out_card.child(self.audio_endpoint_row("sink", i, sink, p, cx));
+                out_card = out_card.child(self.audio_endpoint_row(EndpointKind::Sink, i, sink, p, cx));
             }
         }
         page = page.child(out_card);
@@ -513,7 +530,7 @@ impl SettingsPage for SoundPage {
                 if i > 0 {
                     in_card = in_card.child(divider(p));
                 }
-                in_card = in_card.child(self.audio_endpoint_row("source", i, source, p, cx));
+                in_card = in_card.child(self.audio_endpoint_row(EndpointKind::Source, i, source, p, cx));
             }
         }
         page.child(in_card).child(
@@ -593,12 +610,18 @@ mod tests {
         assert!(state.apply_synced_snapshot(audio.fetch().unwrap()));
         assert_eq!(state.footer_status(), "Output: Studio Monitors · Muted");
 
-        // Mutation busy-lock & failure surfacing.
+        // Mutation busy-lock survives watcher snapshots triggered mid-mutation.
         assert!(state.begin_mutation());
         assert!(!state.begin_mutation());
+        audio.set_volume(32, 0.5).unwrap();
+        assert!(state.apply_synced_snapshot(audio.fetch().unwrap()));
+        assert!(
+            state.async_state.busy,
+            "watcher sync during mutation must not clear busy lock"
+        );
         assert!(
             state
-                .finish_mutation("volume", Err(SoundError::Failed("wpctl error".into())))
+                .finish_mutation(AudioOp::Volume, Err(SoundError::Failed("wpctl error".into())))
                 .is_err()
         );
         assert_eq!(state.async_state.error(), Some("wpctl error"));

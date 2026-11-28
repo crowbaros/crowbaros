@@ -346,30 +346,45 @@ impl TextInputState {
         self.marked_range = None;
     }
 
-    pub fn replace_text_in_range(
+    fn splice_range(
         &mut self,
         range_utf16: Option<Range<usize>>,
-        new_text: &str,
-    ) -> bool {
+        raw_text: &str,
+    ) -> Option<(usize, String)> {
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
 
-        if self.content.len().saturating_sub(range.len()) + new_text.len() > self.max_len {
-            return false;
+        let clean: String = raw_text.chars().filter(|c| !c.is_control()).collect();
+        if clean.is_empty() && !raw_text.is_empty() && range.is_empty() {
+            return None;
+        }
+        if self.content.len().saturating_sub(range.len()) + clean.len() > self.max_len {
+            return None;
         }
 
-        let mut next = String::with_capacity(self.content.len() - range.len() + new_text.len());
+        let mut next = String::with_capacity(self.content.len() - range.len() + clean.len());
         next.push_str(&self.content[..range.start]);
-        next.push_str(new_text);
+        next.push_str(&clean);
         next.push_str(&self.content[range.end..]);
         if self.sensitive || self.masked {
             zeroize_string(&mut self.content);
         }
         self.content = next;
-        let cursor = range.start + new_text.len();
+        Some((range.start, clean))
+    }
+
+    pub fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+    ) -> bool {
+        let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
+            return false;
+        };
+        let cursor = start + clean.len();
         self.selected_range = cursor..cursor;
         self.selection_reversed = false;
         self.marked_range = None;
@@ -382,34 +397,19 @@ impl TextInputState {
         new_text: &str,
         new_selected_range_utf16: Option<Range<usize>>,
     ) -> bool {
-        let range = range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .or_else(|| self.marked_range.clone())
-            .unwrap_or_else(|| self.selected_range.clone());
-
-        if self.content.len().saturating_sub(range.len()) + new_text.len() > self.max_len {
+        let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
             return false;
-        }
-
-        let mut next = String::with_capacity(self.content.len() - range.len() + new_text.len());
-        next.push_str(&self.content[..range.start]);
-        next.push_str(new_text);
-        next.push_str(&self.content[range.end..]);
-        if self.sensitive || self.masked {
-            zeroize_string(&mut self.content);
-        }
-        self.content = next;
-        if !new_text.is_empty() {
-            self.marked_range = Some(range.start..range.start + new_text.len());
+        };
+        if !clean.is_empty() {
+            self.marked_range = Some(start..start + clean.len());
         } else {
             self.marked_range = None;
         }
         self.selected_range = new_selected_range_utf16
             .as_ref()
-            .map(|r| Self::range_from_utf16_in(new_text, r))
-            .map(|r| range.start + r.start..range.start + r.end)
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+            .map(|r| Self::range_from_utf16_in(&clean, r))
+            .map(|r| start + r.start..start + r.end)
+            .unwrap_or_else(|| start + clean.len()..start + clean.len());
         self.selection_reversed = false;
         true
     }
@@ -1205,5 +1205,18 @@ mod tests {
         let taken = input.take_text();
         assert_eq!(taken, "12345678");
         assert!(input.is_empty());
+    }
+
+    #[test]
+    fn filters_control_characters_in_direct_and_ime_input() {
+        let mut input = TextInputState::new_masked("Passphrase", 63);
+        assert!(!input.replace_text_in_range(None, "\x00\x1b\t\n"));
+        assert!(input.is_empty());
+
+        assert!(input.replace_text_in_range(None, "ab\tcd\x07"));
+        assert_eq!(input.text(), "abcd");
+
+        assert!(input.replace_and_mark_text_in_range(None, "e\nf", None));
+        assert_eq!(input.text(), "abcdef");
     }
 }

@@ -885,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn displays_state_surfaces_unavailable_session_cleanly() {
+    fn displays_state_surfaces_unavailable_desktop_cleanly() {
         let mut state = DisplaysState::new();
         let prev = state.begin_refresh().unwrap();
         state.finish_refresh(

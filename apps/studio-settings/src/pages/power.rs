@@ -12,7 +12,6 @@ use crate::power_config::{
 use crate::theme::Palette;
 use crowbar_ui::{action_chip, badge, card, divider, section_header};
 use gpui::{Context, Div, FocusHandle, Window, div, prelude::*};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -104,7 +103,6 @@ impl PowerState {
 pub struct PowerPage {
     pub state: PowerState,
     fulcrum: Arc<dyn FulcrumControl>,
-    config_file: Option<PathBuf>,
     refresh_focus: FocusHandle,
 }
 
@@ -113,7 +111,6 @@ impl PowerPage {
         Self {
             state: PowerState::new(),
             fulcrum,
-            config_file: None,
             refresh_focus: tab_focus(cx),
         }
     }
@@ -123,10 +120,9 @@ impl PowerPage {
             return;
         };
         let fulcrum = Arc::clone(&self.fulcrum);
-        let config_file = self.config_file.clone();
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            power_config::apply_and_save_with(fulcrum.as_ref(), config_file.as_deref(), &clean)
+            power_config::apply_and_save_with(fulcrum.as_ref(), None, &clean)
                 .map(|live| (clean, live))
         });
         cx.spawn(async move |this, cx| {
@@ -165,11 +161,10 @@ impl SettingsPage for PowerPage {
             return;
         }
         let fulcrum = Arc::clone(&self.fulcrum);
-        let config_file = self.config_file.clone();
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            power_config::load_live_or_saved_with(fulcrum.as_ref(), config_file.as_deref())
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { power_config::load_live_or_saved_with(fulcrum.as_ref(), None) });
         cx.spawn(async move |this, cx| {
             let (settings, live) = task.await;
             let _ = this.update(cx, |this, cx| {

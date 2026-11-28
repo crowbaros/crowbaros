@@ -100,16 +100,22 @@ impl Settings {
         if self.pages.any_save_busy() {
             return;
         }
-        self.confirming_close = false;
+        let was_confirming = std::mem::replace(&mut self.confirming_close, false);
         self.pages.active_mut(self.page).undo(cx);
+        if was_confirming {
+            cx.notify();
+        }
     }
 
     fn reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
         if self.pages.any_save_busy() {
             return;
         }
-        self.confirming_close = false;
+        let was_confirming = std::mem::replace(&mut self.confirming_close, false);
         self.pages.active_mut(self.page).refresh(cx);
+        if was_confirming {
+            cx.notify();
+        }
     }
 
     fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
@@ -228,7 +234,7 @@ impl Render for Settings {
                     p,
                     window,
                     false,
-                    can_refresh,
+                    can_refresh && !save_busy,
                 )
                 .on_click(cx.listener(|this, _, w, cx| this.reload(&Reload, w, cx))),
             )
@@ -254,7 +260,7 @@ impl Render for Settings {
                     p,
                     window,
                     true,
-                    can_primary,
+                    can_primary && !save_busy,
                 )
                 .on_click(cx.listener(|this, _, w, cx| this.save(&Save, w, cx))),
             )

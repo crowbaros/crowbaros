@@ -209,32 +209,59 @@ impl NetworkPage {
         self.connect_wifi_network(prompt.network_path, prompt.ssid, Some(secret), cx);
     }
 
-    fn trigger_wifi_scan(&mut self, device_path: String, cx: &mut Context<Settings>) {
-        if !self.state.begin_mutation("Scanning for Wi-Fi networks…") {
+    #[allow(clippy::too_many_arguments)]
+    fn mutate_network(
+        &mut self,
+        pending_status: impl Into<String>,
+        done_status: impl Into<String>,
+        fail_status: &'static str,
+        ok_event: &'static str,
+        fail_event: &'static str,
+        action: impl FnOnce(&dyn NetworkBackend) -> Result<(), NetworkError> + Send + 'static,
+        cx: &mut Context<Settings>,
+    ) {
+        if !self.state.begin_mutation(pending_status) {
             return;
         }
+        let done_status = done_status.into();
         let backend = Arc::clone(&self.backend);
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            backend.scan(&device_path)?;
-            std::thread::sleep(std::time::Duration::from_millis(600));
+            action(backend.as_ref())?;
             Ok::<_, NetworkError>(backend.fetch())
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                match this.pages.network.state.finish_mutation(
-                    result,
-                    "Wi-Fi scan updated.",
-                    "Wi-Fi scan failed.",
-                ) {
-                    Ok(()) => log::info!("STUDIO event=wifi-scanned"),
-                    Err(msg) => log::warn!("STUDIO event=wifi-scan-failed {msg}"),
+                match this
+                    .pages
+                    .network
+                    .state
+                    .finish_mutation(result, done_status, fail_status)
+                {
+                    Ok(()) => log::info!("STUDIO event={ok_event}"),
+                    Err(msg) => log::warn!("STUDIO event={fail_event} {msg}"),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn trigger_wifi_scan(&mut self, device_path: String, cx: &mut Context<Settings>) {
+        self.mutate_network(
+            "Scanning for Wi-Fi networks…",
+            "Wi-Fi scan updated.",
+            "Wi-Fi scan failed.",
+            "wifi-scanned",
+            "wifi-scan-failed",
+            move |backend| {
+                backend.scan(&device_path)?;
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                Ok(())
+            },
+            cx,
+        );
     }
 
     fn connect_wifi_network(
@@ -244,85 +271,43 @@ impl NetworkPage {
         passphrase: Option<String>,
         cx: &mut Context<Settings>,
     ) {
-        if !self.state.begin_mutation(format!("Connecting to {ssid}…")) {
+        if self.state.async_state.busy {
             return;
         }
         self.clear_prompt(cx);
-        let backend = Arc::clone(&self.backend);
-        cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            backend.connect(&network_path, passphrase)?;
-            Ok::<_, NetworkError>(backend.fetch())
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match this.pages.network.state.finish_mutation(
-                    result,
-                    format!("Connected to {ssid}."),
-                    "Wi-Fi connection failed.",
-                ) {
-                    Ok(()) => log::info!("STUDIO event=wifi-connected"),
-                    Err(msg) => log::warn!("STUDIO event=wifi-connect-failed {msg}"),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.mutate_network(
+            format!("Connecting to {ssid}…"),
+            format!("Connected to {ssid}."),
+            "Wi-Fi connection failed.",
+            "wifi-connected",
+            "wifi-connect-failed",
+            move |backend| backend.connect(&network_path, passphrase),
+            cx,
+        );
     }
 
     fn disconnect_wifi_station(&mut self, device_path: String, cx: &mut Context<Settings>) {
-        if !self.state.begin_mutation("Disconnecting Wi-Fi…") {
-            return;
-        }
-        let backend = Arc::clone(&self.backend);
-        cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            backend.disconnect(&device_path)?;
-            Ok::<_, NetworkError>(backend.fetch())
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match this.pages.network.state.finish_mutation(
-                    result,
-                    "Wi-Fi disconnected.",
-                    "Could not disconnect Wi-Fi.",
-                ) {
-                    Ok(()) => log::info!("STUDIO event=wifi-disconnected"),
-                    Err(msg) => log::warn!("STUDIO event=wifi-disconnect-failed {msg}"),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.mutate_network(
+            "Disconnecting Wi-Fi…",
+            "Wi-Fi disconnected.",
+            "Could not disconnect Wi-Fi.",
+            "wifi-disconnected",
+            "wifi-disconnect-failed",
+            move |backend| backend.disconnect(&device_path),
+            cx,
+        );
     }
 
     fn forget_wifi_network(&mut self, known_path: String, ssid: String, cx: &mut Context<Settings>) {
-        if !self.state.begin_mutation(format!("Forgetting {ssid}…")) {
-            return;
-        }
-        let backend = Arc::clone(&self.backend);
-        cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            backend.forget(&known_path)?;
-            Ok::<_, NetworkError>(backend.fetch())
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match this.pages.network.state.finish_mutation(
-                    result,
-                    format!("Forgot {ssid}."),
-                    "Could not forget network.",
-                ) {
-                    Ok(()) => log::info!("STUDIO event=wifi-forgotten"),
-                    Err(msg) => log::warn!("STUDIO event=wifi-forget-failed {msg}"),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.mutate_network(
+            format!("Forgetting {ssid}…"),
+            format!("Forgot {ssid}."),
+            "Could not forget network.",
+            "wifi-forgotten",
+            "wifi-forget-failed",
+            move |backend| backend.forget(&known_path),
+            cx,
+        );
     }
 
     fn wifi_station_card(

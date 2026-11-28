@@ -65,10 +65,6 @@ impl<T> AsyncState<T> {
         !self.is_in_flight()
     }
 
-    pub fn can_mutate(&self) -> bool {
-        !self.busy
-    }
-
     pub fn value(&self) -> Option<&T> {
         match &self.data {
             AsyncData::Ready(v) => Some(v),
@@ -112,7 +108,7 @@ impl<T> AsyncState<T> {
     }
 
     /// Attempts to start a mutation. Returns `false` if another mutation is
-    /// already running (or if `block_on_loading` is true and a refresh is running).
+    /// already running.
     pub fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
         if self.busy {
             return false;
@@ -134,16 +130,22 @@ impl<T> AsyncState<T> {
         true
     }
 
+    /// Completes an in-flight refresh with fresh data without disturbing any
+    /// concurrent mutation's busy lock.
     pub fn finish_ready(&mut self, value: T) {
         self.refreshing = false;
-        self.busy = false;
         self.data = AsyncData::Ready(value);
         self.error = None;
     }
 
+    /// Updates ready data from an out-of-band watcher without clearing
+    /// in-flight `busy`, `refreshing`, or inline errors.
+    pub fn sync_value(&mut self, value: T) {
+        self.data = AsyncData::Ready(value);
+    }
+
     pub fn finish_unavailable(&mut self, reason: impl Into<String>) {
         self.refreshing = false;
-        self.busy = false;
         self.data = AsyncData::Unavailable(reason.into());
         self.error = None;
     }
@@ -153,7 +155,6 @@ impl<T> AsyncState<T> {
     pub fn finish_load_failed(&mut self, error: impl Into<String>) {
         let msg = error.into();
         self.refreshing = false;
-        self.busy = false;
         if !matches!(self.data, AsyncData::Ready(_)) {
             self.data = AsyncData::Failed(msg.clone());
         }
@@ -235,5 +236,26 @@ mod tests {
         assert_eq!(state.error(), Some("D-Bus timed out"));
         assert_eq!(state.unavailable(), None);
         assert_eq!(state.value(), None);
+    }
+
+    #[test]
+    fn refresh_completion_and_sync_never_clear_concurrent_mutation_busy_lock() {
+        let mut state: AsyncState<u32> = AsyncState::new();
+        assert!(state.begin_refresh());
+        assert!(state.begin_mutation("Mutating…"));
+        assert!(state.busy && state.refreshing);
+
+        // Refresh finishing mid-mutation clears `refreshing` only, keeping `busy`.
+        state.finish_ready(42);
+        assert!(!state.refreshing);
+        assert!(state.busy, "mutation lock must survive refresh completion");
+        assert!(!state.begin_mutation("Second mutation"));
+
+        // Watcher sync updates data without touching busy or error.
+        state.error = Some("keep me".into());
+        state.sync_value(99);
+        assert_eq!(state.value(), Some(&99));
+        assert!(state.busy);
+        assert_eq!(state.error(), Some("keep me"));
     }
 }

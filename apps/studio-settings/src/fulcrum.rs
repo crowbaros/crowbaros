@@ -25,7 +25,7 @@ pub const MAX_ACK_REPLY: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FulcrumError {
-    /// `CROWBAR_DISPLAY_SOCKET` is unset (e.g. outside a Fulcrum session).
+    /// `CROWBAR_DISPLAY_SOCKET` is unset (e.g. outside a Fulcrum desktop).
     NotConfigured(String),
     /// The socket exists in configuration but cannot currently be reached.
     Unavailable(String),
