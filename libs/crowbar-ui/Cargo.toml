@@ -9,6 +9,7 @@ description = "CrowbarOS shared GPUI 0.2.2 UI components, bundled typography, an
 [dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland"] }
 crowbar-theme = { path = "../crowbar-theme" }
+unicode-segmentation = "1"
 # GPUI 0.2.2 -> zed-async-tar -> xattr 0.2.3 references ENOATTR, removed in
 # libc 0.2.190. Keep the same pin as CrowbarOS native apps.
 libc = "=0.2.189"

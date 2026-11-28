@@ -44,25 +44,28 @@ are from before Void, and Base does not use them.
 | --- | --- |
 | Tab / Shift+Tab | Move visible focus |
 | Enter / Space | Activate the focused control |
-| Ctrl+S | Save changes |
-| Ctrl+Z | Undo preview changes |
+| Ctrl+S | Save or apply draft changes on the active page (Appearance or Displays) |
+| Ctrl+Z | Undo draft changes on the active page (Appearance or Displays) |
 | Ctrl+Q | Close with unsaved-change protection |
-| Escape | Cancel the close confirmation |
+| Escape | Cancel the close confirmation or active Wi-Fi passphrase prompt |
 | Drag title bar | Request a move; maximize/restore is tracked in #36 |
 
 `src/settings.rs` owns model/storage, `src/session.rs` owns motion integration,
-`src/displays.rs` connects to the shell's bounded settings bridge (`CROWBAR_DISPLAY_SOCKET`)
-to inspect and configure outputs, `src/network.rs` inspects Ethernet (`ip -j`) and manages
-Wi-Fi through `iwd`'s D-Bus API (passing passphrases only in memory through an `iwd` Agent
-callback and never logging them), `src/sound.rs` manages PipeWire sinks/sources through
-`wpctl` and tracks external changes via `pw-mon`, `src/bluetooth.rs` manages adapters and
-devices through BlueZ D-Bus (`org.bluez`), `src/input_config.rs` persists keyboard/pointer
-settings (`$XDG_CONFIG_HOME/crowbaros/input.json`) and applies them live through Fulcrum,
-`src/power_config.rs` persists idle lock and suspend timeouts (`$XDG_CONFIG_HOME/crowbaros/power.json`)
-and updates Fulcrum's idle timer live, `src/default_apps.rs` reads installed `.desktop` entries
-and updates `$XDG_CONFIG_HOME/mimeapps.list` atomically, `src/system_info.rs` reads live host,
-OS, kernel, CPU, memory, GPU, and root disk summaries for the About page, `src/theme.rs` maps
-brand tokens, and `src/main.rs` presents the surface.
+`src/fulcrum.rs` provides the consolidated bounded `CROWBAR_DISPLAY_SOCKET` client
+and `FulcrumControl` port shared by `src/displays.rs`, `src/input_config.rs`, and
+`src/power_config.rs`, `src/dbus_props.rs` shares D-Bus `ObjectManager` property
+helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus,
+passing passphrases only in memory through an `iwd` Agent callback and never
+logging them) and `src/bluetooth.rs` (BlueZ D-Bus `org.bluez`), `src/sound.rs`
+manages PipeWire sinks/sources through `wpctl` and tracks external changes via
+`pw-mon`, `src/default_apps.rs` reads installed `.desktop` entries and updates
+`$XDG_CONFIG_HOME/mimeapps.list` atomically, `src/system_info.rs` reads live
+host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
+`src/async_state.rs` holds the shared async page lifecycle state, `src/theme.rs`
+maps brand tokens, `src/pages/` hosts the nine page-scoped GPUI modules behind
+`SettingsPage` (using `crowbar_ui::TextInput` for masked Wi-Fi passphrases), and
+`src/main.rs` presents window chrome, sidebar routing, live theme subscription,
+and close-guard orchestration.
 At desktop startup, the launcher reads the person's private Input and Power
 files for the shell, which validates and restores them through the bounded
 settings bridge before accepting live changes. They take effect after a reboot

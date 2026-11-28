@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Bluetooth adapter and device management via BlueZ D-Bus (`org.bluez`).
 
-use std::collections::HashMap;
+use crate::dbus_props::{
+    PropMap, fetch_managed_objects, get_bool, get_i16, get_object_path, get_string, get_u8,
+    is_service_missing,
+};
+pub use crate::dbus_props::ManagedObjects;
 use zbus::blocking::{Connection, Proxy};
-use zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zvariant::{ObjectPath, Value};
 
 const BLUEZ_DEST: &str = "org.bluez";
 const BLUEZ_AGENT_PATH: &str = "/com/crowbaros/StudioSettings/BluezAgent";
@@ -66,38 +70,53 @@ impl BluetoothError {
     }
 }
 
-pub type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
-
-fn get_string(props: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
-    let value = props.get(key)?;
-    <&str>::try_from(value).ok().map(str::to_string)
+/// Port abstracting BlueZ Bluetooth adapter and device management.
+pub trait BluetoothBackend: Send + Sync {
+    fn fetch(&self) -> BluetoothState;
+    fn set_powered(&self, adapter_path: &str, powered: bool) -> Result<(), BluetoothError>;
+    fn set_discovery(&self, adapter_path: &str, discover: bool) -> Result<(), BluetoothError>;
+    fn pair(&self, device_path: &str) -> Result<(), BluetoothError>;
+    fn connect(&self, device_path: &str) -> Result<(), BluetoothError>;
+    fn disconnect(&self, device_path: &str) -> Result<(), BluetoothError>;
+    fn forget(&self, adapter_path: &str, device_path: &str) -> Result<(), BluetoothError>;
 }
 
-fn get_bool(props: &HashMap<String, OwnedValue>, key: &str) -> Option<bool> {
-    let value = props.get(key)?;
-    bool::try_from(value).ok()
-}
+/// Live OS implementation backed by `org.bluez` on the system D-Bus.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemBluetoothBackend;
 
-fn get_i16(props: &HashMap<String, OwnedValue>, key: &str) -> Option<i16> {
-    let value = props.get(key)?;
-    i16::try_from(value).ok()
-}
+impl BluetoothBackend for SystemBluetoothBackend {
+    fn fetch(&self) -> BluetoothState {
+        fetch_bluetooth()
+    }
 
-fn get_u8(props: &HashMap<String, OwnedValue>, key: &str) -> Option<u8> {
-    let value = props.get(key)?;
-    u8::try_from(value).ok()
-}
+    fn set_powered(&self, adapter_path: &str, powered: bool) -> Result<(), BluetoothError> {
+        set_powered(adapter_path, powered)
+    }
 
-fn get_object_path(props: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
-    let value = props.get(key)?;
-    match &**value {
-        Value::ObjectPath(p) => Some(p.as_str().to_string()),
-        _ => None,
+    fn set_discovery(&self, adapter_path: &str, discover: bool) -> Result<(), BluetoothError> {
+        set_discovery(adapter_path, discover)
+    }
+
+    fn pair(&self, device_path: &str) -> Result<(), BluetoothError> {
+        pair_device(device_path)
+    }
+
+    fn connect(&self, device_path: &str) -> Result<(), BluetoothError> {
+        connect_device(device_path)
+    }
+
+    fn disconnect(&self, device_path: &str) -> Result<(), BluetoothError> {
+        disconnect_device(device_path)
+    }
+
+    fn forget(&self, adapter_path: &str, device_path: &str) -> Result<(), BluetoothError> {
+        forget_device(adapter_path, device_path)
     }
 }
 
 pub fn parse_bluez_objects(objects: &ManagedObjects) -> BluetoothState {
-    let mut adapters: Vec<(&str, &HashMap<String, OwnedValue>)> = objects
+    let mut adapters: Vec<(&str, &PropMap)> = objects
         .iter()
         .filter_map(|(path, ifaces)| {
             ifaces
@@ -195,21 +214,11 @@ pub fn map_bluez_error(raw: &str) -> String {
     }
 }
 
-fn is_service_missing(err: &zbus::Error) -> bool {
-    let text = err.to_string();
-    text.contains("ServiceUnknown")
-        || text.contains("NameHasNoOwner")
-        || text.contains("No such file or directory")
-}
-
 pub fn fetch_bluetooth() -> BluetoothState {
     let Ok(conn) = Connection::system() else {
         return BluetoothState::Unavailable("System D-Bus is unavailable on this machine.".into());
     };
-    let Ok(proxy) = Proxy::new(&conn, BLUEZ_DEST, "/", "org.freedesktop.DBus.ObjectManager") else {
-        return BluetoothState::Unavailable("Bluetooth service (bluetoothd) is not running.".into());
-    };
-    match proxy.call::<_, _, ManagedObjects>("GetManagedObjects", &()) {
+    match fetch_managed_objects(&conn, BLUEZ_DEST) {
         Ok(objects) => parse_bluez_objects(&objects),
         Err(err) if is_service_missing(&err) => {
             BluetoothState::Unavailable("Bluetooth service (bluetoothd) is not running.".into())
@@ -356,6 +365,8 @@ pub fn forget_device(adapter_path: &str, device_path: &str) -> Result<(), Blueto
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+    use zvariant::{OwnedObjectPath, OwnedValue};
 
     fn owned_str(s: &str) -> OwnedValue {
         Value::from(s).try_to_owned().unwrap()

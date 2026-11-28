@@ -56,6 +56,41 @@ impl SoundError {
     }
 }
 
+/// Port abstracting PipeWire / WirePlumber audio state, mutations, and event watching.
+pub trait AudioBackend: Send + Sync {
+    fn fetch(&self) -> Result<SoundSnapshot, SoundError>;
+    fn set_default(&self, id: u32) -> Result<(), SoundError>;
+    fn set_volume(&self, id: u32, volume: f32) -> Result<(), SoundError>;
+    fn set_mute(&self, id: u32, muted: bool) -> Result<(), SoundError>;
+    fn spawn_watcher(&self, tx: Sender<SoundSnapshot>);
+}
+
+/// Live OS implementation backed by `wpctl` and `pw-mon`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemAudioBackend;
+
+impl AudioBackend for SystemAudioBackend {
+    fn fetch(&self) -> Result<SoundSnapshot, SoundError> {
+        fetch_sound()
+    }
+
+    fn set_default(&self, id: u32) -> Result<(), SoundError> {
+        set_default(id)
+    }
+
+    fn set_volume(&self, id: u32, volume: f32) -> Result<(), SoundError> {
+        set_volume(id, volume)
+    }
+
+    fn set_mute(&self, id: u32, muted: bool) -> Result<(), SoundError> {
+        set_mute(id, muted)
+    }
+
+    fn spawn_watcher(&self, tx: Sender<SoundSnapshot>) {
+        spawn_sound_watcher(tx)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     None,

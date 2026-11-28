@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Power & Lock idle timeout settings persistence and live Fulcrum wiring.
 
-use crowbar_ipc::line::line_exchange_with_timeouts;
+use crate::fulcrum::FulcrumControl;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-const MAX_BRIDGE_REPLY: usize = 64 * 1024;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LOCK_TIMEOUTS: [(u32, &str); 6] = [
     (0, "Never"),
@@ -133,69 +131,73 @@ pub fn save_to(path: &Path, settings: &PowerSettings) -> Result<(), String> {
     })
 }
 
-fn bridge_request_at(
-    path: &Path,
-    request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    let reply: serde_json::Value = line_exchange_with_timeouts(
-        path,
-        request,
-        MAX_BRIDGE_REPLY,
-        Duration::from_secs(4),
-        Duration::from_secs(2),
-    )
-    .map_err(|e| format!("Could not talk to Fulcrum settings bridge: {e}"))?;
-    if reply["reply"] == "error" {
-        return Err(reply["message"]
-            .as_str()
-            .unwrap_or("Fulcrum rejected power change.")
-            .to_string());
+pub fn load_live_or_saved_with(
+    fulcrum: &dyn FulcrumControl,
+    config_file: Option<&Path>,
+) -> (PowerSettings, bool) {
+    if let Ok(live) = fulcrum.load_power_config() {
+        return (live.clamped(), true);
     }
-    Ok(reply)
-}
-
-fn bridge_request(request: serde_json::Value) -> Result<serde_json::Value, String> {
-    let path = std::env::var_os("CROWBAR_DISPLAY_SOCKET")
-        .map(PathBuf::from)
-        .ok_or_else(|| "Fulcrum settings bridge is not available in this session.".to_string())?;
-    bridge_request_at(&path, &request)
-}
-
-pub fn load_live_or_saved() -> (PowerSettings, bool) {
-    if let Ok(reply) = bridge_request(serde_json::json!({"op": "power_config"}))
-        && reply["reply"] == "power_config"
-    {
-        let live = PowerSettings {
-            schema_version: 1,
-            lock_after_secs: reply["lock_after_secs"].as_u64().unwrap_or(0) as u32,
-            suspend_after_secs: reply["suspend_after_secs"].as_u64().unwrap_or(0) as u32,
-        }
-        .clamped();
-        return (live, true);
-    }
-    let saved = config_path().ok().and_then(|p| load_from(&p).ok()).flatten();
+    let saved = config_file
+        .map(Path::to_path_buf)
+        .or_else(|| config_path().ok())
+        .and_then(|p| load_from(&p).ok())
+        .flatten();
     (saved.unwrap_or_default(), false)
 }
 
-pub fn apply_and_save(settings: &PowerSettings) -> Result<bool, String> {
+/// Result of applying power timers live through Fulcrum and persisting to disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyOutcome {
+    pub live: bool,
+    /// Set when Fulcrum already applied the live change but persisting to disk failed.
+    pub save_error: Option<String>,
+}
+
+pub fn apply_and_save_with(
+    fulcrum: &dyn FulcrumControl,
+    config_file: Option<&Path>,
+    settings: &PowerSettings,
+) -> Result<ApplyOutcome, String> {
     let clean = settings.clone().clamped();
-    let live_applied = match bridge_request(serde_json::json!({
-        "op": "configure_power",
-        "lock_after_secs": clean.lock_after_secs,
-        "suspend_after_secs": clean.suspend_after_secs,
-    })) {
-        Ok(_) => true,
-        Err(_) if std::env::var_os("CROWBAR_DISPLAY_SOCKET").is_none() => false,
-        Err(e) => return Err(e),
+    let live_applied = match fulcrum.configure_power(&clean) {
+        Ok(()) => true,
+        Err(err) if err.is_not_configured() => false,
+        Err(err) => return Err(err.message().to_string()),
     };
-    let path = config_path()?;
-    save_to(&path, &clean)?;
-    Ok(live_applied)
+    let path = match config_file {
+        Some(p) => p.to_path_buf(),
+        None => match config_path() {
+            Ok(p) => p,
+            Err(err) => {
+                return if live_applied {
+                    Ok(ApplyOutcome {
+                        live: true,
+                        save_error: Some(err),
+                    })
+                } else {
+                    Err(err)
+                };
+            }
+        },
+    };
+    match save_to(&path, &clean) {
+        Ok(()) => Ok(ApplyOutcome {
+            live: live_applied,
+            save_error: None,
+        }),
+        Err(err) if live_applied => Ok(ApplyOutcome {
+            live: true,
+            save_error: Some(err),
+        }),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fulcrum::{MAX_BRIDGE_REPLY, SocketFulcrumControl};
 
     #[test]
     fn power_settings_roundtrip_and_timeout_formatting() {
@@ -240,8 +242,10 @@ mod tests {
             let _ = stream.write_all(huge.as_bytes());
         });
 
-        let err = bridge_request_at(&path, &serde_json::json!({ "op": "power_config" })).unwrap_err();
-        assert!(err.contains("exceeded maximum size"), "{err}");
+        let err = SocketFulcrumControl::at(&path)
+            .load_power_config()
+            .unwrap_err();
+        assert!(err.message().contains("exceeded maximum size"), "{err:?}");
         let _ = server.join();
         let _ = fs::remove_file(&path);
     }

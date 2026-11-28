@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Keyboard and pointer input settings persistence and live Fulcrum application.
 
-use crowbar_ipc::line::line_exchange_with_timeouts;
+use crate::fulcrum::FulcrumControl;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-const MAX_BRIDGE_REPLY: usize = 64 * 1024;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LAYOUTS: [(&str, &str); 8] = [
     ("us", "English (US)"),
@@ -125,75 +123,73 @@ pub fn save_to(path: &Path, settings: &InputSettings) -> Result<(), String> {
     })
 }
 
-fn bridge_request_at(
-    path: &Path,
-    request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    let reply: serde_json::Value = line_exchange_with_timeouts(
-        path,
-        request,
-        MAX_BRIDGE_REPLY,
-        Duration::from_secs(4),
-        Duration::from_secs(2),
-    )
-    .map_err(|e| format!("Could not talk to Fulcrum settings bridge: {e}"))?;
-    if reply["reply"] == "error" {
-        return Err(reply["message"]
-            .as_str()
-            .unwrap_or("Fulcrum rejected input change.")
-            .to_string());
+pub fn load_live_or_saved_with(
+    fulcrum: &dyn FulcrumControl,
+    config_file: Option<&Path>,
+) -> (InputSettings, bool) {
+    if let Ok(live) = fulcrum.load_input_config() {
+        return (live.clamped(), true);
     }
-    Ok(reply)
-}
-
-fn bridge_request(request: serde_json::Value) -> Result<serde_json::Value, String> {
-    let path = std::env::var_os("CROWBAR_DISPLAY_SOCKET")
-        .map(PathBuf::from)
-        .ok_or_else(|| "Fulcrum settings bridge is not available in this session.".to_string())?;
-    bridge_request_at(&path, &request)
-}
-
-pub fn load_live_or_saved() -> (InputSettings, bool) {
-    if let Ok(reply) = bridge_request(serde_json::json!({"op": "input_config"}))
-        && reply["reply"] == "input_config"
-    {
-        let live = InputSettings {
-            schema_version: 1,
-            layout: reply["layout"].as_str().unwrap_or("us").to_string(),
-            repeat_rate: reply["repeat_rate"].as_i64().unwrap_or(25) as i32,
-            repeat_delay: reply["repeat_delay"].as_i64().unwrap_or(200) as i32,
-            pointer_speed: reply["pointer_speed"].as_i64().unwrap_or(0) as i32,
-            natural_scroll: reply["natural_scroll"].as_bool().unwrap_or(false),
-        }
-        .clamped();
-        return (live, true);
-    }
-    let saved = config_path().ok().and_then(|p| load_from(&p).ok()).flatten();
+    let saved = config_file
+        .map(Path::to_path_buf)
+        .or_else(|| config_path().ok())
+        .and_then(|p| load_from(&p).ok())
+        .flatten();
     (saved.unwrap_or_default(), false)
 }
 
-pub fn apply_and_save(settings: &InputSettings) -> Result<bool, String> {
+/// Result of applying input settings live through Fulcrum and persisting to disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyOutcome {
+    pub live: bool,
+    /// Set when Fulcrum already applied the live change but persisting to disk failed.
+    pub save_error: Option<String>,
+}
+
+pub fn apply_and_save_with(
+    fulcrum: &dyn FulcrumControl,
+    config_file: Option<&Path>,
+    settings: &InputSettings,
+) -> Result<ApplyOutcome, String> {
     let clean = settings.clone().clamped();
-    let live_applied = match bridge_request(serde_json::json!({
-        "op": "configure_input",
-        "layout": clean.layout,
-        "repeat_rate": clean.repeat_rate,
-        "repeat_delay": clean.repeat_delay,
-        "pointer_speed": clean.pointer_speed,
-        "natural_scroll": clean.natural_scroll,
-    })) {
-        Ok(_) => true,
-        Err(_) if std::env::var_os("CROWBAR_DISPLAY_SOCKET").is_none() => false,
-        Err(e) => return Err(e),
+    let live_applied = match fulcrum.configure_input(&clean) {
+        Ok(()) => true,
+        Err(err) if err.is_not_configured() => false,
+        Err(err) => return Err(err.message().to_string()),
     };
-    let path = config_path()?;
-    save_to(&path, &clean)?;
-    Ok(live_applied)
+    let path = match config_file {
+        Some(p) => p.to_path_buf(),
+        None => match config_path() {
+            Ok(p) => p,
+            Err(err) => {
+                return if live_applied {
+                    Ok(ApplyOutcome {
+                        live: true,
+                        save_error: Some(err),
+                    })
+                } else {
+                    Err(err)
+                };
+            }
+        },
+    };
+    match save_to(&path, &clean) {
+        Ok(()) => Ok(ApplyOutcome {
+            live: live_applied,
+            save_error: None,
+        }),
+        Err(err) if live_applied => Ok(ApplyOutcome {
+            live: true,
+            save_error: Some(err),
+        }),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fulcrum::{MAX_BRIDGE_REPLY, SocketFulcrumControl};
 
     #[test]
     fn input_settings_roundtrip_and_clamp() {
@@ -235,13 +231,18 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut req = String::new();
             let _ = BufReader::new(stream.try_clone().unwrap()).read_line(&mut req);
-            let mut huge = format!("{{\"reply\":\"input_config\",\"pad\":\"{}\"}}\n", "a".repeat(MAX_BRIDGE_REPLY + 256));
+            let mut huge = format!(
+                "{{\"reply\":\"input_config\",\"pad\":\"{}\"}}\n",
+                "a".repeat(MAX_BRIDGE_REPLY + 256)
+            );
             let _ = stream.write_all(huge.as_bytes());
             huge.clear();
         });
 
-        let err = bridge_request_at(&path, &serde_json::json!({ "op": "input_config" })).unwrap_err();
-        assert!(err.contains("exceeded maximum size"), "{err}");
+        let err = SocketFulcrumControl::at(&path)
+            .load_input_config()
+            .unwrap_err();
+        assert!(err.message().contains("exceeded maximum size"), "{err:?}");
         let _ = server.join();
         let _ = fs::remove_file(&path);
     }

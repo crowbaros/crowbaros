@@ -1265,6 +1265,7 @@ dependencies = [
  "crowbar-theme",
  "gpui",
  "libc",
+ "unicode-segmentation",
 ]
 
 [[package]]
