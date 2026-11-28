@@ -181,6 +181,13 @@ impl ImageProbeCache {
     pub fn set_wanted(&mut self, wanted: Vec<PathBuf>) {
         let (deduped, seen) = dedup_paths(wanted);
         self.verified.retain(|path| seen.contains(path));
+        if let Some(pending) = &self.pending {
+            for (path, _) in &pending.items {
+                if !seen.contains(path) {
+                    self.unverified_while_pending.insert(path.clone());
+                }
+            }
+        }
         self.wanted = deduped;
     }
 
@@ -425,16 +432,15 @@ impl TextPreviewCache {
     }
 }
 
-/// Maximum number of already-cancelled workers allowed to unwind in the background per slot
-/// before new loads wait. Allowing a small number lets navigation recover immediately from a hung
-/// network mount while still capping worker-pool usage under rapid repeated refreshes or searches
-/// (after `MAX_CANCELLED_IN_FLIGHT + 1` simultaneous hung syscalls in one pane, further loads wait
-/// in `queued` rather than leaking unbounded threads).
-const MAX_CANCELLED_IN_FLIGHT: usize = 2;
+/// Maximum number of already-cancelled workers allowed to unwind in the background across this
+/// queue before new loads wait. Allowing a small number lets navigation recover immediately from a
+/// hung network mount while still capping worker-pool usage under rapid repeated refreshes,
+/// searches, or split/collapse cycles (after `MAX_CANCELLED_IN_FLIGHT` hung syscalls, further
+/// loads wait in `queued` rather than leaking unbounded threads).
+const MAX_CANCELLED_IN_FLIGHT: usize = 3;
 
 struct PaneLoadSlot<J> {
     active: Option<(u64, Arc<AtomicBool>)>,
-    cancelled_in_flight: Vec<u64>,
     queued: Option<(u64, Arc<AtomicBool>, J)>,
 }
 
@@ -442,7 +448,6 @@ impl<J> Default for PaneLoadSlot<J> {
     fn default() -> Self {
         Self {
             active: None,
-            cancelled_in_flight: Vec::new(),
             queued: None,
         }
     }
@@ -450,21 +455,25 @@ impl<J> Default for PaneLoadSlot<J> {
 
 /// Per-pane bounded scheduler for directory/search/recents/preview loads. Cancels superseded
 /// in-flight scans immediately, lets fresh navigations start even if an earlier mount read is
-/// hung (up to [`MAX_CANCELLED_IN_FLIGHT`] cancelled workers per slot), and coalesces any excess
-/// rapid requests into a single latest waiting job.
+/// hung (up to [`MAX_CANCELLED_IN_FLIGHT`] cancelled workers queue-wide, including from closed
+/// split panes), and coalesces any excess rapid requests into a single latest waiting job per pane.
 pub struct PaneLoadQueue<J> {
     slots: HashMap<u64, PaneLoadSlot<J>>,
+    cancelled_in_flight: Vec<(u64, u64)>,
 }
 
 impl<J> Default for PaneLoadQueue<J> {
     fn default() -> Self {
-        Self { slots: HashMap::new() }
+        Self {
+            slots: HashMap::new(),
+            cancelled_in_flight: Vec::new(),
+        }
     }
 }
 
 impl<J> PaneLoadQueue<J> {
     /// Submit a load job for `pane_id`. Cancels any running or previously queued load for that
-    /// pane. Returns `Some(job)` when the job may start immediately, or `None` when the per-slot
+    /// pane. Returns `Some(job)` when the job may start immediately, or `None` when the global
     /// cancelled-worker cap is full (in which case `job` replaces any waiting job).
     pub fn enqueue(&mut self, pane_id: u64, generation: u64, cancel: Arc<AtomicBool>, job: J) -> Option<J> {
         let slot = self.slots.entry(pane_id).or_default();
@@ -473,15 +482,15 @@ impl<J> PaneLoadQueue<J> {
         }
         if let Some((active_gen, active_cancel)) = slot.active.as_ref() {
             active_cancel.store(true, Ordering::Relaxed);
-            if slot.cancelled_in_flight.len() < MAX_CANCELLED_IN_FLIGHT {
-                slot.cancelled_in_flight.push(*active_gen);
+            if self.cancelled_in_flight.len() < MAX_CANCELLED_IN_FLIGHT {
+                self.cancelled_in_flight.push((pane_id, *active_gen));
                 slot.active = Some((generation, cancel));
                 return Some(job);
             }
             slot.queued = Some((generation, cancel, job));
             return None;
         }
-        if slot.cancelled_in_flight.len() >= MAX_CANCELLED_IN_FLIGHT {
+        if self.cancelled_in_flight.len() >= MAX_CANCELLED_IN_FLIGHT {
             slot.queued = Some((generation, cancel, job));
             return None;
         }
@@ -489,26 +498,42 @@ impl<J> PaneLoadQueue<J> {
         Some(job)
     }
 
-    /// Mark a finished worker (normally or after a panic). Releases its slot and promotes any
+    /// Mark a finished worker (normally or after a panic). Releases its slot and promotes a
     /// waiting latest job if capacity is now available.
     pub fn finish(&mut self, pane_id: u64, generation: u64) -> Option<J> {
-        let slot = self.slots.get_mut(&pane_id)?;
         let mut matched = false;
-        if slot.active.as_ref().is_some_and(|(g, _)| *g == generation) {
+        if let Some(slot) = self.slots.get_mut(&pane_id)
+            && slot.active.as_ref().is_some_and(|(g, _)| *g == generation)
+        {
             slot.active = None;
             matched = true;
-        } else if let Some(pos) = slot.cancelled_in_flight.iter().position(|g| *g == generation) {
-            slot.cancelled_in_flight.swap_remove(pos);
+        } else if let Some(pos) = self
+            .cancelled_in_flight
+            .iter()
+            .position(|&(p, g)| p == pane_id && g == generation)
+        {
+            self.cancelled_in_flight.swap_remove(pos);
             matched = true;
         }
         if !matched {
             return None;
         }
 
-        let next = if let Some((next_gen, next_cancel, next_job)) = slot.queued.take() {
+        // Prefer promoting a waiting job on the same pane; otherwise promote any pane that was
+        // waiting on the global cancelled-worker cap.
+        let promote_pane = if self.slots.get(&pane_id).is_some_and(|s| s.queued.is_some()) {
+            Some(pane_id)
+        } else {
+            self.slots.iter().find_map(|(&id, s)| s.queued.is_some().then_some(id))
+        };
+
+        let next = if let Some(target_pane) = promote_pane
+            && let Some(slot) = self.slots.get_mut(&target_pane)
+            && let Some((next_gen, next_cancel, next_job)) = slot.queued.take()
+        {
             if let Some((active_gen, active_cancel)) = slot.active.take() {
                 active_cancel.store(true, Ordering::Relaxed);
-                slot.cancelled_in_flight.push(active_gen);
+                self.cancelled_in_flight.push((target_pane, active_gen));
             }
             slot.active = Some((next_gen, next_cancel));
             Some(next_job)
@@ -516,7 +541,11 @@ impl<J> PaneLoadQueue<J> {
             None
         };
 
-        if slot.active.is_none() && slot.cancelled_in_flight.is_empty() && slot.queued.is_none() {
+        if self
+            .slots
+            .get(&pane_id)
+            .is_some_and(|s| s.active.is_none() && s.queued.is_none())
+        {
             self.slots.remove(&pane_id);
         }
         next
@@ -529,31 +558,27 @@ impl<J> PaneLoadQueue<J> {
         };
         if let Some((active_gen, active_cancel)) = slot.active.take() {
             active_cancel.store(true, Ordering::Relaxed);
-            slot.cancelled_in_flight.push(active_gen);
+            self.cancelled_in_flight.push((pane_id, active_gen));
         }
         if let Some((_, queued_cancel, _)) = slot.queued.take() {
             queued_cancel.store(true, Ordering::Relaxed);
         }
-        if slot.cancelled_in_flight.is_empty() {
-            self.slots.remove(&pane_id);
-        }
+        self.slots.remove(&pane_id);
     }
 
-    /// Cancel and drop slots belonging to panes that were closed (e.g. leaving split-pane mode).
+    /// Cancel and retire slots belonging to panes that were closed (e.g. leaving split-pane mode),
+    /// keeping any still-running cancelled workers counted against the queue-wide cap until they
+    /// finish.
     pub fn retain_panes(&mut self, live_pane_ids: &[u64]) {
-        self.slots.retain(|pane_id, slot| {
-            if live_pane_ids.contains(pane_id) {
-                true
-            } else {
-                if let Some((_, cancel)) = &slot.active {
-                    cancel.store(true, Ordering::Relaxed);
-                }
-                if let Some((_, cancel, _)) = &slot.queued {
-                    cancel.store(true, Ordering::Relaxed);
-                }
-                false
-            }
-        });
+        let dead: Vec<u64> = self
+            .slots
+            .keys()
+            .copied()
+            .filter(|id| !live_pane_ids.contains(id))
+            .collect();
+        for pane_id in dead {
+            self.cancel_slot(pane_id);
+        }
     }
 }
 
@@ -824,6 +849,7 @@ mod tests {
         let c3 = Arc::new(AtomicBool::new(false));
         let c4 = Arc::new(AtomicBool::new(false));
         let c5 = Arc::new(AtomicBool::new(false));
+        let c6 = Arc::new(AtomicBool::new(false));
 
         // Gen 1 hangs on a slow/stalled mount. Navigating to gen 2 cancels gen 1 and starts
         // immediately so the pane is never stuck on "Loading…".
@@ -832,30 +858,70 @@ mod tests {
         assert!(c1.load(Ordering::Relaxed));
         assert!(!c2.load(Ordering::Relaxed));
 
-        // Up to MAX_CANCELLED_IN_FLIGHT (2) cancelled loads may unwind while a fresh load starts.
+        // Up to MAX_CANCELLED_IN_FLIGHT (3) cancelled loads may unwind while a fresh load starts.
         assert_eq!(queue.enqueue(1, 3, c3.clone(), "nav3"), Some("nav3"));
         assert!(c2.load(Ordering::Relaxed));
+        assert_eq!(queue.enqueue(1, 4, c4.clone(), "nav4"), Some("nav4"));
+        assert!(c3.load(Ordering::Relaxed));
 
         // Past the cancelled-worker cap, further rapid requests coalesce into one latest queued job.
-        assert_eq!(queue.enqueue(1, 4, c4.clone(), "nav4"), None);
-        assert!(c3.load(Ordering::Relaxed));
         assert_eq!(queue.enqueue(1, 5, c5.clone(), "nav5"), None);
         assert!(c4.load(Ordering::Relaxed));
-        assert!(!c5.load(Ordering::Relaxed));
+        assert_eq!(queue.enqueue(1, 6, c6.clone(), "nav6"), None);
+        assert!(c5.load(Ordering::Relaxed));
+        assert!(!c6.load(Ordering::Relaxed));
 
         // Finishing a non-existent generation does nothing; finishing any cancelled worker frees a
-        // slot and immediately promotes the latest queued job (gen 5).
+        // slot and immediately promotes the latest queued job (gen 6).
         assert_eq!(queue.finish(1, 99), None);
-        assert_eq!(queue.finish(1, 1), Some("nav5"));
+        assert_eq!(queue.finish(1, 1), Some("nav6"));
         assert_eq!(queue.finish(1, 2), None);
         assert_eq!(queue.finish(1, 3), None);
-        assert_eq!(queue.finish(1, 5), None);
+        assert_eq!(queue.finish(1, 4), None);
+        assert_eq!(queue.finish(1, 6), None);
 
-        // Removing a pane cancels its active job.
-        let c6 = Arc::new(AtomicBool::new(false));
-        assert_eq!(queue.enqueue(2, 1, c6.clone(), "pane2"), Some("pane2"));
-        queue.retain_panes(&[1]);
-        assert!(c6.load(Ordering::Relaxed));
+        // Closing a split pane keeps its still-running cancelled worker counted against the
+        // queue-wide cap so repeated split/collapse cycles on a hung mount cannot flood the pool.
+        for pane_id in 10..10 + MAX_CANCELLED_IN_FLIGHT as u64 {
+            let c = Arc::new(AtomicBool::new(false));
+            assert_eq!(queue.enqueue(pane_id, 1, c.clone(), "hung-split"), Some("hung-split"));
+            queue.retain_panes(&[1]);
+            assert!(c.load(Ordering::Relaxed));
+        }
+        let c_next = Arc::new(AtomicBool::new(false));
+        assert_eq!(
+            queue.enqueue(99, 1, c_next, "blocked-by-cap"),
+            None,
+            "retired hung split-pane workers remain counted until they finish"
+        );
+        // Once one retired split-pane worker finishes, the waiting pane is promoted.
+        assert_eq!(queue.finish(10, 1), Some("blocked-by-cap"));
+    }
+
+    #[test]
+    fn image_probe_set_wanted_invalidates_pending_paths_that_leave_and_return() {
+        let mut img = ImageProbeCache::default();
+        let pic = PathBuf::from("/grid/photo.webp");
+        img.set_wanted(vec![pic.clone()]);
+        let in_flight = img.request(8).unwrap();
+
+        // User switches Grid -> List (pic leaves wanted) and back to Grid before in_flight returns.
+        img.set_wanted(Vec::new());
+        img.set_wanted(vec![pic.clone()]);
+
+        // The stale in-flight batch must not mark pic verified when it completes.
+        assert!(img.finish(
+            &in_flight,
+            vec![ImageProbeOutcome::Probed {
+                path: pic.clone(),
+                fingerprint: (1, 1, 10, None, 1, 0),
+                dims: Some((64, 64)),
+            }],
+            HashSet::new,
+        ));
+        assert!(!img.is_verified(&pic));
+        assert_eq!(img.dims_for_render(&pic, false), None);
+        assert!(img.request(8).is_some(), "returning path must be freshly re-probed");
     }
 
     #[test]

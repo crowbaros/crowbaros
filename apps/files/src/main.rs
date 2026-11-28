@@ -135,7 +135,8 @@ impl FilesApp {
             quick_preview_loads: PaneLoadQueue::default(),
         };
         app.sync_title(window);
-        app.spawn_sidebar_load(sidebar_job, cx);
+        // Submit the primary pane's startup open ahead of the sidebar scan so even on a single-CPU
+        // executor a hung mount during drive discovery never delays opening the initial folder.
         app.run_bg(
             move || initial_job.run(),
             |this, result, cx| match result {
@@ -157,6 +158,7 @@ impl FilesApp {
             },
             cx,
         );
+        app.spawn_sidebar_load(sidebar_job, cx);
         app
     }
 
@@ -289,6 +291,8 @@ impl FilesApp {
         );
     }
 
+    // Deliberately keeps at most one sidebar scan running at a time (coalescing newer refreshes)
+    // so repeated F5 presses on a hung mount in `/proc/mounts` never pile up blocked workers.
     fn spawn_sidebar_load(&mut self, job: SidebarLoadJob, cx: &mut Context<Self>) {
         self.pending_sidebar = Some(job);
         if self.sidebar_in_flight {

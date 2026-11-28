@@ -281,7 +281,9 @@ impl QuickPreviewResult {
 
 impl QuickPreviewJob {
     pub fn run(self) -> QuickPreviewResult {
-        let text = if self.entry.is_dir {
+        let text = if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            None
+        } else if self.entry.is_dir {
             fs_model::read_directory_cancellable(
                 &self.entry.path,
                 self.show_hidden,
@@ -860,10 +862,16 @@ impl FilesController {
     }
 
     pub fn apply_pane_load(&mut self, result: PaneLoadResult) -> bool {
-        let Some(pane) = self.panes.iter_mut().find(|p| p.id == result.pane_id) else {
+        let Some(idx) = self.panes.iter().position(|p| p.id == result.pane_id) else {
             return false;
         };
-        pane.apply_load(result.generation, result.entries)
+        if !self.panes[idx].apply_load(result.generation, result.entries) {
+            return false;
+        }
+        if idx == self.active_pane {
+            self.unverify_offscreen_selected_image();
+        }
+        true
     }
 
     pub fn apply_sidebar_load(&mut self, result: SidebarLoadResult) -> bool {
