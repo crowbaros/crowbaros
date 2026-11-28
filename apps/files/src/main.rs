@@ -13,7 +13,7 @@ use assets::Assets;
 use cache::PaneLoadQueue;
 use controller::{
     FilesController, OpenEntryAction, PaneLoadJob, PaneLoadResult, PromptSubmitAction, QuickPreviewJob,
-    QuickPreviewResult, ReloadBatch,
+    QuickPreviewResult, ReloadBatch, SidebarLoadJob,
 };
 use crowbar_ui::{load_fonts, spawn_theme_watcher};
 use fs_model::{Entry, SortField};
@@ -84,6 +84,8 @@ pub(crate) struct FilesApp {
     last_window_title: String,
     save_in_flight: bool,
     pending_save: Option<SavedState>,
+    sidebar_in_flight: bool,
+    pending_sidebar: Option<SidebarLoadJob>,
     pane_loads: PaneLoadQueue<PaneLoadJob>,
     quick_preview_loads: PaneLoadQueue<QuickPreviewJob>,
 }
@@ -98,7 +100,7 @@ impl FilesApp {
     ) -> Self {
         let home = fs_model::home_dir();
         let launcher = Arc::new(SystemLauncher);
-        let (controller, initial_job) = FilesController::new(home, saved, initial_dir, launcher);
+        let (controller, initial_job, sidebar_job) = FilesController::new(home, saved, initial_dir, launcher);
 
         let focus = cx.focus_handle();
         window.focus(&focus);
@@ -127,10 +129,13 @@ impl FilesApp {
             last_window_title: "Files".into(),
             save_in_flight: false,
             pending_save: None,
+            sidebar_in_flight: false,
+            pending_sidebar: None,
             pane_loads: PaneLoadQueue::default(),
             quick_preview_loads: PaneLoadQueue::default(),
         };
         app.sync_title(window);
+        app.spawn_sidebar_load(sidebar_job, cx);
         app.run_bg(
             move || initial_job.run(),
             |this, result, cx| match result {
@@ -284,14 +289,24 @@ impl FilesApp {
         );
     }
 
-    fn spawn_reload(&mut self, batch: ReloadBatch, cx: &mut Context<Self>) {
-        for pane_job in batch.pane_jobs {
-            self.spawn_pane_load(pane_job, cx);
+    fn spawn_sidebar_load(&mut self, job: SidebarLoadJob, cx: &mut Context<Self>) {
+        self.pending_sidebar = Some(job);
+        if self.sidebar_in_flight {
+            return;
         }
-        let sidebar_job = batch.sidebar_job;
+        self.drain_pending_sidebar(cx);
+    }
+
+    fn drain_pending_sidebar(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = self.pending_sidebar.take() else {
+            return;
+        };
+        self.sidebar_in_flight = true;
         self.run_bg(
-            move || sidebar_job.run(),
+            move || job.run(),
             |this, result, cx| {
+                this.sidebar_in_flight = false;
+                this.drain_pending_sidebar(cx);
                 if let Ok(result) = result
                     && this.controller.apply_sidebar_load(result)
                 {
@@ -300,6 +315,13 @@ impl FilesApp {
             },
             cx,
         );
+    }
+
+    fn spawn_reload(&mut self, batch: ReloadBatch, cx: &mut Context<Self>) {
+        for pane_job in batch.pane_jobs {
+            self.spawn_pane_load(pane_job, cx);
+        }
+        self.spawn_sidebar_load(batch.sidebar_job, cx);
         self.sync_caches(cx);
     }
 
@@ -411,10 +433,7 @@ impl FilesApp {
             move |this, result, cx| {
                 let applied = match result {
                     Ok(result) => this.controller.apply_image_probe_result(result),
-                    Err(_) => {
-                        this.controller.image_probe.abort_pending(&req);
-                        false
-                    }
+                    Err(_) => this.controller.image_probe.abort_pending(&req),
                 };
                 this.schedule_image_probe(cx);
                 if applied {
@@ -458,6 +477,7 @@ impl FilesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.quick_preview_loads.cancel_slot(0);
         self.end_prompt(window);
         let job = self.controller.navigate_active(target, select_path);
         self.spawn_pane_load(job, cx);
@@ -555,6 +575,7 @@ impl FilesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.quick_preview_loads.cancel_slot(0);
         self.controller.begin_prompt(mode);
         let palette = self.palette();
         let end = select_end.unwrap_or(initial.len());
@@ -704,6 +725,8 @@ impl FilesApp {
     pub(crate) fn open_quick_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.controller.toggle_quick_preview() {
             self.spawn_quick_preview(job, cx);
+        } else {
+            self.quick_preview_loads.cancel_slot(0);
         }
         self.schedule_image_probe(cx);
         cx.notify();
@@ -712,6 +735,8 @@ impl FilesApp {
     pub(crate) fn open_quick_preview_for(&mut self, entry: Entry, cx: &mut Context<Self>) {
         if let Some(job) = self.controller.open_quick_preview_for(entry) {
             self.spawn_quick_preview(job, cx);
+        } else {
+            self.quick_preview_loads.cancel_slot(0);
         }
         self.schedule_image_probe(cx);
         cx.notify();
@@ -744,6 +769,7 @@ impl FilesApp {
 
     fn apply_history_nav(&mut self, job: Option<PaneLoadJob>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(job) = job {
+            self.quick_preview_loads.cancel_slot(0);
             window.focus(&self.focus);
             self.spawn_pane_load(job, cx);
             self.sync_caches(cx);

@@ -159,6 +159,7 @@ pub struct ImageProbeCache {
     generation: u64,
     serial: u64,
     pending: Option<ImageProbeRequest>,
+    unverified_while_pending: HashSet<PathBuf>,
     wanted: Vec<PathBuf>,
     verified: HashSet<PathBuf>,
     sizes: ImageSizes,
@@ -171,6 +172,7 @@ impl ImageProbeCache {
     pub fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.verified.clear();
+        self.unverified_while_pending.clear();
     }
 
     /// Set the ordered list of previewable image paths currently needed by Grid, Inspector, or
@@ -219,6 +221,7 @@ impl ImageProbeCache {
             return false;
         }
         self.pending = None;
+        let invalidated_during_batch = std::mem::take(&mut self.unverified_while_pending);
         if request.generation != self.generation {
             return false;
         }
@@ -228,6 +231,9 @@ impl ImageProbeCache {
         for outcome in outcomes {
             match outcome {
                 ImageProbeOutcome::Unchanged(path) => {
+                    if invalidated_during_batch.contains(&path) {
+                        continue;
+                    }
                     if wanted.contains(path.as_path()) {
                         self.verified.insert(path);
                     }
@@ -246,7 +252,7 @@ impl ImageProbeCache {
                     if changed {
                         self.stale_images.insert(path.clone());
                     }
-                    if wanted.contains(path.as_path()) {
+                    if !invalidated_during_batch.contains(&path) && wanted.contains(path.as_path()) {
                         self.verified.insert(path);
                     }
                 }
@@ -254,7 +260,7 @@ impl ImageProbeCache {
                     if self.sizes.remove(&path) {
                         self.stale_images.insert(path.clone());
                     }
-                    if wanted.contains(path.as_path()) {
+                    if !invalidated_during_batch.contains(&path) && wanted.contains(path.as_path()) {
                         self.verified.insert(path);
                     }
                 }
@@ -264,27 +270,42 @@ impl ImageProbeCache {
     }
 
     /// Release the concurrency slot if a worker panicked before returning outcomes.
-    /// For the current generation, marks the batch's paths verified (without adding dimensions)
-    /// so scheduling moves on instead of spin-looping on the panicking batch.
-    pub fn abort_pending(&mut self, request: &ImageProbeRequest) {
+    /// For the current generation, drops any previously cached dimensions (releasing any on-screen
+    /// decode) and marks the batch's paths verified so scheduling moves on without spin-looping or
+    /// reauthorizing stale sizes. Returns `true` when visible state changed and should repaint.
+    pub fn abort_pending(&mut self, request: &ImageProbeRequest) -> bool {
         if self.pending.as_ref() != Some(request) {
-            return;
+            return false;
         }
         self.pending = None;
+        let invalidated_during_batch = std::mem::take(&mut self.unverified_while_pending);
         if request.generation == self.generation {
             for (path, _) in &request.items {
-                if self.wanted.iter().any(|w| w == path) {
+                if self.sizes.remove(path) {
+                    self.stale_images.insert(path.clone());
+                }
+                if !invalidated_during_batch.contains(path) && self.wanted.iter().any(|w| w == path) {
                     self.verified.insert(path.clone());
                 }
             }
+            return true;
         }
+        false
     }
 
     /// Drop `path` from `verified` so it is re-probed before authorizing a fresh GPUI decode
     /// (for example when opening Quick Preview or Inspector on a Grid image that sat outside
-    /// the thumbnail budget and was never decoded).
+    /// the thumbnail budget and was never decoded). If a probe batch containing `path` is already
+    /// in flight, records it so that stale batch cannot re-mark `path` verified when it finishes.
     pub fn unverify(&mut self, path: &Path) {
         self.verified.remove(path);
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|req| req.items.iter().any(|(p, _)| p == path))
+        {
+            self.unverified_while_pending.insert(path.to_path_buf());
+        }
     }
 
     /// Whether `path` has been stat-verified in the current wanted/generation epoch.
@@ -406,7 +427,9 @@ impl TextPreviewCache {
 
 /// Maximum number of already-cancelled workers allowed to unwind in the background per slot
 /// before new loads wait. Allowing a small number lets navigation recover immediately from a hung
-/// network mount while still capping worker-pool usage under rapid repeated refreshes or searches.
+/// network mount while still capping worker-pool usage under rapid repeated refreshes or searches
+/// (after `MAX_CANCELLED_IN_FLIGHT + 1` simultaneous hung syscalls in one pane, further loads wait
+/// in `queued` rather than leaking unbounded threads).
 const MAX_CANCELLED_IN_FLIGHT: usize = 2;
 
 struct PaneLoadSlot<J> {
@@ -857,11 +880,46 @@ mod tests {
 
         let mut img = ImageProbeCache::default();
         let pic = PathBuf::from("/bad.png");
+        let fp1 = (1, 10, 100, None, 1, 0);
         img.set_wanted(vec![pic.clone()]);
+        let first = img.request(8).unwrap();
+        assert!(img.finish(
+            &first,
+            vec![ImageProbeOutcome::Probed {
+                path: pic.clone(),
+                fingerprint: fp1,
+                dims: Some((640, 480)),
+            }],
+            HashSet::new,
+        ));
+        assert_eq!(img.dims_for_render(&pic, false), Some((640, 480)));
+
+        // Re-probing after unverify: if the worker panics, abort_pending must drop the stale
+        // cached dimensions, flag stale_images, notify repaint, and avoid spin-looping.
+        img.unverify(&pic);
         let ireq = img.request(8).unwrap();
-        img.abort_pending(&ireq);
+        assert!(img.abort_pending(&ireq));
         assert!(img.request(8).is_none(), "panicked image batch must not spin-loop");
-        assert_eq!(img.dims_for_render(&pic, false), None);
+        assert_eq!(
+            img.dims_for_render(&pic, false),
+            None,
+            "aborted re-probe must not reauthorize stale cached dimensions"
+        );
+        assert_eq!(img.take_stale_images(), HashSet::from([pic.clone()]));
+
+        // Unverifying a path while a probe batch containing it is still running must prevent that
+        // in-flight batch from marking it verified, forcing a fresh probe on the next request.
+        img.invalidate();
+        let in_flight = img.request(8).unwrap();
+        img.unverify(&pic);
+        assert!(img.finish(
+            &in_flight,
+            vec![ImageProbeOutcome::Unchanged(pic.clone())],
+            HashSet::new
+        ));
+        assert!(!img.is_verified(&pic));
+        let fresh = img.request(8).expect("path unverified mid-batch must be re-probed");
+        assert_eq!(fresh.items, vec![(pic.clone(), None)]);
 
         let mut txt = TextPreviewCache::default();
         let doc = PathBuf::from("/bad.txt");

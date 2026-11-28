@@ -30,7 +30,6 @@ const BUSY_MUTATION_ERROR: &str = "Wait for the current file operation to finish
 pub struct InitialOpenJob {
     pane_id: u64,
     generation: u64,
-    sidebar_gen: u64,
     initial_dir: PathBuf,
     home: PathBuf,
     listing: ListingOptions,
@@ -39,12 +38,9 @@ pub struct InitialOpenJob {
 pub struct InitialOpenResult {
     pane_id: u64,
     generation: u64,
-    sidebar_gen: u64,
     start_dir: PathBuf,
     select_file: Option<PathBuf>,
     entries: Result<Vec<Entry>, String>,
-    home_dirs: Vec<SidebarEntry>,
-    drives: Vec<SidebarEntry>,
 }
 
 impl InitialOpenJob {
@@ -63,17 +59,12 @@ impl InitialOpenJob {
             self.listing.sort_field,
             self.listing.sort_order,
         );
-        let home_dirs = fs_model::home_folders(&self.home);
-        let drives = fs_model::drives();
         InitialOpenResult {
             pane_id: self.pane_id,
             generation: self.generation,
-            sidebar_gen: self.sidebar_gen,
             start_dir,
             select_file,
             entries,
-            home_dirs,
-            drives,
         }
     }
 }
@@ -419,7 +410,7 @@ impl MutationJob {
             MutationKind::Paste { clip, dst_dir } => {
                 if !clip.may_paste(fs_model::item_identity(&clip.path)) {
                     let msg = format!(
-                        "“{}” is not what was cut any more; nothing was moved.",
+                        "“{}” is not what was cut any more; nothing was moved. Refresh (F5) and cut it again.",
                         clip.path.display()
                     );
                     return MutationResult::err(pane_id, msg, false).with_clear_clipboard(Some(clip));
@@ -511,11 +502,25 @@ impl MutationJob {
                     Err(e) => MutationResult::err(pane_id, e, true),
                 }
             }
-            MutationKind::DeletePermanent { entry } => match fs_model::delete_permanently(&entry.path) {
-                Ok(()) => MutationResult::ok(pane_id, format!("Deleted “{}” permanently", entry.name), None),
-                // A delete that stopped partway has still removed some of it; show what is left.
-                Err(e) => MutationResult::err(pane_id, e, true),
-            },
+            MutationKind::DeletePermanent { entry } => {
+                if let Some(expected) = entry.identity
+                    && fs_model::item_identity(&entry.path) != Some(expected)
+                {
+                    return MutationResult::err(
+                        pane_id,
+                        format!(
+                            "“{}” changed since it was listed; nothing was deleted. Refresh (F5) and try again.",
+                            entry.name
+                        ),
+                        true,
+                    );
+                }
+                match fs_model::delete_permanently(&entry.path) {
+                    Ok(()) => MutationResult::ok(pane_id, format!("Deleted “{}” permanently", entry.name), None),
+                    // A delete that stopped partway has still removed some of it; show what is left.
+                    Err(e) => MutationResult::err(pane_id, e, true),
+                }
+            }
         }
     }
 }
@@ -568,14 +573,15 @@ pub struct FilesController {
 }
 
 impl FilesController {
-    /// Construct the controller and return the initial background load job without doing any
-    /// synchronous directory listing on the calling thread.
+    /// Construct the controller and return independent startup jobs for the primary pane and
+    /// sidebar without doing any synchronous directory listing on the calling thread (so a hung
+    /// sidebar mount never blocks the primary pane from opening).
     pub fn new(
         home: PathBuf,
         saved: SavedState,
         initial_dir: PathBuf,
         launcher: Arc<dyn ExternalLauncher>,
-    ) -> (Self, InitialOpenJob) {
+    ) -> (Self, InitialOpenJob, SidebarLoadJob) {
         let sort_field = SortField::Name;
         let sort_order = SortOrder::Asc;
         let mut primary = Pane::new(1, initial_dir.clone());
@@ -587,13 +593,16 @@ impl FilesController {
             sort_order,
         };
 
-        let job = InitialOpenJob {
+        let initial_job = InitialOpenJob {
             pane_id: primary.id,
             generation,
-            sidebar_gen,
             initial_dir,
             home: home.clone(),
             listing,
+        };
+        let sidebar_job = SidebarLoadJob {
+            generation: sidebar_gen,
+            home: home.clone(),
         };
 
         let controller = Self {
@@ -620,13 +629,13 @@ impl FilesController {
             quick_preview_gen: 0,
             sidebar_gen,
             path_resolve_gen: 0,
-            initial_open_pending: Some((job.pane_id, job.generation)),
+            initial_open_pending: Some((initial_job.pane_id, initial_job.generation)),
             mutation_in_flight: false,
             quit_requested: false,
             launcher,
             trash_root_override: None,
         };
-        (controller, job)
+        (controller, initial_job, sidebar_job)
     }
 
     pub fn pane(&self) -> &Pane {
@@ -723,11 +732,13 @@ impl FilesController {
     pub fn open_context_menu_for(&mut self, pane_idx: usize, row_idx: usize, entry: Entry) {
         self.active_pane = pane_idx;
         self.panes[pane_idx].selected = Some(row_idx);
+        self.unverify_offscreen_selected_image();
         self.show_context_menu(entry);
     }
 
     pub fn activate_pane(&mut self, pane_idx: usize) {
         self.active_pane = pane_idx;
+        self.unverify_offscreen_selected_image();
     }
 
     pub fn apply_initial_open(&mut self, result: InitialOpenResult) -> bool {
@@ -735,11 +746,6 @@ impl FilesController {
             self.initial_open_pending = None;
         }
         let mut changed = false;
-        if result.sidebar_gen == self.sidebar_gen {
-            self.home_dirs = result.home_dirs;
-            self.drives = result.drives;
-            changed = true;
-        }
         if let Some(pane) = self.panes.iter_mut().find(|p| p.id == result.pane_id)
             && pane.load_generation == result.generation
         {
@@ -818,7 +824,8 @@ impl FilesController {
         let initial_pending = self.initial_open_pending;
         for pane in &mut self.panes {
             // Do not supersede startup's InitialOpenJob (which resolves a file CLI argument to
-            // its parent directory and initial selection) with a raw directory read.
+            // its parent directory and initial selection) with a raw directory read. Explicit
+            // navigation still clears `initial_open_pending` and recovers if startup hangs.
             if initial_pending == Some((pane.id, pane.load_generation)) {
                 continue;
             }
@@ -1520,7 +1527,7 @@ mod tests {
         fs::write(&note, "hello").unwrap();
 
         let launcher = MockLauncher::ok();
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             dir.path().to_path_buf(),
@@ -1547,7 +1554,7 @@ mod tests {
 
         // Failure path propagates launcher error to controller error notice.
         let failing = MockLauncher::failing("xdg-open missing");
-        let (mut ctrl_err, init_err) = FilesController::new(
+        let (mut ctrl_err, init_err, _sidebar_err) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             dir.path().to_path_buf(),
@@ -1568,7 +1575,7 @@ mod tests {
         fs::write(&file, "hello").unwrap();
         let trash = dir.path().join(".Trash");
 
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             dir.path().to_path_buf(),
@@ -1656,7 +1663,8 @@ mod tests {
             ..Default::default()
         };
 
-        let (mut ctrl, init) = FilesController::new(dir.path().to_path_buf(), saved, child.clone(), MockLauncher::ok());
+        let (mut ctrl, init, _sidebar) =
+            FilesController::new(dir.path().to_path_buf(), saved, child.clone(), MockLauncher::ok());
         ctrl.apply_initial_open(init.run());
 
         // Columns cache populates ancestor directory asynchronously.
@@ -1724,7 +1732,7 @@ mod tests {
         let file = dir.path().join("doc.txt");
         fs::write(&file, "v1").unwrap();
 
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             dir.path().to_path_buf(),
@@ -1766,7 +1774,7 @@ mod tests {
         let file = dir.path().join("draft.txt");
         fs::write(&file, "v1").unwrap();
 
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             dir.path().to_path_buf(),
@@ -1802,7 +1810,7 @@ mod tests {
         fs::write(&file_a, "a").unwrap();
         fs::write(&file_b, "b").unwrap();
 
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             dir.path().to_path_buf(),
@@ -1853,7 +1861,7 @@ mod tests {
         let dir = TempDir::new("quit-guard");
         fs::write(dir.path().join("one.txt"), "1").unwrap();
 
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             dir.path().to_path_buf(),
@@ -1911,7 +1919,7 @@ mod tests {
             show_inspector: false,
             ..Default::default()
         };
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             saved,
             dir.path().to_path_buf(),
@@ -1958,7 +1966,7 @@ mod tests {
         let file = dir.path().join("keep.txt");
         fs::write(&file, "x").unwrap();
 
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             dir.path().to_path_buf(),
@@ -1989,7 +1997,7 @@ mod tests {
         fs::write(dir_b.join("first.txt"), "1").unwrap();
         fs::write(dir_b.join("second.txt"), "2").unwrap();
 
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             dir_a.clone(),
@@ -2054,7 +2062,7 @@ mod tests {
             show_inspector: false,
             ..Default::default()
         };
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             saved,
             dir.path().to_path_buf(),
@@ -2097,7 +2105,7 @@ mod tests {
         let file = dir.path().join("target.txt");
         fs::write(&file, "hello").unwrap();
 
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             file.clone(),
@@ -2131,7 +2139,7 @@ mod tests {
         fs::write(&file, "data").unwrap();
         fs::write(nested.join("report-aaa.txt"), "other").unwrap();
 
-        let (mut ctrl, init) = FilesController::new(
+        let (mut ctrl, init, _sidebar) = FilesController::new(
             dir.path().to_path_buf(),
             SavedState::default(),
             dir.path().to_path_buf(),
@@ -2160,5 +2168,115 @@ mod tests {
             ctrl.pane().selected_entry().map(|e| e.name.as_str()),
             Some("report-new.txt")
         );
+    }
+
+    #[test]
+    fn permanent_delete_refuses_replacement_item_with_different_identity() {
+        let dir = TempDir::new("perm-delete-id");
+        let target = dir.path().join("important.txt");
+        fs::write(&target, "original").unwrap();
+
+        let (mut ctrl, init, _sidebar) = FilesController::new(
+            dir.path().to_path_buf(),
+            SavedState::default(),
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+        let listed_entry = ctrl.pane().selected_entry().unwrap().clone();
+
+        // Confirm permanent delete, then replace the file on disk before the worker runs.
+        ctrl.show_confirm_delete(listed_entry.clone());
+        let del_job = ctrl.start_delete_permanent(listed_entry).unwrap();
+        fs::write(dir.path().join("important.txt.tmp"), "replacement").unwrap();
+        fs::rename(dir.path().join("important.txt.tmp"), &target).unwrap();
+
+        let reload = ctrl.apply_mutation_result(del_job.run()).unwrap();
+        drain_reload(&mut ctrl, reload);
+        assert!(
+            ctrl.error.as_deref().unwrap().contains("nothing was deleted"),
+            "permanent delete must refuse an item replaced since listing"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "replacement");
+    }
+
+    #[test]
+    fn inspector_revalidates_over_budget_grid_image_on_context_menu_and_pane_switch() {
+        let dir = TempDir::new("over-budget-inspector");
+        let make_vp8x = |animated: bool, w: u32, h: u32| -> Vec<u8> {
+            let mut buf = Vec::from(&b"RIFF\x18\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00"[..]);
+            buf.push(if animated { 0x02 } else { 0x00 });
+            buf.extend_from_slice(&[0, 0, 0]);
+            let wm1 = (w - 1).to_le_bytes();
+            let hm1 = (h - 1).to_le_bytes();
+            buf.extend_from_slice(&wm1[..3]);
+            buf.extend_from_slice(&hm1[..3]);
+            buf
+        };
+
+        let first = dir.path().join("01_first.webp");
+        let second = dir.path().join("02_second.webp");
+        fs::write(&first, make_vp8x(false, 6000, 6000)).unwrap();
+        fs::write(&second, make_vp8x(false, 6000, 6000)).unwrap();
+
+        let saved = SavedState {
+            view_mode: ViewMode::Grid,
+            show_inspector: true,
+            ..Default::default()
+        };
+        let (mut ctrl, init, _sidebar) = FilesController::new(
+            dir.path().to_path_buf(),
+            saved,
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+
+        // Probe both tiles; only `first` fits the thumbnail budget and is decoded on screen.
+        let probe = ctrl.sync_image_probe_job().unwrap();
+        assert!(ctrl.apply_image_probe_result(probe.run()));
+        let _ = ctrl.plan_image_release();
+        assert!(ctrl.grid_thumbnails[0].contains(&first));
+        assert!(!ctrl.grid_thumbnails[0].contains(&second));
+
+        // Replace off-budget `second` with an animated WebP, then right-click it with Inspector open.
+        fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
+        let second_idx = ctrl.pane().entries.iter().position(|e| e.path == second).unwrap();
+        let second_entry = ctrl.pane().entries[second_idx].clone();
+        ctrl.open_context_menu_for(0, second_idx, second_entry);
+        let reprobe = ctrl
+            .sync_image_probe_job()
+            .expect("right-clicking over-budget Grid tile must trigger re-probe for Inspector");
+        let _ = ctrl.plan_image_release();
+        assert!(!ctrl.can_preview_image(&ctrl.pane().entries[second_idx]));
+        assert!(ctrl.apply_image_probe_result(reprobe.run()));
+        let _ = ctrl.plan_image_release();
+        assert!(!ctrl.can_preview_image(&ctrl.pane().entries[second_idx]));
+
+        // Reset `second` back to a still WebP, open a split pane with pane 1 selecting `second`,
+        // then switch active pane from 0 to 1 after replacing `second` with an animated WebP.
+        fs::write(&second, make_vp8x(false, 6000, 6000)).unwrap();
+        let reload = ctrl.reload_all(None);
+        drain_reload(&mut ctrl, reload);
+        let split_job = ctrl.toggle_split().unwrap();
+        ctrl.apply_pane_load(split_job.run());
+        ctrl.panes[0].selected = Some(0);
+        ctrl.panes[1].selected = Some(second_idx);
+        ctrl.activate_pane(0);
+        let probe2 = ctrl.sync_image_probe_job().unwrap();
+        assert!(ctrl.apply_image_probe_result(probe2.run()));
+        let _ = ctrl.plan_image_release();
+        assert!(!ctrl.grid_thumbnails[1].contains(&second));
+
+        fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
+        ctrl.activate_pane(1);
+        let reprobe2 = ctrl
+            .sync_image_probe_job()
+            .expect("switching to split pane with off-budget Grid image selected must trigger re-probe");
+        let _ = ctrl.plan_image_release();
+        assert!(!ctrl.can_preview_image(&ctrl.panes[1].entries[second_idx]));
+        assert!(ctrl.apply_image_probe_result(reprobe2.run()));
+        let _ = ctrl.plan_image_release();
+        assert!(!ctrl.can_preview_image(&ctrl.panes[1].entries[second_idx]));
     }
 }
