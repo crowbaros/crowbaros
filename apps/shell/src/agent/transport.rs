@@ -414,88 +414,84 @@ pub(super) fn start_with_stream_clone(
                         match read_lever_message(&mut stream) {
                             Ok(Some(parsed)) => {
                                 if let Some(mut event) = parsed.into_agent_event() {
-                                        if let AgentEvent::Resumed(r) = &event
-                                            && resubscribing.as_deref() == Some(r.thread.as_str())
-                                        {
-                                            resubscribing = None;
-                                            event = AgentEvent::Recovered(r.clone());
+                                    if let AgentEvent::Resumed(r) = &event
+                                        && resubscribing.as_deref() == Some(r.thread.as_str())
+                                    {
+                                        resubscribing = None;
+                                        event = AgentEvent::Recovered(r.clone());
+                                    }
+                                    match &event {
+                                        AgentEvent::Sent { thread, .. } => {
+                                            skipped_resume = None;
+                                            if let Ok(mut guard) = active_thread.lock() {
+                                                *guard = Some(thread.clone());
+                                            }
+                                            save_active_thread(
+                                                state_path.as_deref(),
+                                                Some(thread.as_str()),
+                                            );
                                         }
-                                        match &event {
-                                            AgentEvent::Sent { thread, .. } => {
-                                                skipped_resume = None;
-                                                if let Ok(mut guard) = active_thread.lock() {
-                                                    *guard = Some(thread.clone());
-                                                }
-                                                save_active_thread(
-                                                    state_path.as_deref(),
-                                                    Some(thread.as_str()),
-                                                );
-                                            }
-                                            AgentEvent::Lifecycle { thread, .. } => {
-                                                if let Ok(mut active) = active_thread.lock()
-                                                    && active.as_deref() == Some(thread)
-                                                {
-                                                    *active = None;
-                                                    save_active_thread(state_path.as_deref(), None);
-                                                }
-                                            }
-                                            AgentEvent::Recovered(r) => {
-                                                let Ok(active) = active_thread.lock() else {
-                                                    continue;
-                                                };
-                                                if active.as_deref() != Some(r.thread.as_str()) {
-                                                    continue;
-                                                }
-                                                skipped_resume = None;
-                                            }
-                                            AgentEvent::Resumed(r) => {
-                                                skipped_resume = None;
-                                                if let Ok(mut guard) = active_thread.lock() {
-                                                    *guard = Some(r.thread.clone());
-                                                }
-                                                save_active_thread(
-                                                    state_path.as_deref(),
-                                                    Some(r.thread.as_str()),
-                                                );
-                                            }
-                                            AgentEvent::Error { code, .. }
-                                                if code == "working" =>
+                                        AgentEvent::Lifecycle { thread, .. } => {
+                                            if let Ok(mut active) = active_thread.lock()
+                                                && active.as_deref() == Some(thread)
                                             {
-                                                if let Some(thread) = retry_resume.take()
-                                                    && let Ok(active) = active_thread.lock()
-                                                    && active.as_deref() == Some(thread.as_str())
-                                                    && let Ok(mut guard) = writer.lock()
-                                                    && let Some(stream) = guard.as_mut()
-                                                {
-                                                    if stream
-                                                        .write_all(&encode_frame(
-                                                            &ClientRequest::Resume {
-                                                                thread: thread.clone(),
-                                                            },
-                                                        ))
-                                                        .is_ok()
-                                                    {
-                                                        resubscribing = Some(thread);
-                                                    } else {
-                                                        let _ = stream
-                                                            .shutdown(std::net::Shutdown::Both);
-                                                    }
-                                                }
-                                            }
-                                            AgentEvent::Error { code, .. }
-                                                if code == "no-thread" =>
-                                            {
-                                                if let Ok(mut guard) = active_thread.lock() {
-                                                    *guard = None;
-                                                }
+                                                *active = None;
                                                 save_active_thread(state_path.as_deref(), None);
                                             }
-                                            _ => {}
                                         }
-                                        if events.send(Event::Agent(event)).is_err() {
-                                            return;
+                                        AgentEvent::Recovered(r) => {
+                                            let Ok(active) = active_thread.lock() else {
+                                                continue;
+                                            };
+                                            if active.as_deref() != Some(r.thread.as_str()) {
+                                                continue;
+                                            }
+                                            skipped_resume = None;
                                         }
+                                        AgentEvent::Resumed(r) => {
+                                            skipped_resume = None;
+                                            if let Ok(mut guard) = active_thread.lock() {
+                                                *guard = Some(r.thread.clone());
+                                            }
+                                            save_active_thread(
+                                                state_path.as_deref(),
+                                                Some(r.thread.as_str()),
+                                            );
+                                        }
+                                        AgentEvent::Error { code, .. } if code == "working" => {
+                                            if let Some(thread) = retry_resume.take()
+                                                && let Ok(active) = active_thread.lock()
+                                                && active.as_deref() == Some(thread.as_str())
+                                                && let Ok(mut guard) = writer.lock()
+                                                && let Some(stream) = guard.as_mut()
+                                            {
+                                                if stream
+                                                    .write_all(&encode_frame(
+                                                        &ClientRequest::Resume {
+                                                            thread: thread.clone(),
+                                                        },
+                                                    ))
+                                                    .is_ok()
+                                                {
+                                                    resubscribing = Some(thread);
+                                                } else {
+                                                    let _ = stream
+                                                        .shutdown(std::net::Shutdown::Both);
+                                                }
+                                            }
+                                        }
+                                        AgentEvent::Error { code, .. } if code == "no-thread" => {
+                                            if let Ok(mut guard) = active_thread.lock() {
+                                                *guard = None;
+                                            }
+                                            save_active_thread(state_path.as_deref(), None);
+                                        }
+                                        _ => {}
                                     }
+                                    if events.send(Event::Agent(event)).is_err() {
+                                        return;
+                                    }
+                                }
                             }
                             Ok(None) => {}
                             Err(e) => {

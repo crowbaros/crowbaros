@@ -358,10 +358,10 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     let listener = UnixListener::bind(&fulcrum_sock).unwrap();
     let fulcrum_thread = std::thread::spawn(move || {
         let (mut peer, _) = listener.accept().unwrap();
-        let v = read_frame(&mut peer).unwrap();
+        let v = read_raw_frame(&mut peer).unwrap();
         assert_eq!(v, json!({ "version": 1 }));
         write_frame(&mut peer, &json!({ "version": 1 })).unwrap();
-        let req = read_frame(&mut peer).unwrap();
+        let req = read_raw_frame(&mut peer).unwrap();
         assert_eq!(req, json!({ "op": "snapshot" }));
         write_frame(
             &mut peer,

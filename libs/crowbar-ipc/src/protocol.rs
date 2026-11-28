@@ -966,13 +966,15 @@ where
 }
 
 /// Skips malformed array items instead of rejecting the entire payload, and
-/// accepts `null` as an empty list.
+/// treats `null` or non-array values as an empty list.
 fn deserialize_lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: serde::de::DeserializeOwned,
 {
-    let items = Option::<Vec<Value>>::deserialize(deserializer)?.unwrap_or_default();
+    let Value::Array(items) = Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
     Ok(items
         .into_iter()
         .filter_map(|item| serde_json::from_value(item).ok())
@@ -1160,13 +1162,19 @@ mod tests {
                         { "broken": true },
                         { "subagent": "s-1", "title": "Worker", "acts": [null, { "act": "sa-1", "title": "Read" }] }
                     ]
+                },
+                {
+                    "turn": 2,
+                    "message": "keep turn despite non-array child list",
+                    "answer": "preserved",
+                    "acts": {}
                 }
             ]
         });
         let ServerMessage::Reply(Reply::Resumed(resumed)) = ServerMessage::try_from_value(&raw).unwrap() else {
             panic!("expected resumed reply");
         };
-        assert_eq!(resumed.turns.len(), 1);
+        assert_eq!(resumed.turns.len(), 2);
         let turn = &resumed.turns[0];
         assert_eq!(turn.turn, 1);
         assert_eq!(turn.acts.len(), 1);
@@ -1177,6 +1185,11 @@ mod tests {
         assert!(turn.notes.is_empty());
         assert_eq!(turn.subagents.len(), 1);
         assert_eq!(turn.subagents[0].acts.len(), 1);
+
+        let turn2 = &resumed.turns[1];
+        assert_eq!(turn2.turn, 2);
+        assert_eq!(turn2.answer, "preserved");
+        assert!(turn2.acts.is_empty());
     }
 
     #[test]

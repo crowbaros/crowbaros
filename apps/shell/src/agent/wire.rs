@@ -47,9 +47,11 @@ pub(super) fn decode_lever_message(bytes: &[u8]) -> Result<Option<LeverMessage>>
             Ok(from_server_message(msg))
         }
         Err(err) => {
-            // Distinguish syntactically invalid JSON (a framing error) from
-            // valid JSON whose schema we do not understand (ignored).
-            if let Err(syntax_err) = serde_json::from_slice::<serde::de::IgnoredAny>(bytes) {
+            // Distinguish syntactically invalid JSON or invalid UTF-8 (a
+            // framing error) from valid JSON whose schema we do not understand
+            // (ignored). A full Value parse runs only on this error path so
+            // invalid UTF-8 inside JSON strings is never silently skipped.
+            if let Err(syntax_err) = serde_json::from_slice::<serde_json::Value>(bytes) {
                 return Err(anyhow::Error::new(syntax_err).context("Invalid JSON frame from Lever"));
             }
             log::debug!("Ignoring undecodable Lever message: {err}");
@@ -478,5 +480,19 @@ pub(super) fn frame_error_to_anyhow(err: FrameError) -> anyhow::Error {
         }
         FrameError::Json(e) => anyhow::Error::new(e).context("Invalid JSON frame from Lever"),
         FrameError::Io(e) => anyhow::Error::new(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_lever_message_rejects_invalid_utf8_in_json_strings() {
+        // Valid JSON with an unknown event is ignored.
+        assert!(decode_lever_message(br#"{"event":"future-thing","v":1}"#).unwrap().is_none());
+        // Invalid UTF-8 inside a JSON string must fail framing rather than being silently ignored.
+        let bad = b"{\"event\":\"future-thing\",\"text\":\"\xff\"}";
+        assert!(decode_lever_message(bad).is_err());
     }
 }

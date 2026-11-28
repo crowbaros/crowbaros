@@ -416,7 +416,7 @@ pub fn lifecycle(lever: &mut Connection, op: &str, thread: &str) -> Result<Ended
     }
     match (op, reply) {
         ("archive", Reply::Archived { .. }) => {}
-        (_, Reply::Deleted { warning, .. }) => {
+        ("delete", Reply::Deleted { warning, .. }) => {
             if let Some(warning) = warning {
                 eprintln!("{}", plain(&warning));
             }
