@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
-//! Navigation state, view modes, pane history, clipboard, and pinned folders.
+//! Pure navigation state, view modes, pane history, clipboard, overlays, and persisted preferences.
+//!
+//! `Pane` performs no synchronous filesystem I/O: navigation transitions advance `load_generation`
+//! and return a load token for a background worker, and `apply_load` discards stale completions.
+
 use crate::fs_model::{self, Entry, SortField, SortOrder};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
     fs,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +71,43 @@ impl Location {
     }
 }
 
+/// Display/sort options shared by directory listings, Miller columns, and search jobs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListingOptions {
+    pub show_hidden: bool,
+    pub sort_field: SortField,
+    pub sort_order: SortOrder,
+}
+
+/// Read the entries for `location` on a background worker thread, stopping early if `cancel` is set.
+pub fn load_location_cancellable(
+    location: &Location,
+    home: &Path,
+    opts: ListingOptions,
+    cancel: &AtomicBool,
+) -> Result<Vec<Entry>, String> {
+    match location {
+        Location::Directory(dir) => {
+            fs_model::read_directory_cancellable(dir, opts.show_hidden, opts.sort_field, opts.sort_order, cancel)
+        }
+        Location::Recents => Ok(fs_model::read_recents_cancellable(home, 100, cancel)),
+        Location::Trash => Ok(fs_model::read_trash()),
+        Location::Search { root, query } => Ok(fs_model::search_below_cancellable(
+            root,
+            query,
+            opts.show_hidden,
+            200,
+            cancel,
+        )),
+    }
+}
+
+/// Read the entries for `location` on a background worker thread.
+#[cfg(test)]
+pub fn load_location(location: &Location, home: &Path, opts: ListingOptions) -> Result<Vec<Entry>, String> {
+    load_location_cancellable(location, home, opts, &AtomicBool::new(false))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardOp {
     Copy,
@@ -91,140 +132,179 @@ impl FileClipboard {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptMode {
+    Path,
+    Search,
+    Rename(PathBuf),
+    NewFolder(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuickPreviewContent {
+    Loading,
+    Ready(Option<String>),
+}
+
+#[derive(Clone, Debug)]
+pub enum Overlay {
+    QuickPreview(Entry, QuickPreviewContent),
+    Help,
+    ViewMenu,
+    SortMenu,
+    ContextMenu(Entry),
+    ConfirmDelete(Entry),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PendingSelect {
+    /// Select this exact path once the load finishes (e.g. parent folder on `go_up`, or newly created item).
+    Explicit(PathBuf),
+    /// Preserve whatever entry is currently selected when the reload finishes, including any
+    /// selection changes the person made while the reload was running.
+    KeepCurrent,
+}
+
 #[derive(Clone, Debug)]
 pub struct Pane {
+    pub id: u64,
     pub location: Location,
     pub entries: Vec<Entry>,
     pub selected: Option<usize>,
-    pub expanded: HashSet<PathBuf>,
     pub back: Vec<Location>,
     pub forward: Vec<Location>,
     pub error: Option<String>,
+    pub loading: bool,
+    pub load_generation: u64,
+    pending_select: Option<PendingSelect>,
 }
 
 impl Pane {
-    pub fn new(initial: PathBuf, show_hidden: bool, sort_field: SortField, sort_order: SortOrder) -> Self {
-        let mut pane = Self {
+    /// Create a pane positioned at `initial` with no synchronous disk I/O. Call
+    /// [`Self::begin_reload`] to obtain the first load generation for a background worker.
+    pub fn new(id: u64, initial: PathBuf) -> Self {
+        Self {
+            id,
             location: Location::Directory(initial),
             entries: Vec::new(),
             selected: None,
-            expanded: HashSet::new(),
             back: Vec::new(),
             forward: Vec::new(),
             error: None,
-        };
-        pane.reload(show_hidden, sort_field, sort_order, None);
-        pane
+            loading: false,
+            load_generation: 0,
+            pending_select: None,
+        }
     }
 
     pub fn selected_entry(&self) -> Option<&Entry> {
         self.selected.and_then(|i| self.entries.get(i))
     }
 
-    pub fn navigate(
-        &mut self,
-        target: Location,
-        show_hidden: bool,
-        sort_field: SortField,
-        sort_order: SortOrder,
-        select_path: Option<&Path>,
-    ) {
-        if self.location != target {
+    /// Navigate to `target` without performing disk I/O, returning the new load generation.
+    pub fn navigate(&mut self, target: Location, select_path: Option<PathBuf>) -> u64 {
+        let changed = self.location != target;
+        if changed {
             self.back.push(self.location.clone());
             if self.back.len() > 64 {
                 self.back.remove(0);
             }
             self.forward.clear();
             self.location = target;
-            self.expanded.clear();
+            self.entries.clear();
+            self.selected = None;
         }
-        self.reload(show_hidden, sort_field, sort_order, select_path);
+        self.begin_load(select_path, !changed)
     }
 
-    pub fn go_back(&mut self, show_hidden: bool, sort_field: SortField, sort_order: SortOrder) -> bool {
-        let Some(prev) = self.back.pop() else {
-            return false;
-        };
+    pub fn go_back(&mut self) -> Option<u64> {
+        let prev = self.back.pop()?;
         let current = std::mem::replace(&mut self.location, prev);
         self.forward.push(current);
-        self.expanded.clear();
-        self.reload(show_hidden, sort_field, sort_order, None);
-        true
+        self.entries.clear();
+        self.selected = None;
+        Some(self.begin_load(None, false))
     }
 
-    pub fn go_forward(&mut self, show_hidden: bool, sort_field: SortField, sort_order: SortOrder) -> bool {
-        let Some(next) = self.forward.pop() else {
-            return false;
-        };
+    pub fn go_forward(&mut self) -> Option<u64> {
+        let next = self.forward.pop()?;
         let current = std::mem::replace(&mut self.location, next);
         self.back.push(current);
-        self.expanded.clear();
-        self.reload(show_hidden, sort_field, sort_order, None);
-        true
+        self.entries.clear();
+        self.selected = None;
+        Some(self.begin_load(None, false))
     }
 
-    pub fn go_up(&mut self, show_hidden: bool, sort_field: SortField, sort_order: SortOrder) -> bool {
+    pub fn go_up(&mut self) -> Option<u64> {
         let current_dir = match &self.location {
             Location::Directory(p) => p.clone(),
             Location::Search { root, .. } => {
                 let r = root.clone();
-                self.navigate(Location::Directory(r), show_hidden, sort_field, sort_order, None);
-                return true;
+                return Some(self.navigate(Location::Directory(r), None));
             }
-            Location::Recents | Location::Trash => return false,
+            Location::Recents | Location::Trash => return None,
         };
-        let Some(parent) = current_dir.parent().map(Path::to_path_buf) else {
-            return false;
-        };
+        let parent = current_dir.parent().map(Path::to_path_buf)?;
         if parent == current_dir {
-            return false;
+            return None;
         }
-        self.navigate(
-            Location::Directory(parent),
-            show_hidden,
-            sort_field,
-            sort_order,
-            Some(&current_dir),
-        );
-        true
+        Some(self.navigate(Location::Directory(parent), Some(current_dir)))
     }
 
-    pub fn reload(
-        &mut self,
-        show_hidden: bool,
-        sort_field: SortField,
-        sort_order: SortOrder,
-        prefer_select: Option<&Path>,
-    ) {
-        let prev_path = prefer_select
-            .map(Path::to_path_buf)
-            .or_else(|| self.selected_entry().map(|e| e.path.clone()));
+    /// Start an in-place reload of the current location, keeping existing entries visible until
+    /// the background read completes.
+    pub fn begin_reload(&mut self, prefer_select: Option<PathBuf>) -> u64 {
+        self.begin_load(prefer_select, true)
+    }
+
+    fn begin_load(&mut self, prefer_select: Option<PathBuf>, keep_selection_fallback: bool) -> u64 {
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.loading = true;
         self.error = None;
-        match &self.location {
-            Location::Directory(dir) => match fs_model::read_directory(dir, show_hidden, sort_field, sort_order) {
-                Ok(entries) => self.entries = entries,
-                Err(e) => {
-                    self.entries.clear();
-                    self.error = Some(e);
+        self.pending_select = match prefer_select {
+            Some(path) => Some(PendingSelect::Explicit(path)),
+            None if keep_selection_fallback => {
+                if matches!(self.pending_select, Some(PendingSelect::Explicit(_))) {
+                    self.pending_select.take()
+                } else {
+                    Some(PendingSelect::KeepCurrent)
                 }
-            },
-            Location::Recents => {
-                self.entries = fs_model::read_recents(&fs_model::home_dir(), 100);
             }
-            Location::Trash => {
-                self.entries = fs_model::read_trash();
+            None => None,
+        };
+        self.load_generation
+    }
+
+    /// Apply a completed background load if `generation` matches the pane's current load.
+    /// Returns `false` when the result is stale and discarded.
+    pub fn apply_load(&mut self, generation: u64, result: Result<Vec<Entry>, String>) -> bool {
+        if generation != self.load_generation {
+            return false;
+        }
+        self.loading = false;
+        let prefer = match self.pending_select.take() {
+            Some(PendingSelect::Explicit(path)) => Some(path),
+            Some(PendingSelect::KeepCurrent) => self.selected_entry().map(|e| e.path.clone()),
+            None => None,
+        };
+        match result {
+            Ok(entries) => {
+                self.entries = entries;
+                self.error = None;
             }
-            Location::Search { root, query } => {
-                self.entries = fs_model::search_below(root, query, show_hidden, 200);
+            Err(e) => {
+                self.entries.clear();
+                self.error = Some(e);
             }
         }
         self.selected = if self.entries.is_empty() {
             None
-        } else if let Some(prev) = prev_path {
+        } else if let Some(prev) = prefer {
             self.entries.iter().position(|e| e.path == prev).or(Some(0))
         } else {
             Some(0)
         };
+        true
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -305,6 +385,10 @@ impl SavedState {
         let Some(path) = Self::config_path() else {
             return;
         };
+        self.save_to(&path);
+    }
+
+    pub(crate) fn save_to(&self, path: &Path) {
         let Some(parent) = path.parent() else {
             return;
         };
@@ -312,17 +396,22 @@ impl SavedState {
         let Ok(json) = serde_json::to_vec_pretty(self) else {
             return;
         };
-        let tmp = path.with_extension("json.tmp");
+        static TMP_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
         if let Ok(mut f) = fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&tmp)
         {
             use std::io::Write;
             if f.write_all(&json).is_ok() {
-                let _ = fs::rename(&tmp, &path);
+                if fs::rename(&tmp, path).is_err() {
+                    let _ = fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = fs::remove_file(&tmp);
             }
         }
     }
@@ -341,6 +430,7 @@ impl SavedState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn a_cut_pastes_only_the_item_it_cut_and_a_copy_pastes_the_path_as_it_is() {
@@ -356,7 +446,6 @@ mod tests {
         // Saved again by an editor: a new inode, the same document.
         assert!(taken(ClipboardOp::Copy).may_paste(Some((1, 200))));
     }
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn temp_dir(label: &str) -> PathBuf {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -367,38 +456,100 @@ mod tests {
         p
     }
 
+    fn complete_load(pane: &mut Pane, generation: u64, home: &Path) {
+        let res = load_location(&pane.location, home, ListingOptions::default());
+        assert!(pane.apply_load(generation, res));
+    }
+
     #[test]
-    fn pane_navigation_back_forward_and_up() {
+    fn pane_navigation_back_forward_up_and_stale_load_rejection() {
         let root = temp_dir("nav");
         let child = root.join("sub");
         fs::create_dir(&child).unwrap();
         fs::write(child.join("a.txt"), "a").unwrap();
 
-        let mut pane = Pane::new(root.clone(), false, SortField::Name, SortOrder::Asc);
+        let mut pane = Pane::new(1, root.clone());
+        let g1 = pane.begin_reload(None);
+        assert!(pane.loading);
+        complete_load(&mut pane, g1, &root);
+        assert!(!pane.loading);
         assert_eq!(pane.entries.len(), 1);
         assert_eq!(pane.selected, Some(0));
 
-        pane.navigate(
-            Location::Directory(child.clone()),
-            false,
-            SortField::Name,
-            SortOrder::Asc,
-            None,
-        );
+        let g2 = pane.navigate(Location::Directory(child.clone()), None);
+        // A late completion from g1 must be ignored.
+        assert!(!pane.apply_load(g1, Ok(Vec::new())));
+        assert!(pane.loading);
+        complete_load(&mut pane, g2, &root);
         assert_eq!(pane.location, Location::Directory(child.clone()));
         assert_eq!(pane.entries.len(), 1);
         assert_eq!(pane.entries[0].name, "a.txt");
 
-        assert!(pane.go_back(false, SortField::Name, SortOrder::Asc));
+        let g3 = pane.go_back().unwrap();
+        complete_load(&mut pane, g3, &root);
         assert_eq!(pane.location, Location::Directory(root.clone()));
 
-        assert!(pane.go_forward(false, SortField::Name, SortOrder::Asc));
+        let g4 = pane.go_forward().unwrap();
+        complete_load(&mut pane, g4, &root);
         assert_eq!(pane.location, Location::Directory(child.clone()));
 
-        assert!(pane.go_up(false, SortField::Name, SortOrder::Asc));
+        let g5 = pane.go_up().unwrap();
+        complete_load(&mut pane, g5, &root);
         assert_eq!(pane.location, Location::Directory(root.clone()));
         // Going up selects the child folder we just came from!
         assert_eq!(pane.selected_entry().map(|e| e.path.as_path()), Some(child.as_path()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reload_preserves_selection_changes_made_while_loading_and_pending_go_up_target() {
+        let root = temp_dir("reload-sel");
+        let child = root.join("sub");
+        fs::create_dir(&child).unwrap();
+        fs::write(root.join("alpha.txt"), "a").unwrap();
+        fs::write(root.join("beta.txt"), "b").unwrap();
+
+        let mut pane = Pane::new(1, root.clone());
+        let g1 = pane.begin_reload(None);
+        complete_load(&mut pane, g1, &root);
+        let alpha_idx = pane.entries.iter().position(|e| e.name == "alpha.txt").unwrap();
+        let beta_idx = pane.entries.iter().position(|e| e.name == "beta.txt").unwrap();
+        pane.selected = Some(alpha_idx);
+
+        // Start a reload with alpha selected, then select beta before the reload finishes.
+        let g_reload = pane.begin_reload(None);
+        pane.selected = Some(beta_idx);
+        complete_load(&mut pane, g_reload, &root);
+        assert_eq!(
+            pane.selected_entry().map(|e| e.name.as_str()),
+            Some("beta.txt"),
+            "selection changed while reloading must not snap back to the older selection"
+        );
+
+        // Navigate into sub, then go_up; a reload before go_up finishes must keep selecting `sub`.
+        let g_sub = pane.navigate(Location::Directory(child.clone()), None);
+        complete_load(&mut pane, g_sub, &root);
+        let _g_up = pane.go_up().unwrap();
+        assert!(pane.entries.is_empty());
+        let g_reup = pane.begin_reload(None);
+        complete_load(&mut pane, g_reup, &root);
+        assert_eq!(
+            pane.selected_entry().map(|e| e.path.as_path()),
+            Some(child.as_path()),
+            "begin_reload while navigating up must preserve the explicit pending selection"
+        );
+
+        // A reload with an explicit selection (e.g. newly created item) keeps that target even if
+        // another refresh arrives before it completes while current entries are still on screen.
+        let _g_exp = pane.begin_reload(Some(root.join("beta.txt")));
+        let g_exp_refresh = pane.begin_reload(None);
+        complete_load(&mut pane, g_exp_refresh, &root);
+        assert_eq!(
+            pane.selected_entry().map(|e| e.name.as_str()),
+            Some("beta.txt"),
+            "explicit pending selection must survive an intervening refresh"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -415,5 +566,59 @@ mod tests {
         assert_eq!(saved.pinned, vec![p.clone()]);
         assert!(!saved.toggle_pin(&p));
         assert!(saved.pinned.is_empty());
+    }
+
+    #[test]
+    fn saved_state_uses_isolated_staging_files_for_concurrent_saves() {
+        let root = temp_dir("save-staging");
+        let cfg = root.join("files.json");
+        // Pre-populate the old shared `files.json.tmp` path; isolated per-save temp files must
+        // never clobber or collide with it.
+        let legacy_tmp = root.join("files.json.tmp");
+        fs::write(&legacy_tmp, "sentinel").unwrap();
+
+        let workers: Vec<_> = (0..4)
+            .map(|i| {
+                let cfg = cfg.clone();
+                std::thread::spawn(move || {
+                    for step in 0..8 {
+                        let state = SavedState {
+                            schema_version: 1,
+                            view_mode: if (i + step) % 2 == 0 {
+                                ViewMode::Grid
+                            } else {
+                                ViewMode::List
+                            },
+                            show_inspector: step % 2 == 0,
+                            show_hidden: i % 2 == 0,
+                            pinned: vec![PathBuf::from(format!("/home/crowbar/p-{i}-{step}"))],
+                        };
+                        state.save_to(&cfg);
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+
+        assert_eq!(
+            fs::read_to_string(&legacy_tmp).unwrap(),
+            "sentinel",
+            "save must use unique staging paths instead of shared files.json.tmp"
+        );
+        let parsed: SavedState = serde_json::from_slice(&fs::read(&cfg).unwrap())
+            .expect("concurrent saves must always leave valid JSON on disk");
+        assert_eq!(parsed.schema_version, 1);
+
+        let leftover_temps: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.starts_with("files.json.") && name.ends_with(".tmp") && name != "files.json.tmp")
+            .collect();
+        assert!(leftover_temps.is_empty(), "staging temp files must be cleaned up");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

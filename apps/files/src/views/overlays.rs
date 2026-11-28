@@ -1,0 +1,717 @@
+// SPDX-License-Identifier: MIT
+//! Modal and popover overlays: View menu, Sort menu, Context menu, Delete confirmation,
+//! Quick Preview, and Keyboard Shortcuts help sheet.
+
+use crate::{
+    FilesApp,
+    assets::icon,
+    fs_model::{Entry, SortField, SortOrder},
+    state::{Overlay, QuickPreviewContent, ViewMode},
+    theme::{FONT_MONO, Palette, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL},
+};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Stateful, div, img, prelude::*, px, rgb, rgba,
+};
+
+pub fn render_overlay(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Stateful<Div>> {
+    let overlay = app.controller.overlay.as_ref()?;
+    match overlay {
+        Overlay::ViewMenu => Some(render_view_menu(app, p, cx)),
+        Overlay::SortMenu => Some(render_sort_menu(app, p, cx)),
+        Overlay::ContextMenu(entry) => Some(render_context_menu(app, entry, p, cx)),
+        Overlay::ConfirmDelete(entry) => Some(render_confirm_delete(entry, p, cx)),
+        Overlay::QuickPreview(entry, content) => Some(render_quick_preview(app, entry, content, p, cx)),
+        Overlay::Help => Some(render_help(p, cx)),
+    }
+}
+
+fn render_view_menu(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+    let ctrl = &app.controller;
+    let is_split = ctrl.panes.len() > 1;
+    let modes: [(ViewMode, &'static str); 3] = [
+        (ViewMode::Columns, "Ctrl+1"),
+        (ViewMode::List, "Ctrl+2"),
+        (ViewMode::Grid, "Ctrl+3"),
+    ];
+    let mut menu = div()
+        .id("view-popover")
+        .w(px(224.))
+        .p(px(6.))
+        .rounded(px(6.))
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(p.line))
+        .flex()
+        .flex_col()
+        .gap(px(2.));
+    for (mode, hint) in modes {
+        let active = ctrl.saved.view_mode == mode;
+        menu = menu.child(
+            div()
+                .id(("view-opt", mode as usize))
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .when(active, |d| d.bg(rgba(p.selection_bg())))
+                .hover(move |s| s.bg(rgb(p.canvas)))
+                .text_size(px(TEXT_BODY))
+                .text_color(rgb(if active { p.signal_fg() } else { p.text }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(icon(mode.icon(), if active { p.signal_fg() } else { p.muted }, 13.5))
+                        .child(mode.label()),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(TEXT_TECHNICAL))
+                        .text_color(rgb(p.muted))
+                        .child(hint),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_view_mode(mode, cx);
+                })),
+        );
+    }
+    menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
+        div()
+            .id("view-split-toggle")
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(p.canvas)))
+            .text_size(px(TEXT_BODY))
+            .text_color(rgb(p.text))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("split", if is_split { p.signal_fg() } else { p.muted }, 13.5))
+                    .child("Split pane"),
+            )
+            .child(
+                div()
+                    .text_size(px(TEXT_SUPPORTING))
+                    .text_color(rgb(if is_split { p.signal_fg() } else { p.muted }))
+                    .child(if is_split { "On" } else { "Off" }),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.dismiss_overlay(cx);
+                this.toggle_split(cx);
+            })),
+    );
+
+    div()
+        .id("view-backdrop")
+        // Nothing under a backdrop takes a click meant to dismiss it.
+        .occlude()
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_end()
+        .items_start()
+        .pt(px(46.))
+        .pr(px(48.))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.dismiss_overlay(cx)),
+        )
+        .child(menu.on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        }))
+}
+
+fn render_sort_menu(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+    let ctrl = &app.controller;
+    let mut menu = div()
+        .id("sort-popover")
+        .w(px(224.))
+        .p(px(6.))
+        .rounded(px(6.))
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(p.line))
+        .flex()
+        .flex_col()
+        .gap(px(2.));
+    for field in SortField::ALL {
+        let active = ctrl.sort_field == field;
+        let arrow = if active {
+            if ctrl.sort_order == SortOrder::Asc {
+                "↑"
+            } else {
+                "↓"
+            }
+        } else {
+            ""
+        };
+        menu = menu.child(
+            div()
+                .id(("sort-opt", field as usize))
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .when(active, |d| d.bg(rgba(p.selection_bg())))
+                .hover(move |s| s.bg(rgb(p.canvas)))
+                .text_size(px(TEXT_BODY))
+                .text_color(rgb(if active { p.signal_fg() } else { p.text }))
+                .child(field.label())
+                .child(arrow)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_sort(field, cx);
+                    this.dismiss_overlay(cx);
+                })),
+        );
+    }
+    menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
+        div()
+            .id("sort-hidden-toggle")
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(p.canvas)))
+            .text_size(px(TEXT_BODY))
+            .text_color(rgb(p.text))
+            .child("Show hidden")
+            .child(
+                div()
+                    .text_size(px(TEXT_SUPPORTING))
+                    .text_color(rgb(if ctrl.saved.show_hidden { p.signal_fg() } else { p.muted }))
+                    .child(if ctrl.saved.show_hidden { "On" } else { "Off" }),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_hidden(cx);
+                this.dismiss_overlay(cx);
+            })),
+    );
+
+    div()
+        .id("sort-backdrop")
+        // Nothing under a backdrop takes a click meant to dismiss it.
+        .occlude()
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_end()
+        .items_start()
+        .pt(px(46.))
+        .pr(px(16.))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.dismiss_overlay(cx)),
+        )
+        .child(menu.on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        }))
+}
+
+fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+    let ctrl = &app.controller;
+    let entry = entry.clone();
+    let in_trash = ctrl.pane().location.is_trash();
+    let is_pinned = ctrl.saved.pinned.iter().any(|x| x == &entry.path);
+    let mut menu = div()
+        .w(px(256.))
+        .p(px(6.))
+        .rounded(px(6.))
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(p.line))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .px(px(10.))
+                .py(px(6.))
+                .border_b_1()
+                .border_color(rgb(p.line))
+                .mb(px(4.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(TEXT_LABEL))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.signal_fg()))
+                .child(entry.name.clone()),
+        );
+
+    let row = |id: &'static str, label: &'static str, hint: &'static str| {
+        div()
+            .id(id)
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(p.canvas)))
+            .text_size(px(TEXT_BODY))
+            .text_color(rgb(p.text))
+            .child(label)
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(TEXT_TECHNICAL))
+                    .text_color(rgb(p.muted))
+                    .child(hint),
+            )
+    };
+
+    if in_trash {
+        let e1 = entry.clone();
+        let e2 = entry.clone();
+        menu = menu
+            .child(
+                row("ctx-restore", "Restore", "Enter").on_click(cx.listener(move |this, _, _, cx| {
+                    this.dismiss_overlay(cx);
+                    this.restore_entry(&e1, cx);
+                })),
+            )
+            .child(
+                row("ctx-del-perm", "Delete permanently", "Del").on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_confirm_delete(e2.clone(), cx);
+                })),
+            );
+    } else {
+        let e_open = entry.clone();
+        let e_preview = entry.clone();
+        let e_rename = entry.clone();
+        let e_copy = entry.clone();
+        let e_cut = entry.clone();
+        let e_dup = entry.clone();
+        let e_pin = entry.clone();
+        let e_trash = entry.clone();
+        menu = menu
+            .child(
+                row("ctx-open", if entry.is_dir { "Open folder" } else { "Open" }, "Enter").on_click(cx.listener(
+                    move |this, _, w, cx| {
+                        this.dismiss_overlay(cx);
+                        this.open_entry(e_open.clone(), w, cx);
+                    },
+                )),
+            )
+            .child(
+                row("ctx-preview", "Quick preview", "Space").on_click(cx.listener(move |this, _, _, cx| {
+                    this.dismiss_overlay(cx);
+                    this.open_quick_preview_for(e_preview.clone(), cx);
+                })),
+            )
+            .child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line)))
+            .child(
+                row("ctx-rename", "Rename", "F2").on_click(cx.listener(move |this, _, w, cx| {
+                    this.dismiss_overlay(cx);
+                    this.rename_entry(e_rename.clone(), w, cx);
+                })),
+            )
+            .child(
+                row("ctx-copy", "Copy", "Ctrl+C").on_click(cx.listener(move |this, _, _, cx| {
+                    this.dismiss_overlay(cx);
+                    this.copy_entry(e_copy.clone(), cx);
+                })),
+            )
+            .child(
+                row("ctx-cut", "Cut", "Ctrl+X").on_click(cx.listener(move |this, _, _, cx| {
+                    this.dismiss_overlay(cx);
+                    this.cut_entry(e_cut.clone(), cx);
+                })),
+            )
+            .child(
+                row("ctx-dup", "Duplicate", "Ctrl+D").on_click(cx.listener(move |this, _, _, cx| {
+                    this.dismiss_overlay(cx);
+                    this.duplicate_entry(e_dup.clone(), cx);
+                })),
+            )
+            .when(ctrl.clipboard.is_some(), |d| {
+                d.child(
+                    row("ctx-paste", "Paste here", "Ctrl+V").on_click(cx.listener(|this, _, _, cx| {
+                        this.dismiss_overlay(cx);
+                        this.paste_into_active(cx);
+                    })),
+                )
+            })
+            .when(entry.is_dir, |d| {
+                d.child(
+                    row(
+                        "ctx-pin",
+                        if is_pinned { "Unpin folder" } else { "Pin folder" },
+                        "Ctrl+P",
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dismiss_overlay(cx);
+                        this.toggle_pin_current(Some(e_pin.path.clone()), cx);
+                    })),
+                )
+            })
+            .child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line)))
+            .child(
+                row("ctx-term", "Open terminal here", "Ctrl+Shift+T").on_click(cx.listener(|this, _, _, cx| {
+                    this.dismiss_overlay(cx);
+                    this.open_terminal_here(cx);
+                })),
+            )
+            .child(
+                row("ctx-trash", "Move to Trash", "Del").on_click(cx.listener(move |this, _, _, cx| {
+                    this.dismiss_overlay(cx);
+                    this.trash_entry(e_trash.clone(), cx);
+                })),
+            );
+    }
+
+    div()
+        .id("ctx-backdrop")
+        // Nothing under a backdrop takes a click meant to dismiss it.
+        .occlude()
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x00000055))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.dismiss_overlay(cx)),
+        )
+        .child(menu.on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        }))
+}
+
+fn render_confirm_delete(entry: &Entry, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+    let target = entry.clone();
+    div()
+        .id("del-backdrop")
+        // Nothing under a backdrop takes a click meant to dismiss it.
+        .occlude()
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x00000080))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.dismiss_overlay(cx)),
+        )
+        .child(
+            div()
+                .w(px(420.))
+                .p(px(20.))
+                .rounded(px(8.))
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(rgb(p.line))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(TEXT_SECTION))
+                        .text_color(rgb(p.text))
+                        .child("Delete permanently?"),
+                )
+                .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(format!(
+                    "“{}” will be permanently removed and cannot be undone.",
+                    entry.name
+                )))
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .id("del-cancel")
+                                .px(px(14.))
+                                .py(px(7.))
+                                .rounded(px(4.))
+                                .bg(rgb(p.canvas))
+                                .border_1()
+                                .border_color(rgb(p.line))
+                                .text_size(px(TEXT_LABEL))
+                                .text_color(rgb(p.text))
+                                .cursor_pointer()
+                                .child("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
+                        )
+                        .child(
+                            div()
+                                .id("del-confirm")
+                                .px(px(14.))
+                                .py(px(7.))
+                                .rounded(px(4.))
+                                .bg(rgb(p.accent))
+                                .text_size(px(TEXT_LABEL))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.on_accent))
+                                .cursor_pointer()
+                                .child("Delete permanently")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirm_delete_permanent(&target, cx);
+                                })),
+                        ),
+                ),
+        )
+}
+
+fn render_quick_preview(
+    app: &FilesApp,
+    entry: &Entry,
+    content: &QuickPreviewContent,
+    p: Palette,
+    cx: &mut Context<FilesApp>,
+) -> Stateful<Div> {
+    let body: AnyElement = if app.controller.can_preview_image(entry) {
+        div()
+            .flex_1()
+            .min_h(px(0.))
+            .p(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                img(entry.path.clone())
+                    .max_w(px(640.))
+                    .max_h(px(420.))
+                    .object_fit(ObjectFit::Contain)
+                    .rounded(px(4.)),
+            )
+            .into_any_element()
+    } else if entry.is_previewable_image() && !app.controller.image_probe.is_verified(&entry.path) {
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(TEXT_BODY))
+            .text_color(rgb(p.muted))
+            .child("Loading preview…")
+            .into_any_element()
+    } else {
+        match content {
+            QuickPreviewContent::Loading => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(TEXT_BODY))
+                .text_color(rgb(p.muted))
+                .child("Loading preview…")
+                .into_any_element(),
+            QuickPreviewContent::Ready(Some(text)) => div()
+                .id("preview-text-scroll")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .p(px(16.))
+                .font_family(FONT_MONO)
+                .text_size(px(TEXT_SUPPORTING))
+                .text_color(rgb(p.text))
+                .child(text.clone())
+                .into_any_element(),
+            QuickPreviewContent::Ready(None) => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .child(icon(entry.icon_name(), p.signal_fg(), 56.))
+                .child(
+                    div()
+                        .text_size(px(TEXT_BODY))
+                        .text_color(rgb(p.muted))
+                        .child(entry.subtitle()),
+                )
+                .into_any_element(),
+        }
+    };
+
+    div()
+        .id("preview-backdrop")
+        // Nothing under a backdrop takes a click meant to dismiss it.
+        .occlude()
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x00000099))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.dismiss_overlay(cx)),
+        )
+        .child(
+            div()
+                .w(px(700.))
+                .h(px(520.))
+                .rounded(px(8.))
+                .bg(rgb(p.canvas))
+                .border_1()
+                .border_color(rgb(p.line))
+                .flex()
+                .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    div()
+                        .h(px(40.))
+                        .px(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(rgb(p.line))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_SECTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.text))
+                                        .child(entry.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_SUPPORTING))
+                                        .text_color(rgb(p.muted))
+                                        .child(entry.subtitle()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("close-preview")
+                                .size(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(p.surface)))
+                                .child(icon("close", p.muted, 14.))
+                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
+                        ),
+                )
+                .child(body),
+        )
+}
+
+fn render_help(p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+    let shortcuts: [(&'static str, &'static str); 18] = [
+        ("Arrows, Enter", "Move and open"),
+        ("Space", "Quick preview"),
+        ("Backspace", "Parent folder"),
+        ("Alt+Left / Alt+Right", "Back / Forward"),
+        ("Ctrl+1 / 2 / 3", "Columns / List / Grid"),
+        ("Ctrl+L", "Type a path"),
+        ("/", "Search here and below"),
+        ("Ctrl+C / X / V", "Copy, cut, paste"),
+        ("Ctrl+D", "Duplicate item"),
+        ("F2", "Rename"),
+        ("Delete / Shift+Del", "Trash / Delete permanently"),
+        ("Ctrl+Shift+N", "New folder"),
+        ("Ctrl+P", "Pin or unpin folder"),
+        ("Ctrl+H", "Show or hide dotfiles"),
+        ("Ctrl+I", "Toggle inspector pane"),
+        ("Ctrl+Alt+N / Tab", "Split pane / Switch pane"),
+        ("Alt+Enter", "Context menu"),
+        ("Ctrl+Shift+T / Ctrl+Q", "Open terminal / Quit"),
+    ];
+    let mut rows = div().flex().flex_col().gap(px(6.));
+    for (keys, desc) in shortcuts {
+        rows = rows.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(TEXT_TECHNICAL))
+                        .text_color(rgb(p.signal_fg()))
+                        .child(keys),
+                )
+                .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.text)).child(desc)),
+        );
+    }
+    div()
+        .id("help-backdrop")
+        // Nothing under a backdrop takes a click meant to dismiss it.
+        .occlude()
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x00000090))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.dismiss_overlay(cx)),
+        )
+        .child(
+            div()
+                .w(px(520.))
+                .p(px(20.))
+                .rounded(px(8.))
+                .bg(rgb(p.canvas))
+                .border_1()
+                .border_color(rgb(p.line))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(TEXT_SECTION))
+                                .text_color(rgb(p.text))
+                                .child("Keyboard Shortcuts"),
+                        )
+                        .child(
+                            div()
+                                .id("close-help")
+                                .cursor_pointer()
+                                .child(icon("close", p.muted, 14.))
+                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
+                        ),
+                )
+                .child(rows),
+        )
+}
