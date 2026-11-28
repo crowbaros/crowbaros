@@ -9,10 +9,11 @@
 //! Lever's private `SO_PEERCRED`-checked Unix domain socket using credentials
 //! passed exclusively via environment variables (never command-line arguments).
 
-use crate::frames::{self, FrameReader, MAX_FRAME};
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
+use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
+use crowbar_ipc::protocol::{ClientRequest, Reply};
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -347,69 +348,32 @@ fn call_lever_tool_inner(
     let _ = stream.set_read_timeout(Some(BRIDGE_SOCKET_TIMEOUT));
     let _ = stream.set_write_timeout(Some(BRIDGE_SOCKET_TIMEOUT));
 
-    let mut reader = FrameReader::new(MAX_FRAME);
-
     // Protocol v1 handshake.
-    stream
-        .write_all(&frames::encode(&json!({ "version": PROTOCOL_VERSION })))
-        .map_err(|e| format!("Failed to send handshake to Lever: {e}"))?;
-    let hello = read_one_frame(&mut stream, &mut reader)?;
-    if hello.get("version").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) {
-        return Err("Lever rejected the tool bridge protocol version.".to_string());
-    }
+    frames::state_version(&mut stream, PROTOCOL_VERSION as u32, DEFAULT_MAX_FRAME)
+        .map_err(|_| "Lever rejected the tool bridge protocol version.".to_string())?;
 
-    let mut req = json!({
-        "op": "mcp-call",
-        "auth": auth,
-        "session": session,
-        "tool": tool,
-        "arguments": arguments,
-    });
-    if let Some(meta) = meta_session {
-        req["meta_session"] = Value::String(meta.to_string());
-    }
-    stream
-        .write_all(&frames::encode(&req))
-        .map_err(|e| format!("Failed to send tool call to Lever: {e}"))?;
+    let req = ClientRequest::McpCall {
+        auth: auth.to_string(),
+        session: session.to_string(),
+        meta_session: meta_session.map(str::to_string),
+        tool: tool.to_string(),
+        arguments: arguments.clone(),
+    };
+    frames::write_frame(&mut stream, &req).map_err(|e| format!("Failed to send tool call to Lever: {e}"))?;
 
-    let reply = read_one_frame(&mut stream, &mut reader)?;
-    match reply.get("reply").and_then(Value::as_str) {
-        Some("mcp-result") => Ok(ToolCallOutcome {
-            ok: reply.get("ok").and_then(Value::as_bool).unwrap_or(false),
-            text: reply
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or("Tool completed.")
-                .to_string(),
-        }),
-        Some("error") => Ok(ToolCallOutcome {
+    let reply: Reply = frames::read_frame(&mut stream, DEFAULT_MAX_FRAME).map_err(|e| match e {
+        frames::FrameError::TooLong { .. } => "Lever sent an oversized tool frame.".to_string(),
+        frames::FrameError::Closed => "Lever closed the tool socket before answering.".to_string(),
+        frames::FrameError::Json(err) => format!("Lever sent invalid JSON on tool socket: {err}"),
+        other => format!("Failed reading from Lever tool socket: {other}"),
+    })?;
+    match reply {
+        Reply::McpResult { ok, text } => Ok(ToolCallOutcome { ok, text }),
+        Reply::Error { message, .. } => Ok(ToolCallOutcome {
             ok: false,
-            text: reply
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Lever refused the tool call.")
-                .to_string(),
+            text: message,
         }),
         _ => Err("Lever returned an unexpected tool response.".to_string()),
-    }
-}
-
-fn read_one_frame(stream: &mut UnixStream, reader: &mut FrameReader) -> Result<Value, String> {
-    let mut buf = [0u8; 4096];
-    loop {
-        if let Some(frame) = reader
-            .next_frame()
-            .map_err(|_| "Lever sent an oversized tool frame.".to_string())?
-        {
-            return serde_json::from_slice(&frame).map_err(|e| format!("Lever sent invalid JSON on tool socket: {e}"));
-        }
-        let n = stream
-            .read(&mut buf)
-            .map_err(|e| format!("Failed reading from Lever tool socket: {e}"))?;
-        if n == 0 {
-            return Err("Lever closed the tool socket before answering.".to_string());
-        }
-        reader.push(&buf[..n]);
     }
 }
 

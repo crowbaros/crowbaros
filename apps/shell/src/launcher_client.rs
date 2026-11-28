@@ -5,10 +5,9 @@
 //! scattered across appearance, quick settings, theme switcher, and session.
 
 use anyhow::{Context, Result, bail};
+use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -63,20 +62,19 @@ impl LauncherClient {
 
     fn request_bounded(&self, request: Value, max_bytes: usize) -> Result<Value> {
         let path = self.socket.as_deref().context("No launcher service")?;
-        let mut stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-        let mut body = serde_json::to_vec(&request)?;
-        body.push(b'\n');
-        stream.write_all(&body)?;
-        let mut response = String::new();
-        BufReader::new(stream)
-            .take(max_bytes as u64 + 1)
-            .read_line(&mut response)?;
-        if response.len() > max_bytes || !response.ends_with('\n') {
-            bail!("Invalid launcher service response")
-        }
-        let reply: Value = serde_json::from_str(&response)?;
+        let reply: Value = line_exchange_with_timeouts(
+            path,
+            &request,
+            max_bytes,
+            Duration::from_secs(10),
+            Duration::from_secs(2),
+        )
+        .map_err(|err| match err {
+            LineError::Oversized { .. } | LineError::Incomplete => {
+                anyhow::anyhow!("Invalid launcher service response")
+            }
+            other => other.into(),
+        })?;
         if reply["ok"] != true {
             bail!("Launcher service: {}", reply["error"]);
         }
@@ -323,6 +321,7 @@ fn launcher_command(path: &Path) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
 
     /// A program the shell starts must not learn where the shell's own

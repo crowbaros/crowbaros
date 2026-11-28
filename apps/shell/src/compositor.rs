@@ -231,23 +231,20 @@ fn snapshot_from(message: serde_json::Value) -> Result<Snapshot> {
 
 /// The protocol version of the compositor's control channel that the shell
 /// speaks. Each end states it in its first frame.
-const CONTROL_VERSION: u32 = 1;
+const CONTROL_VERSION: u32 = crowbar_ipc::frames::VERSION_1;
 
 /// One message as the compositor's control channel frames it: its length in
 /// four bytes, the most significant first, and then the JSON
 /// (`compositor/README.md`, "The control channel").
 fn frame(message: &serde_json::Value) -> Vec<u8> {
-    let message = message.to_string();
-    let mut frame = (message.len() as u32).to_be_bytes().to_vec();
-    frame.extend_from_slice(message.as_bytes());
-    frame
+    crowbar_ipc::frames::encode_frame(message)
 }
 
 /// The frames the compositor sends, read whole: what has arrived of a frame
 /// waits here for the rest, whichever of a request or the pump reads next.
 struct Frames {
     stream: UnixStream,
-    pending: Vec<u8>,
+    decoder: crowbar_ipc::frames::FrameDecoder,
     /// The compositor stated the version: its first frame, which is not
     /// handed on.
     versioned: bool,
@@ -255,30 +252,32 @@ struct Frames {
 
 impl Frames {
     /// The longest message read.
-    const MAX: usize = 4 * 1024 * 1024;
+    const MAX: usize = crowbar_ipc::frames::DEFAULT_MAX_FRAME;
+
+    fn new(stream: UnixStream) -> Self {
+        Self {
+            stream,
+            decoder: crowbar_ipc::frames::FrameDecoder::new(Self::MAX),
+            versioned: false,
+        }
+    }
 
     /// The next whole message that waits, if one does. An error for a frame
     /// longer than [`Self::MAX`], as soon as its length has come, and for a
     /// first frame that does not state the shell's version.
     fn take(&mut self) -> Result<Option<String>> {
         loop {
-            let Some(length) = self.pending.first_chunk::<4>() else {
+            let Some(payload) = self
+                .decoder
+                .next_frame()
+                .map_err(|_| anyhow::anyhow!("A frame from the compositor is too long"))?
+            else {
                 return Ok(None);
             };
-            let length = u32::from_be_bytes(*length) as usize;
-            if length > Self::MAX {
-                bail!("A frame from the compositor is too long")
-            }
-            if self.pending.len() < 4 + length {
-                return Ok(None);
-            }
-            let frame: Vec<u8> = self.pending.drain(..4 + length).collect();
-            let message = String::from_utf8_lossy(&frame[4..]).into_owned();
             if self.versioned {
-                return Ok(Some(message));
+                return Ok(Some(String::from_utf8_lossy(&payload).into_owned()));
             }
-            let stated = serde_json::from_str::<serde_json::Value>(&message).ok();
-            if stated != Some(serde_json::json!({ "version": CONTROL_VERSION })) {
+            if !crowbar_ipc::frames::states_version(&payload, CONTROL_VERSION) {
                 bail!(
                     "The compositor does not speak version {CONTROL_VERSION} of the control channel"
                 )
@@ -298,7 +297,7 @@ impl Frames {
             if read == 0 {
                 bail!("The compositor closed the control channel")
             }
-            self.pending.extend_from_slice(&chunk[..read]);
+            self.decoder.push(&chunk[..read]);
         }
     }
 
@@ -308,9 +307,9 @@ impl Frames {
     fn waiting(&mut self) -> (Vec<String>, Option<anyhow::Error>) {
         if self.stream.set_nonblocking(true).is_ok() {
             let mut chunk = [0u8; 4096];
-            while self.pending.len() <= Self::MAX {
+            while self.decoder.pending_len() <= Self::MAX {
                 match self.stream.read(&mut chunk) {
-                    Ok(read) if read > 0 => self.pending.extend_from_slice(&chunk[..read]),
+                    Ok(read) if read > 0 => self.decoder.push(&chunk[..read]),
                     _ => break,
                 }
             }
@@ -440,11 +439,7 @@ impl Compositor {
         stream.set_read_timeout(Some(Duration::from_millis(500)))?;
         stream.set_write_timeout(Some(Duration::from_millis(500)))?;
         let mut channel = Channel {
-            reader: Frames {
-                stream: stream.try_clone()?,
-                pending: Vec::new(),
-                versioned: false,
-            },
+            reader: Frames::new(stream.try_clone()?),
             writer: stream,
             owed: 0,
         };

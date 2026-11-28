@@ -6,36 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::compositor;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DesktopWindow {
-    pub id: String,
-    pub app_id: String,
-    pub title: String,
-    pub workspace: i32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DesktopDisplay {
-    pub name: String,
-    pub width: i32,
-    pub height: i32,
-    pub x: i32,
-    pub y: i32,
-    pub scale: i32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DesktopContext {
-    pub workspace: i32,
-    pub active: Option<DesktopWindow>,
-    #[serde(default)]
-    pub locked: bool,
-    #[serde(default)]
-    pub windows: Vec<DesktopWindow>,
-    #[serde(default)]
-    pub displays: Vec<DesktopDisplay>,
-}
+#[cfg(test)]
+pub use crowbar_ipc::protocol::{DesktopDisplay, DesktopWindow};
+pub use crowbar_ipc::protocol::{
+    CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Offer,
+    RequestAnswer, SubagentMessage, ThreadSummary, answer_label, mode_name,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -127,12 +103,6 @@ impl SubagentState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentMessage {
-    pub role: String,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subagent {
     #[serde(rename = "subagent")]
     pub id: String,
@@ -155,35 +125,6 @@ pub enum RequestState {
     Waiting,
     Answered,
     Withdrawn,
-}
-
-/// One answer a request offers: `once`, `always`, `no`, or `never`, with the
-/// harness's own name for it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestAnswer {
-    pub answer: String,
-    pub name: String,
-}
-
-impl RequestAnswer {
-    /// The harness's name for the answer, or a plain one when it gave none.
-    pub fn label(&self) -> String {
-        if !self.name.trim().is_empty() {
-            return self.name.trim().to_string();
-        }
-        answer_label(&self.answer).to_string()
-    }
-}
-
-/// A plain name for an answer the harness did not name.
-pub fn answer_label(answer: &str) -> &'static str {
-    match answer {
-        "once" => "Allow once",
-        "always" => "Always allow",
-        "no" => "Refuse",
-        "never" => "Never allow",
-        _ => "Answer",
-    }
 }
 
 /// A harness's request to the person before an act: the exact command, or
@@ -297,85 +238,8 @@ pub fn request_detail_lines(kind: &str, detail: &str) -> Vec<(DetailLine, String
     out
 }
 
-/// A mode Lever offers for the harness.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModeInfo {
-    pub id: String,
-    pub name: String,
-}
-
-/// The name of a mode: the one Lever gave, or ours for the modes we know.
-pub fn mode_name(id: &str, modes: &[ModeInfo]) -> String {
-    if let Some(mode) = modes
-        .iter()
-        .find(|m| m.id == id && !m.name.trim().is_empty())
-    {
-        return mode.name.clone();
-    }
-    match id {
-        "ask-first" => "Ask first".into(),
-        "full-access" => "Full access".into(),
-        "plan" => "Plan".into(),
-        other => other.to_string(),
-    }
-}
-
 /// The modes new threads may start in.
 pub const DEFAULT_MODES: [&str; 2] = ["ask-first", "full-access"];
-
-/// A Model the harness offers, with the provider it has it from.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModelInfo {
-    pub id: String,
-    /// The Model's name, without its provider.
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_name: Option<String>,
-}
-
-impl ModelInfo {
-    /// The name the drawer shows: the Model's, or its ID when it has none.
-    pub fn label(&self) -> &str {
-        if self.name.trim().is_empty() {
-            &self.id
-        } else {
-            &self.name
-        }
-    }
-}
-
-/// One effort level of a Model.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EffortInfo {
-    pub id: String,
-    pub name: String,
-}
-
-/// A command the harness offers, sent as a message that begins with `/` and
-/// its name.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommandInfo {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hint: Option<String>,
-}
-
-/// What Lever says the harness offers, in its `models` reply or event.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Offer {
-    pub supported: bool,
-    pub models: Vec<ModelInfo>,
-    /// The Model a thread works with when none was chosen for it.
-    pub default_model: Option<String>,
-    pub free_hosted_models: bool,
-    pub modes: Vec<ModeInfo>,
-    /// The harness can take a message into a turn under way.
-    pub steering: bool,
-}
 
 /// A provider in the Model picker's rail: its ID, and its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -510,12 +374,7 @@ impl Turn {
         let mut from = 0;
         for steer in &self.steered {
             // Past what the record kept of the answer, it shows at its end.
-            let at = steer.at.min(self.answer.len());
-            let at = if at >= from && self.answer.is_char_boundary(at) {
-                at
-            } else {
-                from
-            };
+            let at = crowbar_ipc::protocol::steer_offset(&self.answer, from, steer.at);
             if at > from {
                 parts.push(AnswerPart::Text(&self.answer[from..at]));
             }
@@ -580,28 +439,6 @@ fn default_true() -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThreadSummary {
-    #[serde(default)]
-    pub archived: bool,
-    pub thread: String,
-    pub title: String,
-    pub cwd: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    pub started: i64,
-    pub updated: i64,
-    pub turns: u64,
-    pub state: String,
-    pub working: bool,
-    #[serde(default)]
-    pub waiting: bool,
-    #[serde(default)]
-    pub subagents: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumedThread {
     pub thread: String,
     pub title: String,
@@ -614,23 +451,6 @@ pub struct ResumedThread {
     pub mode: Option<String>,
     pub working: bool,
     pub turns: Vec<Turn>,
-}
-
-/// One subdirectory entry returned by Lever's `list-dirs` operation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DirEntry {
-    pub name: String,
-    pub path: String,
-}
-
-/// A bounded directory listing returned by Lever's `list-dirs` operation for
-/// the drawer's inline folder picker.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DirListing {
-    pub path: String,
-    pub home: String,
-    pub parent: Option<String>,
-    pub entries: Vec<DirEntry>,
 }
 
 /// Every reply or event Lever sends on its surface socket.

@@ -1247,6 +1247,15 @@ name = "crowbar-calc"
 version = "0.1.0"
 
 [[package]]
+name = "crowbar-ipc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crowbar-theme"
 version = "0.1.0"
 dependencies = [
@@ -1262,6 +1271,7 @@ dependencies = [
  "base64",
  "chrono",
  "crowbar-calc",
+ "crowbar-ipc",
  "crowbar-theme",
  "env_logger",
  "futures",

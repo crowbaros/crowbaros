@@ -2,7 +2,9 @@
 //! Lever Unix-socket transport adapter: handshake, bootstrap, reconnect backoff,
 //! command writer, and runtime-directory persistence for active thread & picks.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
+use crowbar_ipc::frames::{FrameError, FramedStream};
+use crowbar_ipc::protocol::ClientRequest;
 use std::{
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
@@ -15,8 +17,8 @@ use super::types::{
     AgentCommand, AgentEvent, LeverMessage, ResumedThread, StatusInfo, calm_turn_error,
 };
 use super::wire::{
-    DeadlineIoError, FrameReadError, MAX_FRAME, SURFACE_VERSION, encode_frame, opt_str,
-    parse_lever_message, read_frame, read_frame_before, write_frame_before,
+    MAX_FRAME, SURFACE_VERSION, encode_frame, frame_error_to_anyhow, opt_str, parse_lever_message,
+    read_frame,
 };
 use crate::events::{Event, Sender};
 
@@ -232,104 +234,73 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::RefreshStatus => "status",
             };
             let request = match cmd {
-                AgentCommand::Select { thread } => {
-                    serde_json::json!({"op":"resume","thread":thread})
+                AgentCommand::Select { thread } => ClientRequest::Resume {
+                    thread: thread.unwrap_or_default(),
+                },
+                AgentCommand::Lifecycle { thread, delete } => {
+                    if delete {
+                        ClientRequest::Delete { thread }
+                    } else {
+                        ClientRequest::Archive {
+                            thread,
+                            archived: None,
+                        }
+                    }
                 }
-                AgentCommand::Lifecycle { thread, delete } => serde_json::json!({
-                    "op": if delete { "delete" } else { "archive" },
-                    "thread": thread
-                }),
                 AgentCommand::MakeProject {
                     thread,
                     name,
                     place,
                     path,
-                } => {
-                    let mut req = serde_json::json!({"op": "make-project", "thread": thread});
-                    if let Some(name) = name {
-                        req["name"] = serde_json::Value::String(name);
-                    }
-                    if let Some(place) = place {
-                        req["place"] = serde_json::Value::String(place);
-                    }
-                    if let Some(path) = path {
-                        req["path"] = serde_json::Value::String(path);
-                    }
-                    req
-                }
-                AgentCommand::ListDirs { path } => {
-                    let mut req = serde_json::json!({"op": "list-dirs"});
-                    if let Some(path) = path {
-                        req["path"] = serde_json::Value::String(path);
-                    }
-                    req
-                }
+                } => ClientRequest::MakeProject {
+                    thread,
+                    name,
+                    place,
+                    path,
+                },
+                AgentCommand::ListDirs { path } => ClientRequest::ListDirs { path },
                 AgentCommand::Send {
                     thread,
                     text,
                     mode,
                     model,
                     effort,
-                } => {
-                    let mut request = match thread {
-                        Some(thread) => {
-                            serde_json::json!({ "op": "send", "thread": thread, "text": text })
-                        }
-                        None => serde_json::json!({ "op": "send", "thread": null, "text": text }),
-                    };
-                    for (key, value) in [("mode", mode), ("model", model), ("effort", effort)] {
-                        if let Some(value) = value {
-                            request[key] = serde_json::Value::String(value);
-                        }
-                    }
-                    request
-                }
+                } => ClientRequest::Send {
+                    thread,
+                    text,
+                    cwd: None,
+                    mode,
+                    model,
+                    effort,
+                },
                 AgentCommand::SetModel { thread, model } => {
-                    serde_json::json!({ "op": "set-model", "thread": thread, "model": model })
+                    ClientRequest::SetModel { thread, model }
                 }
                 AgentCommand::SetEffort { thread, effort } => {
-                    serde_json::json!({ "op": "set-effort", "thread": thread, "effort": effort })
+                    ClientRequest::SetEffort { thread, effort }
                 }
-                AgentCommand::FetchEfforts { model } => {
-                    serde_json::json!({ "op": "efforts", "model": model })
-                }
-                AgentCommand::FetchCommands { thread } => match thread {
-                    Some(thread) => serde_json::json!({ "op": "commands", "thread": thread }),
-                    None => serde_json::json!({ "op": "commands" }),
-                },
+                AgentCommand::FetchEfforts { model } => ClientRequest::Efforts { model },
+                AgentCommand::FetchCommands { thread } => ClientRequest::Commands { thread },
                 AgentCommand::Answer {
                     thread,
                     request,
                     answer,
-                } => serde_json::json!({
-                    "op": "answer", "thread": thread, "request": request, "answer": answer
-                }),
-                AgentCommand::Unqueue { thread, queued } => {
-                    serde_json::json!({ "op": "unqueue", "thread": thread, "queued": queued })
-                }
-                AgentCommand::SetMode { thread, mode } => {
-                    serde_json::json!({ "op": "set-mode", "thread": thread, "mode": mode })
-                }
-                AgentCommand::SetDefaultMode { mode } => {
-                    serde_json::json!({ "op": "set-default-mode", "mode": mode })
-                }
-                AgentCommand::SetFreeModels { enabled } => {
-                    serde_json::json!({ "op": "set-free-models", "enabled": enabled })
-                }
-                AgentCommand::FetchModes { refresh } => {
-                    if refresh {
-                        serde_json::json!({ "op": "models", "refresh": true })
-                    } else {
-                        serde_json::json!({ "op": "models" })
-                    }
-                }
-                AgentCommand::Stop { thread, turn } => match turn {
-                    Some(turn) => {
-                        serde_json::json!({ "op": "stop", "thread": thread, "turn": turn })
-                    }
-                    None => serde_json::json!({ "op": "stop", "thread": thread }),
+                } => ClientRequest::Answer {
+                    thread,
+                    request,
+                    answer,
                 },
-                AgentCommand::RefreshStatus => serde_json::json!({ "op": "status" }),
+                AgentCommand::Unqueue { thread, queued } => {
+                    ClientRequest::Unqueue { thread, queued }
+                }
+                AgentCommand::SetMode { thread, mode } => ClientRequest::SetMode { thread, mode },
+                AgentCommand::SetDefaultMode { mode } => ClientRequest::SetDefaultMode { mode },
+                AgentCommand::SetFreeModels { enabled } => {
+                    ClientRequest::SetFreeModels { enabled }
+                }
+                AgentCommand::FetchModes { refresh } => ClientRequest::Models { refresh },
+                AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
+                AgentCommand::RefreshStatus => ClientRequest::Status,
             };
             let frame = encode_frame(&request);
             let write_outcome = {
@@ -403,8 +374,10 @@ pub(super) fn start_with_stream_clone(
                 }) => {
                     backoff = INITIAL_BACKOFF;
                     last_bootstrap_warn = None;
-                    let _ = stream
-                        .write_all(&encode_frame(&serde_json::json!({"op":"list","watch":true})));
+                    let _ = stream.write_all(&encode_frame(&ClientRequest::List {
+                        watch: true,
+                        archived: false,
+                    }));
                     if matches!(skipped_resume, Some((_, SkipResumeReason::TimedOut))) {
                         skipped_resume = None;
                     }
@@ -499,9 +472,9 @@ pub(super) fn start_with_stream_clone(
                                                 {
                                                     if stream
                                                         .write_all(&encode_frame(
-                                                            &serde_json::json!({
-                                                                "op": "resume", "thread": thread,
-                                                            }),
+                                                            &ClientRequest::Resume {
+                                                                thread: thread.clone(),
+                                                            },
                                                         ))
                                                         .is_ok()
                                                     {
@@ -620,25 +593,26 @@ fn bootstrap_error_copy(code: &str, message: &str) -> String {
 }
 
 fn resume_thread_before(
-    stream: &mut UnixStream,
+    stream: &mut FramedStream,
     thread_id: &str,
     deadline: Instant,
 ) -> std::result::Result<ResumeOutcome, ResumeError> {
-    if let Err(e) = write_frame_before(
-        stream,
-        &serde_json::json!({ "op": "resume", "thread": thread_id }),
+    if let Err(e) = stream.write_frame_before(
+        &ClientRequest::Resume {
+            thread: thread_id.to_string(),
+        },
         deadline,
     ) {
         return Err(match e {
-            DeadlineIoError::TimedOut => ResumeError::TimedOut,
-            DeadlineIoError::Other(err) => ResumeError::Fatal(err),
+            FrameError::TimedOut => ResumeError::TimedOut,
+            other => ResumeError::Fatal(frame_error_to_anyhow(other)),
         });
     }
-    let frame = match read_frame_before(stream, deadline) {
+    let frame: serde_json::Value = match stream.read_frame_before(deadline) {
         Ok(f) => f,
-        Err(FrameReadError::TooLong(bytes)) => return Err(ResumeError::TooLong(bytes)),
-        Err(FrameReadError::TimedOut) => return Err(ResumeError::TimedOut),
-        Err(FrameReadError::Other(e)) => return Err(ResumeError::Fatal(e)),
+        Err(FrameError::TooLong { len, .. }) => return Err(ResumeError::TooLong(len)),
+        Err(FrameError::TimedOut) => return Err(ResumeError::TimedOut),
+        Err(other) => return Err(ResumeError::Fatal(frame_error_to_anyhow(other))),
     };
     match parse_lever_message(&frame) {
         Some(LeverMessage::Resumed(r)) => Ok(ResumeOutcome::Resumed(r)),
@@ -657,40 +631,30 @@ fn resume_thread_before(
     }
 }
 
-fn read_bootstrap_frame(stream: &mut UnixStream, deadline: Instant) -> Result<serde_json::Value> {
-    match read_frame_before(stream, deadline) {
-        Ok(frame) => Ok(frame),
-        Err(FrameReadError::TooLong(bytes)) => bail!("Lever frame too long ({bytes} bytes)"),
-        Err(FrameReadError::TimedOut) => bail!("Timed out waiting for Lever"),
-        Err(FrameReadError::Other(err)) => Err(err),
-    }
+fn read_bootstrap_frame(stream: &mut FramedStream, deadline: Instant) -> Result<serde_json::Value> {
+    stream
+        .read_frame_before(deadline)
+        .map_err(frame_error_to_anyhow)
 }
 
 fn connect_and_bootstrap(
-    path: &PathBuf,
+    path: &Path,
     existing_thread: Option<String>,
     allow_list_fallback: bool,
     skip_resume: Option<(&str, SkipResumeReason)>,
     init_deadline: Duration,
 ) -> std::result::Result<BootstrapResult, BootstrapError> {
     let deadline = Instant::now() + init_deadline;
-    let mut stream = UnixStream::connect(path).map_err(|e| BootstrapError::Fatal(e.into()))?;
+    let raw = UnixStream::connect(path).map_err(|e| BootstrapError::Fatal(e.into()))?;
+    let mut stream = FramedStream::from_stream(raw, MAX_FRAME);
 
-    write_frame_before(
-        &mut stream,
-        &serde_json::json!({ "version": SURFACE_VERSION }),
-        deadline,
-    )
-    .map_err(|e| BootstrapError::Fatal(e.into()))?;
-    let reply = read_bootstrap_frame(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
-    if reply != serde_json::json!({ "version": SURFACE_VERSION }) {
-        return Err(BootstrapError::Fatal(anyhow::anyhow!(
-            "Lever did not speak surface protocol version {SURFACE_VERSION}"
-        )));
-    }
+    stream
+        .handshake_before(SURFACE_VERSION, deadline)
+        .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
 
-    write_frame_before(&mut stream, &serde_json::json!({ "op": "status" }), deadline)
-        .map_err(|e| BootstrapError::Fatal(e.into()))?;
+    stream
+        .write_frame_before(&ClientRequest::Status, deadline)
+        .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
     let status_frame =
         read_bootstrap_frame(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
     let status = match parse_lever_message(&status_frame) {
@@ -736,8 +700,15 @@ fn connect_and_bootstrap(
             },
         }
     } else if allow_list_fallback {
-        write_frame_before(&mut stream, &serde_json::json!({ "op": "list" }), deadline)
-            .map_err(|e| BootstrapError::Fatal(e.into()))?;
+        stream
+            .write_frame_before(
+                &ClientRequest::List {
+                    watch: false,
+                    archived: false,
+                },
+                deadline,
+            )
+            .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
         let list_frame =
             read_bootstrap_frame(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
         match parse_lever_message(&list_frame) {
@@ -788,12 +759,11 @@ fn connect_and_bootstrap(
         }
     }
 
-    if let Err(e) = write_frame_before(&mut stream, &serde_json::json!({ "op": "watch" }), deadline)
-    {
-        let e: anyhow::Error = e.into();
-        log::warn!("Asking Lever to watch threads: {e}");
+    if let Err(e) = stream.write_frame_before(&ClientRequest::Watch, deadline) {
+        log::warn!("Asking Lever to watch threads: {}", frame_error_to_anyhow(e));
     }
 
+    let stream = stream.into_inner();
     stream
         .set_read_timeout(None)
         .map_err(|e| BootstrapError::Fatal(e.into()))?;

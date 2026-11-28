@@ -27,24 +27,7 @@ pub fn uid() -> u32 {
 
 /// The user ID of the process at the other end of a Unix socket, as the
 /// kernel recorded it when the connection was made.
-pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred` and `len` describe a buffer of the size SO_PEERCRED fills.
-    let rc = unsafe {
-        libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &mut len,
-        )
-    };
-    if rc != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(cred.uid)
-}
+pub use crowbar_ipc::peer_uid;
 
 /// Looks an account up with `getpwnam_r` or `getpwuid_r`, given as `call`.
 fn lookup(

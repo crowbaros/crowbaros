@@ -157,7 +157,10 @@ person socket, and verifies every message documented in `lever/README.md`.
 | --- | --- |
 | `src/main.rs` | The command line |
 | `src/connection.rs` | The connection, and waiting on Lever, the terminal, and Ctrl-C at once |
-| `src/talk.rs` | Turns, threads, acts, listing, stopping, and status |
+| `src/talk.rs` | Interactive session driver: turns, resuming, watching live events, and the REPL |
+| `src/render.rs` | Terminal output formatting and shared thread/subagent event rendering |
+| `src/commands.rs` | One-shot administrative subcommands (status, list, models, efforts, modes, projects, stop, lifecycle) |
+| `src/onboarding.rs` | OpenCode sign-in and first-run Model choice |
 | `src/sys.rs` | Kernel calls std does not offer, and all of the client's `unsafe` code |
 
 Archive hides a thread from `--list` while keeping its record readable with

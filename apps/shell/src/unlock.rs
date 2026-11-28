@@ -2,12 +2,8 @@
 //! Client for Base's unlock helper (`CROWBAR_UNLOCK_SOCKET`, ADR 0032).
 
 use anyhow::{Context, Result, bail};
-use std::{
-    io::{BufRead, BufReader, Read, Write},
-    os::unix::net::UnixStream,
-    path::PathBuf,
-    time::Duration,
-};
+use crowbar_ipc::line::{LineError, line_exchange_stream};
+use std::{os::unix::net::UnixStream, path::PathBuf, time::Duration};
 
 use crate::events::{Event, Sender};
 
@@ -49,21 +45,22 @@ impl UnlockClient {
 
 /// One request to the unlock helper: the password, and its answer.
 fn ask_unlock_helper(mut stream: UnixStream, password: String) -> Result<()> {
-    // A wrong password costs a pause before the helper answers.
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut body = serde_json::to_vec(&serde_json::json!({ "password": password }))?;
+    let request = serde_json::json!({ "password": password });
     drop(password);
-    body.push(b'\n');
-    let sent = stream.write_all(&body);
-    body.fill(0);
-    sent?;
-    let mut response = String::new();
-    BufReader::new(stream).take(4097).read_line(&mut response)?;
-    if response.len() > 4096 || !response.ends_with('\n') {
-        bail!("The unlock helper did not answer")
-    }
-    let reply: serde_json::Value = serde_json::from_str(&response)?;
+    // A wrong password costs a pause before the helper answers.
+    let reply: serde_json::Value = line_exchange_stream(
+        &mut stream,
+        &request,
+        4096,
+        Duration::from_secs(10),
+        Duration::from_secs(2),
+    )
+    .map_err(|err| match err {
+        LineError::Oversized { .. } | LineError::Incomplete => {
+            anyhow::anyhow!("The unlock helper did not answer")
+        }
+        other => other.into(),
+    })?;
     if reply["ok"] != true {
         bail!("{}", reply["error"].as_str().unwrap_or("Could not unlock"));
     }
@@ -73,6 +70,7 @@ fn ask_unlock_helper(mut stream: UnixStream, password: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Write};
 
     /// The lock screen sends the unlock helper the password alone, and says
     /// why it did not unlock.

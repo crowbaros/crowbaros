@@ -24,6 +24,7 @@ path = "src/bin/stub_harness.rs"
 
 [dependencies]
 agent-client-protocol-schema = { version = "=1.22.0", default-features = false }
+crowbar-ipc = { path = "../libs/crowbar-ipc" }
 libc = "0.2"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
