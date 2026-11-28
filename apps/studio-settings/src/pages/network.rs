@@ -40,7 +40,7 @@ impl NetworkState {
     }
 
     pub fn open_prompt(&mut self, network_path: String, ssid: String) -> bool {
-        if self.async_state.busy {
+        if self.async_state.is_in_flight() {
             return false;
         }
         self.wifi_prompt = Some(WifiPrompt { network_path, ssid });
@@ -50,6 +50,13 @@ impl NetworkState {
 
     pub fn clear_prompt(&mut self) -> bool {
         self.wifi_prompt.take().is_some()
+    }
+
+    pub fn can_submit_passphrase(&self, is_empty: bool, is_composing: bool) -> bool {
+        self.wifi_prompt.is_some()
+            && !self.async_state.is_in_flight()
+            && !is_empty
+            && !is_composing
     }
 
     pub fn begin_refresh(&mut self) -> bool {
@@ -125,15 +132,32 @@ pub struct NetworkPage {
     _passphrase_sub: Subscription,
 }
 
+fn run_network_mutation(
+    backend: &dyn NetworkBackend,
+    action: impl FnOnce(&dyn NetworkBackend) -> Result<(), NetworkError>,
+) -> Result<NetworkSnapshot, NetworkError> {
+    action(backend)?;
+    Ok(backend.fetch())
+}
+
 impl NetworkPage {
-    pub fn new(backend: Arc<dyn NetworkBackend>, cx: &mut Context<Settings>) -> Self {
+    pub fn new(
+        backend: Arc<dyn NetworkBackend>,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) -> Self {
         let passphrase_input = cx.new(|cx| {
             TextInput::new_masked("Type passphrase…", MAX_WIFI_PASSPHRASE, cx)
         });
-        let passphrase_sub =
-            cx.subscribe(&passphrase_input, |this: &mut Settings, _, event, cx| {
-                this.pages.network.handle_passphrase_event(*event, cx);
-            });
+        let passphrase_sub = cx.subscribe_in(
+            &passphrase_input,
+            window,
+            |this: &mut Settings, _, event, window, cx| {
+                this.pages
+                    .network
+                    .handle_passphrase_event(*event, window, cx);
+            },
+        );
         Self {
             state: NetworkState::new(),
             backend,
@@ -146,36 +170,44 @@ impl NetworkPage {
 
     /// Synchronizes palette and disabled state onto the shared [`TextInput`]
     /// before render without triggering extra redraws while idle.
-    pub fn sync_input(&self, palette: Palette, cx: &mut Context<Settings>) {
-        let disabled = self.state.async_state.busy;
+    fn sync_input(&self, palette: Palette, cx: &mut Context<Settings>) {
+        let disabled = self.state.async_state.is_in_flight();
         self.passphrase_input.update(cx, |input, _| {
             input.set_palette(palette);
             input.set_disabled(disabled);
         });
     }
 
-    fn handle_passphrase_event(&mut self, event: TextInputEvent, cx: &mut Context<Settings>) {
+    fn handle_passphrase_event(
+        &mut self,
+        event: TextInputEvent,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) {
         match event {
             TextInputEvent::Changed => {
                 cx.notify();
             }
             TextInputEvent::Submit => {
-                self.submit_passphrase(cx);
+                self.submit_passphrase(Some(window), cx);
             }
             TextInputEvent::Cancel => {
-                if self.clear_prompt(cx) {
+                if self.clear_prompt(Some(window), cx) {
                     cx.notify();
                 }
             }
         }
     }
 
-    fn clear_prompt(&mut self, cx: &mut Context<Settings>) -> bool {
+    fn clear_prompt(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) -> bool {
         let had_prompt = self.state.clear_prompt();
         self.passphrase_input.update(cx, |input, cx| {
             input.clear(cx);
             input.set_masked(true, cx);
         });
+        if had_prompt && let Some(window) = window {
+            window.focus(&self.scan_focus);
+        }
         had_prompt
     }
 
@@ -192,21 +224,21 @@ impl NetworkPage {
         cx.notify();
     }
 
-    fn submit_passphrase(&mut self, cx: &mut Context<Settings>) {
-        if self.state.async_state.busy {
+    fn submit_passphrase(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) {
+        let input = self.passphrase_input.read(cx);
+        if !self
+            .state
+            .can_submit_passphrase(input.is_empty(), input.is_composing())
+        {
             return;
         }
         let Some(prompt) = self.state.wifi_prompt.clone() else {
             return;
         };
-        let empty = self.passphrase_input.read(cx).is_empty();
-        if empty {
-            return;
-        }
         let secret = self
             .passphrase_input
             .update(cx, |input, cx| input.take_text(cx));
-        self.connect_wifi_network(prompt.network_path, prompt.ssid, Some(secret), cx);
+        self.connect_wifi_network(prompt.network_path, prompt.ssid, Some(secret), window, cx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -226,10 +258,9 @@ impl NetworkPage {
         let done_status = done_status.into();
         let backend = Arc::clone(&self.backend);
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            action(backend.as_ref())?;
-            Ok::<_, NetworkError>(backend.fetch())
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { run_network_mutation(backend.as_ref(), action) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -255,11 +286,7 @@ impl NetworkPage {
             "Wi-Fi scan failed.",
             "wifi-scanned",
             "wifi-scan-failed",
-            move |backend| {
-                backend.scan(&device_path)?;
-                std::thread::sleep(std::time::Duration::from_millis(600));
-                Ok(())
-            },
+            move |backend| backend.scan(&device_path),
             cx,
         );
     }
@@ -269,12 +296,13 @@ impl NetworkPage {
         network_path: String,
         ssid: String,
         passphrase: Option<String>,
+        window: Option<&mut Window>,
         cx: &mut Context<Settings>,
     ) {
-        if self.state.async_state.busy {
+        if self.state.async_state.is_in_flight() {
             return;
         }
-        self.clear_prompt(cx);
+        self.clear_prompt(window, cx);
         self.mutate_network(
             format!("Connecting to {ssid}…"),
             format!("Connected to {ssid}."),
@@ -426,7 +454,9 @@ impl NetworkPage {
         if let Some(prompt) = &self.state.wifi_prompt {
             let input_read = self.passphrase_input.read(cx);
             let show_passphrase = !input_read.is_masked();
-            let empty = input_read.is_empty();
+            let can_submit = self
+                .state
+                .can_submit_passphrase(input_read.is_empty(), input_read.is_composing());
             wifi_card = wifi_card.child(
                 div()
                     .p_4()
@@ -477,8 +507,8 @@ impl NetworkPage {
                             .gap_2()
                             .child(
                                 action_chip("wifi-prompt-cancel", "Cancel", p, false).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.pages.network.clear_prompt(cx);
+                                    cx.listener(|this, _, w, cx| {
+                                        this.pages.network.clear_prompt(Some(w), cx);
                                         cx.notify();
                                     }),
                                 ),
@@ -488,10 +518,10 @@ impl NetworkPage {
                                     "wifi-prompt-submit",
                                     "Connect",
                                     p,
-                                    !empty && !busy,
+                                    can_submit,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pages.network.submit_passphrase(cx);
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.pages.network.submit_passphrase(Some(w), cx);
                                 })),
                             ),
                     ),
@@ -604,7 +634,7 @@ impl NetworkPage {
                     } else {
                         action_chip(("wifi-connect", index), "Connect", p, true).on_click(
                             cx.listener(move |this, _, window, cx| {
-                                if this.pages.network.state.async_state.busy {
+                                if this.pages.network.state.async_state.is_in_flight() {
                                     return;
                                 }
                                 if needs_pass {
@@ -619,6 +649,7 @@ impl NetworkPage {
                                         net_path.clone(),
                                         ssid.clone(),
                                         None,
+                                        Some(window),
                                         cx,
                                     );
                                 }
@@ -637,12 +668,16 @@ impl SettingsPage for NetworkPage {
     }
 
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
-        self.clear_prompt(cx);
+        self.clear_prompt(None, cx);
     }
 
-    fn refresh(&mut self, cx: &mut Context<Settings>) {
+    fn prepare_render(&mut self, p: Palette, cx: &mut Context<Settings>) {
+        self.sync_input(p, cx);
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.state.begin_refresh() {
-            return;
+            return false;
         }
         let backend = Arc::clone(&self.backend);
         cx.notify();
@@ -663,6 +698,7 @@ impl SettingsPage for NetworkPage {
             });
         })
         .detach();
+        true
     }
 
     fn can_refresh(&self) -> bool {
@@ -677,8 +713,8 @@ impl SettingsPage for NetworkPage {
         self.state.async_state.error().map(str::to_string)
     }
 
-    fn cancel_escape(&mut self, cx: &mut Context<Settings>) -> bool {
-        if self.clear_prompt(cx) {
+    fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        if self.clear_prompt(Some(window), cx) {
             cx.notify();
             true
         } else {
@@ -697,7 +733,9 @@ impl SettingsPage for NetworkPage {
             None,
             p,
             window,
-            |this, _, cx| this.pages.network.refresh(cx),
+            |this, _, cx| {
+                this.pages.network.refresh(cx);
+            },
             cx,
         ));
 
@@ -882,21 +920,39 @@ mod tests {
         };
         let mut state = NetworkState::new();
         assert!(state.begin_refresh());
+        assert!(
+            !state.begin_mutation("Blocked during refresh"),
+            "mutation must be blocked while refresh is in flight"
+        );
+        assert!(
+            !state.open_prompt("/net/connman/iwd/0/2/net1".into(), "StudioNet".into()),
+            "prompt must be blocked while refresh is in flight"
+        );
         state.finish_refresh(backend.fetch());
         assert_eq!(state.footer_status(), "Ethernet connected · Wi-Fi ready");
 
         assert!(state.open_prompt("/net/connman/iwd/0/2/net1".into(), "StudioNet".into()));
         assert!(state.wifi_prompt.is_some());
+        assert!(
+            !state.can_submit_passphrase(true, false),
+            "empty passphrase cannot submit"
+        );
+        assert!(
+            !state.can_submit_passphrase(false, true),
+            "uncommitted IME composition cannot submit via Enter or Connect button"
+        );
+        assert!(state.can_submit_passphrase(false, false));
 
         // Start connect mutation -> busy locks out overlapping mutations & prompt edits.
         assert!(state.begin_mutation("Connecting to StudioNet…"));
+        assert!(!state.can_submit_passphrase(false, false));
         assert!(!state.begin_mutation("Second op"));
         assert!(!state.open_prompt("/other".into(), "Other".into()));
         assert!(!state.async_state.can_refresh());
 
-        let err = backend
-            .connect("/net/connman/iwd/0/2/net1", Some("wrong".into()))
-            .map(|()| backend.fetch());
+        let err = run_network_mutation(&backend, |b| {
+            b.connect("/net/connman/iwd/0/2/net1", Some("wrong".into()))
+        });
         assert!(
             state
                 .finish_mutation(err, "Connected.", "Wi-Fi connection failed.")
@@ -907,9 +963,9 @@ mod tests {
 
         // Retry with valid passphrase succeeds and clears inline error.
         assert!(state.begin_mutation("Connecting to StudioNet…"));
-        let ok = backend
-            .connect("/net/connman/iwd/0/2/net1", Some("correct-horse".into()))
-            .map(|()| backend.fetch());
+        let ok = run_network_mutation(&backend, |b| {
+            b.connect("/net/connman/iwd/0/2/net1", Some("correct-horse".into()))
+        });
         assert!(
             state
                 .finish_mutation(ok, "Connected to StudioNet.", "Wi-Fi connection failed.")

@@ -1,8 +1,20 @@
 // SPDX-License-Identifier: MIT AND Apache-2.0
 //! Shared single-line GPUI 0.2.2 text input with clipboard, IME composition,
-//! grapheme-cluster navigation, optional masking, and secret zeroization.
+//! grapheme-cluster navigation, optional masking, and best-effort secret zeroization.
 //!
 //! Adapted from GPUI 0.2.2 `examples/input.rs` (Copyright Zed Industries, Apache-2.0).
+//!
+//! # Security & Wayland IME notes
+//! - Zeroization is best-effort: `TextInputState` wipes its owned buffer on edit,
+//!   clear, and drop, and `TextInput` drops cached `ShapedLine` layouts when
+//!   cleared/taken/remasked, while callers receive a plain `String` from
+//!   `take_text`.
+//! - Sensitive inputs block copy/cut even while temporarily revealed, redact
+//!   `Debug` output, and return `None` from `EntityInputHandler::text_for_range`.
+//! - GPUI 0.2.2's Wayland client requires `zwp_text_input_manager_v3` and sends
+//!   `ContentPurpose::Normal`. App-side IME composition callbacks are implemented
+//!   here; end-to-end IME on CrowbarOS/Fulcrum requires compositor
+//!   `zwp_text_input_manager_v3` support (tracked separately).
 
 use std::ops::Range;
 
@@ -59,7 +71,6 @@ fn zeroize_string(s: &mut String) {
 /// Kept independent of GPUI window state so editing, UTF-16/UTF-8 conversion,
 /// grapheme boundaries, paste sanitization, and masked coordinate mapping can
 /// be unit-tested headlessly.
-#[derive(Debug)]
 pub struct TextInputState {
     content: String,
     placeholder: String,
@@ -69,6 +80,26 @@ pub struct TextInputState {
     max_len: usize,
     masked: bool,
     sensitive: bool,
+}
+
+impl std::fmt::Debug for TextInputState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let content_view: &dyn std::fmt::Debug = if self.sensitive || self.masked {
+            &"<redacted>"
+        } else {
+            &self.content
+        };
+        f.debug_struct("TextInputState")
+            .field("content", content_view)
+            .field("placeholder", &self.placeholder)
+            .field("selected_range", &self.selected_range)
+            .field("selection_reversed", &self.selection_reversed)
+            .field("marked_range", &self.marked_range)
+            .field("max_len", &self.max_len)
+            .field("masked", &self.masked)
+            .field("sensitive", &self.sensitive)
+            .finish()
+    }
 }
 
 impl Drop for TextInputState {
@@ -118,6 +149,10 @@ impl TextInputState {
 
     pub fn is_masked(&self) -> bool {
         self.masked
+    }
+
+    pub fn is_sensitive(&self) -> bool {
+        self.sensitive
     }
 
     pub fn set_masked(&mut self, masked: bool) {
@@ -172,7 +207,11 @@ impl TextInputState {
     }
 
     pub fn set_text(&mut self, text: impl Into<String>) {
-        let mut next = text.into();
+        let mut raw = text.into();
+        let mut next: String = raw.chars().filter(|c| !c.is_control()).collect();
+        if self.sensitive || self.masked {
+            zeroize_string(&mut raw);
+        }
         if next.len() > self.max_len {
             let mut end = self.max_len;
             while end > 0 && !next.is_char_boundary(end) {
@@ -238,6 +277,7 @@ impl TextInputState {
         let clamped = self.clamp_char_boundary(offset);
         self.selected_range = clamped..clamped;
         self.selection_reversed = false;
+        self.marked_range = None;
     }
 
     pub fn select_to(&mut self, offset: usize) {
@@ -251,6 +291,7 @@ impl TextInputState {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
+        self.marked_range = None;
     }
 
     pub fn left(&mut self) {
@@ -280,6 +321,7 @@ impl TextInputState {
     pub fn select_all(&mut self) {
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;
+        self.marked_range = None;
     }
 
     pub fn home(&mut self) {
@@ -313,15 +355,15 @@ impl TextInputState {
     }
 
     /// Returns selected text for clipboard copy, or `None` when selection is
-    /// empty or the field is currently masked.
+    /// empty or the field holds sensitive/masked text.
     pub fn copy_selection(&self) -> Option<String> {
-        if self.masked || self.selected_range.is_empty() {
+        if self.sensitive || self.masked || self.selected_range.is_empty() {
             return None;
         }
         Some(self.content[self.selected_range.clone()].to_string())
     }
 
-    /// Cuts the selection when not masked, returning the removed text.
+    /// Cuts the selection when not sensitive/masked, returning the removed text.
     pub fn cut_selection(&mut self) -> Option<String> {
         let copied = self.copy_selection()?;
         self.replace_text_in_range(None, "");
@@ -336,7 +378,7 @@ impl TextInputState {
         } else {
             raw.replace("\r\n", " ").replace(['\r', '\n'], " ")
         };
-        if sanitized.is_empty() && self.selected_range.is_empty() {
+        if sanitized.is_empty() {
             return false;
         }
         self.replace_text_in_range(None, &sanitized)
@@ -358,7 +400,7 @@ impl TextInputState {
             .unwrap_or_else(|| self.selected_range.clone());
 
         let clean: String = raw_text.chars().filter(|c| !c.is_control()).collect();
-        if clean.is_empty() && !raw_text.is_empty() && range.is_empty() {
+        if clean.is_empty() && !raw_text.is_empty() {
             return None;
         }
         if self.content.len().saturating_sub(range.len()) + clean.len() > self.max_len {
@@ -382,6 +424,8 @@ impl TextInputState {
         new_text: &str,
     ) -> bool {
         let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
+            // Do not leave a rejected IME commit stuck in composition mode.
+            self.marked_range = None;
             return false;
         };
         let cursor = start + clean.len();
@@ -561,21 +605,36 @@ impl TextInput {
         self.state.is_masked()
     }
 
+    pub fn is_composing(&self) -> bool {
+        self.state.is_composing()
+    }
+
+    fn drop_cached_layout(&mut self) {
+        self.last_layout = None;
+        self.last_bounds = None;
+    }
+
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
         self.state.set_masked(masked);
+        self.drop_cached_layout();
         self.scroll_x = px(0.);
         cx.notify();
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        let was_empty = self.state.is_empty();
         self.state.clear();
+        self.drop_cached_layout();
         self.scroll_x = px(0.);
-        cx.emit(TextInputEvent::Changed);
+        if !was_empty {
+            cx.emit(TextInputEvent::Changed);
+        }
         cx.notify();
     }
 
     pub fn take_text(&mut self, cx: &mut Context<Self>) -> String {
         let taken = self.state.take_text();
+        self.drop_cached_layout();
         self.scroll_x = px(0.);
         cx.emit(TextInputEvent::Changed);
         cx.notify();
@@ -584,6 +643,7 @@ impl TextInput {
 
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.state.set_text(text);
+        self.drop_cached_layout();
         self.scroll_x = px(0.);
         cx.emit(TextInputEvent::Changed);
         cx.notify();
@@ -685,6 +745,9 @@ impl TextInput {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         window.focus(&self.focus_handle);
         self.is_selecting = true;
         let offset = self.index_for_mouse_position(event.position);
@@ -701,6 +764,9 @@ impl TextInput {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         if self.is_selecting {
             let offset = self.index_for_mouse_position(event.position);
             self.state.select_to(offset);
@@ -735,6 +801,9 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
+        if self.state.is_sensitive() || self.state.is_masked() {
+            return None;
+        }
         let range = self.state.range_from_utf16(&range_utf16);
         actual_range.replace(self.state.range_to_utf16(&range));
         Some(self.state.text()[range].to_string())
@@ -763,8 +832,11 @@ impl EntityInputHandler for TextInput {
             .map(|r| self.state.range_to_utf16(r))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.state.unmark_text();
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.is_composing() {
+            self.state.unmark_text();
+            cx.notify();
+        }
     }
 
     fn replace_text_in_range(
@@ -1174,12 +1246,30 @@ mod tests {
         assert!(input.backspace());
         assert_eq!(input.text(), "scret-pass");
 
-        // Revealing allows copy/cut while keeping newline stripping on paste.
+        // Revealing keeps copy/cut blocked on sensitive inputs, and keeps newline stripping on paste.
         input.set_masked(false);
         input.select_all();
-        assert_eq!(input.copy_selection().as_deref(), Some("scret-pass"));
+        assert_eq!(
+            input.copy_selection(),
+            None,
+            "sensitive input must still block copy while revealed"
+        );
+        assert_eq!(
+            input.cut_selection(),
+            None,
+            "sensitive input must still block cut while revealed"
+        );
         assert!(input.paste_text("new\nkey"));
         assert_eq!(input.text(), "newkey");
+
+        // Regular (non-sensitive) input allows copy/cut normally.
+        let mut plain = TextInputState::new("Search", 64);
+        assert!(plain.paste_text("hello\nworld"));
+        assert_eq!(plain.text(), "hello world");
+        plain.select_all();
+        assert_eq!(plain.copy_selection().as_deref(), Some("hello world"));
+        assert_eq!(plain.cut_selection().as_deref(), Some("hello world"));
+        assert!(plain.is_empty());
     }
 
     #[test]
@@ -1202,13 +1292,31 @@ mod tests {
         assert!(input.paste_text("5678"));
         assert_eq!(input.text(), "12345678");
 
+        // Rejected IME commit that exceeds max_len clears marked_range so Enter is never stuck.
+        let mut ime = TextInputState::new_masked("Passphrase", 6);
+        assert!(ime.replace_text_in_range(None, "abcd"));
+        assert!(ime.replace_and_mark_text_in_range(None, "ef", None));
+        assert!(ime.is_composing());
+        assert!(!ime.replace_text_in_range(None, "efgh"));
+        assert!(
+            !ime.is_composing(),
+            "rejected IME commit must clear marked_range"
+        );
+        assert_eq!(ime.text(), "abcdef");
+
+        // Explicit cursor/selection movement clears active marked_range.
+        assert!(ime.replace_and_mark_text_in_range(Some(4..6), "xy", None));
+        assert!(ime.is_composing());
+        ime.move_to(0);
+        assert!(!ime.is_composing());
+
         let taken = input.take_text();
         assert_eq!(taken, "12345678");
         assert!(input.is_empty());
     }
 
     #[test]
-    fn filters_control_characters_in_direct_and_ime_input() {
+    fn filters_control_characters_and_preserves_selection_on_noop_input() {
         let mut input = TextInputState::new_masked("Passphrase", 63);
         assert!(!input.replace_text_in_range(None, "\x00\x1b\t\n"));
         assert!(input.is_empty());
@@ -1216,7 +1324,22 @@ mod tests {
         assert!(input.replace_text_in_range(None, "ab\tcd\x07"));
         assert_eq!(input.text(), "abcd");
 
+        // Control-char-only input or newline-only paste must NOT delete an active selection.
+        input.select_all();
+        assert!(!input.replace_text_in_range(None, "\t\r\n\x1b"));
+        assert_eq!(input.text(), "abcd");
+        assert!(!input.paste_text("\r\n\n"));
+        assert_eq!(input.text(), "abcd");
+
+        input.end();
         assert!(input.replace_and_mark_text_in_range(None, "e\nf", None));
         assert_eq!(input.text(), "abcdef");
+
+        // set_text also filters control characters and Debug redacts sensitive content.
+        input.set_text("top\nsecret\x07");
+        assert_eq!(input.text(), "topsecret");
+        let dbg = format!("{input:?}");
+        assert!(!dbg.contains("topsecret"), "Debug must redact sensitive content: {dbg}");
+        assert!(dbg.contains("<redacted>"));
     }
 }

@@ -171,6 +171,14 @@ pub struct SoundPage {
     refresh_focus: FocusHandle,
 }
 
+fn run_audio_mutation(
+    backend: &dyn AudioBackend,
+    action: impl FnOnce(&dyn AudioBackend) -> Result<(), SoundError>,
+) -> Result<SoundSnapshot, SoundError> {
+    action(backend)?;
+    backend.fetch()
+}
+
 impl SoundPage {
     pub fn new(backend: Arc<dyn AudioBackend>, cx: &mut Context<Settings>) -> Self {
         Self {
@@ -227,10 +235,9 @@ impl SoundPage {
         }
         let backend = Arc::clone(&self.backend);
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            action(backend.as_ref())?;
-            backend.fetch()
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { run_audio_mutation(backend.as_ref(), action) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -417,9 +424,9 @@ impl SettingsPage for SoundPage {
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Settings>) {
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.state.begin_refresh() {
-            return;
+            return false;
         }
         let backend = Arc::clone(&self.backend);
         cx.notify();
@@ -445,6 +452,7 @@ impl SettingsPage for SoundPage {
             });
         })
         .detach();
+        true
     }
 
     fn can_refresh(&self) -> bool {
@@ -470,7 +478,9 @@ impl SettingsPage for SoundPage {
             None,
             p,
             window,
-            |this, _, cx| this.pages.sound.refresh(cx),
+            |this, _, cx| {
+                this.pages.sound.refresh(cx);
+            },
             cx,
         ));
 
@@ -613,8 +623,9 @@ mod tests {
         // Mutation busy-lock survives watcher snapshots triggered mid-mutation.
         assert!(state.begin_mutation());
         assert!(!state.begin_mutation());
-        audio.set_volume(32, 0.5).unwrap();
-        assert!(state.apply_synced_snapshot(audio.fetch().unwrap()));
+        assert!(!state.begin_refresh());
+        let res = run_audio_mutation(&audio, |b| b.set_volume(32, 0.5));
+        assert!(state.apply_synced_snapshot(res.unwrap()));
         assert!(
             state.async_state.busy,
             "watcher sync during mutation must not clear busy lock"

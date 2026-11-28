@@ -92,6 +92,14 @@ pub struct BluetoothPage {
     power_focus: FocusHandle,
 }
 
+fn run_bluetooth_mutation(
+    backend: &dyn BluetoothBackend,
+    action: impl FnOnce(&dyn BluetoothBackend) -> Result<(), BluetoothError>,
+) -> Result<BluetoothState, BluetoothError> {
+    action(backend)?;
+    Ok(backend.fetch())
+}
+
 impl BluetoothPage {
     pub fn new(backend: Arc<dyn BluetoothBackend>, cx: &mut Context<Settings>) -> Self {
         Self {
@@ -117,10 +125,9 @@ impl BluetoothPage {
         let done_status = done_status.into();
         let backend = Arc::clone(&self.backend);
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            action(backend.as_ref())?;
-            Ok::<_, BluetoothError>(backend.fetch())
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { run_bluetooth_mutation(backend.as_ref(), action) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -439,9 +446,9 @@ impl SettingsPage for BluetoothPage {
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Settings>) {
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.state.begin_refresh() {
-            return;
+            return false;
         }
         let backend = Arc::clone(&self.backend);
         cx.notify();
@@ -465,6 +472,7 @@ impl SettingsPage for BluetoothPage {
             });
         })
         .detach();
+        true
     }
 
     fn can_refresh(&self) -> bool {
@@ -490,7 +498,9 @@ impl SettingsPage for BluetoothPage {
             None,
             p,
             window,
-            |this, _, cx| this.pages.bluetooth.refresh(cx),
+            |this, _, cx| {
+                this.pages.bluetooth.refresh(cx);
+            },
             cx,
         ));
 
@@ -598,27 +608,25 @@ mod tests {
 
         let mut state = BluetoothPageState::new();
         assert!(state.begin_refresh());
+        assert!(!state.begin_mutation("Blocked while refreshing"));
         state.finish_refresh(bt.fetch());
         assert_eq!(state.footer_status(), "Bluetooth is off");
 
         assert!(state.begin_mutation("Turning Bluetooth on…"));
         assert!(!state.begin_mutation("Concurrent op"));
-        bt.set_powered("/org/bluez/hci0", true).unwrap();
-        assert!(state.finish_mutation(Ok(bt.fetch()), "Bluetooth turned on.").is_ok());
+        let res = run_bluetooth_mutation(&bt, |b| b.set_powered("/org/bluez/hci0", true));
+        assert!(state.finish_mutation(res, "Bluetooth turned on.").is_ok());
         state.async_state.status.clear();
         assert_eq!(state.footer_status(), "Bluetooth on · Ready");
 
         assert!(state.begin_mutation("Pairing…"));
-        assert!(
-            state
-                .finish_mutation(bt.pair("/org/bluez/hci0/dev_1").map(|()| bt.fetch()), "Paired.")
-                .is_err()
-        );
+        let pair_res = run_bluetooth_mutation(&bt, |b| b.pair("/org/bluez/hci0/dev_1"));
+        assert!(state.finish_mutation(pair_res, "Paired.").is_err());
         assert_eq!(state.async_state.error(), Some("Pairing timed out"));
 
         assert!(state.begin_mutation("Connecting…"));
-        bt.connect("/org/bluez/hci0/dev_1").unwrap();
-        assert!(state.finish_mutation(Ok(bt.fetch()), "Connected.").is_ok());
+        let conn_res = run_bluetooth_mutation(&bt, |b| b.connect("/org/bluez/hci0/dev_1"));
+        assert!(state.finish_mutation(conn_res, "Connected.").is_ok());
         state.async_state.status.clear();
         assert_eq!(state.footer_status(), "Bluetooth on · 1 connected");
     }

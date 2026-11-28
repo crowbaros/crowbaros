@@ -44,10 +44,10 @@ are from before Void, and Base does not use them.
 | --- | --- |
 | Tab / Shift+Tab | Move visible focus |
 | Enter / Space | Activate the focused control |
-| Ctrl+S | Save changes |
-| Ctrl+Z | Undo preview changes |
+| Ctrl+S | Save or apply draft changes on the active page (Appearance or Displays) |
+| Ctrl+Z | Undo draft changes on the active page (Appearance or Displays) |
 | Ctrl+Q | Close with unsaved-change protection |
-| Escape | Cancel the close confirmation |
+| Escape | Cancel the close confirmation or active Wi-Fi passphrase prompt |
 | Drag title bar | Request a move; maximize/restore is tracked in #36 |
 
 `src/settings.rs` owns model/storage, `src/session.rs` owns motion integration,

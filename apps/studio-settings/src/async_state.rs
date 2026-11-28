@@ -107,20 +107,10 @@ impl<T> AsyncState<T> {
         true
     }
 
-    /// Attempts to start a mutation. Returns `false` if another mutation is
-    /// already running.
+    /// Attempts to start a mutation. Strictly mutually exclusive with any
+    /// in-flight load, refresh, or other mutation so a stale refresh can never
+    /// overwrite a newer mutation result or erase a mutation error.
     pub fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
-        if self.busy {
-            return false;
-        }
-        self.busy = true;
-        self.error = None;
-        self.status = pending_status.into();
-        true
-    }
-
-    /// Attempts to start a mutation that also cannot overlap with a refresh.
-    pub fn begin_exclusive_mutation(&mut self, pending_status: impl Into<String>) -> bool {
         if self.is_in_flight() {
             return false;
         }
@@ -130,8 +120,7 @@ impl<T> AsyncState<T> {
         true
     }
 
-    /// Completes an in-flight refresh with fresh data without disturbing any
-    /// concurrent mutation's busy lock.
+    /// Completes an in-flight refresh with fresh data.
     pub fn finish_ready(&mut self, value: T) {
         self.refreshing = false;
         self.data = AsyncData::Ready(value);
@@ -239,23 +228,35 @@ mod tests {
     }
 
     #[test]
-    fn refresh_completion_and_sync_never_clear_concurrent_mutation_busy_lock() {
+    fn refresh_and_mutation_are_mutually_exclusive_and_watcher_sync_preserves_busy() {
         let mut state: AsyncState<u32> = AsyncState::new();
+
+        // Refresh in flight blocks starting a mutation until refresh finishes.
         assert!(state.begin_refresh());
-        assert!(state.begin_mutation("Mutating…"));
-        assert!(state.busy && state.refreshing);
-
-        // Refresh finishing mid-mutation clears `refreshing` only, keeping `busy`.
+        assert!(!state.begin_mutation("Mutating during refresh…"));
+        assert!(!state.busy && state.refreshing);
         state.finish_ready(42);
-        assert!(!state.refreshing);
-        assert!(state.busy, "mutation lock must survive refresh completion");
-        assert!(!state.begin_mutation("Second mutation"));
+        assert_eq!(state.value(), Some(&42));
+        assert!(!state.is_in_flight());
 
-        // Watcher sync updates data without touching busy or error.
+        // Mutation in flight blocks starting a refresh or another mutation.
+        assert!(state.begin_mutation("Mutating…"));
+        assert!(!state.begin_refresh());
+        assert!(!state.begin_mutation("Second mutation"));
+        assert!(state.busy && !state.refreshing);
+
+        // Out-of-band watcher sync updates data without clearing busy or inline error.
         state.error = Some("keep me".into());
         state.sync_value(99);
         assert_eq!(state.value(), Some(&99));
         assert!(state.busy);
         assert_eq!(state.error(), Some("keep me"));
+
+        // Mutation completion supersedes synced value and unlocks refresh.
+        state.finish_mutation_ok(100, "Done.");
+        assert!(!state.is_in_flight());
+        assert_eq!(state.value(), Some(&100));
+        assert_eq!(state.error(), None);
+        assert!(state.begin_refresh());
     }
 }

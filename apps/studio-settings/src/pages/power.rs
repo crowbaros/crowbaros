@@ -56,11 +56,6 @@ impl PowerState {
         if !self.async_state.begin_mutation("Updating power timers…") {
             return None;
         }
-        let live = self.is_live();
-        self.async_state.data = crate::async_state::AsyncData::Ready(PowerData {
-            settings: clean.clone(),
-            live,
-        });
         Some(clean)
     }
 
@@ -156,9 +151,9 @@ impl SettingsPage for PowerPage {
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Settings>) {
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.state.begin_refresh() {
-            return;
+            return false;
         }
         let fulcrum = Arc::clone(&self.fulcrum);
         cx.notify();
@@ -179,10 +174,15 @@ impl SettingsPage for PowerPage {
             });
         })
         .detach();
+        true
     }
 
     fn can_refresh(&self) -> bool {
         self.state.async_state.can_refresh()
+    }
+
+    fn blocks_close(&self) -> bool {
+        self.state.async_state.busy
     }
 
     fn footer_status(&self) -> String {
@@ -205,7 +205,9 @@ impl SettingsPage for PowerPage {
             Some((if live { "Live via Fulcrum" } else { "Saved locally" }, live)),
             p,
             window,
-            |this, _, cx| this.pages.power.refresh(cx),
+            |this, _, cx| {
+                this.pages.power.refresh(cx);
+            },
             cx,
         ));
 
@@ -298,7 +300,30 @@ mod tests {
     use crate::fulcrum::FulcrumError;
     use crate::input_config::InputSettings;
     use std::fs;
+    use std::path::PathBuf;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static SEQ: AtomicUsize = AtomicUsize::new(0);
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "cb-power-page-{}-{label}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     struct LiveFulcrum {
         power: Mutex<PowerSettings>,
@@ -332,9 +357,8 @@ mod tests {
 
     #[test]
     fn power_state_applies_live_and_persists_or_surfaces_rejection() {
-        let dir = std::env::temp_dir().join(format!("cb-power-page-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let cfg_path = dir.join("crowbaros/power.json");
+        let dir = TempDir::new("live");
+        let cfg_path = dir.0.join("crowbaros/power.json");
 
         let fulcrum = LiveFulcrum {
             power: Mutex::new(PowerSettings {
@@ -346,6 +370,10 @@ mod tests {
         };
         let mut state = PowerState::new();
         assert!(state.begin_refresh());
+        assert!(
+            state.begin_apply(PowerSettings::default()).is_none(),
+            "apply must be blocked while refresh is in flight"
+        );
         let (loaded, live) = power_config::load_live_or_saved_with(&fulcrum, Some(&cfg_path));
         state.finish_refresh(loaded, live);
         assert!(state.is_live());
@@ -361,9 +389,10 @@ mod tests {
             .map(|l| (clean, l));
         assert_eq!(state.finish_apply(res), Ok(true));
         assert_eq!(state.footer_status(), "Power & lock timers updated live.");
+        assert_eq!(state.current().lock_after_secs, 900);
         assert_eq!(power_config::load_from(&cfg_path).unwrap().unwrap().lock_after_secs, 900);
 
-        // Bridge error surfaces cleanly without overwriting state as succeeded.
+        // Bridge error surfaces cleanly without overwriting committed state.
         let failing = LiveFulcrum {
             power: Mutex::new(PowerSettings::default()),
             fail_configure: true,
@@ -373,6 +402,15 @@ mod tests {
             .map(|l| (clean2, l));
         assert!(state.finish_apply(err).is_err());
         assert_eq!(state.async_state.error(), Some("bridge refused timer"));
-        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            state.current().lock_after_secs,
+            900,
+            "rejected apply must preserve previous committed lock timer"
+        );
+        assert_eq!(
+            state.current().suspend_after_secs,
+            3600,
+            "rejected apply must preserve previous committed suspend timer"
+        );
     }
 }

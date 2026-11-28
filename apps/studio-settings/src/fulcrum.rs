@@ -231,7 +231,7 @@ impl FulcrumControl for SocketFulcrumControl {
         let path =
             self.resolve_path("Fulcrum settings bridge is not available in this session.")?;
         let clean = settings.clone().clamped();
-        exchange_at(
+        let reply = exchange_at(
             &path,
             &json!({
                 "op": "configure_input",
@@ -245,6 +245,11 @@ impl FulcrumControl for SocketFulcrumControl {
             "Fulcrum settings bridge is not available in this session.",
             "Fulcrum rejected input change.",
         )?;
+        if reply["reply"].as_str() != Some("ok") {
+            return Err(FulcrumError::Failed(
+                "Unexpected reply when updating input settings.".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -275,7 +280,7 @@ impl FulcrumControl for SocketFulcrumControl {
         let path =
             self.resolve_path("Fulcrum settings bridge is not available in this session.")?;
         let clean = settings.clone().clamped();
-        exchange_at(
+        let reply = exchange_at(
             &path,
             &json!({
                 "op": "configure_power",
@@ -286,6 +291,11 @@ impl FulcrumControl for SocketFulcrumControl {
             "Fulcrum settings bridge is not available in this session.",
             "Fulcrum rejected power change.",
         )?;
+        if reply["reply"].as_str() != Some("ok") {
+            return Err(FulcrumError::Failed(
+                "Unexpected reply when updating power settings.".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -352,24 +362,30 @@ mod tests {
     }
 
     #[test]
-    fn socket_control_rejects_oversized_and_error_replies() {
+    fn socket_control_rejects_oversized_error_and_unexpected_replies() {
         let path = short_socket_path("oversized");
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
-            for kind in ["oversized", "error"] {
+            for kind in ["oversized", "error", "unexpected_input", "unexpected_power"] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
                 let _ = BufReader::new(stream.try_clone().unwrap()).read_line(&mut line);
-                if kind == "oversized" {
-                    let huge = format!(
-                        "{{\"reply\":\"input_config\",\"pad\":\"{}\"}}\n",
-                        "x".repeat(MAX_BRIDGE_REPLY + 128)
-                    );
-                    let _ = stream.write_all(huge.as_bytes());
-                } else {
-                    let _ = stream
-                        .write_all(b"{\"reply\":\"error\",\"message\":\"invalid layout\"}\n");
+                match kind {
+                    "oversized" => {
+                        let huge = format!(
+                            "{{\"reply\":\"input_config\",\"pad\":\"{}\"}}\n",
+                            "x".repeat(MAX_BRIDGE_REPLY + 128)
+                        );
+                        let _ = stream.write_all(huge.as_bytes());
+                    }
+                    "error" => {
+                        let _ = stream
+                            .write_all(b"{\"reply\":\"error\",\"message\":\"invalid layout\"}\n");
+                    }
+                    _ => {
+                        let _ = stream.write_all(b"{\"reply\":\"unexpected\"}\n");
+                    }
                 }
             }
         });
@@ -380,6 +396,12 @@ mod tests {
 
         let err = client.configure_input(&InputSettings::default()).unwrap_err();
         assert_eq!(err, FulcrumError::Failed("invalid layout".into()));
+
+        let err = client.configure_input(&InputSettings::default()).unwrap_err();
+        assert!(err.message().contains("Unexpected reply"), "{err:?}");
+
+        let err = client.configure_power(&PowerSettings::default()).unwrap_err();
+        assert!(err.message().contains("Unexpected reply"), "{err:?}");
 
         server.join().unwrap();
         let _ = std::fs::remove_file(&path);

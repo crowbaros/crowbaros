@@ -574,10 +574,11 @@ impl AppearancePage {
 }
 
 impl SettingsPage for AppearancePage {
-    fn refresh(&mut self, cx: &mut Context<Settings>) {
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         let theme_store = ThemeStore::for_user().ok();
-        self.state.reload(theme_store.as_ref());
+        let ok = self.state.reload(theme_store.as_ref());
         cx.notify();
+        ok
     }
 
     fn dirty(&self) -> bool {
@@ -588,10 +589,10 @@ impl SettingsPage for AppearancePage {
         self.state.has_unsaved_edits()
     }
 
-    fn save(&mut self, cx: &mut Context<Settings>) {
+    fn save(&mut self, cx: &mut Context<Settings>) -> bool {
         let Some((store, expected, draft, builtin_wallpaper_selected)) = self.state.begin_save()
         else {
-            return;
+            return false;
         };
         let motion_connect = self.motion_connect.clone();
         cx.notify();
@@ -648,12 +649,16 @@ impl SettingsPage for AppearancePage {
             });
         })
         .detach();
+        true
     }
 
-    fn undo(&mut self, cx: &mut Context<Settings>) {
+    fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
         if self.state.undo() {
             log::info!("STUDIO event=undo");
             cx.notify();
+            true
+        } else {
+            false
         }
     }
 
@@ -677,7 +682,7 @@ impl SettingsPage for AppearancePage {
         !self.state.busy
     }
 
-    fn is_busy(&self) -> bool {
+    fn blocks_close(&self) -> bool {
         self.state.busy
     }
 

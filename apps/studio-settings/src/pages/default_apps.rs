@@ -140,9 +140,9 @@ impl SettingsPage for DefaultAppsPage {
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Settings>) {
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.state.begin_refresh() {
-            return;
+            return false;
         }
         let paths = self.paths.clone();
         cx.notify();
@@ -158,10 +158,15 @@ impl SettingsPage for DefaultAppsPage {
             });
         })
         .detach();
+        true
     }
 
     fn can_refresh(&self) -> bool {
         self.state.async_state.can_refresh()
+    }
+
+    fn blocks_close(&self) -> bool {
+        self.state.async_state.busy
     }
 
     fn footer_status(&self) -> String {
@@ -183,7 +188,9 @@ impl SettingsPage for DefaultAppsPage {
             None,
             p,
             window,
-            |this, _, cx| this.pages.default_apps.refresh(cx),
+            |this, _, cx| {
+                this.pages.default_apps.refresh(cx);
+            },
             cx,
         ));
 
@@ -296,27 +303,50 @@ impl SettingsPage for DefaultAppsPage {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static SEQ: AtomicUsize = AtomicUsize::new(0);
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "cb-defaults-page-{}-{label}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn default_apps_state_discovers_and_updates_against_temp_directory() {
-        let dir = std::env::temp_dir().join(format!("cb-defaults-page-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let apps_dir = dir.join("applications");
+        let dir = TempDir::new("discover");
+        let apps_dir = dir.0.join("applications");
         fs::create_dir_all(&apps_dir).unwrap();
         fs::write(
             apps_dir.join("firefox.desktop"),
             "[Desktop Entry]\nName=Firefox\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\nCategories=WebBrowser;\n",
         )
         .unwrap();
-        let user_mime = dir.join("config/mimeapps.list");
+        let user_mime = dir.0.join("config/mimeapps.list");
         let paths = DefaultAppsPaths {
             user_mimeapps: Some(user_mime.clone()),
-            system_mimeapps: dir.join("etc/mimeapps.list"),
+            system_mimeapps: dir.0.join("etc/mimeapps.list"),
             desktop_dirs: vec![apps_dir],
         };
 
         let mut state = DefaultAppsState::new();
         assert!(state.begin_refresh());
+        assert!(!state.begin_update(AppCategory::Browser, "Firefox"));
         state.finish_refresh(default_apps::load_default_apps_from(&paths));
         assert_eq!(state.categories().len(), 6);
         assert_eq!(state.footer_status(), "6 default app categories");
@@ -336,6 +366,5 @@ mod tests {
             state.categories()[0].current.as_deref(),
             Some("firefox.desktop")
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 }

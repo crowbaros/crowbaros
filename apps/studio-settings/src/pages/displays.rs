@@ -111,7 +111,7 @@ impl DisplaysState {
     }
 
     pub fn set_scale(&mut self, selected: usize, scale: i32) -> bool {
-        if self.async_state.busy {
+        if self.async_state.is_in_flight() {
             return false;
         }
         let Some(data) = self.async_state.value_mut() else {
@@ -127,7 +127,7 @@ impl DisplaysState {
     }
 
     pub fn set_mode(&mut self, selected: usize, mode: DisplayMode) -> bool {
-        if self.async_state.busy {
+        if self.async_state.is_in_flight() {
             return false;
         }
         let Some(data) = self.async_state.value_mut() else {
@@ -145,7 +145,7 @@ impl DisplaysState {
     }
 
     pub fn arrange_selected(&mut self, side: RelativeSide) -> bool {
-        if self.async_state.busy {
+        if self.async_state.is_in_flight() {
             return false;
         }
         let Some(data) = self.async_state.value_mut() else {
@@ -162,7 +162,7 @@ impl DisplaysState {
     }
 
     pub fn begin_apply(&mut self) -> Option<(Vec<OutputInfo>, Vec<OutputDraft>, Option<String>)> {
-        if !self.dirty() || !self.async_state.begin_exclusive_mutation("Applying…") {
+        if !self.dirty() || !self.async_state.begin_mutation("Applying…") {
             return None;
         }
         let data = self.async_state.value()?;
@@ -196,7 +196,7 @@ impl DisplaysState {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.async_state.busy {
+        if self.async_state.is_in_flight() {
             return false;
         }
         if let Some(data) = self.async_state.value_mut() {
@@ -238,6 +238,16 @@ impl DisplaysPage {
     }
 }
 
+fn run_apply_outputs(
+    fulcrum: &dyn FulcrumControl,
+    live: &[OutputInfo],
+    drafts: &[OutputDraft],
+) -> Result<(Vec<String>, Vec<OutputInfo>), DisplayError> {
+    let applied = fulcrum.apply_outputs(live, drafts)?;
+    let refreshed = fulcrum.fetch_outputs()?;
+    Ok((applied, refreshed))
+}
+
 impl SettingsPage for DisplaysPage {
     fn on_enter(&mut self, cx: &mut Context<Settings>) {
         if self.state.async_state.is_idle() {
@@ -245,9 +255,9 @@ impl SettingsPage for DisplaysPage {
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Settings>) {
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         let Some(previous_name) = self.state.begin_refresh() else {
-            return;
+            return false;
         };
         let fulcrum = Arc::clone(&self.fulcrum);
         cx.notify();
@@ -274,23 +284,22 @@ impl SettingsPage for DisplaysPage {
             });
         })
         .detach();
+        true
     }
 
     fn dirty(&self) -> bool {
         self.state.dirty()
     }
 
-    fn save(&mut self, cx: &mut Context<Settings>) {
+    fn save(&mut self, cx: &mut Context<Settings>) -> bool {
         let Some((live, drafts, previous_name)) = self.state.begin_apply() else {
-            return;
+            return false;
         };
         let fulcrum = Arc::clone(&self.fulcrum);
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            let applied = fulcrum.apply_outputs(&live, &drafts)?;
-            let refreshed = fulcrum.fetch_outputs()?;
-            Ok::<_, DisplayError>((applied, refreshed))
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { run_apply_outputs(fulcrum.as_ref(), &live, &drafts) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -312,12 +321,16 @@ impl SettingsPage for DisplaysPage {
             });
         })
         .detach();
+        true
     }
 
-    fn undo(&mut self, cx: &mut Context<Settings>) {
+    fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
         if self.state.undo() {
             log::info!("STUDIO event=display-undo");
             cx.notify();
+            true
+        } else {
+            false
         }
     }
 
@@ -341,7 +354,7 @@ impl SettingsPage for DisplaysPage {
         self.state.async_state.can_refresh()
     }
 
-    fn is_busy(&self) -> bool {
+    fn blocks_close(&self) -> bool {
         self.state.async_state.busy
     }
 
@@ -354,6 +367,7 @@ impl SettingsPage for DisplaysPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        let in_flight = self.state.async_state.is_in_flight();
         let mut page = div().flex().flex_col().gap_4().child(page_header(
             "Displays",
             "Resolution, scale, and layout for connected monitors.",
@@ -364,7 +378,9 @@ impl SettingsPage for DisplaysPage {
             None,
             p,
             window,
-            |this, _, cx| this.pages.displays.refresh(cx),
+            |this, _, cx| {
+                this.pages.displays.refresh(cx);
+            },
             cx,
         ));
 
@@ -531,8 +547,8 @@ impl SettingsPage for DisplaysPage {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text))
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.85))
+                                .when(in_flight, |d| d.opacity(0.45))
+                                .when(!in_flight, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
                                 .child(side.label())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.pages.displays.state.arrange_selected(side) {
@@ -641,6 +657,7 @@ impl SettingsPage for DisplaysPage {
                         SCALES.into_iter().enumerate().map(|(si, scale)| {
                             let is_active = current_scale == scale;
                             action_chip(("display-scale", si), format_scale(scale), p, is_active)
+                                .when(in_flight, |d| d.opacity(0.45))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.pages.displays.state.set_scale(selected, scale) {
                                         this.confirming_close = false;
@@ -681,8 +698,8 @@ impl SettingsPage for DisplaysPage {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.88))
+                    .when(in_flight, |d| d.opacity(0.45))
+                    .when(!in_flight, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
                     .child(
                         div()
                             .flex()
@@ -859,15 +876,36 @@ mod tests {
         assert_eq!(sel_name.as_deref(), Some("HDMI-1"));
         assert!(!state.set_scale(1, 180), "edits locked while applying");
 
-        let applied = fake.apply_outputs(&live, &drafts).unwrap();
-        let refreshed = fake.fetch_outputs().unwrap();
+        let res = run_apply_outputs(&fake, &live, &drafts);
         assert_eq!(
-            state.finish_apply(Ok((applied, refreshed)), sel_name.as_deref()),
+            state.finish_apply(res, sel_name.as_deref()),
             Ok(vec!["HDMI-1".to_string()])
         );
         assert!(!state.dirty());
         assert_eq!(state.async_state.value().unwrap().selected, 1);
         assert_eq!(state.footer_status(), "Display settings applied.");
+
+        // Draft edits and undo must also be blocked while a refresh is in flight.
+        let prev = state.begin_refresh().unwrap();
+        assert!(!state.set_scale(1, 180), "scale edit locked during refresh");
+        assert!(
+            !state.set_mode(
+                1,
+                DisplayMode {
+                    width: 1280,
+                    height: 720,
+                    refresh: 60000,
+                }
+            ),
+            "mode edit locked during refresh"
+        );
+        assert!(
+            !state.arrange_selected(RelativeSide::Left),
+            "arrangement edit locked during refresh"
+        );
+        assert!(!state.undo(), "undo locked during refresh");
+        assert!(state.begin_apply().is_none(), "apply locked during refresh");
+        state.finish_refresh(fake.fetch_outputs(), prev.as_deref());
 
         // Undo and failure handling
         let failing = FakeFulcrum {
@@ -876,7 +914,7 @@ mod tests {
         };
         assert!(state.set_scale(1, 240));
         let (live, drafts, sel_name) = state.begin_apply().unwrap();
-        let err = failing.apply_outputs(&live, &drafts).map(|a| (a, vec![]));
+        let err = run_apply_outputs(&failing, &live, &drafts);
         assert!(state.finish_apply(err, sel_name.as_deref()).is_err());
         assert_eq!(state.async_state.error(), Some("mode rejected"));
         assert!(state.undo());

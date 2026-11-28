@@ -120,15 +120,23 @@ pub enum FooterMode {
 pub trait SettingsPage {
     fn on_enter(&mut self, _cx: &mut Context<Settings>) {}
     fn on_leave(&mut self, _cx: &mut Context<Settings>) {}
-    fn refresh(&mut self, cx: &mut Context<Settings>);
+    fn prepare_render(&mut self, _p: Palette, _cx: &mut Context<Settings>) {}
+    /// Refreshes or reloads the page. Returns `true` when refresh started or succeeded.
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool;
     fn dirty(&self) -> bool {
         false
     }
     fn has_unsaved_edits(&self) -> bool {
         self.dirty()
     }
-    fn save(&mut self, _cx: &mut Context<Settings>) {}
-    fn undo(&mut self, _cx: &mut Context<Settings>) {}
+    /// Starts saving or applying draft changes. Returns `true` when a save started.
+    fn save(&mut self, _cx: &mut Context<Settings>) -> bool {
+        false
+    }
+    /// Resets unsaved draft changes. Returns `true` when the page actually undid edits.
+    fn undo(&mut self, _cx: &mut Context<Settings>) -> bool {
+        false
+    }
     fn footer_mode(&self) -> FooterMode {
         FooterMode::Refresh
     }
@@ -139,7 +147,8 @@ pub trait SettingsPage {
         false
     }
     fn can_refresh(&self) -> bool;
-    fn is_busy(&self) -> bool {
+    /// True while a persisting write or live apply is in flight and should block closing.
+    fn blocks_close(&self) -> bool {
         false
     }
     fn reload_label(&self) -> &'static str {
@@ -147,7 +156,7 @@ pub trait SettingsPage {
     }
     fn footer_status(&self) -> String;
     fn error(&self) -> Option<String>;
-    fn cancel_escape(&mut self, _cx: &mut Context<Settings>) -> bool {
+    fn cancel_escape(&mut self, _window: &mut Window, _cx: &mut Context<Settings>) -> bool {
         false
     }
     fn clear_transient_status(&mut self) {}
@@ -168,11 +177,11 @@ pub struct Pages {
 }
 
 impl Pages {
-    pub fn new(store: Store, backends: Backends, cx: &mut Context<Settings>) -> Self {
+    pub fn new(store: Store, backends: Backends, window: &mut Window, cx: &mut Context<Settings>) -> Self {
         Self {
             appearance: appearance::AppearancePage::new(store, backends.motion_connect, cx),
             displays: displays::DisplaysPage::new(Arc::clone(&backends.fulcrum), cx),
-            network: network::NetworkPage::new(backends.network, cx),
+            network: network::NetworkPage::new(backends.network, window, cx),
             sound: sound::SoundPage::new(backends.audio, cx),
             bluetooth: bluetooth::BluetoothPage::new(backends.bluetooth, cx),
             input: input::InputPage::new(Arc::clone(&backends.fulcrum), cx),
@@ -211,10 +220,14 @@ impl Pages {
     }
 
     pub fn has_unsaved_edits(&self) -> bool {
-        self.appearance.has_unsaved_edits() || self.displays.has_unsaved_edits()
+        PageId::ALL
+            .iter()
+            .any(|&id| self.active(id).has_unsaved_edits())
     }
 
     pub fn any_save_busy(&self) -> bool {
-        self.appearance.is_busy() || self.displays.is_busy()
+        PageId::ALL
+            .iter()
+            .any(|&id| self.active(id).blocks_close())
     }
 }

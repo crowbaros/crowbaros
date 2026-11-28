@@ -166,7 +166,10 @@ impl NetworkBackend for SystemNetworkBackend {
     }
 
     fn scan(&self, device_path: &str) -> Result<(), NetworkError> {
-        scan_wifi(device_path)
+        scan_wifi(device_path)?;
+        // Give iwd a brief window to populate newly discovered networks before the follow-up fetch.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        Ok(())
     }
 
     fn connect(&self, network_path: &str, passphrase: Option<String>) -> Result<(), NetworkError> {

@@ -65,9 +65,9 @@ impl SettingsPage for AboutPage {
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Settings>) {
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.state.begin_refresh() {
-            return;
+            return false;
         }
         let collector = Arc::clone(&self.collect_system_info);
         cx.notify();
@@ -81,6 +81,7 @@ impl SettingsPage for AboutPage {
             });
         })
         .detach();
+        true
     }
 
     fn can_refresh(&self) -> bool {
@@ -106,7 +107,9 @@ impl SettingsPage for AboutPage {
             None,
             p,
             window,
-            |this, _, cx| this.pages.about.refresh(cx),
+            |this, _, cx| {
+                this.pages.about.refresh(cx);
+            },
             cx,
         ));
 

@@ -59,11 +59,6 @@ impl InputState {
         if !self.async_state.begin_mutation("Applying input settings…") {
             return None;
         }
-        let live = self.is_live();
-        self.async_state.data = crate::async_state::AsyncData::Ready(InputData {
-            settings: clean.clone(),
-            live,
-        });
         Some(clean)
     }
 
@@ -165,9 +160,9 @@ impl SettingsPage for InputPage {
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Settings>) {
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.state.begin_refresh() {
-            return;
+            return false;
         }
         let fulcrum = Arc::clone(&self.fulcrum);
         cx.notify();
@@ -191,10 +186,15 @@ impl SettingsPage for InputPage {
             });
         })
         .detach();
+        true
     }
 
     fn can_refresh(&self) -> bool {
         self.state.async_state.can_refresh()
+    }
+
+    fn blocks_close(&self) -> bool {
+        self.state.async_state.busy
     }
 
     fn footer_status(&self) -> String {
@@ -217,7 +217,9 @@ impl SettingsPage for InputPage {
             Some((if live { "Live via Fulcrum" } else { "Saved locally" }, live)),
             p,
             window,
-            |this, _, cx| this.pages.input.refresh(cx),
+            |this, _, cx| {
+                this.pages.input.refresh(cx);
+            },
             cx,
         ));
 
@@ -472,8 +474,33 @@ mod tests {
     use crate::fulcrum::FulcrumError;
     use crate::power_config::PowerSettings;
     use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct OfflineFulcrum;
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static SEQ: AtomicUsize = AtomicUsize::new(0);
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "cb-input-page-{}-{label}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct OfflineFulcrum {
+        fail_configure: bool,
+    }
     impl FulcrumControl for OfflineFulcrum {
         fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
             Err(DisplayError::Unavailable("offline".into()))
@@ -485,6 +512,9 @@ mod tests {
             Err(FulcrumError::NotConfigured("no socket".into()))
         }
         fn configure_input(&self, _: &InputSettings) -> Result<(), FulcrumError> {
+            if self.fail_configure {
+                return Err(FulcrumError::Failed("bridge rejected layout".into()));
+            }
             Err(FulcrumError::NotConfigured("no socket".into()))
         }
         fn load_power_config(&self) -> Result<PowerSettings, FulcrumError> {
@@ -496,14 +526,20 @@ mod tests {
     }
 
     #[test]
-    fn input_state_persists_to_temp_file_when_fulcrum_socket_is_unconfigured() {
-        let dir = std::env::temp_dir().join(format!("cb-input-page-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let cfg_path = dir.join("crowbaros/input.json");
+    fn input_state_persists_to_temp_file_and_preserves_state_on_rejection() {
+        let dir = TempDir::new("persist");
+        let cfg_path = dir.0.join("crowbaros/input.json");
+        let offline = OfflineFulcrum {
+            fail_configure: false,
+        };
 
         let mut state = InputState::new();
         assert!(state.begin_refresh());
-        let (loaded, live) = input_config::load_live_or_saved_with(&OfflineFulcrum, Some(&cfg_path));
+        assert!(
+            state.begin_apply(InputSettings::default()).is_none(),
+            "apply must be blocked while refresh is in flight"
+        );
+        let (loaded, live) = input_config::load_live_or_saved_with(&offline, Some(&cfg_path));
         state.finish_refresh(loaded, live);
         assert!(!state.is_live());
 
@@ -514,11 +550,30 @@ mod tests {
             ..InputSettings::default()
         };
         let clean = state.begin_apply(next).unwrap();
-        let res = input_config::apply_and_save_with(&OfflineFulcrum, Some(&cfg_path), &clean)
+        let res = input_config::apply_and_save_with(&offline, Some(&cfg_path), &clean)
             .map(|l| (clean, l));
         assert_eq!(state.finish_apply(res), Ok(false));
         assert_eq!(state.footer_status(), "Input settings saved.");
+        assert_eq!(state.current().layout, "de");
         assert_eq!(input_config::load_from(&cfg_path).unwrap().unwrap().layout, "de");
-        let _ = fs::remove_dir_all(&dir);
+
+        // Rejected apply must surface the error without overwriting committed state.
+        let rejecting = OfflineFulcrum {
+            fail_configure: true,
+        };
+        let rejected = InputSettings {
+            layout: "fr".into(),
+            ..state.current()
+        };
+        let clean2 = state.begin_apply(rejected).unwrap();
+        let err = input_config::apply_and_save_with(&rejecting, Some(&cfg_path), &clean2)
+            .map(|l| (clean2, l));
+        assert!(state.finish_apply(err).is_err());
+        assert_eq!(state.async_state.error(), Some("bridge rejected layout"));
+        assert_eq!(
+            state.current().layout,
+            "de",
+            "rejected apply must not overwrite committed input settings"
+        );
     }
 }

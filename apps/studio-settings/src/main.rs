@@ -50,7 +50,7 @@ pub struct Settings {
 impl Settings {
     fn new(store: Store, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("Studio Settings");
-        let pages = Pages::new(store, backends, cx);
+        let pages = Pages::new(store, backends, window, cx);
         window.focus(pages.appearance.initial_focus());
 
         spawn_theme_watcher(cx, |this, active, cx| {
@@ -89,20 +89,33 @@ impl Settings {
         cx.notify();
     }
 
+    fn dismiss_close_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirming_close = false;
+        let target = if self.pages.active(self.page).footer_mode() == FooterMode::SaveUndo {
+            &self.save_focus
+        } else {
+            &self.sidebar_focus[self.page.index()]
+        };
+        window.focus(target);
+        cx.notify();
+    }
+
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
         if self.pages.any_save_busy() {
             return;
         }
-        self.pages.active_mut(self.page).save(cx);
+        if self.pages.active_mut(self.page).save(cx) && self.confirming_close {
+            self.confirming_close = false;
+            cx.notify();
+        }
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         if self.pages.any_save_busy() {
             return;
         }
-        let was_confirming = std::mem::replace(&mut self.confirming_close, false);
-        self.pages.active_mut(self.page).undo(cx);
-        if was_confirming {
+        if self.pages.active_mut(self.page).undo(cx) && self.confirming_close {
+            self.confirming_close = false;
             cx.notify();
         }
     }
@@ -111,9 +124,8 @@ impl Settings {
         if self.pages.any_save_busy() {
             return;
         }
-        let was_confirming = std::mem::replace(&mut self.confirming_close, false);
-        self.pages.active_mut(self.page).refresh(cx);
-        if was_confirming {
+        if self.pages.active_mut(self.page).refresh(cx) && self.confirming_close {
+            self.confirming_close = false;
             cx.notify();
         }
     }
@@ -149,7 +161,7 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.pages.appearance.active_palette();
-        self.pages.network.sync_input(p, cx);
+        self.pages.active_mut(self.page).prepare_render(p, cx);
 
         let save_busy = self.pages.any_save_busy();
         let active = self.pages.active(self.page);
@@ -207,9 +219,7 @@ impl Render for Settings {
                     true,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.confirming_close = false;
-                    window.focus(&this.save_focus);
-                    cx.notify();
+                    this.dismiss_close_confirmation(window, cx);
                 })),
             )
             .child(
@@ -220,9 +230,13 @@ impl Render for Settings {
                     p,
                     window,
                     true,
-                    true,
+                    !save_busy,
                 )
-                .on_click(|_, _, cx| cx.quit()),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.pages.any_save_busy() {
+                        cx.quit();
+                    }
+                })),
             )
         })
         .when(!self.confirming_close && footer_mode == FooterMode::Refresh, |d| {
@@ -285,12 +299,12 @@ impl Render for Settings {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CancelClose, window, cx| {
-                if this.pages.active_mut(this.page).cancel_escape(cx) {
+                if this.pages.active_mut(this.page).cancel_escape(window, cx) {
                     return;
                 }
-                this.confirming_close = false;
-                window.focus(&this.save_focus);
-                cx.notify();
+                if this.confirming_close {
+                    this.dismiss_close_confirmation(window, cx);
+                }
             }))
             .size_full()
             .flex()
