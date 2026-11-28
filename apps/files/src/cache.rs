@@ -521,32 +521,47 @@ impl<J> PaneLoadQueue<J> {
             return Vec::new();
         }
 
-        // Prefer promoting the finishing pane first, then any other panes waiting on the global
-        // cancelled-worker cap.
+        // Visit candidate panes deterministically: finishing pane first, then remaining panes in
+        // ascending ID order, promoting idle (`active.is_none()`) queued panes before panes that
+        // need to retire another active worker.
+        let mut rest: Vec<u64> = self.slots.keys().copied().filter(|&id| id != pane_id).collect();
+        rest.sort_unstable();
         let mut candidates = Vec::with_capacity(self.slots.len());
         if self.slots.contains_key(&pane_id) {
             candidates.push(pane_id);
         }
-        for &id in self.slots.keys() {
-            if id != pane_id {
-                candidates.push(id);
-            }
-        }
+        candidates.extend(rest);
 
         let mut promoted = Vec::new();
-        for target_pane in candidates {
+        // Pass 1: idle slots (`active.is_none()`) add zero cancelled workers.
+        for &target_pane in &candidates {
             let Some(slot) = self.slots.get_mut(&target_pane) else {
                 continue;
             };
-            if slot.queued.is_none() {
+            if slot.queued.is_none() || slot.active.is_some() {
                 continue;
             }
-            let can_promote = if slot.active.is_none() {
-                (active_freed && target_pane == pane_id) || self.cancelled_in_flight.len() < MAX_CANCELLED_IN_FLIGHT
-            } else {
-                self.cancelled_in_flight.len() < MAX_CANCELLED_IN_FLIGHT
+            let under_cap = self.cancelled_in_flight.len() < MAX_CANCELLED_IN_FLIGHT;
+            if !under_cap && !active_freed {
+                continue;
+            }
+            if !under_cap {
+                active_freed = false;
+            }
+            if let Some((next_gen, next_cancel, next_job)) = slot.queued.take() {
+                slot.active = Some((next_gen, next_cancel));
+                promoted.push(next_job);
+            }
+        }
+        // Pass 2: slots replacing an already-running worker consume one cancelled-worker slot.
+        for &target_pane in &candidates {
+            if self.cancelled_in_flight.len() >= MAX_CANCELLED_IN_FLIGHT {
+                break;
+            }
+            let Some(slot) = self.slots.get_mut(&target_pane) else {
+                continue;
             };
-            if !can_promote {
+            if slot.queued.is_none() || slot.active.is_none() {
                 continue;
             }
             if let Some((active_gen, active_cancel)) = slot.active.take() {
@@ -916,9 +931,17 @@ mod tests {
             "retired hung split-pane workers remain counted until they finish"
         );
         assert_eq!(queue.enqueue(100, 1, c_p2, "pane100"), None);
-        let mut promoted = queue.finish(10, 1);
-        promoted.sort_unstable();
-        assert_eq!(promoted, vec!["pane100", "pane99"]);
+        assert_eq!(queue.finish(10, 1), vec!["pane99", "pane100"]);
+
+        // With three retired workers still hung, opening a new split pane while pane 99's active
+        // load is running starts that split pane as soon as pane 99 finishes (reusing the freed
+        // active worker slot without adding another cancelled worker).
+        let c_retire = Arc::new(AtomicBool::new(false));
+        assert_eq!(queue.enqueue(101, 1, c_retire, "retire"), Some("retire"));
+        queue.retain_panes(&[99, 100]);
+        let c_split = Arc::new(AtomicBool::new(false));
+        assert_eq!(queue.enqueue(102, 1, c_split, "new-split"), None);
+        assert_eq!(queue.finish(99, 1), vec!["new-split"]);
     }
 
     #[test]

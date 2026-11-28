@@ -763,13 +763,18 @@ impl FilesController {
         if !self.panes[idx].apply_load(result.generation, result.entries) {
             return (false, None);
         }
+        let mut selected_target = false;
         if let Some(file) = &result.select_file
             && let Some(pos) = self.panes[idx].entries.iter().position(|e| &e.path == file)
         {
             self.panes[idx].selected = Some(pos);
+            selected_target = true;
         }
         let follow_up = if result.listing != current_listing {
-            let next_gen = self.panes[idx].begin_reload(result.select_file);
+            // Once `select_file` is already selected in the pane, use KeepCurrent (`None`) so any
+            // selection change the person makes while the follow-up reload runs is preserved.
+            let prefer = if selected_target { None } else { result.select_file };
+            let next_gen = self.panes[idx].begin_reload(prefer);
             Some(self.pane_load_job(&self.panes[idx], next_gen))
         } else {
             None
@@ -2153,8 +2158,11 @@ mod tests {
         assert_eq!(ctrl.pane().error, None);
 
         // If hidden-file visibility or sort changes during startup, apply_initial_open returns a
-        // follow-up reload using the updated options instead of leaving stale entries on screen.
+        // follow-up reload using the updated options instead of leaving stale entries on screen,
+        // and preserves any selection change the person makes while that follow-up reload runs.
+        let other = dir.path().join("other.txt");
         let hidden = dir.path().join(".secret.txt");
+        fs::write(&other, "other").unwrap();
         fs::write(&hidden, "shh").unwrap();
         let (mut ctrl2, init2, _sidebar2) = FilesController::new(
             dir.path().to_path_buf(),
@@ -2167,6 +2175,9 @@ mod tests {
         let (changed2, follow_up2) = ctrl2.apply_initial_open(init2.run());
         assert!(changed2);
         let reload_job = follow_up2.expect("toggling hidden during startup must queue follow-up reload");
+        // User selects `other.txt` before the follow-up reload finishes.
+        let other_idx = ctrl2.pane().entries.iter().position(|e| e.path == other).unwrap();
+        ctrl2.pane_mut().selected = Some(other_idx);
         assert!(ctrl2.apply_pane_load(reload_job.run()));
         assert!(
             ctrl2.pane().entries.iter().any(|e| e.name == ".secret.txt"),
@@ -2174,7 +2185,8 @@ mod tests {
         );
         assert_eq!(
             ctrl2.pane().selected_entry().map(|e| e.path.as_path()),
-            Some(file.as_path())
+            Some(other.as_path()),
+            "follow-up startup reload must preserve user selection changes made while reloading"
         );
     }
 
