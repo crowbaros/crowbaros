@@ -10,7 +10,10 @@ mod theme;
 mod views;
 
 use assets::Assets;
-use controller::{FilesController, OpenEntryAction, PaneLoadJob, PromptSubmitAction, ReloadBatch};
+use cache::PaneLoadQueue;
+use controller::{
+    CutIdentityJob, FilesController, OpenEntryAction, PaneLoadJob, PromptSubmitAction, QuickPreviewJob, ReloadBatch,
+};
 use crowbar_ui::{load_fonts, spawn_theme_watcher};
 use fs_model::{Entry, SortField};
 use gpui::{
@@ -80,13 +83,20 @@ pub(crate) struct FilesApp {
     last_window_title: String,
     save_in_flight: bool,
     pending_save: Option<SavedState>,
+    pane_loads: PaneLoadQueue<PaneLoadJob>,
+    quick_preview_in_flight: bool,
+    pending_quick_preview: Option<QuickPreviewJob>,
 }
 
 impl FilesApp {
-    fn new(initial_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        initial_dir: PathBuf,
+        active_theme: ActiveTheme,
+        saved: SavedState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let home = fs_model::home_dir();
-        let active_theme = theme::load_active_theme();
-        let saved = SavedState::load();
         let launcher = Arc::new(SystemLauncher);
         let (controller, initial_job) = FilesController::new(home, saved, initial_dir, launcher);
 
@@ -117,12 +127,17 @@ impl FilesApp {
             last_window_title: "Files".into(),
             save_in_flight: false,
             pending_save: None,
+            pane_loads: PaneLoadQueue::default(),
+            quick_preview_in_flight: false,
+            pending_quick_preview: None,
         };
         app.sync_title(window);
         app.run_bg(
             move || initial_job.run(),
             |this, result, cx| {
-                if this.controller.apply_initial_open(result) {
+                if let Ok(result) = result
+                    && this.controller.apply_initial_open(result)
+                {
                     log::info!(
                         "FILES event=opened path={} view={:?}",
                         this.controller.pane().location.title(&this.controller.home),
@@ -173,13 +188,36 @@ impl FilesApp {
 
     // ── Background task runners ───────────────────────────────────────────────
 
+    fn save_pending(&self) -> bool {
+        self.save_in_flight || self.pending_save.is_some()
+    }
+
+    fn maybe_finish_deferred_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.controller.should_finish_quit(self.save_pending()) {
+            cx.quit();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn request_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let can_close = self.controller.request_quit(self.save_pending());
+        if !can_close {
+            cx.notify();
+        }
+        can_close
+    }
+
     fn run_bg<R, Work, Apply>(&mut self, work: Work, apply: Apply, cx: &mut Context<Self>)
     where
         R: Send + 'static,
         Work: FnOnce() -> R + Send + 'static,
-        Apply: FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
+        Apply: FnOnce(&mut Self, std::thread::Result<R>, &mut Context<Self>) + 'static,
     {
-        let task = cx.background_executor().spawn(async move { work() });
+        let task = cx
+            .background_executor()
+            .spawn(async move { std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| apply(this, result, cx));
@@ -197,12 +235,13 @@ impl FilesApp {
 
     fn drain_pending_save(&mut self, cx: &mut Context<Self>) {
         let Some(snapshot) = self.pending_save.take() else {
+            self.maybe_finish_deferred_quit(cx);
             return;
         };
         self.save_in_flight = true;
         self.run_bg(
             move || snapshot.save(),
-            |this, (), cx| {
+            |this, _, cx| {
                 this.save_in_flight = false;
                 this.drain_pending_save(cx);
             },
@@ -211,10 +250,26 @@ impl FilesApp {
     }
 
     fn spawn_pane_load(&mut self, job: PaneLoadJob, cx: &mut Context<Self>) {
+        if let Some(next) = self
+            .pane_loads
+            .enqueue(job.pane_id, job.generation, Arc::clone(&job.cancel), job)
+        {
+            self.run_pane_load(next, cx);
+        }
+    }
+
+    fn run_pane_load(&mut self, job: PaneLoadJob, cx: &mut Context<Self>) {
+        let pane_id = job.pane_id;
+        let generation = job.generation;
         self.run_bg(
             move || job.run(),
-            |this, result, cx| {
-                if this.controller.apply_pane_load(result) {
+            move |this, result, cx| {
+                if let Some(next) = this.pane_loads.finish(pane_id, generation) {
+                    this.run_pane_load(next, cx);
+                }
+                if let Ok(result) = result
+                    && this.controller.apply_pane_load(result)
+                {
                     this.sync_caches(cx);
                     cx.notify();
                 }
@@ -231,7 +286,9 @@ impl FilesApp {
         self.run_bg(
             move || sidebar_job.run(),
             |this, result, cx| {
-                if this.controller.apply_sidebar_load(result) {
+                if let Ok(result) = result
+                    && this.controller.apply_sidebar_load(result)
+                {
                     cx.notify();
                 }
             },
@@ -244,8 +301,36 @@ impl FilesApp {
         self.run_bg(
             move || job.run(),
             |this, result, cx| {
-                if let Some(reload) = this.controller.apply_mutation_result(result) {
-                    this.spawn_reload(reload, cx);
+                match result {
+                    Ok(result) => {
+                        if let Some(reload) = this.controller.apply_mutation_result(result) {
+                            this.spawn_reload(reload, cx);
+                        }
+                    }
+                    Err(_) => {
+                        this.controller.recover_mutation_panic();
+                    }
+                }
+                if !this.maybe_finish_deferred_quit(cx) {
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    fn spawn_cut_identity(&mut self, job: CutIdentityJob, cx: &mut Context<Self>) {
+        let generation = job.generation;
+        self.run_bg(
+            move || job.run(),
+            move |this, result, cx| {
+                match result {
+                    Ok(res) => {
+                        this.controller.apply_cut_identity(res);
+                    }
+                    Err(_) => {
+                        this.controller.recover_cut_identity_panic(generation);
+                    }
                 }
                 cx.notify();
             },
@@ -257,8 +342,37 @@ impl FilesApp {
         self.run_bg(
             move || job.run(),
             |this, result, cx| {
-                this.controller.apply_launch_result(result);
-                cx.notify();
+                if let Ok(result) = result {
+                    this.controller.apply_launch_result(result);
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    fn spawn_quick_preview(&mut self, job: QuickPreviewJob, cx: &mut Context<Self>) {
+        if self.quick_preview_in_flight {
+            self.pending_quick_preview = Some(job);
+            return;
+        }
+        self.run_quick_preview(job, cx);
+    }
+
+    fn run_quick_preview(&mut self, job: QuickPreviewJob, cx: &mut Context<Self>) {
+        self.quick_preview_in_flight = true;
+        self.run_bg(
+            move || job.run(),
+            |this, result, cx| {
+                this.quick_preview_in_flight = false;
+                if let Some(next) = this.pending_quick_preview.take() {
+                    this.run_quick_preview(next, cx);
+                }
+                if let Ok(result) = result
+                    && this.controller.apply_quick_preview_result(result)
+                {
+                    cx.notify();
+                }
             },
             cx,
         );
@@ -270,14 +384,29 @@ impl FilesApp {
         self.schedule_inspector_preview(cx);
     }
 
+    fn sync_selection_caches(&mut self, cx: &mut Context<Self>) {
+        self.schedule_columns(cx);
+        if self.controller.saved.show_inspector || self.controller.overlay.is_some() {
+            self.schedule_image_probe(cx);
+        }
+        self.schedule_inspector_preview(cx);
+    }
+
     fn schedule_columns(&mut self, cx: &mut Context<Self>) {
         let Some(job) = self.controller.sync_columns_job() else {
             return;
         };
+        let req = job.request();
         self.run_bg(
             move || job.run(),
-            |this, result, cx| {
-                let applied = this.controller.apply_columns_result(result);
+            move |this, result, cx| {
+                let applied = match result {
+                    Ok(result) => this.controller.apply_columns_result(result),
+                    Err(_) => {
+                        this.controller.columns_cache.abort_pending(&req);
+                        false
+                    }
+                };
                 this.schedule_columns(cx);
                 if applied {
                     cx.notify();
@@ -291,10 +420,17 @@ impl FilesApp {
         let Some(job) = self.controller.sync_image_probe_job() else {
             return;
         };
+        let req = job.request();
         self.run_bg(
             move || job.run(),
-            |this, result, cx| {
-                let applied = this.controller.apply_image_probe_result(result);
+            move |this, result, cx| {
+                let applied = match result {
+                    Ok(result) => this.controller.apply_image_probe_result(result),
+                    Err(_) => {
+                        this.controller.image_probe.abort_pending(&req);
+                        false
+                    }
+                };
                 this.schedule_image_probe(cx);
                 if applied {
                     cx.notify();
@@ -308,10 +444,17 @@ impl FilesApp {
         let Some(job) = self.controller.sync_inspector_preview_job() else {
             return;
         };
+        let req = job.request();
         self.run_bg(
             move || job.run(),
-            |this, result, cx| {
-                let applied = this.controller.apply_inspector_preview_result(result);
+            move |this, result, cx| {
+                let applied = match result {
+                    Ok(result) => this.controller.apply_inspector_preview_result(result),
+                    Err(_) => {
+                        this.controller.inspector_preview.abort_pending(&req);
+                        false
+                    }
+                };
                 this.schedule_inspector_preview(cx);
                 if applied {
                     cx.notify();
@@ -367,7 +510,7 @@ impl FilesApp {
         cx: &mut Context<Self>,
     ) {
         self.controller.select_entry(pane_idx, row_idx);
-        self.sync_caches(cx);
+        self.sync_selection_caches(cx);
         if double_click {
             self.open_entry(entry, window, cx);
         } else {
@@ -446,13 +589,13 @@ impl FilesApp {
 
     /// A rename or new folder belongs to the folder it was started in, so leaving the folder ends it.
     fn end_prompt(&mut self, window: &mut Window) {
-        if self.controller.prompt.take().is_some() {
+        if self.controller.cancel_prompt() {
             window.focus(&self.focus);
         }
     }
 
     pub(crate) fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.controller.prompt = None;
+        self.controller.cancel_prompt();
         window.focus(&self.focus);
         cx.notify();
     }
@@ -469,7 +612,9 @@ impl FilesApp {
                 self.run_bg(
                     move || job.run(),
                     |this, result, cx| {
-                        if let Some(pane_job) = this.controller.apply_path_resolve(result) {
+                        if let Ok(result) = result
+                            && let Some(pane_job) = this.controller.apply_path_resolve(result)
+                        {
                             this.spawn_pane_load(pane_job, cx);
                             this.sync_caches(cx);
                         }
@@ -550,6 +695,8 @@ impl FilesApp {
         } else {
             let keep_scroll = self.pane_scrolls.remove(active);
             self.pane_scrolls = vec![keep_scroll];
+            let live_ids: Vec<u64> = self.controller.panes.iter().map(|p| p.id).collect();
+            self.pane_loads.retain_panes(&live_ids);
         }
         self.sync_caches(cx);
         cx.notify();
@@ -571,15 +718,15 @@ impl FilesApp {
 
     pub(crate) fn open_quick_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.controller.toggle_quick_preview() {
-            self.run_bg(
-                move || job.run(),
-                |this, result, cx| {
-                    if this.controller.apply_quick_preview_result(result) {
-                        cx.notify();
-                    }
-                },
-                cx,
-            );
+            self.spawn_quick_preview(job, cx);
+        }
+        self.schedule_image_probe(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_quick_preview_for(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        if let Some(job) = self.controller.open_quick_preview_for(entry) {
+            self.spawn_quick_preview(job, cx);
         }
         self.schedule_image_probe(cx);
         cx.notify();
@@ -587,6 +734,7 @@ impl FilesApp {
 
     pub(crate) fn toggle_simple_overlay(&mut self, target: Overlay, cx: &mut Context<Self>) {
         self.controller.toggle_simple_overlay(target);
+        self.schedule_image_probe(cx);
         cx.notify();
     }
 
@@ -597,6 +745,7 @@ impl FilesApp {
 
     pub(crate) fn dismiss_overlay(&mut self, cx: &mut Context<Self>) {
         self.controller.dismiss_overlay();
+        self.schedule_image_probe(cx);
         cx.notify();
     }
 
@@ -634,7 +783,7 @@ impl FilesApp {
         }
         let step = -(self.row_step() as isize);
         self.controller.pane_mut().move_selection(step);
-        self.sync_caches(cx);
+        self.sync_selection_caches(cx);
         self.scroll_selected_into_view();
         cx.notify();
     }
@@ -645,7 +794,7 @@ impl FilesApp {
         }
         let step = self.row_step() as isize;
         self.controller.pane_mut().move_selection(step);
-        self.sync_caches(cx);
+        self.sync_selection_caches(cx);
         self.scroll_selected_into_view();
         cx.notify();
     }
@@ -656,7 +805,7 @@ impl FilesApp {
         }
         if self.controller.saved.view_mode == ViewMode::Grid {
             self.controller.pane_mut().move_selection(-1);
-            self.sync_caches(cx);
+            self.sync_selection_caches(cx);
             self.scroll_selected_into_view();
             cx.notify();
         } else {
@@ -671,7 +820,7 @@ impl FilesApp {
         }
         if self.controller.saved.view_mode == ViewMode::Grid {
             self.controller.pane_mut().move_selection(1);
-            self.sync_caches(cx);
+            self.sync_selection_caches(cx);
             self.scroll_selected_into_view();
             cx.notify();
         } else if let Some(entry) = self.controller.pane().selected_entry().cloned()
@@ -683,14 +832,14 @@ impl FilesApp {
 
     fn on_select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
         self.controller.pane_mut().select_first();
-        self.sync_caches(cx);
+        self.sync_selection_caches(cx);
         self.scroll_selected_into_view();
         cx.notify();
     }
 
     fn on_select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
         self.controller.pane_mut().select_last();
-        self.sync_caches(cx);
+        self.sync_selection_caches(cx);
         self.scroll_selected_into_view();
         cx.notify();
     }
@@ -752,13 +901,10 @@ impl FilesApp {
         );
     }
 
-    pub(crate) fn on_rename(&mut self, _: &RenameItem, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn rename_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         if self.controller.pane().location.is_trash() {
             return;
         }
-        let Some(entry) = self.controller.pane().selected_entry().cloned() else {
-            return;
-        };
         let stem_end = fs_model::rename_stem_end(&entry.name, entry.is_dir);
         self.open_prompt(
             PromptMode::Rename(entry.path),
@@ -768,6 +914,12 @@ impl FilesApp {
             window,
             cx,
         );
+    }
+
+    pub(crate) fn on_rename(&mut self, _: &RenameItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.controller.pane().selected_entry().cloned() {
+            self.rename_entry(entry, window, cx);
+        }
     }
 
     pub(crate) fn on_new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
@@ -784,16 +936,36 @@ impl FilesApp {
         );
     }
 
+    pub(crate) fn copy_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        self.controller.copy_entry(entry);
+        cx.notify();
+    }
+
     pub(crate) fn on_copy(&mut self, _: &CopyItem, _: &mut Window, cx: &mut Context<Self>) {
         if self.controller.copy_selected() {
             cx.notify();
         }
     }
 
-    pub(crate) fn on_cut(&mut self, _: &CutItem, _: &mut Window, cx: &mut Context<Self>) {
-        if self.controller.cut_selected() {
+    pub(crate) fn cut_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        if let Some(job) = self.controller.cut_entry(entry) {
+            self.spawn_cut_identity(job, cx);
             cx.notify();
         }
+    }
+
+    pub(crate) fn on_cut(&mut self, _: &CutItem, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(job) = self.controller.cut_selected() {
+            self.spawn_cut_identity(job, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn duplicate_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        if let Some(job) = self.controller.start_duplicate_entry(entry) {
+            self.spawn_mutation(job, cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn on_duplicate(&mut self, _: &DuplicateItem, _: &mut Window, cx: &mut Context<Self>) {
@@ -801,6 +973,12 @@ impl FilesApp {
             self.spawn_mutation(job, cx);
         }
         cx.notify();
+    }
+
+    fn on_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        if self.request_window_close(cx) {
+            cx.quit();
+        }
     }
 
     fn on_cancel_overlay(&mut self, _: &CancelOverlay, window: &mut Window, cx: &mut Context<Self>) {
@@ -830,6 +1008,8 @@ impl Render for FilesApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.controller.active_pane != self.controller.prompt_pane {
             self.end_prompt(window);
+        } else if self.controller.prompt.is_none() && self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus);
         }
         self.sync_title(window);
         self.release_images_off_screen(window, cx);
@@ -906,7 +1086,7 @@ impl Render for FilesApp {
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload_all(None, cx)))
             .on_action(cx.listener(Self::on_cancel_overlay))
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(Self::on_quit))
             .child(views::header::render_header(self, p, cx))
             .child(
                 div()
@@ -1037,6 +1217,10 @@ fn main() {
         }
     };
 
+    // Load initial theme and saved preferences once before starting the GPUI UI loop.
+    let active_theme = theme::load_active_theme();
+    let saved = SavedState::load();
+
     Application::new().with_assets(Assets).run(move |cx: &mut App| {
         load_fonts(cx);
 
@@ -1062,7 +1246,15 @@ fn main() {
                 app_id: Some("com.crowbaros.Files".into()),
                 ..Default::default()
             },
-            |w, cx| cx.new(|cx| FilesApp::new(initial_dir, w, cx)),
+            |w, cx| {
+                let entity = cx.new(|cx| FilesApp::new(initial_dir, active_theme, saved, w, cx));
+                let weak = entity.downgrade();
+                w.on_window_should_close(cx, move |_window, cx| {
+                    weak.update(cx, |this, cx| this.request_window_close(cx))
+                        .unwrap_or(true)
+                });
+                entity
+            },
         )
         .expect("open Files window");
     });
@@ -1196,13 +1388,29 @@ mod tests {
         ];
         let forbidden = [
             "std::fs",
+            "fs::",
+            ".is_dir()",
+            ".is_file()",
+            ".exists()",
+            "metadata(",
+            "canonicalize(",
             "read_directory",
             "still_image_size",
+            "probe_image",
             "read_text_preview",
             "read_recents",
             "read_trash",
             "search_below",
             "home_folders",
+            "drives(",
+            "item_identity",
+            "normalize_path",
+            "fs_model::copy_entry",
+            "fs_model::move_entry",
+            "fs_model::rename_entry",
+            "delete_permanently",
+            "move_to_trash",
+            "restore_from_trash",
             "Command::new",
         ];
         for (name, code) in view_files {
@@ -1213,14 +1421,15 @@ mod tests {
                 );
             }
         }
-        let main_code = include_str!("main.rs")
-            .split("#[cfg(test)]")
+        // Check all of `FilesApp` and `Render` in `main.rs` (excluding CLI startup parsing).
+        let app_code = include_str!("main.rs")
+            .split("enum CliAction")
             .next()
-            .expect("test module marker");
+            .expect("CliAction marker");
         for pat in forbidden {
             assert!(
-                !main_code.contains(pat),
-                "main.rs must delegate disk I/O and process spawning to background jobs ({pat})"
+                !app_code.contains(pat),
+                "FilesApp/Render in main.rs must delegate disk I/O and process spawning to background jobs ({pat})"
             );
         }
     }

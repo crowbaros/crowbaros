@@ -53,7 +53,7 @@ pub fn render_inspector(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) 
                     .object_fit(ObjectFit::Contain)
                     .rounded(px(4.)),
             )
-    } else if let Some(snippet) = ctrl.inspector_preview.text() {
+    } else if let Some(snippet) = ctrl.inspector_preview.text_for(&entry.path) {
         div().h(px(200.)).flex_shrink_0().p(px(16.)).flex().child(
             div()
                 .size_full()

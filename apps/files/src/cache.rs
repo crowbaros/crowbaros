@@ -10,6 +10,10 @@ use crate::fs_model::{Entry, ImageFingerprint, ImageProbeOutcome, ImageSizes};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 fn dedup_paths(paths: Vec<PathBuf>) -> (Vec<PathBuf>, HashSet<PathBuf>) {
@@ -111,6 +115,13 @@ impl ColumnsCache {
             }
         }
         true
+    }
+
+    /// Release the concurrency slot if a worker panicked before returning results.
+    pub fn abort_pending(&mut self, request: &ColumnsRequest) {
+        if self.pending.as_ref() == Some(request) {
+            self.pending = None;
+        }
     }
 
     /// Pure in-memory lookup of a cached Miller-column directory.
@@ -243,10 +254,31 @@ impl ImageProbeCache {
         true
     }
 
-    /// Pure in-memory lookup of probed still-image dimensions. Returns `None` if not yet probed or
-    /// if the file is not a decodable still image.
-    pub fn cached_dims(&self, path: &Path) -> Option<(u32, u32)> {
-        self.sizes.cached(path).flatten()
+    /// Release the concurrency slot if a worker panicked before returning outcomes.
+    pub fn abort_pending(&mut self, request: &ImageProbeRequest) {
+        if self.pending.as_ref() == Some(request) {
+            self.pending = None;
+        }
+    }
+
+    /// Whether `path` has been stat-verified in the current wanted/generation epoch.
+    pub fn is_verified(&self, path: &Path) -> bool {
+        self.verified.contains(path)
+    }
+
+    /// Pure in-memory lookup of probed still-image dimensions authorized for rendering.
+    ///
+    /// Off-screen images (`already_on_screen == false`) MUST be verified before authorizing a fresh
+    /// GPUI decode, so an externally replaced file (e.g. a still WebP swapped for an animated WebP
+    /// while off-screen) can never begin decoding using stale cached dimensions. Images that are
+    /// already decoded on screen (`already_on_screen == true`) may retain their known dimensions
+    /// across an in-place reload until background re-probing flags them stale.
+    pub fn dims_for_render(&self, path: &Path, already_on_screen: bool) -> Option<(u32, u32)> {
+        if already_on_screen || self.verified.contains(path) {
+            self.sizes.cached(path).flatten()
+        } else {
+            None
+        }
     }
 
     /// Drain images whose on-disk fingerprint changed since GPUI last decoded them.
@@ -325,8 +357,96 @@ impl TextPreviewCache {
         true
     }
 
-    pub fn text(&self) -> Option<&str> {
-        self.text.as_deref()
+    /// Release the concurrency slot if a worker panicked before returning a preview.
+    pub fn abort_pending(&mut self, request: &TextPreviewRequest) {
+        if self.pending.as_ref() == Some(request) {
+            self.pending = None;
+        }
+    }
+
+    pub fn text_for(&self, path: &Path) -> Option<&str> {
+        (self.loaded_for.as_deref() == Some(path))
+            .then_some(self.text.as_deref())
+            .flatten()
+    }
+}
+
+struct PaneLoadSlot<J> {
+    in_flight: Option<(u64, Arc<AtomicBool>)>,
+    queued: Option<(u64, Arc<AtomicBool>, J)>,
+}
+
+impl<J> Default for PaneLoadSlot<J> {
+    fn default() -> Self {
+        Self {
+            in_flight: None,
+            queued: None,
+        }
+    }
+}
+
+/// Per-pane single-slot scheduler for directory/search/recents loads. Keeps at most one running
+/// worker and at most one latest pending request per pane, cancelling superseded in-flight scans.
+pub struct PaneLoadQueue<J> {
+    slots: HashMap<u64, PaneLoadSlot<J>>,
+}
+
+impl<J> Default for PaneLoadQueue<J> {
+    fn default() -> Self {
+        Self { slots: HashMap::new() }
+    }
+}
+
+impl<J> PaneLoadQueue<J> {
+    /// Submit a load job for `pane_id`. Cancels any running or previously queued load for that
+    /// pane. Returns `Some(job)` if the pane slot is free and the job should be spawned immediately;
+    /// returns `None` if a worker is still running (in which case `job` replaces any waiting job).
+    pub fn enqueue(&mut self, pane_id: u64, generation: u64, cancel: Arc<AtomicBool>, job: J) -> Option<J> {
+        let slot = self.slots.entry(pane_id).or_default();
+        if let Some((_, active_cancel)) = &slot.in_flight {
+            active_cancel.store(true, Ordering::Relaxed);
+            if let Some((_, old_cancel, _)) = slot.queued.replace((generation, cancel, job)) {
+                old_cancel.store(true, Ordering::Relaxed);
+            }
+            None
+        } else {
+            slot.in_flight = Some((generation, cancel));
+            Some(job)
+        }
+    }
+
+    /// Mark an in-flight load as finished (normally or after a panic). Returns the latest queued
+    /// load for that pane, if any, and promotes it to in-flight.
+    pub fn finish(&mut self, pane_id: u64, generation: u64) -> Option<J> {
+        let slot = self.slots.get_mut(&pane_id)?;
+        if !slot.in_flight.as_ref().is_some_and(|(g, _)| *g == generation) {
+            return None;
+        }
+        slot.in_flight = None;
+        if let Some((next_gen, next_cancel, next_job)) = slot.queued.take() {
+            slot.in_flight = Some((next_gen, next_cancel));
+            Some(next_job)
+        } else {
+            self.slots.remove(&pane_id);
+            None
+        }
+    }
+
+    /// Cancel and drop slots belonging to panes that were closed (e.g. leaving split-pane mode).
+    pub fn retain_panes(&mut self, live_pane_ids: &[u64]) {
+        self.slots.retain(|pane_id, slot| {
+            if live_pane_ids.contains(pane_id) {
+                true
+            } else {
+                if let Some((_, cancel)) = &slot.in_flight {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                if let Some((_, cancel, _)) = &slot.queued {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                false
+            }
+        });
     }
 }
 
@@ -435,8 +555,8 @@ mod tests {
             ],
             HashSet::new,
         ));
-        assert_eq!(cache.cached_dims(&p1), Some((800, 600)));
-        assert_eq!(cache.cached_dims(&p2), None);
+        assert_eq!(cache.dims_for_render(&p1, false), Some((800, 600)));
+        assert_eq!(cache.dims_for_render(&p2, false), None);
         assert!(cache.take_stale_images().is_empty());
 
         // Remaining image is batched next.
@@ -453,7 +573,12 @@ mod tests {
             }],
             HashSet::new,
         ));
-        assert_eq!(cache.cached_dims(&p3), None);
+        assert_eq!(cache.dims_for_render(&p3, false), None);
+
+        // After invalidation, an off-screen image cannot authorize a fresh decode before
+        // revalidation, while an image already decoded on screen keeps its dims without flicker.
+        assert_eq!(cache.dims_for_render(&p1, false), None);
+        assert_eq!(cache.dims_for_render(&p1, true), Some((800, 600)));
 
         // After invalidation, known fingerprints are passed so unchanged files skip header reads,
         // and changed files flag stale_images so GPUI evicts the old decoded image.
@@ -472,7 +597,7 @@ mod tests {
             ],
             HashSet::new,
         ));
-        assert_eq!(cache.cached_dims(&p1), Some((1024, 768)));
+        assert_eq!(cache.dims_for_render(&p1, false), Some((1024, 768)));
         assert_eq!(cache.take_stale_images(), HashSet::from([p1]));
     }
 
@@ -494,6 +619,19 @@ mod tests {
         ));
         assert!(cache.request(8).is_none());
 
+        // Leaving the folder clears verified so returning before re-probing cannot authorize a
+        // fresh decode of a replacement file with stale dimensions.
+        cache.set_wanted(Vec::new());
+        cache.set_wanted(vec![pic.clone()]);
+        assert_eq!(
+            cache.dims_for_render(&pic, false),
+            None,
+            "returning off-screen image must wait for revalidation before fresh decode"
+        );
+        let recheck = cache.request(8).unwrap();
+        assert!(cache.finish(&recheck, vec![ImageProbeOutcome::Unchanged(pic.clone())], HashSet::new));
+        assert_eq!(cache.dims_for_render(&pic, false), Some((640, 480)));
+
         // Navigate away so `pic` leaves `wanted`, and exceed `ImageSizes::LIMIT` elsewhere so
         // `pic` is evicted from `sizes`.
         let others: Vec<PathBuf> = (0..=ImageSizes::LIMIT)
@@ -514,7 +652,11 @@ mod tests {
                 .collect();
             assert!(cache.finish(&batch, outcomes, || listed.clone()));
         }
-        assert_eq!(cache.cached_dims(&pic), None, "off-screen image was trimmed at LIMIT");
+        assert_eq!(
+            cache.dims_for_render(&pic, true),
+            None,
+            "off-screen image was trimmed at LIMIT"
+        );
 
         // Returning to `/album` must re-probe `pic` rather than skipping it as stale-verified.
         cache.set_wanted(vec![pic.clone()]);
@@ -529,7 +671,7 @@ mod tests {
             }],
             || HashSet::from([pic.clone()]),
         ));
-        assert_eq!(cache.cached_dims(&pic), Some((640, 480)));
+        assert_eq!(cache.dims_for_render(&pic, false), Some((640, 480)));
     }
 
     #[test]
@@ -551,17 +693,59 @@ mod tests {
 
         // Late completion for `a` is discarded and releases the single slot for `c`.
         assert!(!cache.finish(&req_a, Some("old a".into())));
-        assert_eq!(cache.text(), None);
+        assert_eq!(cache.text_for(&a), None);
+        assert_eq!(cache.text_for(&c), None);
 
         let req_c = cache.request().unwrap();
         assert_eq!(req_c.path, c);
         assert!(!cache.finish(&req_a, Some("dup".into())));
         assert!(cache.finish(&req_c, Some("fresh c".into())));
-        assert_eq!(cache.text(), Some("fresh c"));
+        assert_eq!(cache.text_for(&c), Some("fresh c"));
+        assert_eq!(cache.text_for(&a), None, "text_for only serves the loaded path");
         assert!(cache.request().is_none());
 
         cache.set_wanted(None);
-        assert_eq!(cache.text(), None);
+        assert_eq!(cache.text_for(&c), None);
         assert!(cache.request().is_none());
+    }
+
+    #[test]
+    fn pane_load_queue_coalesces_cancels_superseded_and_releases_on_finish() {
+        let mut queue: PaneLoadQueue<&'static str> = PaneLoadQueue::default();
+        let c1 = Arc::new(AtomicBool::new(false));
+        let c2 = Arc::new(AtomicBool::new(false));
+        let c3 = Arc::new(AtomicBool::new(false));
+
+        assert_eq!(queue.enqueue(1, 1, c1.clone(), "first"), Some("first"));
+        assert!(!c1.load(Ordering::Relaxed));
+
+        // Second and third requests coalesce while the first is in flight and cancel earlier ones.
+        assert_eq!(queue.enqueue(1, 2, c2.clone(), "second"), None);
+        assert!(c1.load(Ordering::Relaxed));
+        assert_eq!(queue.enqueue(1, 3, c3.clone(), "third"), None);
+        assert!(c2.load(Ordering::Relaxed));
+        assert!(!c3.load(Ordering::Relaxed));
+
+        // Finishing a non-active generation does not release the slot.
+        assert_eq!(queue.finish(1, 99), None);
+        // Finishing generation 1 promotes only the latest queued request (3).
+        assert_eq!(queue.finish(1, 1), Some("third"));
+        assert_eq!(queue.finish(1, 3), None);
+
+        // Removing a pane cancels its active job.
+        let c4 = Arc::new(AtomicBool::new(false));
+        assert_eq!(queue.enqueue(2, 1, c4.clone(), "pane2"), Some("pane2"));
+        queue.retain_panes(&[1]);
+        assert!(c4.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn cache_abort_pending_releases_slot_after_worker_panic() {
+        let mut cols = ColumnsCache::default();
+        cols.set_wanted(vec![PathBuf::from("/a")]);
+        let req = cols.request().unwrap();
+        assert!(cols.request().is_none());
+        cols.abort_pending(&req);
+        assert!(cols.request().is_some(), "slot must reopen after panic recovery");
     }
 }

@@ -9,7 +9,10 @@ mod paths;
 mod preview;
 mod trash;
 
-pub use browse::{drives, format_folder_preview, home_folders, read_directory, read_recents, search_below};
+pub use browse::{
+    drives, format_folder_preview, home_folders, read_directory, read_directory_cancellable, read_recents_cancellable,
+    search_below_cancellable,
+};
 pub use entry::{
     Entry, SidebarEntry, SortField, SortOrder, format_inspector_date, format_item_count, format_permissions,
     format_short_date, format_size,

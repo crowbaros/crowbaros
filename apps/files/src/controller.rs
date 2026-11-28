@@ -11,13 +11,13 @@ use crate::{
     launcher::ExternalLauncher,
     state::{
         ClipboardOp, FileClipboard, ListingOptions, Location, Overlay, Pane, PromptMode, QuickPreviewContent,
-        SavedState, ViewMode, load_location,
+        SavedState, ViewMode, load_location_cancellable,
     },
 };
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 /// Maximum number of image headers probed per background batch so large folders stay responsive.
@@ -81,6 +81,7 @@ impl InitialOpenJob {
 pub struct PaneLoadJob {
     pub pane_id: u64,
     pub generation: u64,
+    pub cancel: Arc<AtomicBool>,
     location: Location,
     home: PathBuf,
     listing: ListingOptions,
@@ -94,11 +95,33 @@ pub struct PaneLoadResult {
 
 impl PaneLoadJob {
     pub fn run(self) -> PaneLoadResult {
-        let entries = load_location(&self.location, &self.home, self.listing);
+        let entries = load_location_cancellable(&self.location, &self.home, self.listing, &self.cancel);
         PaneLoadResult {
             pane_id: self.pane_id,
             generation: self.generation,
             entries,
+        }
+    }
+}
+
+pub struct CutIdentityJob {
+    pub generation: u64,
+    path: PathBuf,
+}
+
+pub struct CutIdentityResult {
+    pub generation: u64,
+    path: PathBuf,
+    identity: Option<(u64, u64)>,
+}
+
+impl CutIdentityJob {
+    pub fn run(self) -> CutIdentityResult {
+        let identity = fs_model::item_identity(&self.path);
+        CutIdentityResult {
+            generation: self.generation,
+            path: self.path,
+            identity,
         }
     }
 }
@@ -185,6 +208,10 @@ pub struct ColumnsResult {
 }
 
 impl ColumnsJob {
+    pub fn request(&self) -> ColumnsRequest {
+        self.request.clone()
+    }
+
     pub fn run(self) -> ColumnsResult {
         let results = self
             .request
@@ -219,6 +246,10 @@ pub struct ImageProbeResult {
 }
 
 impl ImageProbeJob {
+    pub fn request(&self) -> ImageProbeRequest {
+        self.request.clone()
+    }
+
     pub fn run(self) -> ImageProbeResult {
         let outcomes = self
             .request
@@ -243,6 +274,10 @@ pub struct TextPreviewResult {
 }
 
 impl TextPreviewJob {
+    pub fn request(&self) -> TextPreviewRequest {
+        self.request.clone()
+    }
+
     pub fn run(self) -> TextPreviewResult {
         let text = fs_model::read_text_preview(&self.request.path, 4096, 14);
         TextPreviewResult {
@@ -339,11 +374,13 @@ enum MutationKind {
 }
 
 pub struct MutationJob {
+    pane_id: u64,
     kind: MutationKind,
     home: PathBuf,
 }
 
 pub struct MutationResult {
+    pane_id: u64,
     status: Option<String>,
     error: Option<String>,
     prefer_select: Option<PathBuf>,
@@ -351,21 +388,46 @@ pub struct MutationResult {
     pub should_reload: bool,
 }
 
+impl MutationResult {
+    fn ok(pane_id: u64, status: String, prefer_select: Option<PathBuf>) -> Self {
+        Self {
+            pane_id,
+            status: Some(status),
+            error: None,
+            prefer_select,
+            clear_clipboard_if_matches: None,
+            should_reload: true,
+        }
+    }
+
+    fn err(pane_id: u64, error: String, should_reload: bool) -> Self {
+        Self {
+            pane_id,
+            status: None,
+            error: Some(error),
+            prefer_select: None,
+            clear_clipboard_if_matches: None,
+            should_reload,
+        }
+    }
+
+    fn with_clear_clipboard(mut self, clip: Option<FileClipboard>) -> Self {
+        self.clear_clipboard_if_matches = clip;
+        self
+    }
+}
+
 impl MutationJob {
     pub fn run(self) -> MutationResult {
+        let pane_id = self.pane_id;
         match self.kind {
             MutationKind::Paste { clip, dst_dir } => {
                 if !clip.may_paste(fs_model::item_identity(&clip.path)) {
-                    return MutationResult {
-                        status: None,
-                        error: Some(format!(
-                            "“{}” is not what was cut any more; nothing was moved.",
-                            clip.path.display()
-                        )),
-                        prefer_select: None,
-                        clear_clipboard_if_matches: Some(clip),
-                        should_reload: false,
-                    };
+                    let msg = format!(
+                        "“{}” is not what was cut any more; nothing was moved.",
+                        clip.path.display()
+                    );
+                    return MutationResult::err(pane_id, msg, false).with_clear_clipboard(Some(clip));
                 }
                 let (result, cut_spent) = match clip.op {
                     ClipboardOp::Copy => (fs_model::copy_entry(&clip.path, &dst_dir), false),
@@ -377,10 +439,10 @@ impl MutationJob {
                         Err(failure) => (Err(failure.message), failure.copied),
                     },
                 };
-                let clear_clipboard_if_matches = cut_spent.then_some(clip.clone());
+                let clear_clip = cut_spent.then_some(clip.clone());
                 match result {
-                    Ok(dest) => MutationResult {
-                        status: Some(format!(
+                    Ok(dest) => {
+                        let status = format!(
                             "{} {}",
                             if clip.op == ClipboardOp::Copy {
                                 "Copied"
@@ -388,78 +450,45 @@ impl MutationJob {
                                 "Moved"
                             },
                             dest.file_name().and_then(|n| n.to_str()).unwrap_or("")
-                        )),
-                        error: None,
-                        prefer_select: Some(dest),
-                        clear_clipboard_if_matches,
-                        should_reload: true,
-                    },
-                    Err(e) => MutationResult {
-                        status: None,
-                        error: Some(e),
-                        prefer_select: None,
-                        clear_clipboard_if_matches,
-                        // A failed paste can still have changed the disk; show what is there now.
-                        should_reload: true,
-                    },
+                        );
+                        MutationResult::ok(pane_id, status, Some(dest)).with_clear_clipboard(clear_clip)
+                    }
+                    // A failed paste can still have changed the disk; show what is there now.
+                    Err(e) => MutationResult::err(pane_id, e, true).with_clear_clipboard(clear_clip),
                 }
             }
             MutationKind::Duplicate { src } => match fs_model::duplicate_entry(&src) {
-                Ok(dup) => MutationResult {
-                    status: Some(format!(
+                Ok(dup) => MutationResult::ok(
+                    pane_id,
+                    format!(
                         "Duplicated as “{}”",
                         dup.file_name().and_then(|n| n.to_str()).unwrap_or("")
-                    )),
-                    error: None,
-                    prefer_select: Some(dup),
-                    clear_clipboard_if_matches: None,
-                    should_reload: true,
-                },
-                Err(e) => MutationResult {
-                    status: None,
-                    error: Some(e),
-                    prefer_select: None,
-                    clear_clipboard_if_matches: None,
-                    should_reload: false,
-                },
+                    ),
+                    Some(dup),
+                ),
+                Err(e) => MutationResult::err(pane_id, e, false),
             },
             MutationKind::Rename { src, new_name } => match fs_model::rename_entry(&src, &new_name) {
-                Ok(new_path) => MutationResult {
-                    status: Some(format!(
+                Ok(new_path) => MutationResult::ok(
+                    pane_id,
+                    format!(
                         "Renamed to {}",
                         new_path.file_name().and_then(|n| n.to_str()).unwrap_or("")
-                    )),
-                    error: None,
-                    prefer_select: Some(new_path),
-                    clear_clipboard_if_matches: None,
-                    should_reload: true,
-                },
-                Err(e) => MutationResult {
-                    status: None,
-                    error: Some(e),
-                    prefer_select: None,
-                    clear_clipboard_if_matches: None,
-                    should_reload: false,
-                },
+                    ),
+                    Some(new_path),
+                ),
+                Err(e) => MutationResult::err(pane_id, e, false),
             },
             MutationKind::NewFolder { dir, name } => match fs_model::create_folder(&dir, &name) {
-                Ok(created) => MutationResult {
-                    status: Some(format!(
+                Ok(created) => MutationResult::ok(
+                    pane_id,
+                    format!(
                         "Created folder {}",
                         created.file_name().and_then(|n| n.to_str()).unwrap_or("")
-                    )),
-                    error: None,
-                    prefer_select: Some(created),
-                    clear_clipboard_if_matches: None,
-                    should_reload: true,
-                },
-                Err(e) => MutationResult {
-                    status: None,
-                    error: Some(e),
-                    prefer_select: None,
-                    clear_clipboard_if_matches: None,
-                    should_reload: false,
-                },
+                    ),
+                    Some(created),
+                ),
+                Err(e) => MutationResult::err(pane_id, e, false),
             },
             MutationKind::Trash { entry, trash_root } => {
                 let res = match trash_root {
@@ -467,21 +496,9 @@ impl MutationJob {
                     None => fs_model::move_to_trash(&entry.path),
                 };
                 match res {
-                    Ok(_) => MutationResult {
-                        status: Some(format!("Moved “{}” to Trash", entry.name)),
-                        error: None,
-                        prefer_select: None,
-                        clear_clipboard_if_matches: None,
-                        should_reload: true,
-                    },
-                    Err(e) => MutationResult {
-                        status: None,
-                        error: Some(e),
-                        prefer_select: None,
-                        clear_clipboard_if_matches: None,
-                        // A failed trash can still have changed the disk; show what is there now.
-                        should_reload: true,
-                    },
+                    Ok(_) => MutationResult::ok(pane_id, format!("Moved “{}” to Trash", entry.name), None),
+                    // A failed trash can still have changed the disk; show what is there now.
+                    Err(e) => MutationResult::err(pane_id, e, true),
                 }
             }
             MutationKind::Restore { entry, trash_root } => {
@@ -490,39 +507,19 @@ impl MutationJob {
                     None => fs_model::restore_from_trash(&entry.path),
                 };
                 match res {
-                    Ok(dst) => MutationResult {
-                        status: Some(format!("Restored to {}", fs_model::display_path(&dst, &self.home))),
-                        error: None,
-                        prefer_select: None,
-                        clear_clipboard_if_matches: None,
-                        should_reload: true,
-                    },
-                    Err(e) => MutationResult {
-                        status: None,
-                        error: Some(e),
-                        prefer_select: None,
-                        clear_clipboard_if_matches: None,
-                        // A failed restore can still have changed the disk; show what is there now.
-                        should_reload: true,
-                    },
+                    Ok(dst) => MutationResult::ok(
+                        pane_id,
+                        format!("Restored to {}", fs_model::display_path(&dst, &self.home)),
+                        None,
+                    ),
+                    // A failed restore can still have changed the disk; show what is there now.
+                    Err(e) => MutationResult::err(pane_id, e, true),
                 }
             }
             MutationKind::DeletePermanent { entry } => match fs_model::delete_permanently(&entry.path) {
-                Ok(()) => MutationResult {
-                    status: Some(format!("Deleted “{}” permanently", entry.name)),
-                    error: None,
-                    prefer_select: None,
-                    clear_clipboard_if_matches: None,
-                    should_reload: true,
-                },
-                Err(e) => MutationResult {
-                    status: None,
-                    error: Some(e),
-                    prefer_select: None,
-                    clear_clipboard_if_matches: None,
-                    // A delete that stopped partway has still removed some of it; show what is left.
-                    should_reload: true,
-                },
+                Ok(()) => MutationResult::ok(pane_id, format!("Deleted “{}” permanently", entry.name), None),
+                // A delete that stopped partway has still removed some of it; show what is left.
+                Err(e) => MutationResult::err(pane_id, e, true),
             },
         }
     }
@@ -568,7 +565,10 @@ pub struct FilesController {
     quick_preview_gen: u64,
     sidebar_gen: u64,
     path_resolve_gen: u64,
+    cut_identity_gen: u64,
+    cut_identity_pending: Option<u64>,
     pub mutation_in_flight: bool,
+    pub quit_requested: bool,
     launcher: Arc<dyn ExternalLauncher>,
     trash_root_override: Option<PathBuf>,
 }
@@ -626,7 +626,10 @@ impl FilesController {
             quick_preview_gen: 0,
             sidebar_gen,
             path_resolve_gen: 0,
+            cut_identity_gen: 0,
+            cut_identity_pending: None,
             mutation_in_flight: false,
+            quit_requested: false,
             launcher,
             trash_root_override: None,
         };
@@ -687,12 +690,23 @@ impl FilesController {
     pub fn begin_prompt(&mut self, mode: PromptMode) {
         self.dismiss_overlay();
         self.clear_notices();
+        self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
         self.prompt = Some(mode);
         self.prompt_pane = self.active_pane;
     }
 
+    pub fn cancel_prompt(&mut self) -> bool {
+        if self.prompt.take().is_some() {
+            self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn dismiss_notice(&mut self) {
         self.clipboard = None;
+        self.cut_identity_pending = None;
         self.clear_notices();
     }
 
@@ -739,6 +753,7 @@ impl FilesController {
         PaneLoadJob {
             pane_id: pane.id,
             generation,
+            cancel: Arc::new(AtomicBool::new(false)),
             location: pane.location.clone(),
             home: self.home.clone(),
             listing: self.listing_options(),
@@ -774,16 +789,26 @@ impl FilesController {
     }
 
     pub fn reload_all(&mut self, prefer_select: Option<PathBuf>) -> ReloadBatch {
+        let target = prefer_select.map(|path| (self.pane().id, path));
+        self.reload_all_targeting(target)
+    }
+
+    fn reload_all_targeting(&mut self, target: Option<(u64, PathBuf)>) -> ReloadBatch {
         let mut pane_jobs = Vec::with_capacity(self.panes.len());
-        let active = self.active_pane;
         let home = self.home.clone();
         let listing = self.listing_options();
-        for (idx, pane) in self.panes.iter_mut().enumerate() {
-            let pick = if idx == active { prefer_select.clone() } else { None };
+        for pane in &mut self.panes {
+            let pick = target.as_ref().and_then(|(pane_id, path)| {
+                let matches_pane = pane.id == *pane_id;
+                let matches_dir =
+                    matches!(&pane.location, Location::Directory(dir) if Some(dir.as_path()) == path.parent());
+                (matches_pane && matches_dir).then(|| path.clone())
+            });
             let generation = pane.begin_reload(pick);
             pane_jobs.push(PaneLoadJob {
                 pane_id: pane.id,
                 generation,
+                cancel: Arc::new(AtomicBool::new(false)),
                 location: pane.location.clone(),
                 home: home.clone(),
                 listing,
@@ -890,36 +915,102 @@ impl FilesController {
         Some(self.saved.clone())
     }
 
-    pub fn copy_selected(&mut self) -> bool {
-        let Some(entry) = self.pane().selected_entry().cloned() else {
-            return false;
-        };
+    pub fn copy_entry(&mut self, entry: Entry) {
+        self.cut_identity_gen = self.cut_identity_gen.wrapping_add(1);
+        self.cut_identity_pending = None;
         self.clipboard = Some(FileClipboard {
             op: ClipboardOp::Copy,
             identity: entry.identity,
             path: entry.path,
         });
         self.status = Some(format!("Copied “{}”", entry.name));
-        true
     }
 
-    pub fn cut_selected(&mut self) -> bool {
-        if self.pane().location.is_trash() {
-            return false;
-        }
+    pub fn copy_selected(&mut self) -> bool {
         let Some(entry) = self.pane().selected_entry().cloned() else {
             return false;
         };
+        self.copy_entry(entry);
+        true
+    }
+
+    /// Put `entry` on the clipboard as a Cut and return a background job that records the item's
+    /// live device/inode at cut time (so an external atomic save before `Ctrl+X` is accepted, while
+    /// a replacement after `Ctrl+X` is still refused).
+    pub fn cut_entry(&mut self, entry: Entry) -> Option<CutIdentityJob> {
+        if self.pane().location.is_trash() {
+            return None;
+        }
+        self.cut_identity_gen = self.cut_identity_gen.wrapping_add(1);
+        let generation = self.cut_identity_gen;
+        self.cut_identity_pending = Some(generation);
+        let path = entry.path.clone();
         self.clipboard = Some(FileClipboard {
             op: ClipboardOp::Cut,
             identity: entry.identity,
             path: entry.path,
         });
         self.status = Some(format!("Cut “{}”", entry.name));
-        true
+        Some(CutIdentityJob { generation, path })
+    }
+
+    pub fn cut_selected(&mut self) -> Option<CutIdentityJob> {
+        let entry = self.pane().selected_entry().cloned()?;
+        self.cut_entry(entry)
+    }
+
+    pub fn apply_cut_identity(&mut self, result: CutIdentityResult) -> bool {
+        if result.generation != self.cut_identity_gen {
+            return false;
+        }
+        if self.cut_identity_pending == Some(result.generation) {
+            self.cut_identity_pending = None;
+        }
+        if let Some(clip) = &mut self.clipboard
+            && clip.op == ClipboardOp::Cut
+            && clip.path == result.path
+        {
+            clip.identity = result.identity;
+            return true;
+        }
+        false
+    }
+
+    pub fn recover_cut_identity_panic(&mut self, generation: u64) {
+        if self.cut_identity_pending == Some(generation) {
+            self.cut_identity_pending = None;
+        }
+    }
+
+    /// Ask whether the app may quit now. Returns `true` if no file mutation or preference save is
+    /// in flight; otherwise records a deferred quit so closing completes as soon as the active
+    /// writes finish.
+    pub fn request_quit(&mut self, save_pending: bool) -> bool {
+        if !self.mutation_in_flight && !save_pending {
+            return true;
+        }
+        self.quit_requested = true;
+        if self.mutation_in_flight {
+            self.status = Some("Finishing current file operation before closing…".into());
+        }
+        false
+    }
+
+    pub fn should_finish_quit(&self, save_pending: bool) -> bool {
+        self.quit_requested && !self.mutation_in_flight && !save_pending
+    }
+
+    pub fn recover_mutation_panic(&mut self) {
+        self.mutation_in_flight = false;
+        self.status = None;
+        self.error = Some("The file operation failed unexpectedly.".into());
     }
 
     fn begin_mutation(&mut self, pending_status: &str, kind: MutationKind) -> Option<MutationJob> {
+        if self.quit_requested {
+            self.error = Some("Closing after the current file operation finishes.".into());
+            return None;
+        }
         if self.mutation_in_flight {
             self.error = Some(BUSY_MUTATION_ERROR.into());
             return None;
@@ -928,17 +1019,22 @@ impl FilesController {
         self.mutation_in_flight = true;
         self.status = Some(pending_status.into());
         Some(MutationJob {
+            pane_id: self.pane().id,
             kind,
             home: self.home.clone(),
         })
     }
 
     pub fn start_paste(&mut self) -> Option<MutationJob> {
+        let clip = self.clipboard.clone()?;
         if self.mutation_in_flight {
             self.error = Some(BUSY_MUTATION_ERROR.into());
             return None;
         }
-        let clip = self.clipboard.clone()?;
+        if clip.op == ClipboardOp::Cut && self.cut_identity_pending.is_some() {
+            self.status = Some("Preparing cut item… try paste again.".into());
+            return None;
+        }
         let Some(dst_dir) = self.pane().location.directory().map(Path::to_path_buf) else {
             self.error = Some("Switch to a folder to paste here.".into());
             return None;
@@ -951,12 +1047,19 @@ impl FilesController {
         self.begin_mutation(verb, MutationKind::Paste { clip, dst_dir })
     }
 
+    pub fn start_duplicate_entry(&mut self, entry: Entry) -> Option<MutationJob> {
+        if self.pane().location.is_trash() {
+            return None;
+        }
+        self.begin_mutation("Duplicating…", MutationKind::Duplicate { src: entry.path })
+    }
+
     pub fn start_duplicate(&mut self) -> Option<MutationJob> {
         if self.pane().location.is_trash() {
             return None;
         }
         let entry = self.pane().selected_entry().cloned()?;
-        self.begin_mutation("Duplicating…", MutationKind::Duplicate { src: entry.path })
+        self.start_duplicate_entry(entry)
     }
 
     pub fn start_trash(&mut self, entry: Entry) -> Option<MutationJob> {
@@ -975,6 +1078,10 @@ impl FilesController {
     }
 
     pub fn start_delete_permanent(&mut self, entry: Entry) -> Option<MutationJob> {
+        if self.quit_requested {
+            self.error = Some("Closing after the current file operation finishes.".into());
+            return None;
+        }
         if self.mutation_in_flight {
             self.error = Some(BUSY_MUTATION_ERROR.into());
             return None;
@@ -989,11 +1096,13 @@ impl FilesController {
             && self.clipboard.as_ref() == Some(&spent)
         {
             self.clipboard = None;
+            self.cut_identity_pending = None;
         }
         self.status = result.status;
         self.error = result.error;
-        if result.should_reload {
-            Some(self.reload_all(result.prefer_select))
+        if result.should_reload && !self.quit_requested {
+            let target = result.prefer_select.map(|path| (result.pane_id, path));
+            Some(self.reload_all_targeting(target))
         } else {
             None
         }
@@ -1055,7 +1164,7 @@ impl FilesController {
     }
 
     pub fn apply_path_resolve(&mut self, result: PathResolveResult) -> Option<PaneLoadJob> {
-        if result.generation != self.path_resolve_gen || result.pane_id != self.pane().id {
+        if result.generation != self.path_resolve_gen || result.pane_id != self.pane().id || self.prompt.is_some() {
             return None;
         }
         match result.outcome {
@@ -1113,6 +1222,10 @@ impl FilesController {
             return None;
         }
         let entry = self.pane().selected_entry().cloned()?;
+        self.open_quick_preview_for(entry)
+    }
+
+    pub fn open_quick_preview_for(&mut self, entry: Entry) -> Option<QuickPreviewJob> {
         let needs_text_load = entry.is_dir || entry.is_previewable_text();
         if needs_text_load {
             self.quick_preview_gen = self.quick_preview_gen.wrapping_add(1);
@@ -1232,19 +1345,25 @@ impl FilesController {
         entry.is_previewable_image()
             && self
                 .image_probe
-                .cached_dims(&entry.path)
+                .dims_for_render(&entry.path, self.images_on_screen.contains(&entry.path))
                 .is_some_and(fs_model::fits_preview)
     }
 
     /// Pure in-memory computation of images shown this frame (Grid thumbnails within budget +
-    /// inspector + quick preview).
-    pub fn images_to_show(&self) -> (HashSet<PathBuf>, Vec<HashSet<PathBuf>>) {
+    /// inspector + quick preview). Off-screen images require a verified probe before starting a
+    /// fresh decode; images already decoded on screen (and not flagged stale) keep their cached
+    /// dimensions across an in-place reload to avoid flicker.
+    fn images_to_show_excluding(&self, stale: &HashSet<PathBuf>) -> (HashSet<PathBuf>, Vec<HashSet<PathBuf>>) {
+        let dims_for = |path: &Path| {
+            let already_on_screen = self.images_on_screen.contains(path) && !stale.contains(path);
+            self.image_probe.dims_for_render(path, already_on_screen)
+        };
         let mut shown = HashSet::new();
         let mut grid = vec![HashSet::new(); self.panes.len()];
         if self.saved.view_mode == ViewMode::Grid {
             for (pane, thumbnails) in self.panes.iter().zip(&mut grid) {
                 let chosen = fs_model::thumbnail_choices(&pane.entries, fs_model::THUMBNAIL_BUDGET_PIXELS, |e| {
-                    self.image_probe.cached_dims(&e.path)
+                    dims_for(&e.path)
                 });
                 thumbnails.extend(
                     pane.entries
@@ -1258,12 +1377,14 @@ impl FilesController {
         }
         if self.saved.show_inspector
             && let Some(entry) = self.pane().selected_entry()
-            && self.can_preview_image(entry)
+            && entry.is_previewable_image()
+            && dims_for(&entry.path).is_some_and(fs_model::fits_preview)
         {
             shown.insert(entry.path.clone());
         }
         if let Some(Overlay::QuickPreview(entry, _)) = &self.overlay
-            && self.can_preview_image(entry)
+            && entry.is_previewable_image()
+            && dims_for(&entry.path).is_some_and(fs_model::fits_preview)
         {
             shown.insert(entry.path.clone());
         }
@@ -1273,9 +1394,9 @@ impl FilesController {
     /// Pure in-memory update of on-screen image tracking; returns the decoded images GPUI should
     /// release for this frame.
     pub fn plan_image_release(&mut self) -> HashSet<PathBuf> {
-        let (shown, grid) = self.images_to_show();
-        self.grid_thumbnails = grid;
         let stale = self.image_probe.take_stale_images();
+        let (shown, grid) = self.images_to_show_excluding(&stale);
+        self.grid_thumbnails = grid;
         let release = fs_model::images_to_release(&self.images_on_screen, &shown, &stale);
         self.images_on_screen = shown;
         release
@@ -1485,7 +1606,8 @@ mod tests {
         // Select notes.txt, cut it, navigate into dest, and paste.
         let idx = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt").unwrap();
         ctrl.pane_mut().selected = Some(idx);
-        assert!(ctrl.cut_selected());
+        let cut_job = ctrl.cut_selected().unwrap();
+        assert!(ctrl.apply_cut_identity(cut_job.run()));
         assert!(ctrl.clipboard.as_ref().unwrap().identity.is_some());
 
         let nav = ctrl.navigate_active(Location::Directory(sub.clone()), None);
@@ -1548,7 +1670,6 @@ mod tests {
         assert!(ctrl.grid_thumbnails[0].contains(&pic));
 
         // Replace sample.png with a different size and re-probe after invalidation.
-        std::thread::sleep(std::time::Duration::from_millis(20));
         image::RgbaImage::new(32, 24).save(&pic).unwrap();
         let reload = ctrl.reload_all(None);
         drain_reload(&mut ctrl, reload);
@@ -1599,10 +1720,11 @@ mod tests {
         );
         ctrl.apply_initial_open(init.run());
 
-        // Cut doc.txt, then replace it on disk with a new inode before pasting.
+        // Cut doc.txt, finish recording its cut-time identity, then replace it on disk before pasting.
         let idx = ctrl.pane().entries.iter().position(|e| e.name == "doc.txt").unwrap();
         ctrl.pane_mut().selected = Some(idx);
-        assert!(ctrl.cut_selected());
+        let cut_job = ctrl.cut_selected().unwrap();
+        assert!(ctrl.apply_cut_identity(cut_job.run()));
         fs::write(dir.path().join("doc.txt.new"), "v2").unwrap();
         fs::rename(dir.path().join("doc.txt.new"), &file).unwrap();
 
@@ -1616,12 +1738,278 @@ mod tests {
         assert!(ctrl.apply_pane_load(pane_job.run()));
         assert_eq!(ctrl.pane().location, Location::Directory(sub.clone()));
 
-        // Paste refuses because inode changed, clears clipboard, and does not move the new file.
+        // Paste refuses because inode changed after cut, clears clipboard, and does not move the new file.
         let paste_job = ctrl.start_paste().unwrap();
         assert!(ctrl.apply_mutation_result(paste_job.run()).is_none());
         assert!(ctrl.clipboard.is_none());
         assert!(ctrl.error.as_deref().unwrap().contains("not what was cut"));
         assert!(file.exists());
         assert!(!sub.join("doc.txt").exists());
+    }
+
+    #[test]
+    fn cut_captures_identity_at_cut_time_after_external_atomic_save() {
+        let dir = TempDir::new("cut-live-id");
+        let sub = dir.path().join("dest");
+        fs::create_dir(&sub).unwrap();
+        let file = dir.path().join("draft.txt");
+        fs::write(&file, "v1").unwrap();
+
+        let (mut ctrl, init) = FilesController::new(
+            dir.path().to_path_buf(),
+            SavedState::default(),
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+
+        // External editor atomic-saves draft.txt (new inode) after the folder was listed.
+        fs::write(dir.path().join("draft.txt.tmp"), "v2").unwrap();
+        fs::rename(dir.path().join("draft.txt.tmp"), &file).unwrap();
+
+        // Cutting after the save records the live inode off-thread, so paste succeeds.
+        let idx = ctrl.pane().entries.iter().position(|e| e.name == "draft.txt").unwrap();
+        ctrl.pane_mut().selected = Some(idx);
+        let cut_job = ctrl.cut_selected().unwrap();
+        // While identity lookup is pending, paste waits rather than using a stale listing inode.
+        assert!(ctrl.start_paste().is_none());
+        assert!(ctrl.apply_cut_identity(cut_job.run()));
+
+        let nav = ctrl.navigate_active(Location::Directory(sub.clone()), None);
+        ctrl.apply_pane_load(nav.run());
+        let paste_job = ctrl.start_paste().unwrap();
+        let reload = ctrl.apply_mutation_result(paste_job.run()).unwrap();
+        drain_reload(&mut ctrl, reload);
+        assert!(!file.exists());
+        assert_eq!(fs::read_to_string(sub.join("draft.txt")).unwrap(), "v2");
+    }
+
+    #[test]
+    fn context_menu_actions_target_captured_entry_across_in_flight_reload() {
+        let dir = TempDir::new("ctx-target");
+        let file_a = dir.path().join("a.txt");
+        let file_b = dir.path().join("b.txt");
+        fs::write(&file_a, "a").unwrap();
+        fs::write(&file_b, "b").unwrap();
+
+        let (mut ctrl, init) = FilesController::new(
+            dir.path().to_path_buf(),
+            SavedState::default(),
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+
+        let idx_a = ctrl.pane().entries.iter().position(|e| e.name == "a.txt").unwrap();
+        let idx_b = ctrl.pane().entries.iter().position(|e| e.name == "b.txt").unwrap();
+        let entry_b = ctrl.pane().entries[idx_b].clone();
+        ctrl.pane_mut().selected = Some(idx_a);
+
+        // Start a slow refresh with A selected, then right-click B before the refresh completes.
+        let reload = ctrl.reload_all(None);
+        ctrl.open_context_menu_for(0, idx_b, entry_b.clone());
+        drain_reload(&mut ctrl, reload);
+
+        // Reload must preserve B as selected rather than snapping back to A.
+        assert_eq!(ctrl.pane().selected_entry().map(|e| e.name.as_str()), Some("b.txt"));
+
+        // Even if selection moves back to A, invoking context-menu actions on captured B acts on B.
+        ctrl.pane_mut().selected = Some(idx_a);
+        ctrl.copy_entry(entry_b.clone());
+        assert_eq!(
+            ctrl.clipboard.as_ref().map(|c| c.path.as_path()),
+            Some(file_b.as_path())
+        );
+        let cut_b = ctrl.cut_entry(entry_b.clone()).unwrap();
+        assert!(ctrl.apply_cut_identity(cut_b.run()));
+        assert_eq!(
+            ctrl.clipboard.as_ref().map(|c| c.path.as_path()),
+            Some(file_b.as_path())
+        );
+
+        let dup_job = ctrl.start_duplicate_entry(entry_b.clone()).unwrap();
+        let after = ctrl.apply_mutation_result(dup_job.run()).unwrap();
+        drain_reload(&mut ctrl, after);
+        assert!(dir.path().join("b (copy).txt").exists());
+        assert!(!dir.path().join("a (copy).txt").exists());
+    }
+
+    #[test]
+    fn quit_is_deferred_while_mutation_or_preference_save_is_in_flight() {
+        let dir = TempDir::new("quit-guard");
+        fs::write(dir.path().join("one.txt"), "1").unwrap();
+
+        let (mut ctrl, init) = FilesController::new(
+            dir.path().to_path_buf(),
+            SavedState::default(),
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+
+        // Idle: quit is allowed immediately.
+        assert!(ctrl.request_quit(false));
+        assert!(!ctrl.quit_requested);
+
+        // Preference save in flight: quit is deferred until save clears.
+        assert!(!ctrl.request_quit(true));
+        assert!(ctrl.quit_requested);
+        assert!(!ctrl.should_finish_quit(true));
+        assert!(ctrl.should_finish_quit(false));
+        ctrl.quit_requested = false;
+
+        // Mutation in flight: quit is deferred, new mutations are refused, and finishing completes quit.
+        let dup = ctrl.start_duplicate().unwrap();
+        assert!(!ctrl.request_quit(false));
+        assert!(ctrl.quit_requested);
+        assert!(!ctrl.should_finish_quit(false));
+        assert!(
+            ctrl.start_duplicate().is_none(),
+            "no new mutation once quit is requested"
+        );
+
+        // Completing the mutation while quit_requested skips reload and lets quit proceed.
+        assert!(ctrl.apply_mutation_result(dup.run()).is_none());
+        assert!(ctrl.should_finish_quit(false));
+        assert!(!ctrl.should_finish_quit(true));
+    }
+
+    #[test]
+    fn returning_to_grid_does_not_decode_replaced_animated_webp_before_reprobe() {
+        let dir = TempDir::new("webp-reprobe");
+        let pic = dir.path().join("banner.webp");
+
+        let make_vp8x = |animated: bool, w: u32, h: u32| -> Vec<u8> {
+            let mut buf = Vec::from(&b"RIFF\x18\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00"[..]);
+            buf.push(if animated { 0x02 } else { 0x00 });
+            buf.extend_from_slice(&[0, 0, 0]);
+            let wm1 = (w - 1).to_le_bytes();
+            let hm1 = (h - 1).to_le_bytes();
+            buf.extend_from_slice(&wm1[..3]);
+            buf.extend_from_slice(&hm1[..3]);
+            buf
+        };
+
+        // Initially a small still WebP in Grid view.
+        fs::write(&pic, make_vp8x(false, 64, 64)).unwrap();
+        let saved = SavedState {
+            view_mode: ViewMode::Grid,
+            show_inspector: false,
+            ..Default::default()
+        };
+        let (mut ctrl, init) = FilesController::new(
+            dir.path().to_path_buf(),
+            saved,
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+
+        let probe1 = ctrl.sync_image_probe_job().unwrap();
+        assert!(ctrl.apply_image_probe_result(probe1.run()));
+        assert!(ctrl.plan_image_release().is_empty());
+        assert!(ctrl.grid_thumbnails[0].contains(&pic));
+
+        // Leave Grid: GPUI drops the decoded asset and verified drops the path.
+        ctrl.set_view_mode(ViewMode::List);
+        assert!(ctrl.sync_image_probe_job().is_none());
+        let released = ctrl.plan_image_release();
+        assert!(released.contains(&pic));
+
+        // While off-screen, the still WebP is replaced with an animated WebP.
+        fs::write(&pic, make_vp8x(true, 64, 64)).unwrap();
+
+        // Return to Grid: schedule the re-probe, but render a frame BEFORE the probe completes.
+        ctrl.set_view_mode(ViewMode::Grid);
+        let reprobe = ctrl.sync_image_probe_job().unwrap();
+        let _ = ctrl.plan_image_release();
+        assert!(
+            !ctrl.grid_thumbnails[0].contains(&pic),
+            "unverified off-screen image must not authorize a fresh decode before revalidation"
+        );
+        assert!(!ctrl.can_preview_image(&ctrl.pane().entries[0]));
+
+        // After the re-probe completes, animated WebP stays rejected.
+        assert!(ctrl.apply_image_probe_result(reprobe.run()));
+        let _ = ctrl.plan_image_release();
+        assert!(!ctrl.grid_thumbnails[0].contains(&pic));
+        assert!(!ctrl.can_preview_image(&ctrl.pane().entries[0]));
+    }
+
+    #[test]
+    fn older_path_resolve_cannot_close_newer_prompt() {
+        let dir = TempDir::new("path-race");
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let file = dir.path().join("keep.txt");
+        fs::write(&file, "x").unwrap();
+
+        let (mut ctrl, init) = FilesController::new(
+            dir.path().to_path_buf(),
+            SavedState::default(),
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+
+        ctrl.begin_prompt(PromptMode::Path);
+        let resolve_job = match ctrl.submit_prompt("sub".into()) {
+            PromptSubmitAction::ResolvePath(job) => job,
+            _ => panic!("expected PathResolveJob"),
+        };
+
+        // User opens Rename before the earlier PathResolveJob completes.
+        ctrl.begin_prompt(PromptMode::Rename(file.clone()));
+        assert!(ctrl.apply_path_resolve(resolve_job.run()).is_none());
+        assert_eq!(ctrl.prompt, Some(PromptMode::Rename(file)));
+        assert_eq!(ctrl.pane().location, Location::Directory(dir.path().to_path_buf()));
+    }
+
+    #[test]
+    fn mutation_prefer_select_only_applies_to_originating_pane_and_directory() {
+        let dir = TempDir::new("mut-pane-target");
+        let dir_a = dir.path().join("a");
+        let dir_b = dir.path().join("b");
+        fs::create_dir(&dir_a).unwrap();
+        fs::create_dir(&dir_b).unwrap();
+        fs::write(dir_b.join("first.txt"), "1").unwrap();
+        fs::write(dir_b.join("second.txt"), "2").unwrap();
+
+        let (mut ctrl, init) = FilesController::new(
+            dir.path().to_path_buf(),
+            SavedState::default(),
+            dir_a.clone(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+
+        // Open a second pane on dir_b and select second.txt.
+        let split_job = ctrl.toggle_split().unwrap();
+        ctrl.apply_pane_load(split_job.run());
+        let nav_b = ctrl.navigate_active(Location::Directory(dir_b.clone()), None);
+        ctrl.apply_pane_load(nav_b.run());
+        let second_idx = ctrl.pane().entries.iter().position(|e| e.name == "second.txt").unwrap();
+        ctrl.pane_mut().selected = Some(second_idx);
+
+        // Switch back to pane 0 (dir_a) and start creating a new folder, then switch to pane 1
+        // before the mutation finishes.
+        ctrl.activate_pane(0);
+        ctrl.begin_prompt(PromptMode::NewFolder(dir_a.clone()));
+        let mk_job = match ctrl.submit_prompt("created".into()) {
+            PromptSubmitAction::Mutation(job) => job,
+            _ => panic!("expected NewFolder mutation"),
+        };
+        ctrl.activate_pane(1);
+
+        let reload = ctrl.apply_mutation_result(mk_job.run()).unwrap();
+        drain_reload(&mut ctrl, reload);
+
+        // Pane 1 must retain its selection of second.txt (not reset to first.txt), while pane 0
+        // selects the newly created folder.
+        assert_eq!(
+            ctrl.panes[1].selected_entry().map(|e| e.name.as_str()),
+            Some("second.txt")
+        );
+        assert_eq!(ctrl.panes[0].selected_entry().map(|e| e.name.as_str()), Some("created"));
     }
 }

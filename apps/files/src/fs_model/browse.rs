@@ -9,6 +9,7 @@ use std::{
     fs::{self, Metadata},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 fn shallow_child_count(dir: &Path, show_hidden: bool) -> Option<usize> {
@@ -72,9 +73,22 @@ pub fn read_directory(
     sort_field: SortField,
     sort_order: SortOrder,
 ) -> Result<Vec<Entry>, String> {
+    read_directory_cancellable(dir, show_hidden, sort_field, sort_order, &AtomicBool::new(false))
+}
+
+pub fn read_directory_cancellable(
+    dir: &Path,
+    show_hidden: bool,
+    sort_field: SortField,
+    sort_order: SortOrder,
+    cancel: &AtomicBool,
+) -> Result<Vec<Entry>, String> {
     let rd = fs::read_dir(dir).map_err(|e| format!("Cannot open {}: {e}", dir.display()))?;
     let mut entries = Vec::new();
     for item in rd.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(Vec::new());
+        }
         let p = item.path();
         if let Some(entry) = build_entry(p, show_hidden)
             && (show_hidden || !entry.hidden)
@@ -158,19 +172,22 @@ pub fn drives() -> Vec<SidebarEntry> {
     out
 }
 
-pub fn read_recents(home: &Path, max_items: usize) -> Vec<Entry> {
+pub fn read_recents_cancellable(home: &Path, max_items: usize, cancel: &AtomicBool) -> Vec<Entry> {
     let mut found = Vec::new();
     let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
     queue.push_back((home.to_path_buf(), 0));
     let mut visited_dirs = 0usize;
 
     while let Some((dir, depth)) = queue.pop_front() {
-        if visited_dirs >= 80 {
+        if visited_dirs >= 80 || cancel.load(Ordering::Relaxed) {
             break;
         }
         visited_dirs += 1;
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for item in rd.flatten() {
+            if cancel.load(Ordering::Relaxed) {
+                return Vec::new();
+            }
             let name = item.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') {
                 continue;
@@ -196,7 +213,18 @@ pub fn read_recents(home: &Path, max_items: usize) -> Vec<Entry> {
     found
 }
 
+#[cfg(test)]
 pub fn search_below(root: &Path, query: &str, show_hidden: bool, max_results: usize) -> Vec<Entry> {
+    search_below_cancellable(root, query, show_hidden, max_results, &AtomicBool::new(false))
+}
+
+pub fn search_below_cancellable(
+    root: &Path,
+    query: &str,
+    show_hidden: bool,
+    max_results: usize,
+    cancel: &AtomicBool,
+) -> Vec<Entry> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Vec::new();
@@ -208,13 +236,13 @@ pub fn search_below(root: &Path, query: &str, show_hidden: bool, max_results: us
     let mut visited_dirs = 0usize;
 
     while let Some((dir, depth)) = queue.pop_front() {
-        if visited_dirs >= 1500 || results.len() >= max_results {
+        if visited_dirs >= 1500 || results.len() >= max_results || cancel.load(Ordering::Relaxed) {
             break;
         }
         visited_dirs += 1;
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for item in rd.flatten() {
-            if results.len() >= max_results {
+            if results.len() >= max_results || cancel.load(Ordering::Relaxed) {
                 break;
             }
             let name = item.file_name().to_string_lossy().into_owned();
@@ -237,6 +265,9 @@ pub fn search_below(root: &Path, query: &str, show_hidden: bool, max_results: us
             }
         }
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
     sort_entries(&mut results, SortField::Name, SortOrder::Asc);
     results
 }
@@ -256,6 +287,9 @@ mod tests {
         let hits = search_below(&root, "stream test2", false, 50);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, "stream-test2.png");
+
+        let cancelled = AtomicBool::new(true);
+        assert!(search_below_cancellable(&root, "stream test2", false, 50, &cancelled).is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -364,6 +364,24 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
         .flex_col()
         .gap(px(1.));
 
+    if let Some(err) = &pane.error {
+        active_col = active_col.child(
+            div()
+                .p(px(12.))
+                .text_size(px(TEXT_BODY))
+                .text_color(rgb(p.muted))
+                .child(err.clone()),
+        );
+    } else if pane.entries.is_empty() && pane.loading {
+        active_col = active_col.child(
+            div()
+                .p(px(12.))
+                .text_size(px(TEXT_BODY))
+                .text_color(rgb(p.muted))
+                .child("Loading…"),
+        );
+    }
+
     for (row_idx, entry) in pane.entries.iter().enumerate() {
         let selected = is_active_pane && pane.selected == Some(row_idx);
         let entry_open = entry.clone();

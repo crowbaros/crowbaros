@@ -3,7 +3,7 @@
 //! Quick Preview, and Keyboard Shortcuts help sheet.
 
 use crate::{
-    CopyItem, CutItem, DuplicateItem, FilesApp, RenameItem,
+    FilesApp,
     assets::icon,
     fs_model::{Entry, SortField, SortOrder},
     state::{Overlay, QuickPreviewContent, ViewMode},
@@ -295,6 +295,11 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Conte
             );
     } else {
         let e_open = entry.clone();
+        let e_preview = entry.clone();
+        let e_rename = entry.clone();
+        let e_copy = entry.clone();
+        let e_cut = entry.clone();
+        let e_dup = entry.clone();
         let e_pin = entry.clone();
         let e_trash = entry.clone();
         menu = menu
@@ -307,32 +312,34 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Conte
                 )),
             )
             .child(
-                row("ctx-preview", "Quick preview", "Space").on_click(cx.listener(|this, _, _, cx| {
+                row("ctx-preview", "Quick preview", "Space").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);
-                    this.open_quick_preview(cx);
+                    this.open_quick_preview_for(e_preview.clone(), cx);
                 })),
             )
             .child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line)))
             .child(
-                row("ctx-rename", "Rename", "F2").on_click(cx.listener(|this, _, w, cx| {
+                row("ctx-rename", "Rename", "F2").on_click(cx.listener(move |this, _, w, cx| {
                     this.dismiss_overlay(cx);
-                    this.on_rename(&RenameItem, w, cx);
+                    this.rename_entry(e_rename.clone(), w, cx);
                 })),
             )
             .child(
-                row("ctx-copy", "Copy", "Ctrl+C").on_click(cx.listener(|this, _, w, cx| {
+                row("ctx-copy", "Copy", "Ctrl+C").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);
-                    this.on_copy(&CopyItem, w, cx);
+                    this.copy_entry(e_copy.clone(), cx);
                 })),
             )
-            .child(row("ctx-cut", "Cut", "Ctrl+X").on_click(cx.listener(|this, _, w, cx| {
-                this.dismiss_overlay(cx);
-                this.on_cut(&CutItem, w, cx);
-            })))
             .child(
-                row("ctx-dup", "Duplicate", "Ctrl+D").on_click(cx.listener(|this, _, w, cx| {
+                row("ctx-cut", "Cut", "Ctrl+X").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);
-                    this.on_duplicate(&DuplicateItem, w, cx);
+                    this.cut_entry(e_cut.clone(), cx);
+                })),
+            )
+            .child(
+                row("ctx-dup", "Duplicate", "Ctrl+D").on_click(cx.listener(move |this, _, _, cx| {
+                    this.dismiss_overlay(cx);
+                    this.duplicate_entry(e_dup.clone(), cx);
                 })),
             )
             .when(ctrl.clipboard.is_some(), |d| {
@@ -494,6 +501,16 @@ fn render_quick_preview(
                     .object_fit(ObjectFit::Contain)
                     .rounded(px(4.)),
             )
+            .into_any_element()
+    } else if entry.is_previewable_image() && !app.controller.image_probe.is_verified(&entry.path) {
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(TEXT_BODY))
+            .text_color(rgb(p.muted))
+            .child("Loading preview…")
             .into_any_element()
     } else {
         match content {

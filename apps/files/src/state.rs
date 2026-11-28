@@ -10,6 +10,7 @@ use std::{
     fs,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,14 +79,33 @@ pub struct ListingOptions {
     pub sort_order: SortOrder,
 }
 
-/// Read the entries for `location` on a background worker thread.
-pub fn load_location(location: &Location, home: &Path, opts: ListingOptions) -> Result<Vec<Entry>, String> {
+/// Read the entries for `location` on a background worker thread, stopping early if `cancel` is set.
+pub fn load_location_cancellable(
+    location: &Location,
+    home: &Path,
+    opts: ListingOptions,
+    cancel: &AtomicBool,
+) -> Result<Vec<Entry>, String> {
     match location {
-        Location::Directory(dir) => fs_model::read_directory(dir, opts.show_hidden, opts.sort_field, opts.sort_order),
-        Location::Recents => Ok(fs_model::read_recents(home, 100)),
+        Location::Directory(dir) => {
+            fs_model::read_directory_cancellable(dir, opts.show_hidden, opts.sort_field, opts.sort_order, cancel)
+        }
+        Location::Recents => Ok(fs_model::read_recents_cancellable(home, 100, cancel)),
         Location::Trash => Ok(fs_model::read_trash()),
-        Location::Search { root, query } => Ok(fs_model::search_below(root, query, opts.show_hidden, 200)),
+        Location::Search { root, query } => Ok(fs_model::search_below_cancellable(
+            root,
+            query,
+            opts.show_hidden,
+            200,
+            cancel,
+        )),
     }
+}
+
+/// Read the entries for `location` on a background worker thread.
+#[cfg(test)]
+pub fn load_location(location: &Location, home: &Path, opts: ListingOptions) -> Result<Vec<Entry>, String> {
+    load_location_cancellable(location, home, opts, &AtomicBool::new(false))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +156,15 @@ pub enum Overlay {
     ConfirmDelete(Entry),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PendingSelect {
+    /// Select this exact path once the load finishes (e.g. parent folder on `go_up`, or newly created item).
+    Explicit(PathBuf),
+    /// Preserve whatever entry is currently selected when the reload finishes, including any
+    /// selection changes the person made while the reload was running.
+    KeepCurrent,
+}
+
 #[derive(Clone, Debug)]
 pub struct Pane {
     pub id: u64,
@@ -147,7 +176,7 @@ pub struct Pane {
     pub error: Option<String>,
     pub loading: bool,
     pub load_generation: u64,
-    pending_select: Option<PathBuf>,
+    pending_select: Option<PendingSelect>,
 }
 
 impl Pane {
@@ -232,11 +261,17 @@ impl Pane {
         self.load_generation = self.load_generation.wrapping_add(1);
         self.loading = true;
         self.error = None;
-        self.pending_select = prefer_select.or_else(|| {
-            keep_selection_fallback
-                .then(|| self.selected_entry().map(|e| e.path.clone()))
-                .flatten()
-        });
+        self.pending_select = match prefer_select {
+            Some(path) => Some(PendingSelect::Explicit(path)),
+            None if keep_selection_fallback => {
+                if self.entries.is_empty() && matches!(self.pending_select, Some(PendingSelect::Explicit(_))) {
+                    self.pending_select.take()
+                } else {
+                    Some(PendingSelect::KeepCurrent)
+                }
+            }
+            None => None,
+        };
         self.load_generation
     }
 
@@ -247,7 +282,11 @@ impl Pane {
             return false;
         }
         self.loading = false;
-        let prefer = self.pending_select.take();
+        let prefer = match self.pending_select.take() {
+            Some(PendingSelect::Explicit(path)) => Some(path),
+            Some(PendingSelect::KeepCurrent) => self.selected_entry().map(|e| e.path.clone()),
+            None => None,
+        };
         match result {
             Ok(entries) => {
                 self.entries = entries;
@@ -455,6 +494,47 @@ mod tests {
         assert_eq!(pane.location, Location::Directory(root.clone()));
         // Going up selects the child folder we just came from!
         assert_eq!(pane.selected_entry().map(|e| e.path.as_path()), Some(child.as_path()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reload_preserves_selection_changes_made_while_loading_and_pending_go_up_target() {
+        let root = temp_dir("reload-sel");
+        let child = root.join("sub");
+        fs::create_dir(&child).unwrap();
+        fs::write(root.join("alpha.txt"), "a").unwrap();
+        fs::write(root.join("beta.txt"), "b").unwrap();
+
+        let mut pane = Pane::new(1, root.clone());
+        let g1 = pane.begin_reload(None);
+        complete_load(&mut pane, g1, &root);
+        let alpha_idx = pane.entries.iter().position(|e| e.name == "alpha.txt").unwrap();
+        let beta_idx = pane.entries.iter().position(|e| e.name == "beta.txt").unwrap();
+        pane.selected = Some(alpha_idx);
+
+        // Start a reload with alpha selected, then select beta before the reload finishes.
+        let g_reload = pane.begin_reload(None);
+        pane.selected = Some(beta_idx);
+        complete_load(&mut pane, g_reload, &root);
+        assert_eq!(
+            pane.selected_entry().map(|e| e.name.as_str()),
+            Some("beta.txt"),
+            "selection changed while reloading must not snap back to the older selection"
+        );
+
+        // Navigate into sub, then go_up; a reload before go_up finishes must keep selecting `sub`.
+        let g_sub = pane.navigate(Location::Directory(child.clone()), None);
+        complete_load(&mut pane, g_sub, &root);
+        let _g_up = pane.go_up().unwrap();
+        assert!(pane.entries.is_empty());
+        let g_reup = pane.begin_reload(None);
+        complete_load(&mut pane, g_reup, &root);
+        assert_eq!(
+            pane.selected_entry().map(|e| e.path.as_path()),
+            Some(child.as_path()),
+            "begin_reload while navigating up must preserve the explicit pending selection"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

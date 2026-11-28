@@ -118,7 +118,8 @@ pub enum ImageProbeOutcome {
 }
 
 /// Stat `path` and probe its still-image header only if its fingerprint differs from `known`.
-/// Intended to run on a background worker thread.
+/// Intended to run on a background worker thread. Panics from malformed image headers are caught
+/// and treated as unpreviewable so one bad file cannot abort a batch or lock the probe cache.
 pub fn probe_image_with_fingerprint(path: &Path, known: Option<ImageFingerprint>) -> ImageProbeOutcome {
     let Ok(meta) = fs::metadata(path) else {
         return ImageProbeOutcome::Missing(path.to_path_buf());
@@ -127,7 +128,9 @@ pub fn probe_image_with_fingerprint(path: &Path, known: Option<ImageFingerprint>
     if known == Some(fingerprint) {
         return ImageProbeOutcome::Unchanged(path.to_path_buf());
     }
-    let dims = still_image_size(path);
+    let dims = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| still_image_size(path)))
+        .ok()
+        .flatten();
     ImageProbeOutcome::Probed {
         path: path.to_path_buf(),
         fingerprint,
