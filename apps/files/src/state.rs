@@ -70,19 +70,21 @@ impl Location {
     }
 }
 
+/// Display/sort options shared by directory listings, Miller columns, and search jobs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListingOptions {
+    pub show_hidden: bool,
+    pub sort_field: SortField,
+    pub sort_order: SortOrder,
+}
+
 /// Read the entries for `location` on a background worker thread.
-pub fn load_location(
-    location: &Location,
-    home: &Path,
-    show_hidden: bool,
-    sort_field: SortField,
-    sort_order: SortOrder,
-) -> Result<Vec<Entry>, String> {
+pub fn load_location(location: &Location, home: &Path, opts: ListingOptions) -> Result<Vec<Entry>, String> {
     match location {
-        Location::Directory(dir) => fs_model::read_directory(dir, show_hidden, sort_field, sort_order),
+        Location::Directory(dir) => fs_model::read_directory(dir, opts.show_hidden, opts.sort_field, opts.sort_order),
         Location::Recents => Ok(fs_model::read_recents(home, 100)),
         Location::Trash => Ok(fs_model::read_trash()),
-        Location::Search { root, query } => Ok(fs_model::search_below(root, query, show_hidden, 200)),
+        Location::Search { root, query } => Ok(fs_model::search_below(root, query, opts.show_hidden, 200)),
     }
 }
 
@@ -412,7 +414,7 @@ mod tests {
     }
 
     fn complete_load(pane: &mut Pane, generation: u64, home: &Path) {
-        let res = load_location(&pane.location, home, false, SortField::Name, SortOrder::Asc);
+        let res = load_location(&pane.location, home, ListingOptions::default());
         assert!(pane.apply_load(generation, res));
     }
 

@@ -10,10 +10,7 @@ mod theme;
 mod views;
 
 use assets::Assets;
-use controller::{
-    ColumnsJob, FilesController, ImageProbeJob, InitialOpenJob, LaunchJob, MutationJob, OpenEntryAction, PaneLoadJob,
-    PathResolveJob, PromptSubmitAction, QuickPreviewJob, ReloadBatch, SidebarLoadJob, TextPreviewJob,
-};
+use controller::{FilesController, OpenEntryAction, PaneLoadJob, PromptSubmitAction, ReloadBatch};
 use crowbar_ui::{load_fonts, spawn_theme_watcher};
 use fs_model::{Entry, SortField};
 use gpui::{
@@ -122,7 +119,21 @@ impl FilesApp {
             pending_save: None,
         };
         app.sync_title(window);
-        app.spawn_initial_open(initial_job, cx);
+        app.run_bg(
+            move || initial_job.run(),
+            |this, result, cx| {
+                if this.controller.apply_initial_open(result) {
+                    log::info!(
+                        "FILES event=opened path={} view={:?}",
+                        this.controller.pane().location.title(&this.controller.home),
+                        this.controller.saved.view_mode
+                    );
+                    this.sync_caches(cx);
+                    cx.notify();
+                }
+            },
+            cx,
+        );
         app
     }
 
@@ -162,6 +173,20 @@ impl FilesApp {
 
     // ── Background task runners ───────────────────────────────────────────────
 
+    fn run_bg<R, Work, Apply>(&mut self, work: Work, apply: Apply, cx: &mut Context<Self>)
+    where
+        R: Send + 'static,
+        Work: FnOnce() -> R + Send + 'static,
+        Apply: FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
+    {
+        let task = cx.background_executor().spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| apply(this, result, cx));
+        })
+        .detach();
+    }
+
     fn enqueue_save(&mut self, snapshot: SavedState, cx: &mut Context<Self>) {
         self.pending_save = Some(snapshot);
         if self.save_in_flight {
@@ -175,125 +200,68 @@ impl FilesApp {
             return;
         };
         self.save_in_flight = true;
-        let task = cx.background_executor().spawn(async move {
-            snapshot.save();
-        });
-        cx.spawn(async move |this, cx| {
-            task.await;
-            let _ = this.update(cx, |this, cx| {
+        self.run_bg(
+            move || snapshot.save(),
+            |this, (), cx| {
                 this.save_in_flight = false;
                 this.drain_pending_save(cx);
-            });
-        })
-        .detach();
-    }
-
-    fn spawn_initial_open(&mut self, job: InitialOpenJob, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.controller.apply_initial_open(result) {
-                    log::info!(
-                        "FILES event=opened path={} view={:?}",
-                        this.controller.pane().location.title(&this.controller.home),
-                        this.controller.saved.view_mode
-                    );
-                    this.sync_caches(cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     fn spawn_pane_load(&mut self, job: PaneLoadJob, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        self.run_bg(
+            move || job.run(),
+            |this, result, cx| {
                 if this.controller.apply_pane_load(result) {
                     this.sync_caches(cx);
                     cx.notify();
                 }
-            });
-        })
-        .detach();
-    }
-
-    fn spawn_sidebar_load(&mut self, job: SidebarLoadJob, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.controller.apply_sidebar_load(result) {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     fn spawn_reload(&mut self, batch: ReloadBatch, cx: &mut Context<Self>) {
         for pane_job in batch.pane_jobs {
             self.spawn_pane_load(pane_job, cx);
         }
-        self.spawn_sidebar_load(batch.sidebar_job, cx);
+        let sidebar_job = batch.sidebar_job;
+        self.run_bg(
+            move || sidebar_job.run(),
+            |this, result, cx| {
+                if this.controller.apply_sidebar_load(result) {
+                    cx.notify();
+                }
+            },
+            cx,
+        );
         self.sync_caches(cx);
     }
 
-    fn spawn_path_resolve(&mut self, job: PathResolveJob, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(pane_job) = this.controller.apply_path_resolve(result) {
-                    this.spawn_pane_load(pane_job, cx);
-                    this.sync_caches(cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn spawn_mutation(&mut self, job: MutationJob, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+    fn spawn_mutation(&mut self, job: controller::MutationJob, cx: &mut Context<Self>) {
+        self.run_bg(
+            move || job.run(),
+            |this, result, cx| {
                 if let Some(reload) = this.controller.apply_mutation_result(result) {
                     this.spawn_reload(reload, cx);
                 }
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
-    fn spawn_launch(&mut self, job: LaunchJob, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+    fn spawn_launch(&mut self, job: controller::LaunchJob, cx: &mut Context<Self>) {
+        self.run_bg(
+            move || job.run(),
+            |this, result, cx| {
                 this.controller.apply_launch_result(result);
                 cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn spawn_quick_preview(&mut self, job: QuickPreviewJob, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.controller.apply_quick_preview_result(result) {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     fn sync_caches(&mut self, cx: &mut Context<Self>) {
@@ -306,64 +274,51 @@ impl FilesApp {
         let Some(job) = self.controller.sync_columns_job() else {
             return;
         };
-        self.spawn_columns(job, cx);
-    }
-
-    fn spawn_columns(&mut self, job: ColumnsJob, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        self.run_bg(
+            move || job.run(),
+            |this, result, cx| {
                 let applied = this.controller.apply_columns_result(result);
                 this.schedule_columns(cx);
                 if applied {
                     cx.notify();
                 }
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     fn schedule_image_probe(&mut self, cx: &mut Context<Self>) {
         let Some(job) = self.controller.sync_image_probe_job() else {
             return;
         };
-        self.spawn_image_probe(job, cx);
-    }
-
-    fn spawn_image_probe(&mut self, job: ImageProbeJob, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        self.run_bg(
+            move || job.run(),
+            |this, result, cx| {
                 let applied = this.controller.apply_image_probe_result(result);
                 this.schedule_image_probe(cx);
                 if applied {
                     cx.notify();
                 }
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     fn schedule_inspector_preview(&mut self, cx: &mut Context<Self>) {
         let Some(job) = self.controller.sync_inspector_preview_job() else {
             return;
         };
-        self.spawn_inspector_preview(job, cx);
-    }
-
-    fn spawn_inspector_preview(&mut self, job: TextPreviewJob, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.controller.apply_inspector_preview_result(result) {
+        self.run_bg(
+            move || job.run(),
+            |this, result, cx| {
+                let applied = this.controller.apply_inspector_preview_result(result);
+                this.schedule_inspector_preview(cx);
+                if applied {
                     cx.notify();
                 }
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     // ── Coordinator methods called by views and action handlers ───────────────
@@ -391,12 +346,12 @@ impl FilesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.controller.active_pane = pane_idx;
+        self.controller.activate_pane(pane_idx);
         self.navigate_active(target, select_path, window, cx);
     }
 
     pub(crate) fn activate_pane(&mut self, pane_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.controller.active_pane = pane_idx;
+        self.controller.activate_pane(pane_idx);
         self.sync_caches(cx);
         self.sync_title(window);
         cx.notify();
@@ -411,9 +366,7 @@ impl FilesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.controller.active_pane = pane_idx;
-        self.controller.overlay = None;
-        self.controller.panes[pane_idx].selected = Some(row_idx);
+        self.controller.select_entry(pane_idx, row_idx);
         self.sync_caches(cx);
         if double_click {
             self.open_entry(entry, window, cx);
@@ -430,9 +383,7 @@ impl FilesApp {
         entry: Entry,
         cx: &mut Context<Self>,
     ) {
-        self.controller.active_pane = pane_idx;
-        self.controller.panes[pane_idx].selected = Some(row_idx);
-        self.controller.overlay = Some(Overlay::ContextMenu(entry));
+        self.controller.open_context_menu_for(pane_idx, row_idx, entry);
         self.sync_caches(cx);
         cx.notify();
     }
@@ -444,9 +395,12 @@ impl FilesApp {
     }
 
     pub(crate) fn open_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let had_prompt = self.controller.prompt.is_some();
         match self.controller.open_entry(entry) {
             OpenEntryAction::Navigate(job) => {
-                self.end_prompt(window);
+                if had_prompt {
+                    window.focus(&self.focus);
+                }
                 self.spawn_pane_load(job, cx);
                 self.sync_caches(cx);
                 self.sync_title(window);
@@ -473,8 +427,7 @@ impl FilesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.controller.overlay = None;
-        self.controller.clear_notices();
+        self.controller.begin_prompt(mode);
         let palette = self.palette();
         let end = select_end.unwrap_or(initial.len());
         self.prompt_input.update(cx, |input, cx| {
@@ -486,8 +439,6 @@ impl FilesApp {
                 input.set_text(initial.to_string(), cx);
             }
         });
-        self.controller.prompt = Some(mode);
-        self.controller.prompt_pane = self.controller.active_pane;
         let handle = self.prompt_input.read(cx).focus_handle(cx);
         window.focus(&handle);
         cx.notify();
@@ -508,10 +459,25 @@ impl FilesApp {
 
     pub(crate) fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let value = self.prompt_input.read(cx).text();
-        window.focus(&self.focus);
-        match self.controller.submit_prompt(value) {
+        let action = self.controller.submit_prompt(value);
+        if self.controller.prompt.is_none() {
+            window.focus(&self.focus);
+        }
+        match action {
             PromptSubmitAction::None => {}
-            PromptSubmitAction::ResolvePath(job) => self.spawn_path_resolve(job, cx),
+            PromptSubmitAction::ResolvePath(job) => {
+                self.run_bg(
+                    move || job.run(),
+                    |this, result, cx| {
+                        if let Some(pane_job) = this.controller.apply_path_resolve(result) {
+                            this.spawn_pane_load(pane_job, cx);
+                            this.sync_caches(cx);
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                );
+            }
             PromptSubmitAction::Navigate(job) => {
                 self.spawn_pane_load(job, cx);
                 self.sync_caches(cx);
@@ -525,8 +491,8 @@ impl FilesApp {
     pub(crate) fn restore_entry(&mut self, entry: &Entry, cx: &mut Context<Self>) {
         if let Some(job) = self.controller.start_restore(entry.clone()) {
             self.spawn_mutation(job, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     fn trash_selected(&mut self, cx: &mut Context<Self>) {
@@ -605,37 +571,48 @@ impl FilesApp {
 
     pub(crate) fn open_quick_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.controller.toggle_quick_preview() {
-            self.spawn_quick_preview(job, cx);
+            self.run_bg(
+                move || job.run(),
+                |this, result, cx| {
+                    if this.controller.apply_quick_preview_result(result) {
+                        cx.notify();
+                    }
+                },
+                cx,
+            );
         }
         self.schedule_image_probe(cx);
         cx.notify();
     }
 
     pub(crate) fn toggle_simple_overlay(&mut self, target: Overlay, cx: &mut Context<Self>) {
-        let same = matches!(
-            (&self.controller.overlay, &target),
-            (Some(Overlay::ViewMenu), Overlay::ViewMenu)
-                | (Some(Overlay::SortMenu), Overlay::SortMenu)
-                | (Some(Overlay::Help), Overlay::Help)
-        );
-        self.controller.overlay = if same { None } else { Some(target) };
+        self.controller.toggle_simple_overlay(target);
         cx.notify();
     }
 
     pub(crate) fn show_confirm_delete(&mut self, entry: Entry, cx: &mut Context<Self>) {
-        self.controller.overlay = Some(Overlay::ConfirmDelete(entry));
+        self.controller.show_confirm_delete(entry);
         cx.notify();
     }
 
     pub(crate) fn dismiss_overlay(&mut self, cx: &mut Context<Self>) {
-        self.controller.overlay = None;
+        self.controller.dismiss_overlay();
         cx.notify();
     }
 
     pub(crate) fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
-        self.controller.clipboard = None;
-        self.controller.clear_notices();
+        self.controller.dismiss_notice();
         cx.notify();
+    }
+
+    fn apply_history_nav(&mut self, job: Option<PaneLoadJob>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(job) = job {
+            window.focus(&self.focus);
+            self.spawn_pane_load(job, cx);
+            self.sync_caches(cx);
+            self.sync_title(window);
+            cx.notify();
+        }
     }
 
     // ── Action handlers ───────────────────────────────────────────────────────
@@ -682,11 +659,9 @@ impl FilesApp {
             self.sync_caches(cx);
             self.scroll_selected_into_view();
             cx.notify();
-        } else if let Some(job) = self.controller.go_up() {
-            self.spawn_pane_load(job, cx);
-            self.sync_caches(cx);
-            self.sync_title(window);
-            cx.notify();
+        } else {
+            let job = self.controller.go_up();
+            self.apply_history_nav(job, window, cx);
         }
     }
 
@@ -730,33 +705,18 @@ impl FilesApp {
     }
 
     fn on_go_up(&mut self, _: &GoUp, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(job) = self.controller.go_up() {
-            window.focus(&self.focus);
-            self.spawn_pane_load(job, cx);
-            self.sync_caches(cx);
-            self.sync_title(window);
-            cx.notify();
-        }
+        let job = self.controller.go_up();
+        self.apply_history_nav(job, window, cx);
     }
 
     pub(crate) fn on_go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(job) = self.controller.go_back() {
-            window.focus(&self.focus);
-            self.spawn_pane_load(job, cx);
-            self.sync_caches(cx);
-            self.sync_title(window);
-            cx.notify();
-        }
+        let job = self.controller.go_back();
+        self.apply_history_nav(job, window, cx);
     }
 
     pub(crate) fn on_go_forward(&mut self, _: &GoForward, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(job) = self.controller.go_forward() {
-            window.focus(&self.focus);
-            self.spawn_pane_load(job, cx);
-            self.sync_caches(cx);
-            self.sync_title(window);
-            cx.notify();
-        }
+        let job = self.controller.go_forward();
+        self.apply_history_nav(job, window, cx);
     }
 
     pub(crate) fn on_focus_path(&mut self, _: &FocusPath, window: &mut Window, cx: &mut Context<Self>) {
@@ -839,14 +799,13 @@ impl FilesApp {
     pub(crate) fn on_duplicate(&mut self, _: &DuplicateItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(job) = self.controller.start_duplicate() {
             self.spawn_mutation(job, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     fn on_cancel_overlay(&mut self, _: &CancelOverlay, window: &mut Window, cx: &mut Context<Self>) {
         if self.controller.overlay.is_some() {
-            self.controller.overlay = None;
-            cx.notify();
+            self.dismiss_overlay(cx);
         } else if self.controller.prompt.is_some() {
             self.close_prompt(window, cx);
         } else if matches!(self.controller.pane().location, Location::Search { .. }) {
@@ -938,7 +897,7 @@ impl Render for FilesApp {
             .on_action(cx.listener(|this, _: &OpenTerminal, _, cx| this.open_terminal_here(cx)))
             .on_action(cx.listener(|this, _: &OpenContextMenu, _, cx| {
                 if let Some(entry) = this.controller.pane().selected_entry().cloned() {
-                    this.controller.overlay = Some(Overlay::ContextMenu(entry));
+                    this.controller.show_context_menu(entry);
                     cx.notify();
                 }
             }))

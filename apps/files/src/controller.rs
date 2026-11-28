@@ -10,8 +10,8 @@ use crate::{
     fs_model::{self, Entry, ImageProbeOutcome, SidebarEntry, SortField, SortOrder},
     launcher::ExternalLauncher,
     state::{
-        ClipboardOp, FileClipboard, Location, Overlay, Pane, PromptMode, QuickPreviewContent, SavedState, ViewMode,
-        load_location,
+        ClipboardOp, FileClipboard, ListingOptions, Location, Overlay, Pane, PromptMode, QuickPreviewContent,
+        SavedState, ViewMode, load_location,
     },
 };
 use std::{
@@ -23,6 +23,8 @@ use std::{
 /// Maximum number of image headers probed per background batch so large folders stay responsive.
 pub const IMAGE_PROBE_BATCH_SIZE: usize = 32;
 
+const BUSY_MUTATION_ERROR: &str = "Wait for the current file operation to finish.";
+
 // ── Background jobs & results ─────────────────────────────────────────────────
 
 pub struct InitialOpenJob {
@@ -31,9 +33,7 @@ pub struct InitialOpenJob {
     sidebar_gen: u64,
     initial_dir: PathBuf,
     home: PathBuf,
-    show_hidden: bool,
-    sort_field: SortField,
-    sort_order: SortOrder,
+    listing: ListingOptions,
 }
 
 pub struct InitialOpenResult {
@@ -57,7 +57,12 @@ impl InitialOpenJob {
         } else {
             (self.home.clone(), None)
         };
-        let entries = fs_model::read_directory(&start_dir, self.show_hidden, self.sort_field, self.sort_order);
+        let entries = fs_model::read_directory(
+            &start_dir,
+            self.listing.show_hidden,
+            self.listing.sort_field,
+            self.listing.sort_order,
+        );
         let home_dirs = fs_model::home_folders(&self.home);
         let drives = fs_model::drives();
         InitialOpenResult {
@@ -78,9 +83,7 @@ pub struct PaneLoadJob {
     pub generation: u64,
     location: Location,
     home: PathBuf,
-    show_hidden: bool,
-    sort_field: SortField,
-    sort_order: SortOrder,
+    listing: ListingOptions,
 }
 
 pub struct PaneLoadResult {
@@ -91,13 +94,7 @@ pub struct PaneLoadResult {
 
 impl PaneLoadJob {
     pub fn run(self) -> PaneLoadResult {
-        let entries = load_location(
-            &self.location,
-            &self.home,
-            self.show_hidden,
-            self.sort_field,
-            self.sort_order,
-        );
+        let entries = load_location(&self.location, &self.home, self.listing);
         PaneLoadResult {
             pane_id: self.pane_id,
             generation: self.generation,
@@ -179,9 +176,7 @@ impl PathResolveJob {
 
 pub struct ColumnsJob {
     request: ColumnsRequest,
-    show_hidden: bool,
-    sort_field: SortField,
-    sort_order: SortOrder,
+    listing: ListingOptions,
 }
 
 pub struct ColumnsResult {
@@ -198,7 +193,12 @@ impl ColumnsJob {
             .map(|dir| {
                 (
                     dir.clone(),
-                    fs_model::read_directory(dir, self.show_hidden, self.sort_field, self.sort_order),
+                    fs_model::read_directory(
+                        dir,
+                        self.listing.show_hidden,
+                        self.listing.sort_field,
+                        self.listing.sort_order,
+                    ),
                 )
             })
             .collect();
@@ -587,6 +587,11 @@ impl FilesController {
         let mut primary = Pane::new(1, initial_dir.clone());
         let generation = primary.begin_reload(None);
         let sidebar_gen = 1;
+        let listing = ListingOptions {
+            show_hidden: saved.show_hidden,
+            sort_field,
+            sort_order,
+        };
 
         let job = InitialOpenJob {
             pane_id: primary.id,
@@ -594,9 +599,7 @@ impl FilesController {
             sidebar_gen,
             initial_dir,
             home: home.clone(),
-            show_hidden: saved.show_hidden,
-            sort_field,
-            sort_order,
+            listing,
         };
 
         let controller = Self {
@@ -638,9 +641,75 @@ impl FilesController {
         &mut self.panes[self.active_pane]
     }
 
+    fn listing_options(&self) -> ListingOptions {
+        ListingOptions {
+            show_hidden: self.saved.show_hidden,
+            sort_field: self.sort_field,
+            sort_order: self.sort_order,
+        }
+    }
+
     pub fn clear_notices(&mut self) {
         self.status = None;
         self.error = None;
+    }
+
+    pub fn dismiss_overlay(&mut self) {
+        if matches!(self.overlay, Some(Overlay::QuickPreview(_, _))) {
+            self.quick_preview_gen = self.quick_preview_gen.wrapping_add(1);
+        }
+        self.overlay = None;
+    }
+
+    pub fn toggle_simple_overlay(&mut self, target: Overlay) {
+        let same = matches!(
+            (&self.overlay, &target),
+            (Some(Overlay::ViewMenu), Overlay::ViewMenu)
+                | (Some(Overlay::SortMenu), Overlay::SortMenu)
+                | (Some(Overlay::Help), Overlay::Help)
+        );
+        self.dismiss_overlay();
+        if !same {
+            self.overlay = Some(target);
+        }
+    }
+
+    pub fn show_confirm_delete(&mut self, entry: Entry) {
+        self.dismiss_overlay();
+        self.overlay = Some(Overlay::ConfirmDelete(entry));
+    }
+
+    pub fn show_context_menu(&mut self, entry: Entry) {
+        self.dismiss_overlay();
+        self.overlay = Some(Overlay::ContextMenu(entry));
+    }
+
+    pub fn begin_prompt(&mut self, mode: PromptMode) {
+        self.dismiss_overlay();
+        self.clear_notices();
+        self.prompt = Some(mode);
+        self.prompt_pane = self.active_pane;
+    }
+
+    pub fn dismiss_notice(&mut self) {
+        self.clipboard = None;
+        self.clear_notices();
+    }
+
+    pub fn select_entry(&mut self, pane_idx: usize, row_idx: usize) {
+        self.active_pane = pane_idx;
+        self.dismiss_overlay();
+        self.panes[pane_idx].selected = Some(row_idx);
+    }
+
+    pub fn open_context_menu_for(&mut self, pane_idx: usize, row_idx: usize, entry: Entry) {
+        self.active_pane = pane_idx;
+        self.panes[pane_idx].selected = Some(row_idx);
+        self.show_context_menu(entry);
+    }
+
+    pub fn activate_pane(&mut self, pane_idx: usize) {
+        self.active_pane = pane_idx;
     }
 
     pub fn apply_initial_open(&mut self, result: InitialOpenResult) -> bool {
@@ -672,52 +741,43 @@ impl FilesController {
             generation,
             location: pane.location.clone(),
             home: self.home.clone(),
-            show_hidden: self.saved.show_hidden,
-            sort_field: self.sort_field,
-            sort_order: self.sort_order,
+            listing: self.listing_options(),
         }
+    }
+
+    fn finish_history_nav(&mut self, generation: u64) -> PaneLoadJob {
+        self.dismiss_overlay();
+        self.prompt = None;
+        self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
+        self.pane_load_job(self.pane(), generation)
     }
 
     pub fn navigate_active(&mut self, target: Location, select_path: Option<PathBuf>) -> PaneLoadJob {
         self.clear_notices();
-        self.overlay = None;
-        self.prompt = None;
-        self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
         let generation = self.pane_mut().navigate(target, select_path);
-        self.pane_load_job(self.pane(), generation)
+        self.finish_history_nav(generation)
     }
 
     pub fn go_back(&mut self) -> Option<PaneLoadJob> {
         let generation = self.pane_mut().go_back()?;
-        self.overlay = None;
-        self.prompt = None;
-        self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
-        Some(self.pane_load_job(self.pane(), generation))
+        Some(self.finish_history_nav(generation))
     }
 
     pub fn go_forward(&mut self) -> Option<PaneLoadJob> {
         let generation = self.pane_mut().go_forward()?;
-        self.overlay = None;
-        self.prompt = None;
-        self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
-        Some(self.pane_load_job(self.pane(), generation))
+        Some(self.finish_history_nav(generation))
     }
 
     pub fn go_up(&mut self) -> Option<PaneLoadJob> {
         let generation = self.pane_mut().go_up()?;
-        self.overlay = None;
-        self.prompt = None;
-        self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
-        Some(self.pane_load_job(self.pane(), generation))
+        Some(self.finish_history_nav(generation))
     }
 
     pub fn reload_all(&mut self, prefer_select: Option<PathBuf>) -> ReloadBatch {
         let mut pane_jobs = Vec::with_capacity(self.panes.len());
         let active = self.active_pane;
         let home = self.home.clone();
-        let show_hidden = self.saved.show_hidden;
-        let sort_field = self.sort_field;
-        let sort_order = self.sort_order;
+        let listing = self.listing_options();
         for (idx, pane) in self.panes.iter_mut().enumerate() {
             let pick = if idx == active { prefer_select.clone() } else { None };
             let generation = pane.begin_reload(pick);
@@ -726,9 +786,7 @@ impl FilesController {
                 generation,
                 location: pane.location.clone(),
                 home: home.clone(),
-                show_hidden,
-                sort_field,
-                sort_order,
+                listing,
             });
         }
         self.sidebar_gen = self.sidebar_gen.wrapping_add(1);
@@ -760,7 +818,7 @@ impl FilesController {
 
     pub fn set_view_mode(&mut self, mode: ViewMode) -> SavedState {
         self.saved.view_mode = mode;
-        self.overlay = None;
+        self.dismiss_overlay();
         self.saved.clone()
     }
 
@@ -863,6 +921,7 @@ impl FilesController {
 
     fn begin_mutation(&mut self, pending_status: &str, kind: MutationKind) -> Option<MutationJob> {
         if self.mutation_in_flight {
+            self.error = Some(BUSY_MUTATION_ERROR.into());
             return None;
         }
         self.clear_notices();
@@ -876,6 +935,7 @@ impl FilesController {
 
     pub fn start_paste(&mut self) -> Option<MutationJob> {
         if self.mutation_in_flight {
+            self.error = Some(BUSY_MUTATION_ERROR.into());
             return None;
         }
         let clip = self.clipboard.clone()?;
@@ -902,7 +962,7 @@ impl FilesController {
     pub fn start_trash(&mut self, entry: Entry) -> Option<MutationJob> {
         if self.pane().location.is_trash() {
             self.clear_notices();
-            self.overlay = Some(Overlay::ConfirmDelete(entry));
+            self.show_confirm_delete(entry);
             return None;
         }
         let trash_root = self.trash_root_override.clone();
@@ -915,7 +975,11 @@ impl FilesController {
     }
 
     pub fn start_delete_permanent(&mut self, entry: Entry) -> Option<MutationJob> {
-        self.overlay = None;
+        if self.mutation_in_flight {
+            self.error = Some(BUSY_MUTATION_ERROR.into());
+            return None;
+        }
+        self.dismiss_overlay();
         self.begin_mutation("Deleting…", MutationKind::DeletePermanent { entry })
     }
 
@@ -936,6 +1000,10 @@ impl FilesController {
     }
 
     pub fn submit_prompt(&mut self, value: String) -> PromptSubmitAction {
+        if matches!(self.prompt, Some(PromptMode::Rename(_) | PromptMode::NewFolder(_))) && self.mutation_in_flight {
+            self.error = Some(BUSY_MUTATION_ERROR.into());
+            return PromptSubmitAction::None;
+        }
         let Some(mode) = self.prompt.take() else {
             return PromptSubmitAction::None;
         };
@@ -1041,8 +1109,7 @@ impl FilesController {
 
     pub fn toggle_quick_preview(&mut self) -> Option<QuickPreviewJob> {
         if matches!(self.overlay, Some(Overlay::QuickPreview(_, _))) {
-            self.overlay = None;
-            self.quick_preview_gen = self.quick_preview_gen.wrapping_add(1);
+            self.dismiss_overlay();
             return None;
         }
         let entry = self.pane().selected_entry().cloned()?;
@@ -1094,9 +1161,7 @@ impl FilesController {
         let request = self.columns_cache.request()?;
         Some(ColumnsJob {
             request,
-            show_hidden: self.saved.show_hidden,
-            sort_field: self.sort_field,
-            sort_order: self.sort_order,
+            listing: self.listing_options(),
         })
     }
 
@@ -1151,7 +1216,8 @@ impl FilesController {
         } else {
             None
         };
-        let request = self.inspector_preview.request_for(target.as_deref())?;
+        self.inspector_preview.set_wanted(target.as_deref());
+        let request = self.inspector_preview.request()?;
         Some(TextPreviewJob { request })
     }
 
@@ -1360,7 +1426,7 @@ mod tests {
     }
 
     #[test]
-    fn mutation_workflows_run_off_thread_and_enforce_single_in_flight_lock() {
+    fn mutation_workflows_run_off_thread_and_preserve_prompts_when_busy() {
         let dir = TempDir::new("mutations");
         let sub = dir.path().join("dest");
         fs::create_dir(&sub).unwrap();
@@ -1378,14 +1444,37 @@ mod tests {
         ctrl.apply_initial_open(init.run());
 
         // Create a folder via prompt mutation.
-        ctrl.prompt = Some(PromptMode::NewFolder(dir.path().to_path_buf()));
+        ctrl.begin_prompt(PromptMode::NewFolder(dir.path().to_path_buf()));
         let mk_job = match ctrl.submit_prompt("alpha".into()) {
             PromptSubmitAction::Mutation(job) => job,
             _ => panic!("expected NewFolder mutation job"),
         };
         assert!(ctrl.mutation_in_flight);
-        // Overlapping mutations are rejected while one is in flight.
+
+        // Overlapping mutations surface a busy notice and keep prompt / confirm overlay intact.
         assert!(ctrl.start_duplicate().is_none());
+        assert_eq!(ctrl.error.as_deref(), Some(BUSY_MUTATION_ERROR));
+
+        ctrl.prompt = Some(PromptMode::Rename(file.clone()));
+        assert!(matches!(
+            ctrl.submit_prompt("renamed.txt".into()),
+            PromptSubmitAction::None
+        ));
+        assert!(
+            matches!(ctrl.prompt, Some(PromptMode::Rename(_))),
+            "rename prompt must stay open instead of silently dropping while busy"
+        );
+        assert_eq!(ctrl.error.as_deref(), Some(BUSY_MUTATION_ERROR));
+        ctrl.prompt = None;
+
+        let target_entry = ctrl.pane().entries[0].clone();
+        ctrl.show_confirm_delete(target_entry.clone());
+        assert!(ctrl.start_delete_permanent(target_entry).is_none());
+        assert!(
+            matches!(ctrl.overlay, Some(Overlay::ConfirmDelete(_))),
+            "delete confirmation must stay open while busy"
+        );
+        ctrl.dismiss_overlay();
 
         let reload = ctrl.apply_mutation_result(mk_job.run()).unwrap();
         assert!(!ctrl.mutation_in_flight);
@@ -1408,7 +1497,7 @@ mod tests {
         assert!(sub.join("notes.txt").exists());
         assert!(!file.exists());
 
-        // Trash and restore round-trip through controller jobs.
+        // Trash round-trip through controller jobs.
         let moved_entry = ctrl.pane().selected_entry().unwrap().clone();
         let trash_job = ctrl.start_trash(moved_entry).unwrap();
         let reload = ctrl.apply_mutation_result(trash_job.run()).unwrap();
@@ -1471,7 +1560,7 @@ mod tests {
             "changed image must be released so GPUI re-decodes"
         );
 
-        // Quick preview loads text asynchronously.
+        // Quick preview loads text asynchronously, and dismissing invalidates late results.
         let txt_idx = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt").unwrap();
         ctrl.pane_mut().selected = Some(txt_idx);
         let qp_job = ctrl.toggle_quick_preview().unwrap();
@@ -1484,6 +1573,14 @@ mod tests {
             &ctrl.overlay,
             Some(Overlay::QuickPreview(_, QuickPreviewContent::Ready(Some(t)))) if t == "line 1\nline 2"
         ));
+
+        // Closing quick preview rejects a late completion from an earlier open.
+        ctrl.dismiss_overlay();
+        let stale_qp = ctrl.toggle_quick_preview().unwrap();
+        ctrl.dismiss_overlay();
+        let fresh_qp = ctrl.toggle_quick_preview().unwrap();
+        assert!(!ctrl.apply_quick_preview_result(stale_qp.run()));
+        assert!(ctrl.apply_quick_preview_result(fresh_qp.run()));
     }
 
     #[test]
@@ -1510,7 +1607,7 @@ mod tests {
         fs::rename(dir.path().join("doc.txt.new"), &file).unwrap();
 
         // Navigate via Path prompt resolved off-thread into `sub`.
-        ctrl.prompt = Some(PromptMode::Path);
+        ctrl.begin_prompt(PromptMode::Path);
         let resolve_job = match ctrl.submit_prompt("sub".into()) {
             PromptSubmitAction::ResolvePath(job) => job,
             _ => panic!("expected PathResolveJob"),

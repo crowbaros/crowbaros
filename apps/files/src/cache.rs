@@ -12,6 +12,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn dedup_paths(paths: Vec<PathBuf>) -> (Vec<PathBuf>, HashSet<PathBuf>) {
+    let mut deduped = Vec::with_capacity(paths.len());
+    let mut seen = HashSet::with_capacity(paths.len());
+    for path in paths {
+        if seen.insert(path.clone()) {
+            deduped.push(path);
+        }
+    }
+    (deduped, seen)
+}
+
 /// Bounded batch of Miller-column directories to read on a background worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ColumnsRequest {
@@ -43,13 +54,7 @@ impl ColumnsCache {
 
     /// Declare the directories currently needed for Miller columns and evict anything else.
     pub fn set_wanted(&mut self, wanted: Vec<PathBuf>) {
-        let mut deduped = Vec::with_capacity(wanted.len());
-        let mut seen = HashSet::with_capacity(wanted.len());
-        for dir in wanted {
-            if seen.insert(dir.clone()) {
-                deduped.push(dir);
-            }
-        }
+        let (deduped, seen) = dedup_paths(wanted);
         self.entries.retain(|dir, _| seen.contains(dir));
         self.failed.retain(|dir| seen.contains(dir));
         self.wanted = deduped;
@@ -149,15 +154,11 @@ impl ImageProbeCache {
     }
 
     /// Set the ordered list of previewable image paths currently needed by Grid, Inspector, or
-    /// Quick Preview.
+    /// Quick Preview. Paths that leave the wanted set are pruned from `verified` so revisiting a
+    /// folder re-stats its images (and recovers paths evicted when `ImageSizes` trims at `LIMIT`).
     pub fn set_wanted(&mut self, wanted: Vec<PathBuf>) {
-        let mut deduped = Vec::with_capacity(wanted.len());
-        let mut seen = HashSet::with_capacity(wanted.len());
-        for path in wanted {
-            if seen.insert(path.clone()) {
-                deduped.push(path);
-            }
-        }
+        let (deduped, seen) = dedup_paths(wanted);
+        self.verified.retain(|path| seen.contains(path));
         self.wanted = deduped;
     }
 
@@ -203,10 +204,13 @@ impl ImageProbeCache {
         }
         let mut listed_fn = Some(listed);
         let mut listed_cache: Option<HashSet<PathBuf>> = None;
+        let wanted: HashSet<&Path> = self.wanted.iter().map(PathBuf::as_path).collect();
         for outcome in outcomes {
             match outcome {
                 ImageProbeOutcome::Unchanged(path) => {
-                    self.verified.insert(path);
+                    if wanted.contains(path.as_path()) {
+                        self.verified.insert(path);
+                    }
                 }
                 ImageProbeOutcome::Probed {
                     path,
@@ -222,13 +226,17 @@ impl ImageProbeCache {
                     if changed {
                         self.stale_images.insert(path.clone());
                     }
-                    self.verified.insert(path);
+                    if wanted.contains(path.as_path()) {
+                        self.verified.insert(path);
+                    }
                 }
                 ImageProbeOutcome::Missing(path) => {
                     if self.sizes.remove(&path) {
                         self.stale_images.insert(path.clone());
                     }
-                    self.verified.insert(path);
+                    if wanted.contains(path.as_path()) {
+                        self.verified.insert(path);
+                    }
                 }
             }
         }
@@ -251,14 +259,17 @@ impl ImageProbeCache {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextPreviewRequest {
     generation: u64,
+    serial: u64,
     pub path: PathBuf,
 }
 
-/// Generation-tagged cache for the inspector's selected text/code file snippet.
+/// Generation-tagged, single-slot cache for the inspector's selected text/code file snippet.
 #[derive(Default)]
 pub struct TextPreviewCache {
     generation: u64,
-    target: Option<PathBuf>,
+    serial: u64,
+    pending: Option<TextPreviewRequest>,
+    wanted: Option<PathBuf>,
     loaded_for: Option<PathBuf>,
     text: Option<String>,
 }
@@ -266,35 +277,47 @@ pub struct TextPreviewCache {
 impl TextPreviewCache {
     pub fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.target = None;
         self.loaded_for = None;
         self.text = None;
     }
 
-    /// Update the desired preview path. Returns `Some(req)` only when a new background read should
-    /// be started.
-    pub fn request_for(&mut self, target: Option<&Path>) -> Option<TextPreviewRequest> {
-        let Some(path) = target else {
-            if self.target.is_some() || self.text.is_some() || self.loaded_for.is_some() {
-                self.invalidate();
-            }
-            return None;
-        };
-        if self.loaded_for.as_deref() == Some(path) || self.target.as_deref() == Some(path) {
-            return None;
+    /// Update the desired preview path without spawning work yet.
+    pub fn set_wanted(&mut self, target: Option<&Path>) {
+        if self.wanted.as_deref() == target {
+            return;
         }
         self.generation = self.generation.wrapping_add(1);
-        self.target = Some(path.to_path_buf());
+        self.wanted = target.map(Path::to_path_buf);
         self.loaded_for = None;
         self.text = None;
-        Some(TextPreviewRequest {
+    }
+
+    /// Take the next preview request if no worker is already running and the wanted file is not
+    /// loaded yet.
+    pub fn request(&mut self) -> Option<TextPreviewRequest> {
+        if self.pending.is_some() {
+            return None;
+        }
+        let path = self.wanted.as_ref()?;
+        if self.loaded_for.as_deref() == Some(path.as_path()) {
+            return None;
+        }
+        self.serial = self.serial.wrapping_add(1);
+        let req = TextPreviewRequest {
             generation: self.generation,
-            path: path.to_path_buf(),
-        })
+            serial: self.serial,
+            path: path.clone(),
+        };
+        self.pending = Some(req.clone());
+        Some(req)
     }
 
     pub fn finish(&mut self, request: &TextPreviewRequest, text: Option<String>) -> bool {
-        if request.generation != self.generation || self.target.as_deref() != Some(request.path.as_path()) {
+        if self.pending.as_ref() != Some(request) {
+            return false;
+        }
+        self.pending = None;
+        if request.generation != self.generation || self.wanted.as_deref() != Some(request.path.as_path()) {
             return false;
         }
         self.text = text;
@@ -310,7 +333,7 @@ impl TextPreviewCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fs_model::{FileCategory, classify};
+    use crate::fs_model::classify;
 
     fn dummy_entry(path: &str) -> Entry {
         let p = PathBuf::from(path);
@@ -454,23 +477,91 @@ mod tests {
     }
 
     #[test]
-    fn text_preview_cache_discards_late_results_after_selection_moves() {
+    fn image_probe_cache_reprobes_paths_after_leaving_and_revisiting_folder() {
+        let mut cache = ImageProbeCache::default();
+        let pic = PathBuf::from("/album/cover.png");
+        let fp1 = (1, 1, 100, None, 1, 0);
+        cache.set_wanted(vec![pic.clone()]);
+        let req = cache.request(8).unwrap();
+        assert!(cache.finish(
+            &req,
+            vec![ImageProbeOutcome::Probed {
+                path: pic.clone(),
+                fingerprint: fp1,
+                dims: Some((640, 480)),
+            }],
+            || HashSet::from([pic.clone()]),
+        ));
+        assert!(cache.request(8).is_none());
+
+        // Navigate away so `pic` leaves `wanted`, and exceed `ImageSizes::LIMIT` elsewhere so
+        // `pic` is evicted from `sizes`.
+        let others: Vec<PathBuf> = (0..=ImageSizes::LIMIT)
+            .map(|i| PathBuf::from(format!("/other/{i}.png")))
+            .collect();
+        cache.set_wanted(others.clone());
+        let listed: HashSet<PathBuf> = others.iter().cloned().collect();
+        while let Some(batch) = cache.request(256) {
+            let outcomes = batch
+                .items
+                .iter()
+                .enumerate()
+                .map(|(idx, (p, _))| ImageProbeOutcome::Probed {
+                    path: p.clone(),
+                    fingerprint: (2, idx as u64, 10, None, 1, 0),
+                    dims: Some((10, 10)),
+                })
+                .collect();
+            assert!(cache.finish(&batch, outcomes, || listed.clone()));
+        }
+        assert_eq!(cache.cached_dims(&pic), None, "off-screen image was trimmed at LIMIT");
+
+        // Returning to `/album` must re-probe `pic` rather than skipping it as stale-verified.
+        cache.set_wanted(vec![pic.clone()]);
+        let revisit = cache.request(8).expect("revisited path must be probed again");
+        assert_eq!(revisit.items, vec![(pic.clone(), None)]);
+        assert!(cache.finish(
+            &revisit,
+            vec![ImageProbeOutcome::Probed {
+                path: pic.clone(),
+                fingerprint: fp1,
+                dims: Some((640, 480)),
+            }],
+            || HashSet::from([pic.clone()]),
+        ));
+        assert_eq!(cache.cached_dims(&pic), Some((640, 480)));
+    }
+
+    #[test]
+    fn text_preview_cache_bounds_concurrency_and_discards_late_results() {
         let mut cache = TextPreviewCache::default();
         let a = PathBuf::from("/a.txt");
         let b = PathBuf::from("/b.txt");
-        let req_a = cache.request_for(Some(&a)).unwrap();
-        assert!(cache.request_for(Some(&a)).is_none(), "in-flight request deduplicated");
+        let c = PathBuf::from("/c.txt");
 
-        let req_b = cache.request_for(Some(&b)).unwrap();
-        assert!(!cache.finish(&req_a, Some("old".into())));
+        cache.set_wanted(Some(&a));
+        let req_a = cache.request().unwrap();
+        assert!(cache.request().is_none(), "only one preview worker may run at once");
+
+        // Rapid scrolling to b then c must not spawn additional workers while req_a is in flight.
+        cache.set_wanted(Some(&b));
+        assert!(cache.request().is_none());
+        cache.set_wanted(Some(&c));
+        assert!(cache.request().is_none());
+
+        // Late completion for `a` is discarded and releases the single slot for `c`.
+        assert!(!cache.finish(&req_a, Some("old a".into())));
         assert_eq!(cache.text(), None);
 
-        assert!(cache.finish(&req_b, Some("fresh".into())));
-        assert_eq!(cache.text(), Some("fresh"));
-        assert!(cache.request_for(Some(&b)).is_none());
+        let req_c = cache.request().unwrap();
+        assert_eq!(req_c.path, c);
+        assert!(!cache.finish(&req_a, Some("dup".into())));
+        assert!(cache.finish(&req_c, Some("fresh c".into())));
+        assert_eq!(cache.text(), Some("fresh c"));
+        assert!(cache.request().is_none());
 
-        assert!(cache.request_for(None).is_none());
+        cache.set_wanted(None);
         assert_eq!(cache.text(), None);
-        let _ = FileCategory::Text;
+        assert!(cache.request().is_none());
     }
 }

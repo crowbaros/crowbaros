@@ -25,7 +25,7 @@ pub use preview::{
 pub use trash::{move_to_trash, move_to_trash_in, read_trash, restore_from_trash, restore_from_trash_in};
 
 #[cfg(test)]
-pub use entry::{FileCategory, classify};
+pub use entry::classify;
 
 #[cfg(test)]
 pub(super) mod test_support {
