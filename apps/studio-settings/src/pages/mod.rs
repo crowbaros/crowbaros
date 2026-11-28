@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: MIT
+//! Page registry, narrow [`SettingsPage`] contract, and injected OS [`Backends`].
+
+pub mod about;
+pub mod appearance;
+pub mod bluetooth;
+pub mod common;
+pub mod default_apps;
+pub mod displays;
+pub mod input;
+pub mod network;
+pub mod power;
+pub mod sound;
+
+use crate::Settings;
+use crate::bluetooth::{BluetoothBackend, SystemBluetoothBackend};
+use crate::default_apps::DefaultAppsPaths;
+use crate::fulcrum::{FulcrumControl, SocketFulcrumControl};
+use crate::network::{NetworkBackend, SystemNetworkBackend};
+use crate::session;
+use crate::settings::{Motion, Store};
+use crate::sound::{AudioBackend, SystemAudioBackend};
+use crate::system_info::{self, SystemSummary};
+use crate::theme::Palette;
+use gpui::{Context, Div, Window};
+use std::sync::Arc;
+
+pub type MotionConnector = Arc<dyn Fn() -> Result<Box<dyn Motion>, String> + Send + Sync>;
+pub type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Sync>;
+
+/// Injected OS ports used across Studio Settings pages.
+pub struct Backends {
+    pub fulcrum: Arc<dyn FulcrumControl>,
+    pub network: Arc<dyn NetworkBackend>,
+    pub bluetooth: Arc<dyn BluetoothBackend>,
+    pub audio: Arc<dyn AudioBackend>,
+    pub motion_connect: MotionConnector,
+    pub collect_system_info: SystemInfoCollector,
+    pub default_apps_paths: DefaultAppsPaths,
+}
+
+impl Backends {
+    pub fn system() -> Self {
+        Self {
+            fulcrum: Arc::new(SocketFulcrumControl::from_env()),
+            network: Arc::new(SystemNetworkBackend),
+            bluetooth: Arc::new(SystemBluetoothBackend),
+            audio: Arc::new(SystemAudioBackend),
+            motion_connect: Arc::new(|| {
+                session::Session::connect().map(|s| Box::new(s) as Box<dyn Motion>)
+            }),
+            collect_system_info: Arc::new(system_info::collect),
+            default_apps_paths: DefaultAppsPaths::for_user(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageId {
+    Appearance,
+    Displays,
+    Network,
+    Sound,
+    Bluetooth,
+    Input,
+    Power,
+    DefaultApps,
+    About,
+}
+
+impl PageId {
+    pub const ALL: [Self; 9] = [
+        Self::Appearance,
+        Self::Displays,
+        Self::Network,
+        Self::Sound,
+        Self::Bluetooth,
+        Self::Input,
+        Self::Power,
+        Self::DefaultApps,
+        Self::About,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Appearance => 0,
+            Self::Displays => 1,
+            Self::Network => 2,
+            Self::Sound => 3,
+            Self::Bluetooth => 4,
+            Self::Input => 5,
+            Self::Power => 6,
+            Self::DefaultApps => 7,
+            Self::About => 8,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Displays => "Displays",
+            Self::Network => "Network",
+            Self::Sound => "Sound",
+            Self::Bluetooth => "Bluetooth",
+            Self::Input => "Input",
+            Self::Power => "Power",
+            Self::DefaultApps => "Default Apps",
+            Self::About => "About",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FooterMode {
+    SaveUndo,
+    Refresh,
+}
+
+/// Narrow contract every Studio Settings page implements for `main.rs` chrome.
+pub trait SettingsPage {
+    fn on_enter(&mut self, _cx: &mut Context<Settings>) {}
+    fn on_leave(&mut self, _cx: &mut Context<Settings>) {}
+    fn refresh(&mut self, cx: &mut Context<Settings>);
+    fn dirty(&self) -> bool {
+        false
+    }
+    fn has_unsaved_edits(&self) -> bool {
+        self.dirty()
+    }
+    fn save(&mut self, _cx: &mut Context<Settings>) {}
+    fn undo(&mut self, _cx: &mut Context<Settings>) {}
+    fn footer_mode(&self) -> FooterMode {
+        FooterMode::Refresh
+    }
+    fn primary_label(&self) -> &'static str {
+        "Save changes"
+    }
+    fn can_primary(&self) -> bool {
+        false
+    }
+    fn can_refresh(&self) -> bool;
+    fn is_busy(&self) -> bool {
+        false
+    }
+    fn reload_label(&self) -> &'static str {
+        "Refresh"
+    }
+    fn footer_status(&self) -> String;
+    fn error(&self) -> Option<String>;
+    fn cancel_escape(&mut self, _cx: &mut Context<Settings>) -> bool {
+        false
+    }
+    fn clear_transient_status(&mut self) {}
+    fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div;
+}
+
+/// Owns all nine page-scoped modules and dispatches narrow [`SettingsPage`] calls.
+pub struct Pages {
+    pub appearance: appearance::AppearancePage,
+    pub displays: displays::DisplaysPage,
+    pub network: network::NetworkPage,
+    pub sound: sound::SoundPage,
+    pub bluetooth: bluetooth::BluetoothPage,
+    pub input: input::InputPage,
+    pub power: power::PowerPage,
+    pub default_apps: default_apps::DefaultAppsPage,
+    pub about: about::AboutPage,
+}
+
+impl Pages {
+    pub fn new(store: Store, backends: Backends, cx: &mut Context<Settings>) -> Self {
+        Self {
+            appearance: appearance::AppearancePage::new(store, backends.motion_connect, cx),
+            displays: displays::DisplaysPage::new(Arc::clone(&backends.fulcrum), cx),
+            network: network::NetworkPage::new(backends.network, cx),
+            sound: sound::SoundPage::new(backends.audio, cx),
+            bluetooth: bluetooth::BluetoothPage::new(backends.bluetooth, cx),
+            input: input::InputPage::new(Arc::clone(&backends.fulcrum), cx),
+            power: power::PowerPage::new(backends.fulcrum, cx),
+            default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
+            about: about::AboutPage::new(backends.collect_system_info, cx),
+        }
+    }
+
+    pub fn active(&self, page: PageId) -> &dyn SettingsPage {
+        match page {
+            PageId::Appearance => &self.appearance,
+            PageId::Displays => &self.displays,
+            PageId::Network => &self.network,
+            PageId::Sound => &self.sound,
+            PageId::Bluetooth => &self.bluetooth,
+            PageId::Input => &self.input,
+            PageId::Power => &self.power,
+            PageId::DefaultApps => &self.default_apps,
+            PageId::About => &self.about,
+        }
+    }
+
+    pub fn active_mut(&mut self, page: PageId) -> &mut dyn SettingsPage {
+        match page {
+            PageId::Appearance => &mut self.appearance,
+            PageId::Displays => &mut self.displays,
+            PageId::Network => &mut self.network,
+            PageId::Sound => &mut self.sound,
+            PageId::Bluetooth => &mut self.bluetooth,
+            PageId::Input => &mut self.input,
+            PageId::Power => &mut self.power,
+            PageId::DefaultApps => &mut self.default_apps,
+            PageId::About => &mut self.about,
+        }
+    }
+
+    pub fn has_unsaved_edits(&self) -> bool {
+        self.appearance.has_unsaved_edits() || self.displays.has_unsaved_edits()
+    }
+
+    pub fn any_save_busy(&self) -> bool {
+        self.appearance.is_busy() || self.displays.is_busy()
+    }
+}

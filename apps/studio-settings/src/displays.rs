@@ -1,21 +1,12 @@
 // SPDX-License-Identifier: MIT
-use crowbar_ipc::line::{LineError, line_exchange};
+#[cfg(test)]
+use crate::fulcrum::{FulcrumControl, SocketFulcrumControl};
 use serde::{Deserialize, Serialize};
-use std::{
-    env,
-    io::ErrorKind,
-    path::{Path, PathBuf},
-    time::Duration,
-};
-
-pub const SOCKET_ENV: &str = "CROWBAR_DISPLAY_SOCKET";
+#[cfg(test)]
+use std::path::Path;
 
 /// Fractional scales Fulcrum accepts, in 120ths (100% through 300% in 25% steps).
 pub const SCALES: [i32; 9] = [120, 150, 180, 210, 240, 270, 300, 330, 360];
-
-const IO_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_OUTPUTS_REPLY: usize = 1024 * 1024;
-const MAX_ACK_REPLY: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DisplayMode {
@@ -278,103 +269,18 @@ pub fn project_diagram(
         .collect()
 }
 
-fn socket_path() -> Result<PathBuf, DisplayError> {
-    env::var_os(SOCKET_ENV)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            DisplayError::Unavailable(
-                "Display controls are available on the CrowbarOS Fulcrum desktop.".into(),
-            )
-        })
-}
-
-fn exchange(
-    path: &Path,
-    request: &serde_json::Value,
-    max_reply: usize,
-) -> Result<serde_json::Value, DisplayError> {
-    let reply: serde_json::Value = line_exchange(path, request, max_reply, IO_TIMEOUT).map_err(
-        |err| match err {
-            LineError::Connect(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied
-                ) =>
-            {
-                DisplayError::Unavailable(
-                    "Display controls are currently unavailable on this session.".into(),
-                )
-            }
-            LineError::Connect(e) => {
-                DisplayError::Failed(format!("Could not reach the display service: {e}"))
-            }
-            LineError::Oversized { .. } | LineError::Incomplete => {
-                DisplayError::Failed("Display service returned an incomplete reply.".into())
-            }
-            LineError::Json(e) => DisplayError::Failed(format!("Invalid display reply: {e}")),
-            LineError::Io(e) => {
-                DisplayError::Failed(format!("Could not talk to the display service: {e}"))
-            }
-        },
-    )?;
-    if reply["reply"].as_str() == Some("error") {
-        let message = reply["message"]
-            .as_str()
-            .unwrap_or("Display request was refused.");
-        return Err(DisplayError::Failed(message.to_string()));
-    }
-    Ok(reply)
-}
-
-pub fn fetch_outputs() -> Result<Vec<OutputInfo>, DisplayError> {
-    let path = socket_path()?;
-    fetch_outputs_at(&path)
-}
-
+#[cfg(test)]
 pub fn fetch_outputs_at(path: &Path) -> Result<Vec<OutputInfo>, DisplayError> {
-    let reply = exchange(path, &serde_json::json!({ "op": "outputs" }), MAX_OUTPUTS_REPLY)?;
-    if reply["reply"].as_str() != Some("outputs") {
-        return Err(DisplayError::Failed(
-            "Unexpected reply when reading displays.".into(),
-        ));
-    }
-    #[derive(Deserialize)]
-    struct OutputsReply {
-        outputs: Vec<OutputInfo>,
-    }
-    let parsed: OutputsReply = serde_json::from_value(reply)
-        .map_err(|e| DisplayError::Failed(format!("Could not parse display list: {e}")))?;
-    Ok(parsed.outputs)
+    SocketFulcrumControl::at(path).fetch_outputs()
 }
 
-pub fn apply_changes(
-    live: &[OutputInfo],
-    drafts: &[OutputDraft],
-) -> Result<Vec<String>, DisplayError> {
-    let path = socket_path()?;
-    apply_changes_at(&path, live, drafts)
-}
-
+#[cfg(test)]
 pub fn apply_changes_at(
     path: &Path,
     live: &[OutputInfo],
     drafts: &[OutputDraft],
 ) -> Result<Vec<String>, DisplayError> {
-    let mut applied = Vec::new();
-    for (output, draft) in live.iter().zip(drafts.iter()) {
-        if let Some(request) = draft.to_configure_request(output) {
-            let reply = exchange(path, &request, MAX_ACK_REPLY)?;
-            if reply["reply"].as_str() != Some("ok") {
-                return Err(DisplayError::Failed(format!(
-                    "Unexpected reply while configuring {}.",
-                    output.name
-                )));
-            }
-            applied.push(output.name.clone());
-        }
-    }
-    Ok(applied)
+    SocketFulcrumControl::at(path).apply_outputs(live, drafts)
 }
 
 #[cfg(test)]
@@ -382,15 +288,15 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn temp_socket_path(label: &str) -> PathBuf {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        env::temp_dir().join(format!(
-            "crowbar-studio-displays-test-{}-{}-{id}.sock",
+        PathBuf::from("/tmp").join(format!(
+            "cb-disp-{}-{label}-{id}.sock",
             std::process::id(),
-            label
         ))
     }
 

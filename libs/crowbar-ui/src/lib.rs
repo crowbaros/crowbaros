@@ -5,12 +5,14 @@
 pub use crowbar_theme;
 
 pub mod components;
+pub mod text_input;
 pub mod theme;
 
 pub use components::{
     ButtonVariant, action_chip, badge, button, card, divider, section_header, sidebar, status_footer, swatch_strip,
     titlebar,
 };
+pub use text_input::{TextInput, TextInputEvent, TextInputState, bind_text_input_keys};
 pub use theme::{DEFAULT_WATCH_INTERVAL, ThemeWatcher, UiPalette, spawn_theme_watcher, spawn_theme_watcher_with};
 
 use std::borrow::Cow;

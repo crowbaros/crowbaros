@@ -314,24 +314,42 @@ fn scan_desktop_dirs(dirs: &[PathBuf]) -> Vec<DesktopInfo> {
     by_id.into_values().collect()
 }
 
-pub fn load_default_apps() -> Vec<CategoryState> {
-    let user_mime = user_mimeapps_path()
-        .ok()
+/// Concrete filesystem paths used by Default Apps discovery and persistence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultAppsPaths {
+    pub user_mimeapps: Option<PathBuf>,
+    pub system_mimeapps: PathBuf,
+    pub desktop_dirs: Vec<PathBuf>,
+}
+
+impl DefaultAppsPaths {
+    pub fn for_user() -> Self {
+        let mut desktop_dirs = Vec::new();
+        if let Some(home) = std::env::var_os("HOME") {
+            desktop_dirs.push(PathBuf::from(home).join(".local/share/applications"));
+        }
+        desktop_dirs.push(PathBuf::from("/usr/local/share/applications"));
+        desktop_dirs.push(PathBuf::from("/usr/share/applications"));
+        Self {
+            user_mimeapps: user_mimeapps_path().ok(),
+            system_mimeapps: PathBuf::from("/etc/xdg/mimeapps.list"),
+            desktop_dirs,
+        }
+    }
+}
+
+pub fn load_default_apps_from(paths: &DefaultAppsPaths) -> Vec<CategoryState> {
+    let user_mime = paths
+        .user_mimeapps
+        .as_ref()
         .and_then(|p| fs::read_to_string(p).ok())
         .map(|t| MimeApps::parse(&t))
         .unwrap_or_default();
-    let system_mime = fs::read_to_string("/etc/xdg/mimeapps.list")
+    let system_mime = fs::read_to_string(&paths.system_mimeapps)
         .map(|t| MimeApps::parse(&t))
         .unwrap_or_default();
 
-    let mut dirs = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join(".local/share/applications"));
-    }
-    dirs.push(PathBuf::from("/usr/local/share/applications"));
-    dirs.push(PathBuf::from("/usr/share/applications"));
-    let installed = scan_desktop_dirs(&dirs);
-
+    let installed = scan_desktop_dirs(&paths.desktop_dirs);
     build_category_states(&user_mime, &system_mime, &installed)
 }
 

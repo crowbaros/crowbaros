@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: MIT
+//! Input page: keyboard layout, repeat rate/delay, pointer speed, and natural scrolling.
+
+use crate::Settings;
+use crate::async_state::AsyncState;
+use crate::fulcrum::FulcrumControl;
+use crate::input_config::{
+    self, InputSettings, LAYOUTS, POINTER_SPEEDS, REPEAT_DELAYS, REPEAT_RATES,
+};
+use crate::pages::SettingsPage;
+use crate::pages::common::{message_card, page_header, tab_focus, toggle_pill};
+use crate::theme::Palette;
+use crowbar_ui::{
+    FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, card, divider,
+    section_header,
+};
+use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InputData {
+    pub settings: InputSettings,
+    pub live: bool,
+}
+
+/// Pure, GPUI-independent state machine for the Input page.
+pub struct InputState {
+    pub async_state: AsyncState<InputData>,
+}
+
+impl InputState {
+    pub fn new() -> Self {
+        Self {
+            async_state: AsyncState::new(),
+        }
+    }
+
+    pub fn current(&self) -> InputSettings {
+        self.async_state
+            .value()
+            .map(|d| d.settings.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.async_state.value().is_some_and(|d| d.live)
+    }
+
+    pub fn begin_refresh(&mut self) -> bool {
+        self.async_state.begin_refresh()
+    }
+
+    pub fn finish_refresh(&mut self, settings: InputSettings, live: bool) {
+        self.async_state.finish_ready(InputData { settings, live });
+    }
+
+    pub fn begin_apply(&mut self, next: InputSettings) -> Option<InputSettings> {
+        let clean = next.clamped();
+        if !self.async_state.begin_mutation("Applying input settings…") {
+            return None;
+        }
+        let live = self.is_live();
+        self.async_state.data = crate::async_state::AsyncData::Ready(InputData {
+            settings: clean.clone(),
+            live,
+        });
+        Some(clean)
+    }
+
+    pub fn finish_apply(&mut self, result: Result<(InputSettings, bool), String>) -> Result<bool, String> {
+        match result {
+            Ok((applied, live)) => {
+                let status = if live {
+                    "Input settings applied live."
+                } else {
+                    "Input settings saved."
+                };
+                self.async_state
+                    .finish_mutation_ok(InputData { settings: applied, live }, status);
+                Ok(live)
+            }
+            Err(err) => {
+                self.async_state
+                    .finish_mutation_err(err.clone(), "Input change failed.");
+                Err(err)
+            }
+        }
+    }
+
+    pub fn footer_status(&self) -> String {
+        if !self.async_state.status.is_empty() {
+            self.async_state.status.clone()
+        } else if self.async_state.is_loading() {
+            "Reading input configuration…".into()
+        } else {
+            let cur = self.current();
+            format!(
+                "Layout {} · {} keys/s · Natural scroll {}",
+                cur.layout,
+                cur.repeat_rate,
+                if cur.natural_scroll { "on" } else { "off" }
+            )
+        }
+    }
+}
+
+pub struct InputPage {
+    pub state: InputState,
+    fulcrum: Arc<dyn FulcrumControl>,
+    config_file: Option<PathBuf>,
+    refresh_focus: FocusHandle,
+    natural_scroll_focus: FocusHandle,
+}
+
+impl InputPage {
+    pub fn new(fulcrum: Arc<dyn FulcrumControl>, cx: &mut Context<Settings>) -> Self {
+        Self {
+            state: InputState::new(),
+            fulcrum,
+            config_file: None,
+            refresh_focus: tab_focus(cx),
+            natural_scroll_focus: tab_focus(cx),
+        }
+    }
+
+    fn apply_settings(&mut self, next: InputSettings, cx: &mut Context<Settings>) {
+        let Some(clean) = self.state.begin_apply(next) else {
+            return;
+        };
+        let fulcrum = Arc::clone(&self.fulcrum);
+        let config_file = self.config_file.clone();
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            input_config::apply_and_save_with(fulcrum.as_ref(), config_file.as_deref(), &clean)
+                .map(|live| (clean, live))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let logged = result.as_ref().ok().cloned();
+                match this.pages.input.state.finish_apply(result) {
+                    Ok(live) => {
+                        if let Some((applied, _)) = logged {
+                            log::info!(
+                                "STUDIO event=input-applied live={} layout={} rate={} delay={} speed={} natural={}",
+                                live,
+                                applied.layout,
+                                applied.repeat_rate,
+                                applied.repeat_delay,
+                                applied.pointer_speed,
+                                applied.natural_scroll
+                            );
+                        }
+                    }
+                    Err(err) => log::warn!("STUDIO event=input-apply-failed {err}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl SettingsPage for InputPage {
+    fn on_enter(&mut self, cx: &mut Context<Settings>) {
+        if self.state.async_state.is_idle() {
+            self.refresh(cx);
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Settings>) {
+        if !self.state.begin_refresh() {
+            return;
+        }
+        let fulcrum = Arc::clone(&self.fulcrum);
+        let config_file = self.config_file.clone();
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            input_config::load_live_or_saved_with(fulcrum.as_ref(), config_file.as_deref())
+        });
+        cx.spawn(async move |this, cx| {
+            let (settings, live) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                log::info!(
+                    "STUDIO event=input-loaded live={} layout={} rate={} delay={} speed={} natural={}",
+                    live,
+                    settings.layout,
+                    settings.repeat_rate,
+                    settings.repeat_delay,
+                    settings.pointer_speed,
+                    settings.natural_scroll
+                );
+                this.pages.input.state.finish_refresh(settings, live);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn can_refresh(&self) -> bool {
+        self.state.async_state.can_refresh()
+    }
+
+    fn footer_status(&self) -> String {
+        self.state.footer_status()
+    }
+
+    fn error(&self) -> Option<String> {
+        self.state.async_state.error().map(str::to_string)
+    }
+
+    fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        let live = self.state.is_live();
+        let page = div().flex().flex_col().gap_4().child(page_header(
+            "Input",
+            "Keyboard layout, key repeat, and pointer feel.",
+            "input-refresh",
+            &self.refresh_focus,
+            self.state.async_state.is_loading(),
+            self.state.async_state.busy,
+            Some((if live { "Live via Fulcrum" } else { "Saved locally" }, live)),
+            p,
+            window,
+            |this, _, cx| this.pages.input.refresh(cx),
+            cx,
+        ));
+
+        if self.state.async_state.is_initial_loading() {
+            return page.child(message_card(p, "Reading keyboard and pointer settings…"));
+        }
+
+        let current = self.state.current();
+
+        let keyboard_card = card(p)
+            .p_4()
+            .gap_3()
+            .child(section_header(
+                "Keyboard",
+                Some("Applied immediately to active Wayland apps through Fulcrum."),
+                p,
+            ))
+            .child(divider(p))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_LABEL))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Keyboard layout"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(TEXT_TECHNICAL))
+                                    .text_color(rgb(p.muted))
+                                    .child(format!("xkb: {}", current.layout)),
+                            ),
+                    )
+                    .child(div().flex().flex_wrap().gap_2().children(
+                        LAYOUTS.into_iter().enumerate().map(|(i, (code, label))| {
+                            let selected = current.layout == code;
+                            let next_cfg = InputSettings {
+                                layout: code.to_string(),
+                                ..current.clone()
+                            };
+                            action_chip(("input-layout", i), label, p, selected).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.pages.input.apply_settings(next_cfg.clone(), cx);
+                                }),
+                            )
+                        }),
+                    )),
+            )
+            .child(divider(p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_LABEL))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Repeat rate"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(TEXT_TECHNICAL))
+                                    .text_color(rgb(p.muted))
+                                    .child(format!("{} keys / sec", current.repeat_rate)),
+                            ),
+                    )
+                    .child(div().flex().flex_wrap().gap_2().children(
+                        REPEAT_RATES.into_iter().enumerate().map(|(i, rate)| {
+                            let selected = current.repeat_rate == rate;
+                            let next_cfg = InputSettings {
+                                repeat_rate: rate,
+                                ..current.clone()
+                            };
+                            action_chip(("input-rate", i), format!("{rate}/s"), p, selected)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pages.input.apply_settings(next_cfg.clone(), cx);
+                                }))
+                        }),
+                    )),
+            )
+            .child(divider(p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_LABEL))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Repeat delay"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(TEXT_TECHNICAL))
+                                    .text_color(rgb(p.muted))
+                                    .child(format!("{} ms before repeating", current.repeat_delay)),
+                            ),
+                    )
+                    .child(div().flex().flex_wrap().gap_2().children(
+                        REPEAT_DELAYS.into_iter().enumerate().map(|(i, delay)| {
+                            let selected = current.repeat_delay == delay;
+                            let next_cfg = InputSettings {
+                                repeat_delay: delay,
+                                ..current.clone()
+                            };
+                            action_chip(("input-delay", i), format!("{delay} ms"), p, selected)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pages.input.apply_settings(next_cfg.clone(), cx);
+                                }))
+                        }),
+                    )),
+            );
+
+        let nat = current.natural_scroll;
+        let next_nat = InputSettings {
+            natural_scroll: !nat,
+            ..current.clone()
+        };
+        let nat_focus = self.natural_scroll_focus.is_focused(window);
+        let nat_focus_click = self.natural_scroll_focus.clone();
+
+        let pointer_card = card(p)
+            .p_4()
+            .gap_3()
+            .child(section_header(
+                "Pointer & Scrolling",
+                Some("Mouse and touchpad sensitivity and scroll direction."),
+                p,
+            ))
+            .child(divider(p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_LABEL))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Pointer speed"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(TEXT_TECHNICAL))
+                                    .text_color(rgb(p.muted))
+                                    .child(format!("Offset {:+}", current.pointer_speed)),
+                            ),
+                    )
+                    .child(div().flex().flex_wrap().gap_2().children(
+                        POINTER_SPEEDS.into_iter().enumerate().map(|(i, (speed, label))| {
+                            let selected = current.pointer_speed == speed;
+                            let next_cfg = InputSettings {
+                                pointer_speed: speed,
+                                ..current.clone()
+                            };
+                            action_chip(("input-speed", i), label, p, selected).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.pages.input.apply_settings(next_cfg.clone(), cx);
+                                }),
+                            )
+                        }),
+                    )),
+            )
+            .child(divider(p))
+            .child(
+                div()
+                    .id("input-natural-scroll")
+                    .track_focus(&self.natural_scroll_focus)
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .py_2()
+                    .px_2()
+                    .rounded(px(8.))
+                    .border_2()
+                    .border_color(rgb(if nat_focus { p.focus } else { p.surface }))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_LABEL))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Natural scrolling"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_SUPPORTING))
+                                    .text_color(rgb(p.muted))
+                                    .child("Content tracks finger movement instead of scrollbar direction."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(TEXT_SUPPORTING))
+                            .text_color(rgb(p.muted))
+                            .child(if nat { "On" } else { "Off" }),
+                    )
+                    .child(toggle_pill(nat, p))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        w.focus(&nat_focus_click);
+                        this.pages.input.apply_settings(next_nat.clone(), cx);
+                    })),
+            );
+
+        page.child(keyboard_card).child(pointer_card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::displays::{DisplayError, OutputDraft, OutputInfo};
+    use crate::fulcrum::FulcrumError;
+    use crate::power_config::PowerSettings;
+    use std::fs;
+
+    struct OfflineFulcrum;
+    impl FulcrumControl for OfflineFulcrum {
+        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
+            Err(DisplayError::Unavailable("offline".into()))
+        }
+        fn apply_outputs(&self, _: &[OutputInfo], _: &[OutputDraft]) -> Result<Vec<String>, DisplayError> {
+            Err(DisplayError::Unavailable("offline".into()))
+        }
+        fn load_input_config(&self) -> Result<InputSettings, FulcrumError> {
+            Err(FulcrumError::NotConfigured("no socket".into()))
+        }
+        fn configure_input(&self, _: &InputSettings) -> Result<(), FulcrumError> {
+            Err(FulcrumError::NotConfigured("no socket".into()))
+        }
+        fn load_power_config(&self) -> Result<PowerSettings, FulcrumError> {
+            Err(FulcrumError::NotConfigured("no socket".into()))
+        }
+        fn configure_power(&self, _: &PowerSettings) -> Result<(), FulcrumError> {
+            Err(FulcrumError::NotConfigured("no socket".into()))
+        }
+    }
+
+    #[test]
+    fn input_state_persists_to_temp_file_when_fulcrum_socket_is_unconfigured() {
+        let dir = std::env::temp_dir().join(format!("cb-input-page-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg_path = dir.join("crowbaros/input.json");
+
+        let mut state = InputState::new();
+        assert!(state.begin_refresh());
+        let (loaded, live) = input_config::load_live_or_saved_with(&OfflineFulcrum, Some(&cfg_path));
+        state.finish_refresh(loaded, live);
+        assert!(!state.is_live());
+
+        let next = InputSettings {
+            layout: "de".into(),
+            repeat_rate: 50,
+            natural_scroll: true,
+            ..InputSettings::default()
+        };
+        let clean = state.begin_apply(next).unwrap();
+        let res = input_config::apply_and_save_with(&OfflineFulcrum, Some(&cfg_path), &clean)
+            .map(|l| (clean, l));
+        assert_eq!(state.finish_apply(res), Ok(false));
+        assert_eq!(state.footer_status(), "Input settings saved.");
+        assert_eq!(input_config::load_from(&cfg_path).unwrap().unwrap().layout, "de");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

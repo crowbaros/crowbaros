@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: MIT
+//! Shared async page lifecycle state (`AsyncState<T>`), replacing per-page
+//! `*_loaded`, `*_loading`, `*_busy`, `*_unavailable`, `*_error`, and `*_status`
+//! field bags.
+
+/// Core data phase for an asynchronously loaded settings resource.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum AsyncData<T> {
+    #[default]
+    Idle,
+    Loading,
+    Ready(T),
+    Unavailable(String),
+    Failed(String),
+}
+
+/// Complete async page state: data lifecycle, in-flight refresh/mutation locks,
+/// inline error, and footer status message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsyncState<T> {
+    pub data: AsyncData<T>,
+    pub refreshing: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub status: String,
+}
+
+impl<T> Default for AsyncState<T> {
+    fn default() -> Self {
+        Self {
+            data: AsyncData::Idle,
+            refreshing: false,
+            busy: false,
+            error: None,
+            status: String::new(),
+        }
+    }
+}
+
+impl<T> AsyncState<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_idle(&self) -> bool {
+        matches!(self.data, AsyncData::Idle)
+    }
+
+    /// True during the very first load (before any data/unavailable/error result arrived).
+    pub fn is_initial_loading(&self) -> bool {
+        matches!(self.data, AsyncData::Loading)
+    }
+
+    /// True whenever a load or refresh is in flight.
+    pub fn is_loading(&self) -> bool {
+        matches!(self.data, AsyncData::Loading) || self.refreshing
+    }
+
+    /// True whenever any load, refresh, or mutation is in flight.
+    pub fn is_in_flight(&self) -> bool {
+        self.is_loading() || self.busy
+    }
+
+    pub fn can_refresh(&self) -> bool {
+        !self.is_in_flight()
+    }
+
+    pub fn can_mutate(&self) -> bool {
+        !self.busy
+    }
+
+    pub fn value(&self) -> Option<&T> {
+        match &self.data {
+            AsyncData::Ready(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn value_mut(&mut self) -> Option<&mut T> {
+        match &mut self.data {
+            AsyncData::Ready(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn unavailable(&self) -> Option<&str> {
+        match &self.data {
+            AsyncData::Unavailable(reason) => Some(reason.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref().or(match &self.data {
+            AsyncData::Failed(msg) => Some(msg.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Attempts to start a load/refresh. Returns `false` if a load or mutation
+    /// is already in flight.
+    pub fn begin_refresh(&mut self) -> bool {
+        if self.is_in_flight() {
+            return false;
+        }
+        if matches!(self.data, AsyncData::Idle) {
+            self.data = AsyncData::Loading;
+        }
+        self.refreshing = true;
+        self.error = None;
+        true
+    }
+
+    /// Attempts to start a mutation. Returns `false` if another mutation is
+    /// already running (or if `block_on_loading` is true and a refresh is running).
+    pub fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
+        if self.busy {
+            return false;
+        }
+        self.busy = true;
+        self.error = None;
+        self.status = pending_status.into();
+        true
+    }
+
+    /// Attempts to start a mutation that also cannot overlap with a refresh.
+    pub fn begin_exclusive_mutation(&mut self, pending_status: impl Into<String>) -> bool {
+        if self.is_in_flight() {
+            return false;
+        }
+        self.busy = true;
+        self.error = None;
+        self.status = pending_status.into();
+        true
+    }
+
+    pub fn finish_ready(&mut self, value: T) {
+        self.refreshing = false;
+        self.busy = false;
+        self.data = AsyncData::Ready(value);
+        self.error = None;
+    }
+
+    pub fn finish_unavailable(&mut self, reason: impl Into<String>) {
+        self.refreshing = false;
+        self.busy = false;
+        self.data = AsyncData::Unavailable(reason.into());
+        self.error = None;
+    }
+
+    /// Records a load/refresh failure. Keeps previously loaded `Ready` data on
+    /// screen while surfacing the inline error banner.
+    pub fn finish_load_failed(&mut self, error: impl Into<String>) {
+        let msg = error.into();
+        self.refreshing = false;
+        self.busy = false;
+        if !matches!(self.data, AsyncData::Ready(_)) {
+            self.data = AsyncData::Failed(msg.clone());
+        }
+        self.error = Some(msg);
+    }
+
+    pub fn finish_mutation_ok(&mut self, value: T, status: impl Into<String>) {
+        self.busy = false;
+        self.data = AsyncData::Ready(value);
+        self.error = None;
+        self.status = status.into();
+    }
+
+    pub fn finish_mutation_err(&mut self, error: impl Into<String>, status: impl Into<String>) {
+        self.busy = false;
+        self.error = Some(error.into());
+        self.status = status.into();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_transitions_preserve_ready_data_on_refresh_and_lock_when_busy() {
+        let mut state: AsyncState<Vec<u32>> = AsyncState::new();
+        assert!(state.is_idle());
+        assert!(state.can_refresh());
+
+        assert!(state.begin_refresh());
+        assert!(state.is_initial_loading());
+        assert!(state.is_loading());
+        assert!(!state.can_refresh());
+        assert!(!state.begin_refresh(), "overlapping refresh must be rejected");
+
+        state.finish_ready(vec![1, 2]);
+        assert!(!state.is_loading());
+        assert_eq!(state.value(), Some(&vec![1, 2]));
+        assert!(state.can_refresh());
+
+        // Subsequent refresh keeps Ready data visible until completion.
+        assert!(state.begin_refresh());
+        assert!(!state.is_initial_loading());
+        assert!(state.is_loading());
+        assert_eq!(state.value(), Some(&vec![1, 2]));
+
+        // Failed refresh keeps stale Ready data visible and exposes inline error.
+        state.finish_load_failed("temporary error");
+        assert!(!state.is_loading());
+        assert_eq!(state.value(), Some(&vec![1, 2]));
+        assert_eq!(state.error(), Some("temporary error"));
+
+        // Mutation busy-locking prevents overlapping mutations and refreshes.
+        assert!(state.begin_mutation("Updating…"));
+        assert!(state.busy);
+        assert!(!state.can_refresh());
+        assert!(!state.begin_mutation("Second mutation"));
+        assert!(!state.begin_refresh());
+
+        state.finish_mutation_ok(vec![1, 2, 3], "Updated.");
+        assert!(!state.busy);
+        assert_eq!(state.value(), Some(&vec![1, 2, 3]));
+        assert_eq!(state.status, "Updated.");
+        assert_eq!(state.error(), None);
+    }
+
+    #[test]
+    fn unavailable_and_initial_failure_states_clear_stale_flags() {
+        let mut state: AsyncState<String> = AsyncState::new();
+        assert!(state.begin_refresh());
+        state.finish_unavailable("Service not running");
+        assert_eq!(state.unavailable(), Some("Service not running"));
+        assert_eq!(state.error(), None);
+        assert_eq!(state.value(), None);
+
+        assert!(state.begin_refresh());
+        state.finish_load_failed("D-Bus timed out");
+        assert_eq!(state.error(), Some("D-Bus timed out"));
+        assert_eq!(state.unavailable(), None);
+        assert_eq!(state.value(), None);
+    }
+}

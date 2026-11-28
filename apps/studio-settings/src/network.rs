@@ -5,13 +5,17 @@
 //! `net.connman.iwd.Agent` D-Bus callback and are never written to logs, error
 //! strings, files, or command-line arguments.
 
+use crate::dbus_props::{
+    PropMap, fetch_managed_objects, get_bool, get_object_path, get_string, is_service_missing,
+};
+pub use crate::dbus_props::ManagedObjects;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 use zbus::blocking::{Connection, Proxy};
-use zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zvariant::{ObjectPath, OwnedObjectPath};
 
 const IWD_DEST: &str = "net.connman.iwd";
 const IWD_AGENT_PATH: &str = "/com/crowbaros/StudioSettings/IwdAgent";
@@ -143,8 +147,40 @@ impl NetworkError {
     }
 }
 
-type PropMap = HashMap<String, OwnedValue>;
-pub type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, PropMap>>;
+/// Port abstracting OS network inspection (`ip -j`) and Wi-Fi management (`iwd` D-Bus).
+pub trait NetworkBackend: Send + Sync {
+    fn fetch(&self) -> NetworkSnapshot;
+    fn scan(&self, device_path: &str) -> Result<(), NetworkError>;
+    fn connect(&self, network_path: &str, passphrase: Option<String>) -> Result<(), NetworkError>;
+    fn disconnect(&self, device_path: &str) -> Result<(), NetworkError>;
+    fn forget(&self, known_network_path: &str) -> Result<(), NetworkError>;
+}
+
+/// Live OS implementation backed by `ip -j` and `net.connman.iwd`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemNetworkBackend;
+
+impl NetworkBackend for SystemNetworkBackend {
+    fn fetch(&self) -> NetworkSnapshot {
+        fetch_network()
+    }
+
+    fn scan(&self, device_path: &str) -> Result<(), NetworkError> {
+        scan_wifi(device_path)
+    }
+
+    fn connect(&self, network_path: &str, passphrase: Option<String>) -> Result<(), NetworkError> {
+        connect_wifi(network_path, passphrase)
+    }
+
+    fn disconnect(&self, device_path: &str) -> Result<(), NetworkError> {
+        disconnect_wifi(device_path)
+    }
+
+    fn forget(&self, known_network_path: &str) -> Result<(), NetworkError> {
+        forget_wifi(known_network_path)
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct IpLinkJson {
@@ -248,24 +284,6 @@ fn fetch_interfaces(extra_wireless: &HashSet<String>) -> Vec<InterfaceInfo> {
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     parse_ip_addr_json(&stdout, &wireless).unwrap_or_default()
-}
-
-fn get_string(props: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
-    let value = props.get(key)?;
-    <&str>::try_from(value).ok().map(str::to_string)
-}
-
-fn get_bool(props: &HashMap<String, OwnedValue>, key: &str) -> Option<bool> {
-    let value = props.get(key)?;
-    bool::try_from(value).ok()
-}
-
-fn get_object_path(props: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
-    let value = props.get(key)?;
-    match &**value {
-        Value::ObjectPath(p) => Some(p.as_str().to_string()),
-        _ => None,
-    }
 }
 
 pub fn parse_iwd_objects(
@@ -378,21 +396,6 @@ pub fn map_iwd_error(raw: &str) -> String {
     }
 }
 
-pub fn mask_passphrase(passphrase: &str, reveal: bool) -> String {
-    if reveal {
-        passphrase.to_string()
-    } else {
-        "•".repeat(passphrase.chars().count())
-    }
-}
-
-fn is_service_missing(err: &zbus::Error) -> bool {
-    let text = err.to_string();
-    text.contains("ServiceUnknown")
-        || text.contains("NameHasNoOwner")
-        || text.contains("No such file or directory")
-}
-
 pub fn fetch_network() -> NetworkSnapshot {
     let mut iwd_device_names = HashSet::new();
     let iwd_data = fetch_iwd_raw();
@@ -432,9 +435,7 @@ pub fn fetch_network() -> NetworkSnapshot {
 fn fetch_iwd_raw() -> Result<(ManagedObjects, HashMap<String, i16>), String> {
     let conn = Connection::system()
         .map_err(|_| "System D-Bus is unavailable on this machine.".to_string())?;
-    let proxy = Proxy::new(&conn, IWD_DEST, "/", "org.freedesktop.DBus.ObjectManager")
-        .map_err(|e| map_iwd_error(&e.to_string()))?;
-    let objects: ManagedObjects = proxy.call("GetManagedObjects", &()).map_err(|err| {
+    let objects = fetch_managed_objects(&conn, IWD_DEST).map_err(|err| {
         if is_service_missing(&err) {
             "Wi-Fi service (iwd) is not running.".to_string()
         } else {
@@ -565,12 +566,10 @@ pub fn connect_wifi(network_path: &str, passphrase: Option<String>) -> Result<()
     connect_result.map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))
 }
 
-#[allow(dead_code)]
-fn _keep_value_import_used(_: Value<'_>) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zvariant::{OwnedValue, Value};
 
     fn owned_str(s: &str) -> OwnedValue {
         Value::from(s).try_to_owned().unwrap()
@@ -708,12 +707,5 @@ mod tests {
         assert!(err.contains("Could not connect"));
         assert!(map_iwd_error("org.freedesktop.DBus.Error.AccessDenied").contains("netdev"));
         assert!(map_iwd_error("org.freedesktop.DBus.Error.ServiceUnknown").contains("iwd"));
-    }
-
-    #[test]
-    fn masks_passphrase_by_default_and_reveals_on_toggle() {
-        assert_eq!(mask_passphrase("hunter2", false), "•••••••");
-        assert_eq!(mask_passphrase("hunter2", true), "hunter2");
-        assert_eq!(mask_passphrase("", false), "");
     }
 }

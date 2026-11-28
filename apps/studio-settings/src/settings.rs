@@ -152,7 +152,7 @@ impl Store {
         &self,
         draft: &Preferences,
         expected: &Option<Preferences>,
-        motion: &impl Motion,
+        motion: &(impl Motion + ?Sized),
         builtin_selected: bool,
     ) -> Result<SaveOutcome, String> {
         self.save(draft, expected, motion)?;
@@ -181,7 +181,7 @@ impl Store {
         &self,
         draft: &Preferences,
         expected: &Option<Preferences>,
-        motion: &impl Motion,
+        motion: &(impl Motion + ?Sized),
     ) -> Result<(), String> {
         if draft.schema_version != 1 {
             return Err("Unsupported settings version.".into());
