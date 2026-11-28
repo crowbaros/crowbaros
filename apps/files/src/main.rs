@@ -12,7 +12,8 @@ mod views;
 use assets::Assets;
 use cache::PaneLoadQueue;
 use controller::{
-    CutIdentityJob, FilesController, OpenEntryAction, PaneLoadJob, PromptSubmitAction, QuickPreviewJob, ReloadBatch,
+    FilesController, OpenEntryAction, PaneLoadJob, PaneLoadResult, PromptSubmitAction, QuickPreviewJob,
+    QuickPreviewResult, ReloadBatch,
 };
 use crowbar_ui::{load_fonts, spawn_theme_watcher};
 use fs_model::{Entry, SortField};
@@ -84,8 +85,7 @@ pub(crate) struct FilesApp {
     save_in_flight: bool,
     pending_save: Option<SavedState>,
     pane_loads: PaneLoadQueue<PaneLoadJob>,
-    quick_preview_in_flight: bool,
-    pending_quick_preview: Option<QuickPreviewJob>,
+    quick_preview_loads: PaneLoadQueue<QuickPreviewJob>,
 }
 
 impl FilesApp {
@@ -128,22 +128,25 @@ impl FilesApp {
             save_in_flight: false,
             pending_save: None,
             pane_loads: PaneLoadQueue::default(),
-            quick_preview_in_flight: false,
-            pending_quick_preview: None,
+            quick_preview_loads: PaneLoadQueue::default(),
         };
         app.sync_title(window);
         app.run_bg(
             move || initial_job.run(),
-            |this, result, cx| {
-                if let Ok(result) = result
-                    && this.controller.apply_initial_open(result)
-                {
-                    log::info!(
-                        "FILES event=opened path={} view={:?}",
-                        this.controller.pane().location.title(&this.controller.home),
-                        this.controller.saved.view_mode
-                    );
-                    this.sync_caches(cx);
+            |this, result, cx| match result {
+                Ok(result) => {
+                    if this.controller.apply_initial_open(result) {
+                        log::info!(
+                            "FILES event=opened path={} view={:?}",
+                            this.controller.pane().location.title(&this.controller.home),
+                            this.controller.saved.view_mode
+                        );
+                        this.sync_caches(cx);
+                        cx.notify();
+                    }
+                }
+                Err(_) => {
+                    this.controller.recover_initial_open_panic();
                     cx.notify();
                 }
             },
@@ -267,9 +270,12 @@ impl FilesApp {
                 if let Some(next) = this.pane_loads.finish(pane_id, generation) {
                     this.run_pane_load(next, cx);
                 }
-                if let Ok(result) = result
-                    && this.controller.apply_pane_load(result)
-                {
+                let load_result = result.unwrap_or_else(|_| PaneLoadResult {
+                    pane_id,
+                    generation,
+                    entries: Err("Failed to load folder.".into()),
+                });
+                if this.controller.apply_pane_load(load_result) {
                     this.sync_caches(cx);
                     cx.notify();
                 }
@@ -301,38 +307,16 @@ impl FilesApp {
         self.run_bg(
             move || job.run(),
             |this, result, cx| {
-                match result {
-                    Ok(result) => {
-                        if let Some(reload) = this.controller.apply_mutation_result(result) {
-                            this.spawn_reload(reload, cx);
-                        }
-                    }
-                    Err(_) => {
-                        this.controller.recover_mutation_panic();
-                    }
+                let reload = match result {
+                    Ok(result) => this.controller.apply_mutation_result(result),
+                    Err(_) => this.controller.recover_mutation_panic(),
+                };
+                if let Some(reload) = reload {
+                    this.spawn_reload(reload, cx);
                 }
                 if !this.maybe_finish_deferred_quit(cx) {
                     cx.notify();
                 }
-            },
-            cx,
-        );
-    }
-
-    fn spawn_cut_identity(&mut self, job: CutIdentityJob, cx: &mut Context<Self>) {
-        let generation = job.generation;
-        self.run_bg(
-            move || job.run(),
-            move |this, result, cx| {
-                match result {
-                    Ok(res) => {
-                        this.controller.apply_cut_identity(res);
-                    }
-                    Err(_) => {
-                        this.controller.recover_cut_identity_panic(generation);
-                    }
-                }
-                cx.notify();
             },
             cx,
         );
@@ -352,25 +336,25 @@ impl FilesApp {
     }
 
     fn spawn_quick_preview(&mut self, job: QuickPreviewJob, cx: &mut Context<Self>) {
-        if self.quick_preview_in_flight {
-            self.pending_quick_preview = Some(job);
-            return;
+        if let Some(next) = self
+            .quick_preview_loads
+            .enqueue(0, job.generation, Arc::clone(&job.cancel), job)
+        {
+            self.run_quick_preview(next, cx);
         }
-        self.run_quick_preview(job, cx);
     }
 
     fn run_quick_preview(&mut self, job: QuickPreviewJob, cx: &mut Context<Self>) {
-        self.quick_preview_in_flight = true;
+        let generation = job.generation;
+        let path = job.entry.path.clone();
         self.run_bg(
             move || job.run(),
-            |this, result, cx| {
-                this.quick_preview_in_flight = false;
-                if let Some(next) = this.pending_quick_preview.take() {
+            move |this, result, cx| {
+                if let Some(next) = this.quick_preview_loads.finish(0, generation) {
                     this.run_quick_preview(next, cx);
                 }
-                if let Ok(result) = result
-                    && this.controller.apply_quick_preview_result(result)
-                {
+                let preview = result.unwrap_or_else(|_| QuickPreviewResult::failed(generation, path));
+                if this.controller.apply_quick_preview_result(preview) {
                     cx.notify();
                 }
             },
@@ -385,6 +369,7 @@ impl FilesApp {
     }
 
     fn sync_selection_caches(&mut self, cx: &mut Context<Self>) {
+        self.controller.unverify_offscreen_selected_image();
         self.schedule_columns(cx);
         if self.controller.saved.show_inspector || self.controller.overlay.is_some() {
             self.schedule_image_probe(cx);
@@ -733,17 +718,20 @@ impl FilesApp {
     }
 
     pub(crate) fn toggle_simple_overlay(&mut self, target: Overlay, cx: &mut Context<Self>) {
+        self.quick_preview_loads.cancel_slot(0);
         self.controller.toggle_simple_overlay(target);
         self.schedule_image_probe(cx);
         cx.notify();
     }
 
     pub(crate) fn show_confirm_delete(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        self.quick_preview_loads.cancel_slot(0);
         self.controller.show_confirm_delete(entry);
         cx.notify();
     }
 
     pub(crate) fn dismiss_overlay(&mut self, cx: &mut Context<Self>) {
+        self.quick_preview_loads.cancel_slot(0);
         self.controller.dismiss_overlay();
         self.schedule_image_probe(cx);
         cx.notify();
@@ -948,15 +936,13 @@ impl FilesApp {
     }
 
     pub(crate) fn cut_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
-        if let Some(job) = self.controller.cut_entry(entry) {
-            self.spawn_cut_identity(job, cx);
+        if self.controller.cut_entry(entry) {
             cx.notify();
         }
     }
 
     pub(crate) fn on_cut(&mut self, _: &CutItem, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(job) = self.controller.cut_selected() {
-            self.spawn_cut_identity(job, cx);
+        if self.controller.cut_selected() {
             cx.notify();
         }
     }
@@ -1008,7 +994,8 @@ impl Render for FilesApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.controller.active_pane != self.controller.prompt_pane {
             self.end_prompt(window);
-        } else if self.controller.prompt.is_none() && self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+        }
+        if self.controller.prompt.is_none() && self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
             window.focus(&self.focus);
         }
         self.sync_title(window);

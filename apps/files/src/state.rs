@@ -264,7 +264,7 @@ impl Pane {
         self.pending_select = match prefer_select {
             Some(path) => Some(PendingSelect::Explicit(path)),
             None if keep_selection_fallback => {
-                if self.entries.is_empty() && matches!(self.pending_select, Some(PendingSelect::Explicit(_))) {
+                if matches!(self.pending_select, Some(PendingSelect::Explicit(_))) {
                     self.pending_select.take()
                 } else {
                     Some(PendingSelect::KeepCurrent)
@@ -534,6 +534,17 @@ mod tests {
             pane.selected_entry().map(|e| e.path.as_path()),
             Some(child.as_path()),
             "begin_reload while navigating up must preserve the explicit pending selection"
+        );
+
+        // A reload with an explicit selection (e.g. newly created item) keeps that target even if
+        // another refresh arrives before it completes while current entries are still on screen.
+        let _g_exp = pane.begin_reload(Some(root.join("beta.txt")));
+        let g_exp_refresh = pane.begin_reload(None);
+        complete_load(&mut pane, g_exp_refresh, &root);
+        assert_eq!(
+            pane.selected_entry().map(|e| e.name.as_str()),
+            Some("beta.txt"),
+            "explicit pending selection must survive an intervening refresh"
         );
 
         let _ = fs::remove_dir_all(&root);

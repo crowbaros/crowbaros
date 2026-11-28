@@ -638,6 +638,10 @@ pub fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesAp
     let ctrl = &app.controller;
     let (msg, accent) = if let Some(err) = &ctrl.error {
         (err.clone(), true)
+    } else if (ctrl.quit_requested || ctrl.mutation_in_flight)
+        && let Some(status) = &ctrl.status
+    {
+        (status.clone(), false)
     } else if let Some(clip) = &ctrl.clipboard {
         let verb = if clip.op == ClipboardOp::Copy { "Copied" } else { "Cut" };
         let name = clip.path.file_name().and_then(|n| n.to_str()).unwrap_or("item");

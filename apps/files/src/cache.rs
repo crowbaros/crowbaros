@@ -118,9 +118,18 @@ impl ColumnsCache {
     }
 
     /// Release the concurrency slot if a worker panicked before returning results.
+    /// For the current generation, marks the request's directories as failed so scheduling does
+    /// not respawn the same panicking request in a tight loop.
     pub fn abort_pending(&mut self, request: &ColumnsRequest) {
-        if self.pending.as_ref() == Some(request) {
-            self.pending = None;
+        if self.pending.as_ref() != Some(request) {
+            return;
+        }
+        self.pending = None;
+        if request.generation == self.generation {
+            for dir in &request.dirs {
+                self.entries.remove(dir);
+                self.failed.insert(dir.clone());
+            }
         }
     }
 
@@ -143,7 +152,7 @@ pub struct ImageProbeRequest {
 }
 
 /// Generation-tagged async cache wrapping [`ImageSizes`]. `Render::render()` only calls
-/// [`Self::cached_dims`] and [`Self::take_stale_images`]; all `fs::metadata` and image header
+/// [`Self::dims_for_render`] and [`Self::take_stale_images`]; all `fs::metadata` and image header
 /// reads happen on a background worker.
 #[derive(Default)]
 pub struct ImageProbeCache {
@@ -255,10 +264,27 @@ impl ImageProbeCache {
     }
 
     /// Release the concurrency slot if a worker panicked before returning outcomes.
+    /// For the current generation, marks the batch's paths verified (without adding dimensions)
+    /// so scheduling moves on instead of spin-looping on the panicking batch.
     pub fn abort_pending(&mut self, request: &ImageProbeRequest) {
-        if self.pending.as_ref() == Some(request) {
-            self.pending = None;
+        if self.pending.as_ref() != Some(request) {
+            return;
         }
+        self.pending = None;
+        if request.generation == self.generation {
+            for (path, _) in &request.items {
+                if self.wanted.iter().any(|w| w == path) {
+                    self.verified.insert(path.clone());
+                }
+            }
+        }
+    }
+
+    /// Drop `path` from `verified` so it is re-probed before authorizing a fresh GPUI decode
+    /// (for example when opening Quick Preview or Inspector on a Grid image that sat outside
+    /// the thumbnail budget and was never decoded).
+    pub fn unverify(&mut self, path: &Path) {
+        self.verified.remove(path);
     }
 
     /// Whether `path` has been stat-verified in the current wanted/generation epoch.
@@ -358,9 +384,16 @@ impl TextPreviewCache {
     }
 
     /// Release the concurrency slot if a worker panicked before returning a preview.
+    /// For the current generation, marks the wanted path as loaded with `None` so scheduling
+    /// does not retry the panicking file in a tight loop.
     pub fn abort_pending(&mut self, request: &TextPreviewRequest) {
-        if self.pending.as_ref() == Some(request) {
-            self.pending = None;
+        if self.pending.as_ref() != Some(request) {
+            return;
+        }
+        self.pending = None;
+        if request.generation == self.generation && self.wanted.as_deref() == Some(request.path.as_path()) {
+            self.text = None;
+            self.loaded_for = Some(request.path.clone());
         }
     }
 
@@ -371,22 +404,31 @@ impl TextPreviewCache {
     }
 }
 
+/// Maximum number of already-cancelled workers allowed to unwind in the background per slot
+/// before new loads wait. Allowing a small number lets navigation recover immediately from a hung
+/// network mount while still capping worker-pool usage under rapid repeated refreshes or searches.
+const MAX_CANCELLED_IN_FLIGHT: usize = 2;
+
 struct PaneLoadSlot<J> {
-    in_flight: Option<(u64, Arc<AtomicBool>)>,
+    active: Option<(u64, Arc<AtomicBool>)>,
+    cancelled_in_flight: Vec<u64>,
     queued: Option<(u64, Arc<AtomicBool>, J)>,
 }
 
 impl<J> Default for PaneLoadSlot<J> {
     fn default() -> Self {
         Self {
-            in_flight: None,
+            active: None,
+            cancelled_in_flight: Vec::new(),
             queued: None,
         }
     }
 }
 
-/// Per-pane single-slot scheduler for directory/search/recents loads. Keeps at most one running
-/// worker and at most one latest pending request per pane, cancelling superseded in-flight scans.
+/// Per-pane bounded scheduler for directory/search/recents/preview loads. Cancels superseded
+/// in-flight scans immediately, lets fresh navigations start even if an earlier mount read is
+/// hung (up to [`MAX_CANCELLED_IN_FLIGHT`] cancelled workers per slot), and coalesces any excess
+/// rapid requests into a single latest waiting job.
 pub struct PaneLoadQueue<J> {
     slots: HashMap<u64, PaneLoadSlot<J>>,
 }
@@ -399,36 +441,78 @@ impl<J> Default for PaneLoadQueue<J> {
 
 impl<J> PaneLoadQueue<J> {
     /// Submit a load job for `pane_id`. Cancels any running or previously queued load for that
-    /// pane. Returns `Some(job)` if the pane slot is free and the job should be spawned immediately;
-    /// returns `None` if a worker is still running (in which case `job` replaces any waiting job).
+    /// pane. Returns `Some(job)` when the job may start immediately, or `None` when the per-slot
+    /// cancelled-worker cap is full (in which case `job` replaces any waiting job).
     pub fn enqueue(&mut self, pane_id: u64, generation: u64, cancel: Arc<AtomicBool>, job: J) -> Option<J> {
         let slot = self.slots.entry(pane_id).or_default();
-        if let Some((_, active_cancel)) = &slot.in_flight {
-            active_cancel.store(true, Ordering::Relaxed);
-            if let Some((_, old_cancel, _)) = slot.queued.replace((generation, cancel, job)) {
-                old_cancel.store(true, Ordering::Relaxed);
-            }
-            None
-        } else {
-            slot.in_flight = Some((generation, cancel));
-            Some(job)
+        if let Some((_, old_cancel, _)) = slot.queued.take() {
+            old_cancel.store(true, Ordering::Relaxed);
         }
-    }
-
-    /// Mark an in-flight load as finished (normally or after a panic). Returns the latest queued
-    /// load for that pane, if any, and promotes it to in-flight.
-    pub fn finish(&mut self, pane_id: u64, generation: u64) -> Option<J> {
-        let slot = self.slots.get_mut(&pane_id)?;
-        if !slot.in_flight.as_ref().is_some_and(|(g, _)| *g == generation) {
+        if let Some((active_gen, active_cancel)) = slot.active.as_ref() {
+            active_cancel.store(true, Ordering::Relaxed);
+            if slot.cancelled_in_flight.len() < MAX_CANCELLED_IN_FLIGHT {
+                slot.cancelled_in_flight.push(*active_gen);
+                slot.active = Some((generation, cancel));
+                return Some(job);
+            }
+            slot.queued = Some((generation, cancel, job));
             return None;
         }
-        slot.in_flight = None;
-        if let Some((next_gen, next_cancel, next_job)) = slot.queued.take() {
-            slot.in_flight = Some((next_gen, next_cancel));
+        if slot.cancelled_in_flight.len() >= MAX_CANCELLED_IN_FLIGHT {
+            slot.queued = Some((generation, cancel, job));
+            return None;
+        }
+        slot.active = Some((generation, cancel));
+        Some(job)
+    }
+
+    /// Mark a finished worker (normally or after a panic). Releases its slot and promotes any
+    /// waiting latest job if capacity is now available.
+    pub fn finish(&mut self, pane_id: u64, generation: u64) -> Option<J> {
+        let slot = self.slots.get_mut(&pane_id)?;
+        let mut matched = false;
+        if slot.active.as_ref().is_some_and(|(g, _)| *g == generation) {
+            slot.active = None;
+            matched = true;
+        } else if let Some(pos) = slot.cancelled_in_flight.iter().position(|g| *g == generation) {
+            slot.cancelled_in_flight.swap_remove(pos);
+            matched = true;
+        }
+        if !matched {
+            return None;
+        }
+
+        let next = if let Some((next_gen, next_cancel, next_job)) = slot.queued.take() {
+            if let Some((active_gen, active_cancel)) = slot.active.take() {
+                active_cancel.store(true, Ordering::Relaxed);
+                slot.cancelled_in_flight.push(active_gen);
+            }
+            slot.active = Some((next_gen, next_cancel));
             Some(next_job)
         } else {
-            self.slots.remove(&pane_id);
             None
+        };
+
+        if slot.active.is_none() && slot.cancelled_in_flight.is_empty() && slot.queued.is_none() {
+            self.slots.remove(&pane_id);
+        }
+        next
+    }
+
+    /// Cancel any active or queued job for `pane_id` without waiting on a hung worker.
+    pub fn cancel_slot(&mut self, pane_id: u64) {
+        let Some(slot) = self.slots.get_mut(&pane_id) else {
+            return;
+        };
+        if let Some((active_gen, active_cancel)) = slot.active.take() {
+            active_cancel.store(true, Ordering::Relaxed);
+            slot.cancelled_in_flight.push(active_gen);
+        }
+        if let Some((_, queued_cancel, _)) = slot.queued.take() {
+            queued_cancel.store(true, Ordering::Relaxed);
+        }
+        if slot.cancelled_in_flight.is_empty() {
+            self.slots.remove(&pane_id);
         }
     }
 
@@ -438,7 +522,7 @@ impl<J> PaneLoadQueue<J> {
             if live_pane_ids.contains(pane_id) {
                 true
             } else {
-                if let Some((_, cancel)) = &slot.in_flight {
+                if let Some((_, cancel)) = &slot.active {
                     cancel.store(true, Ordering::Relaxed);
                 }
                 if let Some((_, cancel, _)) = &slot.queued {
@@ -710,42 +794,81 @@ mod tests {
     }
 
     #[test]
-    fn pane_load_queue_coalesces_cancels_superseded_and_releases_on_finish() {
+    fn pane_load_queue_recovers_from_hung_read_and_caps_superseded_bursts() {
         let mut queue: PaneLoadQueue<&'static str> = PaneLoadQueue::default();
         let c1 = Arc::new(AtomicBool::new(false));
         let c2 = Arc::new(AtomicBool::new(false));
         let c3 = Arc::new(AtomicBool::new(false));
+        let c4 = Arc::new(AtomicBool::new(false));
+        let c5 = Arc::new(AtomicBool::new(false));
 
-        assert_eq!(queue.enqueue(1, 1, c1.clone(), "first"), Some("first"));
-        assert!(!c1.load(Ordering::Relaxed));
-
-        // Second and third requests coalesce while the first is in flight and cancel earlier ones.
-        assert_eq!(queue.enqueue(1, 2, c2.clone(), "second"), None);
+        // Gen 1 hangs on a slow/stalled mount. Navigating to gen 2 cancels gen 1 and starts
+        // immediately so the pane is never stuck on "Loading…".
+        assert_eq!(queue.enqueue(1, 1, c1.clone(), "hung1"), Some("hung1"));
+        assert_eq!(queue.enqueue(1, 2, c2.clone(), "nav2"), Some("nav2"));
         assert!(c1.load(Ordering::Relaxed));
-        assert_eq!(queue.enqueue(1, 3, c3.clone(), "third"), None);
-        assert!(c2.load(Ordering::Relaxed));
-        assert!(!c3.load(Ordering::Relaxed));
+        assert!(!c2.load(Ordering::Relaxed));
 
-        // Finishing a non-active generation does not release the slot.
+        // Up to MAX_CANCELLED_IN_FLIGHT (2) cancelled loads may unwind while a fresh load starts.
+        assert_eq!(queue.enqueue(1, 3, c3.clone(), "nav3"), Some("nav3"));
+        assert!(c2.load(Ordering::Relaxed));
+
+        // Past the cancelled-worker cap, further rapid requests coalesce into one latest queued job.
+        assert_eq!(queue.enqueue(1, 4, c4.clone(), "nav4"), None);
+        assert!(c3.load(Ordering::Relaxed));
+        assert_eq!(queue.enqueue(1, 5, c5.clone(), "nav5"), None);
+        assert!(c4.load(Ordering::Relaxed));
+        assert!(!c5.load(Ordering::Relaxed));
+
+        // Finishing a non-existent generation does nothing; finishing any cancelled worker frees a
+        // slot and immediately promotes the latest queued job (gen 5).
         assert_eq!(queue.finish(1, 99), None);
-        // Finishing generation 1 promotes only the latest queued request (3).
-        assert_eq!(queue.finish(1, 1), Some("third"));
+        assert_eq!(queue.finish(1, 1), Some("nav5"));
+        assert_eq!(queue.finish(1, 2), None);
         assert_eq!(queue.finish(1, 3), None);
+        assert_eq!(queue.finish(1, 5), None);
 
         // Removing a pane cancels its active job.
-        let c4 = Arc::new(AtomicBool::new(false));
-        assert_eq!(queue.enqueue(2, 1, c4.clone(), "pane2"), Some("pane2"));
+        let c6 = Arc::new(AtomicBool::new(false));
+        assert_eq!(queue.enqueue(2, 1, c6.clone(), "pane2"), Some("pane2"));
         queue.retain_panes(&[1]);
-        assert!(c4.load(Ordering::Relaxed));
+        assert!(c6.load(Ordering::Relaxed));
     }
 
     #[test]
-    fn cache_abort_pending_releases_slot_after_worker_panic() {
+    fn cache_abort_pending_prevents_panic_spin_loop_and_recovers_on_invalidate() {
         let mut cols = ColumnsCache::default();
-        cols.set_wanted(vec![PathBuf::from("/a")]);
+        let a = PathBuf::from("/a");
+        let b = PathBuf::from("/b");
+        cols.set_wanted(vec![a.clone()]);
         let req = cols.request().unwrap();
         assert!(cols.request().is_none());
         cols.abort_pending(&req);
-        assert!(cols.request().is_some(), "slot must reopen after panic recovery");
+        assert!(cols.is_failed(&a));
+        assert!(
+            cols.request().is_none(),
+            "panicked current-generation request must not respawn in a tight loop"
+        );
+        // Adding a new directory or invalidating resumes normally.
+        cols.set_wanted(vec![a.clone(), b.clone()]);
+        assert_eq!(cols.request().unwrap().dirs, vec![b]);
+        cols.invalidate();
+        assert!(!cols.is_failed(&a));
+
+        let mut img = ImageProbeCache::default();
+        let pic = PathBuf::from("/bad.png");
+        img.set_wanted(vec![pic.clone()]);
+        let ireq = img.request(8).unwrap();
+        img.abort_pending(&ireq);
+        assert!(img.request(8).is_none(), "panicked image batch must not spin-loop");
+        assert_eq!(img.dims_for_render(&pic, false), None);
+
+        let mut txt = TextPreviewCache::default();
+        let doc = PathBuf::from("/bad.txt");
+        txt.set_wanted(Some(&doc));
+        let treq = txt.request().unwrap();
+        txt.abort_pending(&treq);
+        assert!(txt.request().is_none(), "panicked text preview must not spin-loop");
+        assert_eq!(txt.text_for(&doc), None);
     }
 }
