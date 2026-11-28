@@ -5,7 +5,10 @@
 //! `unsafe` code lives in `sys` alone.
 #![deny(unsafe_code)]
 
+mod commands;
 mod connection;
+mod onboarding;
+mod render;
 #[allow(unsafe_code)]
 mod sys;
 mod talk;
@@ -440,7 +443,7 @@ fn main() -> ExitCode {
             println!("crowbar-agent {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Login) => return talk::login(),
+        Ok(Command::Login) => return onboarding::login(),
         Ok(asked) => asked,
         Err(why) => {
             eprintln!("crowbar-agent: {why}\n{USAGE}");
@@ -471,30 +474,30 @@ fn main() -> ExitCode {
             mode.as_deref(),
             message,
         ),
-        Command::SetModel { thread, model } => talk::set_model(&mut lever, thread, model),
-        Command::SetMode { thread, mode } => talk::set_mode(&mut lever, thread, mode),
-        Command::SetEffort { thread, effort } => talk::set_effort(&mut lever, thread, effort),
+        Command::SetModel { thread, model } => commands::set_model(&mut lever, thread, model),
+        Command::SetMode { thread, mode } => commands::set_mode(&mut lever, thread, mode),
+        Command::SetEffort { thread, effort } => commands::set_effort(&mut lever, thread, effort),
         Command::Answer {
             thread,
             request,
             answer,
-        } => talk::answer(&mut lever, thread, request, answer),
-        Command::Unqueue { thread, queued } => talk::unqueue(&mut lever, thread, queued),
+        } => commands::answer(&mut lever, thread, request, answer),
+        Command::Unqueue { thread, queued } => commands::unqueue(&mut lever, thread, queued),
         Command::MakeProject {
             thread,
             name,
             place,
             path,
-        } => talk::make_project(&mut lever, thread, name.as_deref(), place.as_deref(), path.as_deref()),
-        Command::DefaultMode { mode } => talk::default_mode(&mut lever, mode.as_deref()),
-        Command::Lifecycle { op, thread } => talk::lifecycle(&mut lever, op, thread),
-        Command::List => talk::list(&mut lever),
-        Command::Stop { thread } => talk::stop(&mut lever, thread),
-        Command::Models => talk::models(&mut lever),
-        Command::Efforts { model } => talk::efforts(&mut lever, model),
-        Command::Commands => talk::commands(&mut lever),
-        Command::FreeModels { enabled } => talk::free_models(&mut lever, *enabled),
-        Command::Status => talk::status(&mut lever),
+        } => commands::make_project(&mut lever, thread, name.as_deref(), place.as_deref(), path.as_deref()),
+        Command::DefaultMode { mode } => commands::default_mode(&mut lever, mode.as_deref()),
+        Command::Lifecycle { op, thread } => commands::lifecycle(&mut lever, op, thread),
+        Command::List => commands::list(&mut lever),
+        Command::Stop { thread } => commands::stop(&mut lever, thread),
+        Command::Models => commands::models(&mut lever),
+        Command::Efforts { model } => commands::efforts(&mut lever, model),
+        Command::Commands => commands::commands(&mut lever),
+        Command::FreeModels { enabled } => commands::free_models(&mut lever, *enabled),
+        Command::Status => commands::status(&mut lever),
         Command::Login | Command::Help | Command::Version => Ok(Ended::Done),
     };
     match ended {

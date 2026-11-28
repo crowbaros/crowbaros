@@ -1,5 +1,5 @@
-//! Wire-protocol types, JSON serializers, and shared message constants for
-//! Lever's Unix socket API.
+//! Wire-protocol types, typed `crowbar-ipc` serializers, and shared message
+//! constants for Lever's Unix socket API.
 
 use crate::harness::{self, EffortOption, HarnessCommand, ModelCatalog};
 use crate::log::{Event, Log};
@@ -7,7 +7,12 @@ use crate::store::{
     ActRecord, NoteRecord, QueuedRecord, RequestRecord, SteerRecord, SubagentRecord, ThreadRecord, ThreadSummary,
     TurnRecord,
 };
-use serde_json::{Value, json};
+use crowbar_ipc::protocol::{
+    self as wire, ActWire, CommandInfo, DesktopContext, EffortInfo, ModeInfo, ModelInfo, NoteWire, Offer, QueuedWire,
+    RequestAnswer, RequestWire, ResumedWire, SteerWire, SubagentEventWire, SubagentMessage, SubagentWire, TurnWire,
+};
+use serde::Serialize;
+use serde_json::Value;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -81,6 +86,11 @@ pub struct RequestOutcome {
     pub broadcasts: Vec<Broadcast>,
 }
 
+/// Serializes any typed `crowbar-ipc` wire message to a JSON `Value`.
+pub(super) fn to_wire<T: Serialize>(msg: &T) -> Value {
+    serde_json::to_value(msg).expect("wire protocol message always serializes to JSON")
+}
+
 /// Says in the log that the database did not take a write. The database's
 /// error names what it could not do, and nothing a thread said.
 pub(super) fn store_failed(log: &mut Log, err: &str) {
@@ -88,10 +98,9 @@ pub(super) fn store_failed(log: &mut Log, err: &str) {
 }
 
 pub(super) fn error_json(code: &str, message: &str) -> Value {
-    json!({
-        "reply": "error",
-        "code": code,
-        "message": message,
+    to_wire(&wire::Reply::Error {
+        code: code.to_string(),
+        message: message.to_string(),
     })
 }
 
@@ -103,284 +112,270 @@ pub(super) fn error_outcome(code: &str, message: &str) -> RequestOutcome {
     }
 }
 
-fn models_payload_json(kind_key: &str, catalog: &ModelCatalog, free_hosted_models: bool, steering: bool) -> Value {
-    let models: Vec<Value> = catalog
+fn offer_from_catalog(catalog: &ModelCatalog, free_hosted_models: bool, steering: bool) -> Offer {
+    let models = catalog
         .models
         .iter()
-        .map(|m| {
-            let mut model = json!({ "id": m.id, "name": m.name });
-            if let Some((id, name)) = &m.provider {
-                model["provider"] = json!(id);
-                model["provider_name"] = json!(name);
-            }
-            model
+        .map(|m| ModelInfo {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            provider: m.provider.as_ref().map(|(id, _)| id.clone()),
+            provider_name: m.provider.as_ref().map(|(_, name)| name.clone()),
         })
         .collect();
-    let mut obj = json!({
-        "supported": catalog.supported,
-        "models": models,
-        "default": catalog.default_model,
-        "free_hosted_models": free_hosted_models,
-        "modes": catalog
-            .modes
-            .iter()
-            .map(|m| json!({ "id": m, "name": harness::mode_name(m).unwrap_or(m) }))
-            .collect::<Vec<_>>(),
-        "steering": steering,
-    });
-    obj[kind_key] = json!("models");
-    obj
+    let modes = catalog
+        .modes
+        .iter()
+        .map(|m| ModeInfo {
+            id: m.clone(),
+            name: harness::mode_name(m).unwrap_or(m).to_string(),
+        })
+        .collect();
+    Offer {
+        supported: catalog.supported,
+        models,
+        default_model: catalog.default_model.clone(),
+        free_hosted_models,
+        modes,
+        steering,
+    }
 }
 
 pub(super) fn models_reply_json(catalog: &ModelCatalog, free_hosted_models: bool, steering: bool) -> Value {
-    models_payload_json("reply", catalog, free_hosted_models, steering)
+    to_wire(&wire::Reply::Models(offer_from_catalog(
+        catalog,
+        free_hosted_models,
+        steering,
+    )))
 }
 
 pub(super) fn models_event_json(catalog: &ModelCatalog, free_hosted_models: bool, steering: bool) -> Value {
-    models_payload_json("event", catalog, free_hosted_models, steering)
+    to_wire(&wire::Event::Models(offer_from_catalog(
+        catalog,
+        free_hosted_models,
+        steering,
+    )))
 }
 
 pub(super) fn efforts_reply_json(model: &str, levels: &[EffortOption]) -> Value {
-    json!({
-        "reply": "efforts",
-        "model": model,
-        "efforts": levels
+    to_wire(&wire::Reply::Efforts {
+        model: model.to_string(),
+        efforts: levels
             .iter()
-            .map(|level| json!({ "id": level.id, "name": level.name }))
-            .collect::<Vec<_>>(),
+            .map(|level| EffortInfo {
+                id: level.id.clone(),
+                name: level.name.clone(),
+            })
+            .collect(),
     })
 }
 
-pub(super) fn commands_json(commands: &[HarnessCommand]) -> Vec<Value> {
+pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
     commands
         .iter()
-        .map(|command| {
-            let mut entry = json!({ "name": command.name, "description": command.description });
-            if let Some(hint) = &command.hint {
-                entry["hint"] = json!(hint);
-            }
-            entry
+        .map(|command| CommandInfo {
+            name: command.name.clone(),
+            description: command.description.clone(),
+            hint: command.hint.clone(),
         })
         .collect()
 }
 
+pub(super) fn commands_json(commands: &[HarnessCommand]) -> Vec<Value> {
+    commands_wire(commands).iter().map(to_wire).collect()
+}
+
+pub(super) fn thread_summary_wire(t: &ThreadSummary) -> wire::ThreadSummary {
+    wire::ThreadSummary {
+        archived: t.archived,
+        thread: t.id.clone(),
+        title: t.title.clone(),
+        cwd: t.cwd.clone(),
+        model: t.model.clone(),
+        effort: t.effort.clone(),
+        started: t.started,
+        updated: t.updated,
+        turns: t.turns,
+        state: t.state.clone(),
+        working: t.working,
+        waiting: t.waiting,
+        subagents: t.subagents,
+        mode: Some(t.mode.clone()),
+    }
+}
+
 pub(super) fn thread_summary_json(t: &ThreadSummary) -> Value {
-    let mut obj = json!({
-        "thread": t.id,
-        "title": t.title,
-        "cwd": t.cwd,
-        "started": t.started,
-        "updated": t.updated,
-        "turns": t.turns,
-        "state": t.state,
-        "working": t.working,
-        "waiting": t.waiting,
-        "mode": t.mode,
-        "archived": t.archived,
-        "subagents": t.subagents,
-    });
-    if let Some(model) = &t.model {
-        obj["model"] = json!(model);
-    }
-    if let Some(effort) = &t.effort {
-        obj["effort"] = json!(effort);
-    }
-    obj
+    to_wire(&thread_summary_wire(t))
 }
 
 pub(super) fn thread_record_json(r: &ThreadRecord) -> Value {
-    let mut obj = json!({
-        "reply": "resumed",
-        "thread": r.id,
-        "title": r.title,
-        "cwd": r.cwd,
-        "started": r.started,
-        "updated": r.updated,
-        "working": r.working,
-        "mode": r.mode,
-        "turns": r.turns.iter().map(turn_record_json).collect::<Vec<_>>(),
-    });
-    if let Some(model) = &r.model {
-        obj["model"] = json!(model);
-    }
-    if let Some(effort) = &r.effort {
-        obj["effort"] = json!(effort);
-    }
-    obj
+    to_wire(&wire::Reply::Resumed(ResumedWire {
+        thread: r.id.clone(),
+        title: r.title.clone(),
+        cwd: r.cwd.clone(),
+        started: r.started,
+        updated: r.updated,
+        working: r.working,
+        mode: Some(r.mode.clone()),
+        model: r.model.clone(),
+        effort: r.effort.clone(),
+        turns: r.turns.iter().map(turn_wire).collect(),
+    }))
 }
 
-fn turn_record_json(t: &TurnRecord) -> Value {
-    let mut obj = json!({
-        "turn": t.turn,
-        "message": t.message,
-        "answer": t.answer,
-        "state": t.state,
-        "started": t.started,
-        "acts": t.acts.iter().map(act_record_json).collect::<Vec<_>>(),
-        "requests": t.requests.iter().map(request_record_json).collect::<Vec<_>>(),
-        "notes": t.notes.iter().map(note_record_json).collect::<Vec<_>>(),
-        "subagents": t.subagents.iter().map(subagent_record_json).collect::<Vec<_>>(),
-    });
-    if !t.steered.is_empty() {
-        obj["steered"] = json!(t.steered.iter().map(steer_record_json).collect::<Vec<_>>());
-    }
-    if !t.queued.is_empty() {
-        obj["queued"] = json!(t.queued.iter().map(queued_record_json).collect::<Vec<_>>());
-    }
-    if let Some(mode) = &t.mode {
-        obj["mode"] = json!(mode);
-    }
-    if let Some(context) = &t.context {
-        obj["context"] = context.clone();
-    }
-    if let Some(err) = &t.error {
-        obj["error"] = json!(err);
-    }
-    if let Some(ended) = t.ended {
-        obj["ended"] = json!(ended);
-    }
-    if let Some(origin) = &t.origin {
-        obj["origin"] = json!(origin);
-    }
-    obj
+fn context_from_value(value: &Option<Value>) -> Option<DesktopContext> {
+    value
+        .as_ref()
+        .and_then(|v| serde_json::from_value::<DesktopContext>(v.clone()).ok())
 }
 
-fn queued_record_json(q: &QueuedRecord) -> Value {
-    let mut obj = json!({ "queued": q.id, "text": q.text, "state": q.state });
-    if let Some(context) = &q.context {
-        obj["context"] = context.clone();
+fn turn_wire(t: &TurnRecord) -> TurnWire {
+    TurnWire {
+        turn: t.turn,
+        message: t.message.clone(),
+        answer: t.answer.clone(),
+        state: t.state.clone(),
+        error: t.error.clone(),
+        started: Some(t.started),
+        ended: t.ended,
+        mode: t.mode.clone(),
+        origin: t.origin.clone(),
+        context: context_from_value(&t.context),
+        acts: t.acts.iter().map(act_wire).collect(),
+        requests: t.requests.iter().map(request_wire).collect(),
+        notes: t.notes.iter().map(note_wire).collect(),
+        subagents: t.subagents.iter().map(subagent_wire).collect(),
+        steered: t.steered.iter().map(steer_wire).collect(),
+        queued: t.queued.iter().map(queued_wire).collect(),
     }
-    obj
+}
+
+fn queued_wire(q: &QueuedRecord) -> QueuedWire {
+    QueuedWire {
+        id: q.id.clone(),
+        text: q.text.clone(),
+        state: q.state.clone(),
+        context: context_from_value(&q.context),
+    }
 }
 
 /// A `queued` event: a message that waits behind a turn, and each change to
 /// it.
 pub(super) fn queued_event_json(thread_id: &str, turn: u64, q: &QueuedRecord) -> Value {
-    let mut obj = queued_record_json(q);
-    obj["event"] = json!("queued");
-    obj["thread"] = json!(thread_id);
-    obj["turn"] = json!(turn);
-    obj
+    to_wire(&wire::Event::Queued {
+        thread: thread_id.to_string(),
+        turn,
+        queued: queued_wire(q),
+    })
 }
 
-fn steer_record_json(s: &SteerRecord) -> Value {
-    let mut obj = json!({ "text": s.text, "at": s.at });
-    if let Some(context) = &s.context {
-        obj["context"] = context.clone();
+fn steer_wire(s: &SteerRecord) -> SteerWire {
+    SteerWire {
+        text: s.text.clone(),
+        at: Some(s.at),
+        context: context_from_value(&s.context),
     }
-    obj
 }
 
-fn subagent_record_json(s: &SubagentRecord) -> Value {
-    let mut obj = json!({
-        "subagent": s.id,
-        "title": s.title,
-        "state": s.state,
-        "started": s.started,
-        "messages": s
+fn subagent_wire(s: &SubagentRecord) -> SubagentWire {
+    SubagentWire {
+        id: s.id.clone(),
+        title: s.title.clone(),
+        state: s.state.clone(),
+        error: s.error.clone(),
+        started: Some(s.started),
+        ended: s.ended,
+        messages: s
             .messages
             .iter()
-            .map(|m| json!({ "role": m.role, "text": m.text }))
-            .collect::<Vec<_>>(),
-        "acts": s.acts.iter().map(act_record_json).collect::<Vec<_>>(),
-    });
-    if let Some(err) = &s.error {
-        obj["error"] = json!(err);
+            .map(|m| SubagentMessage {
+                role: m.role.clone(),
+                text: m.text.clone(),
+            })
+            .collect(),
+        acts: s.acts.iter().map(act_wire).collect(),
     }
-    if let Some(ended) = s.ended {
-        obj["ended"] = json!(ended);
-    }
-    obj
 }
 
 pub(super) fn subagent_event_json(thread_id: &str, turn: u64, s: &SubagentRecord) -> Value {
-    let mut obj = json!({
-        "event": "subagent",
-        "thread": thread_id,
-        "turn": turn,
-        "subagent": s.id,
-        "title": s.title,
-        "state": s.state,
-        "started": s.started,
-    });
-    if let Some(err) = &s.error {
-        obj["error"] = json!(err);
-    }
-    if let Some(ended) = s.ended {
-        obj["ended"] = json!(ended);
-    }
-    obj
+    to_wire(&wire::Event::Subagent {
+        thread: thread_id.to_string(),
+        turn,
+        subagent: SubagentEventWire {
+            id: s.id.clone(),
+            title: s.title.clone(),
+            state: s.state.clone(),
+            error: s.error.clone(),
+            started: Some(s.started),
+            ended: s.ended,
+            messages: Vec::new(),
+            acts: Vec::new(),
+        },
+    })
 }
 
 pub(super) fn subagent_act_event_json(thread_id: &str, turn: u64, subagent_id: &str, a: &ActRecord) -> Value {
-    let mut obj = act_record_json(a);
-    obj["event"] = json!("subagent-act");
-    obj["thread"] = json!(thread_id);
-    obj["turn"] = json!(turn);
-    obj["subagent"] = json!(subagent_id);
-    obj
+    to_wire(&wire::Event::SubagentAct {
+        thread: thread_id.to_string(),
+        turn,
+        subagent: subagent_id.to_string(),
+        act: act_wire(a),
+    })
 }
 
-fn act_record_json(a: &ActRecord) -> Value {
-    let mut obj = json!({
-        "act": a.id,
-        "kind": a.kind,
-        "title": a.title,
-        "state": a.state,
-    });
-    if let Some(detail) = &a.detail {
-        obj["detail"] = json!(detail);
+fn act_wire(a: &ActRecord) -> ActWire {
+    ActWire {
+        id: a.id.clone(),
+        kind: a.kind.clone(),
+        title: a.title.clone(),
+        state: a.state.clone(),
+        detail: a.detail.clone(),
     }
-    obj
 }
 
 pub(super) fn act_event_json(thread_id: &str, turn: u64, a: &ActRecord) -> Value {
-    let mut obj = act_record_json(a);
-    obj["event"] = json!("act");
-    obj["thread"] = json!(thread_id);
-    obj["turn"] = json!(turn);
-    obj
+    to_wire(&wire::Event::Act {
+        thread: thread_id.to_string(),
+        turn,
+        act: act_wire(a),
+    })
 }
 
-fn request_record_json(r: &RequestRecord) -> Value {
-    let mut obj = json!({
-        "request": r.id,
-        "kind": r.kind,
-        "title": r.title,
-        "answers": r
+fn request_wire(r: &RequestRecord) -> RequestWire {
+    RequestWire {
+        id: r.id.clone(),
+        act: r.act.clone(),
+        subagent: r.subagent.clone(),
+        kind: r.kind.clone(),
+        title: r.title.clone(),
+        detail: r.detail.clone(),
+        path: r.path.clone(),
+        answers: r
             .answers
             .iter()
-            .map(|(answer, name)| json!({ "answer": answer, "name": name }))
-            .collect::<Vec<_>>(),
-        "state": r.state,
-    });
-    for (field, value) in [
-        ("act", &r.act),
-        ("subagent", &r.subagent),
-        ("detail", &r.detail),
-        ("path", &r.path),
-        ("answer", &r.answer),
-    ] {
-        if let Some(value) = value {
-            obj[field] = json!(value);
-        }
+            .map(|(answer, name)| RequestAnswer {
+                answer: answer.clone(),
+                name: name.clone(),
+            })
+            .collect(),
+        state: r.state.clone(),
+        answer: r.answer.clone(),
     }
-    obj
 }
 
 pub(super) fn request_event_json(thread_id: &str, turn: u64, r: &RequestRecord) -> Value {
-    let mut obj = request_record_json(r);
-    obj["event"] = json!("request");
-    obj["thread"] = json!(thread_id);
-    obj["turn"] = json!(turn);
-    obj
+    to_wire(&wire::Event::Request {
+        thread: thread_id.to_string(),
+        turn,
+        request: request_wire(r),
+    })
 }
 
-fn note_record_json(n: &NoteRecord) -> Value {
-    json!({
-        "note": n.id,
-        "text": n.text,
-    })
+fn note_wire(n: &NoteRecord) -> NoteWire {
+    NoteWire {
+        id: n.id.clone(),
+        text: n.text.clone(),
+    }
 }
 
 pub(super) fn initial_title(text: &str) -> String {

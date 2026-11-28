@@ -97,24 +97,7 @@ pub fn signal_name(sig: libc::c_int) -> &'static str {
 
 /// The user ID of the peer connected to a Unix stream socket, as recorded by
 /// the kernel at `connect(2)`.
-pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred` and `len` match the kernel's `SO_PEERCRED` struct layout.
-    let rc = unsafe {
-        libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &mut len,
-        )
-    };
-    if rc != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(cred.uid)
-}
+pub use crowbar_ipc::peer_uid;
 
 /// Waits on `fds` until at least one descriptor is ready, `timeout_ms` elapses,
 /// or a signal interrupts.

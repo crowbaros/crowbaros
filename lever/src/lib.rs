@@ -5,7 +5,6 @@
 pub mod acp;
 pub mod channel;
 pub mod discovery;
-pub(crate) mod frames;
 pub(crate) mod fulcrum;
 pub(crate) mod handoff;
 pub mod harness;

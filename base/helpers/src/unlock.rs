@@ -14,7 +14,8 @@
 //! does. `crowbar-unlock hash PASSWORD` prints a hash for /etc/shadow, as the
 //! image build sets the lab's password.
 
-use crate::{crypt, frames, request, sys};
+use crate::{crypt, request, sys};
+use crowbar_ipc::frames;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -120,7 +121,9 @@ impl Authority for System {
 
 /// The protocol version of the compositor's unlock socket that the helper
 /// speaks (`compositor/README.md`, "The control channel").
-const COMPOSITOR_VERSION: u32 = 1;
+const COMPOSITOR_VERSION: u32 = frames::VERSION_1;
+/// The longest message the unlock helper reads from the compositor, in bytes.
+const MAX_COMPOSITOR_MESSAGE: usize = 4096;
 
 /// Sends `lock` or `unlock` to the compositor at `path`, and returns its
 /// refusal, if any.
@@ -129,9 +132,9 @@ pub fn tell_compositor(path: &Path, op: &str) -> Result<(), String> {
         let mut connection = UnixStream::connect(path)?;
         connection.set_read_timeout(Some(Duration::from_secs(5)))?;
         connection.set_write_timeout(Some(Duration::from_secs(5)))?;
-        frames::state_version(&mut connection, COMPOSITOR_VERSION)?;
-        frames::write(&mut connection, &json!({ "op": op }))?;
-        frames::read(&mut connection)
+        frames::state_version(&mut connection, COMPOSITOR_VERSION, MAX_COMPOSITOR_MESSAGE)?;
+        frames::write_frame(&mut connection, &json!({ "op": op }))?;
+        frames::read_frame(&mut connection, MAX_COMPOSITOR_MESSAGE).map_err(std::io::Error::from)
     })()
     .map_err(|e| e.to_string())?;
     if reply["reply"] == "ok" {

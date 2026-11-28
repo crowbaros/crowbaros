@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: MIT
+//! Bounded newline-delimited JSON RPC over Unix stream sockets.
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::fmt;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+/// Errors returned by bounded newline-JSON exchanges.
+#[derive(Debug)]
+pub enum LineError {
+    /// Connecting to the Unix socket failed.
+    Connect(io::Error),
+    /// Reading, writing, or configuring socket timeouts failed.
+    Io(io::Error),
+    /// Reply exceeded the configured byte limit without ending in `\n`.
+    Oversized { limit: usize },
+    /// Peer closed the connection before sending a complete newline-terminated line.
+    Incomplete,
+    /// Request or reply JSON serialization/deserialization failed.
+    Json(serde_json::Error),
+}
+
+impl fmt::Display for LineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connect(err) => write!(f, "could not connect to socket: {err}"),
+            Self::Io(err) => write!(f, "socket I/O failed: {err}"),
+            Self::Oversized { limit } => {
+                write!(f, "reply exceeded maximum size of {limit} bytes")
+            }
+            Self::Incomplete => f.write_str("peer returned an incomplete reply"),
+            Self::Json(err) => write!(f, "invalid JSON: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for LineError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Connect(err) | Self::Io(err) => Some(err),
+            Self::Json(err) => Some(err),
+            Self::Oversized { .. } | Self::Incomplete => None,
+        }
+    }
+}
+
+/// Reads one newline-terminated line of at most `max_bytes` bytes (including
+/// the trailing `\n`). Returns the line without its trailing `\n` (or `\r\n`).
+///
+/// This helper wraps `reader` in a temporary [`BufReader`] and may buffer and
+/// discard bytes arriving after the first `\n`. Use it only for one-shot
+/// request/reply exchanges, not multi-line streaming over a shared reader.
+pub fn read_bounded_line(reader: impl Read, max_bytes: usize) -> Result<String, LineError> {
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    let read = BufReader::new(reader)
+        .take(limit)
+        .read_until(b'\n', &mut buf)
+        .map_err(LineError::Io)?;
+    if read == 0 {
+        return Err(LineError::Incomplete);
+    }
+    if buf.len() > max_bytes {
+        return Err(LineError::Oversized { limit: max_bytes });
+    }
+    if !buf.ends_with(b"\n") {
+        return Err(LineError::Incomplete);
+    }
+    buf.pop();
+    if buf.ends_with(b"\r") {
+        buf.pop();
+    }
+    String::from_utf8(buf).map_err(|err| LineError::Io(io::Error::new(io::ErrorKind::InvalidData, err)))
+}
+
+/// Serializes `req` as a single JSON line and writes it to `writer`.
+///
+/// The serialized write buffer is pre-sized to avoid typical reallocations and
+/// cleared with a best-effort zero pass before drop (including on write error).
+pub fn write_json_line<Req: Serialize + ?Sized>(writer: &mut impl Write, req: &Req) -> Result<(), LineError> {
+    let mut body = Vec::with_capacity(256);
+    let encoded = serde_json::to_writer(&mut body, req);
+    if let Err(err) = encoded {
+        zeroize_bytes(&mut body);
+        return Err(LineError::Json(err));
+    }
+    body.push(b'\n');
+    let sent = writer.write_all(&body);
+    zeroize_bytes(&mut body);
+    sent.map_err(LineError::Io)
+}
+
+/// Best-effort zeroization of a byte buffer before dropping it.
+pub fn zeroize_bytes(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::hint::black_box(bytes);
+}
+
+/// Sends one newline-delimited JSON request over an already-connected
+/// [`UnixStream`] and reads one bounded newline-delimited JSON reply.
+///
+/// The serialized request buffer is cleared with a best-effort zero pass before
+/// reading the reply. Callers handling secrets that must be cleared before the
+/// reply wait (such as passwords) should call [`write_json_line`], zero their
+/// secret, and then call [`read_bounded_line`].
+pub fn line_exchange_stream<Req, Resp>(
+    stream: &mut UnixStream,
+    req: &Req,
+    max_bytes: usize,
+    read_timeout: Duration,
+    write_timeout: Duration,
+) -> Result<Resp, LineError>
+where
+    Req: Serialize + ?Sized,
+    Resp: DeserializeOwned,
+{
+    stream.set_read_timeout(Some(read_timeout)).map_err(LineError::Io)?;
+    stream.set_write_timeout(Some(write_timeout)).map_err(LineError::Io)?;
+
+    write_json_line(stream, req)?;
+
+    let line = read_bounded_line(&*stream, max_bytes)?;
+    serde_json::from_str(&line).map_err(LineError::Json)
+}
+
+/// Connects to `path`, sends one newline-delimited JSON request, and reads one
+/// bounded newline-delimited JSON reply using `timeout` for both read and write.
+pub fn line_exchange<Req, Resp>(path: &Path, req: &Req, max_bytes: usize, timeout: Duration) -> Result<Resp, LineError>
+where
+    Req: Serialize + ?Sized,
+    Resp: DeserializeOwned,
+{
+    line_exchange_with_timeouts(path, req, max_bytes, timeout, timeout)
+}
+
+/// Like [`line_exchange`], with separate read and write timeouts.
+pub fn line_exchange_with_timeouts<Req, Resp>(
+    path: &Path,
+    req: &Req,
+    max_bytes: usize,
+    read_timeout: Duration,
+    write_timeout: Duration,
+) -> Result<Resp, LineError>
+where
+    Req: Serialize + ?Sized,
+    Resp: DeserializeOwned,
+{
+    let mut stream = UnixStream::connect(path).map_err(LineError::Connect)?;
+    line_exchange_stream(&mut stream, req, max_bytes, read_timeout, write_timeout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn temp_sock(label: &str) -> PathBuf {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        PathBuf::from("/tmp").join(format!("crowbar-ipc-line-{}-{label}-{id}.sock", std::process::id()))
+    }
+
+    #[test]
+    fn line_exchange_roundtrips_json() {
+        let path = temp_sock("ok");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_bounded_line(&stream, 4096).unwrap();
+            let parsed: Value = serde_json::from_str(&req).unwrap();
+            assert_eq!(parsed, json!({ "op": "ping" }));
+            stream.write_all(b"{\"reply\":\"pong\"}\n").unwrap();
+        });
+
+        let reply: Value = line_exchange(&path, &json!({ "op": "ping" }), 4096, Duration::from_secs(2)).unwrap();
+        assert_eq!(reply, json!({ "reply": "pong" }));
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn line_exchange_rejects_oversized_and_incomplete_replies() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let handle = std::thread::spawn(move || {
+            let _ = read_bounded_line(&server, 4096);
+            let huge = vec![b'x'; 128];
+            let _ = server.write_all(&huge);
+        });
+        let err = line_exchange_stream::<Value, Value>(
+            &mut client,
+            &json!({ "op": "test" }),
+            64,
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(matches!(err, LineError::Oversized { limit: 64 }), "{err:?}");
+        handle.join().unwrap();
+
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let handle = std::thread::spawn(move || {
+            let _ = read_bounded_line(&server, 4096);
+            server.write_all(b"{\"ok\":true}").unwrap();
+        });
+        let err = line_exchange_stream::<Value, Value>(
+            &mut client,
+            &json!({ "op": "test" }),
+            64,
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(matches!(err, LineError::Incomplete), "{err:?}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn line_exchange_reports_connect_error_for_missing_socket() {
+        let path = temp_sock("missing");
+        let _ = std::fs::remove_file(&path);
+        let err = line_exchange::<Value, Value>(&path, &json!({}), 1024, Duration::from_secs(1)).unwrap_err();
+        assert!(matches!(err, LineError::Connect(_)), "{err:?}");
+    }
+
+    #[test]
+    fn read_bounded_line_classifies_oversized_multibyte_utf8_as_oversized() {
+        // Each 'é' is 2 bytes (0xC3 0xA9). A 9-byte limit splits the 5th 'é'
+        // at byte 10, which must report Oversized rather than an I/O UTF-8 error.
+        let payload = "ééééé\n";
+        let err = read_bounded_line(payload.as_bytes(), 9).unwrap_err();
+        assert!(matches!(err, LineError::Oversized { limit: 9 }), "{err:?}");
+
+        // usize::MAX limit must not overflow when computing the take bound.
+        let ok = read_bounded_line(b"{\"ok\":true}\n".as_slice(), usize::MAX).unwrap();
+        assert_eq!(ok, "{\"ok\":true}");
+    }
+}

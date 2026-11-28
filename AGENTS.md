@@ -56,12 +56,12 @@ sides hold.
   a change needs, and `CI passed` passes when they all do. `CI passed` is the
   one check `main`'s ruleset requires. A change to docs alone runs only those
   two. Run the jobs' commands before you push code.
-- CI runs a `Lever` job for any change to `lever/`: `cargo fmt --check`,
-  `cargo clippy --locked --all-targets -- -D warnings`, and
+- CI runs a `Lever` job for any change to `lever/` or `libs/crowbar-ipc/`:
+  `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and
   `cargo test --locked` in `lever/`. `CI passed` needs it.
 - CI boots Base. Its `Base boots` job runs `base/void_base.py check` on
   GitHub's runner, with KVM, for any change to `base/`, `compositor/`,
-  `lever/`, `apps/shell/`, `apps/files/`, `apps/editor/`, `apps/monitor/`, `apps/viewer/`, `apps/calc/`, `apps/theme-studio/`, or `apps/studio-settings/`. Its logs are the run's
+  `lever/`, `libs/`, `apps/shell/`, `apps/files/`, `apps/editor/`, `apps/monitor/`, `apps/viewer/`, `apps/calc/`, `apps/theme-studio/`, or `apps/studio-settings/`. Its logs are the run's
   `base-boot-logs` artifact. Run the check yourself when you want to see a boot
   before you push; you need not report it. GitHub does not support a VM inside
   its runners, so if the job stops working, run the check yourself, show its

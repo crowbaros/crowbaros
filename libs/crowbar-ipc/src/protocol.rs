@@ -1,0 +1,1205 @@
+// SPDX-License-Identifier: MIT
+//! Strongly typed wire contract for Lever's surface, person, and tool sockets,
+//! plus shared desktop context structs and pure formatting helpers.
+
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+/// One open window reported by Fulcrum (metadata only, never contents).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopWindow {
+    pub id: String,
+    pub app_id: String,
+    pub title: String,
+    pub workspace: i32,
+}
+
+/// One display reported by Fulcrum.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopDisplay {
+    pub name: String,
+    pub width: i32,
+    pub height: i32,
+    pub x: i32,
+    pub y: i32,
+    pub scale: i32,
+}
+
+/// Desktop context snapshot attached to a message sent from the Agent's surface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopContext {
+    pub workspace: i32,
+    pub active: Option<DesktopWindow>,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub windows: Vec<DesktopWindow>,
+    #[serde(default)]
+    pub displays: Vec<DesktopDisplay>,
+}
+
+/// Lever's canonical mode IDs and their human-readable names.
+pub const CANONICAL_MODES: [(&str, &str); 3] = [
+    ("ask-first", "Ask first"),
+    ("full-access", "Full access"),
+    ("plan", "Plan"),
+];
+
+/// Returns the canonical human-readable name for a built-in mode ID, if known.
+pub fn canonical_mode_name(id: &str) -> Option<&'static str> {
+    CANONICAL_MODES
+        .iter()
+        .find(|(mode_id, _)| *mode_id == id)
+        .map(|(_, name)| *name)
+}
+
+/// Resolves a mode's display name: first from Lever's offered mode list, then
+/// from [`canonical_mode_name`], falling back to the raw ID.
+pub fn mode_name(id: &str, modes: &[ModeInfo]) -> String {
+    if let Some(mode) = modes.iter().find(|m| m.id == id && !m.name.trim().is_empty()) {
+        return mode.name.clone();
+    }
+    canonical_mode_name(id).unwrap_or(id).to_string()
+}
+
+/// Clamps a steered-message byte offset `at` within `whole` (already rendered
+/// up to `from`), ensuring it never moves backwards or splits a UTF-8 code point.
+pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
+    let clamped = at.min(whole.len());
+    if clamped >= from && whole.is_char_boundary(clamped) {
+        clamped
+    } else {
+        from
+    }
+}
+
+/// A harness entry reported in Lever's `status` reply.
+///
+/// Serializes as `{ "id": ..., "name": ... }`; also accepts a bare string name
+/// or an object omitting `id` when deserializing for compatibility with older
+/// fixtures.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HarnessInfo {
+    pub id: String,
+    pub name: String,
+}
+
+impl<'de> Deserialize<'de> for HarnessInfo {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Name(String),
+            Obj {
+                #[serde(default)]
+                id: String,
+                name: String,
+            },
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Name(name) => Ok(Self {
+                id: String::new(),
+                name,
+            }),
+            Raw::Obj { id, name } => Ok(Self { id, name }),
+        }
+    }
+}
+
+/// Lever's `status` reply payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusInfo {
+    #[serde(rename = "version")]
+    pub lever_version: String,
+    #[serde(default)]
+    pub harness_started: bool,
+    #[serde(default)]
+    pub harnesses: Vec<HarnessInfo>,
+    #[serde(default)]
+    pub free_hosted_models: bool,
+    #[serde(default = "default_true")]
+    pub models_chosen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_mode: Option<String>,
+}
+
+/// A mode Lever offers for the harness.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// A Model the harness offers, with the provider it has it from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+}
+
+impl ModelInfo {
+    /// The name shown to the person: the Model's name, or its ID when empty.
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// One effort level of a Model.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffortInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl EffortInfo {
+    /// Human-readable label, falling back to `id` when `name` is blank.
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// A slash command offered by the harness.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// What Lever says the harness offers in a `models` reply or event.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    #[serde(default = "default_true")]
+    pub supported: bool,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub models: Vec<ModelInfo>,
+    #[serde(rename = "default", default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub free_hosted_models: bool,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub modes: Vec<ModeInfo>,
+    #[serde(default)]
+    pub steering: bool,
+}
+
+/// One thread summary entry in a `list` reply or `threads` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSummary {
+    #[serde(default)]
+    pub archived: bool,
+    pub thread: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub started: i64,
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(default)]
+    pub turns: u64,
+    #[serde(default = "default_idle")]
+    pub state: String,
+    #[serde(default)]
+    pub working: bool,
+    #[serde(default)]
+    pub waiting: bool,
+    #[serde(default)]
+    pub subagents: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+/// One act on the wire (inside a turn, subagent, `act` event, or `subagent-act` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActWire {
+    #[serde(rename = "act")]
+    pub id: String,
+    #[serde(default = "default_other")]
+    pub kind: String,
+    #[serde(default = "default_act_title")]
+    pub title: String,
+    #[serde(default = "default_pending")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// One note on the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteWire {
+    #[serde(rename = "note")]
+    pub id: String,
+    pub text: String,
+}
+
+/// One answer choice offered by a permission request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestAnswer {
+    pub answer: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl RequestAnswer {
+    /// The harness's name for the answer, or a plain one when it gave none.
+    pub fn label(&self) -> String {
+        if !self.name.trim().is_empty() {
+            return self.name.trim().to_string();
+        }
+        answer_label(&self.answer).to_string()
+    }
+}
+
+/// A plain name for an answer the harness did not name.
+pub fn answer_label(answer: &str) -> &'static str {
+    match answer {
+        "once" => "Allow once",
+        "always" => "Always allow",
+        "no" => "Refuse",
+        "never" => "Never allow",
+        _ => "Answer",
+    }
+}
+
+/// A permission request on the wire (inside a turn or `request` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestWire {
+    #[serde(rename = "request")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
+    #[serde(default = "default_other")]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub answers: Vec<RequestAnswer>,
+    #[serde(default = "default_waiting")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+}
+
+/// One message recorded inside a subagent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentMessage {
+    pub role: String,
+    pub text: String,
+}
+
+/// One subagent record on the wire (inside a resumed turn).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentWire {
+    #[serde(rename = "subagent")]
+    pub id: String,
+    #[serde(default = "default_subagent_title")]
+    pub title: String,
+    #[serde(default = "default_done")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub messages: Vec<SubagentMessage>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub acts: Vec<ActWire>,
+}
+
+/// Subagent status payload carried by a live `subagent` event (without
+/// re-sending `messages` or `acts`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentEventWire {
+    #[serde(rename = "subagent")]
+    pub id: String,
+    #[serde(default = "default_subagent_title")]
+    pub title: String,
+    #[serde(default = "default_done")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub messages: Vec<SubagentMessage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub acts: Vec<ActWire>,
+}
+
+/// A queued message on the wire (inside a turn or `queued` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedWire {
+    #[serde(rename = "queued")]
+    pub id: String,
+    pub text: String,
+    pub state: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_context"
+    )]
+    pub context: Option<DesktopContext>,
+}
+
+/// A steered message on the wire (inside a turn or `steered` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteerWire {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_context"
+    )]
+    pub context: Option<DesktopContext>,
+}
+
+/// One turn on the wire (inside a `resumed` reply).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnWire {
+    pub turn: u64,
+    pub message: String,
+    #[serde(default)]
+    pub answer: String,
+    #[serde(default = "default_done")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_context"
+    )]
+    pub context: Option<DesktopContext>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub acts: Vec<ActWire>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub requests: Vec<RequestWire>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub notes: Vec<NoteWire>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub subagents: Vec<SubagentWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub steered: Vec<SteerWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub queued: Vec<QueuedWire>,
+}
+
+/// One subdirectory entry returned by `list-dirs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirEntry {
+    pub name: String,
+    pub path: String,
+}
+
+/// Directory listing returned by `list-dirs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirListing {
+    pub path: String,
+    pub home: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<DirEntry>,
+}
+
+/// Full payload of a `resumed` reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumedWire {
+    pub thread: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub started: i64,
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(default)]
+    pub working: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub turns: Vec<TurnWire>,
+}
+
+/// Every client-to-Lever request frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum ClientRequest {
+    Status,
+    Watch,
+    List {
+        #[serde(default, skip_serializing_if = "is_false")]
+        watch: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        archived: bool,
+    },
+    Resume {
+        thread: String,
+    },
+    Send {
+        thread: Option<String>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+    },
+    Stop {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+    },
+    Answer {
+        thread: String,
+        request: String,
+        answer: String,
+    },
+    Unqueue {
+        thread: String,
+        queued: String,
+    },
+    Archive {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archived: Option<bool>,
+    },
+    Delete {
+        thread: String,
+    },
+    MakeProject {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    ListDirs {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    Models {
+        #[serde(default, skip_serializing_if = "is_false")]
+        refresh: bool,
+    },
+    SetFreeModels {
+        enabled: bool,
+    },
+    SetModel {
+        thread: String,
+        model: String,
+    },
+    Efforts {
+        model: String,
+    },
+    SetEffort {
+        thread: String,
+        effort: Option<String>,
+    },
+    Commands {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+    },
+    SetMode {
+        thread: String,
+        mode: String,
+    },
+    SetDefaultMode {
+        mode: String,
+    },
+    McpCall {
+        auth: String,
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meta_session: Option<String>,
+        tool: String,
+        #[serde(default)]
+        arguments: Value,
+    },
+}
+
+/// Every Lever-to-client reply frame (`{"reply": ...}`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "kebab-case")]
+pub enum Reply {
+    Ok,
+    Error {
+        #[serde(default = "default_error_code")]
+        code: String,
+        #[serde(default = "default_error_message")]
+        message: String,
+    },
+    Status(StatusInfo),
+    Activity {
+        #[serde(default)]
+        working: Vec<String>,
+        #[serde(default)]
+        waiting: Vec<String>,
+    },
+    List {
+        #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+        threads: Vec<ThreadSummary>,
+    },
+    Resumed(ResumedWire),
+    Sent {
+        thread: String,
+        turn: u64,
+    },
+    Steered {
+        thread: String,
+        turn: u64,
+    },
+    Queued {
+        thread: String,
+        turn: u64,
+        #[serde(default)]
+        queued: String,
+    },
+    Archived {
+        thread: String,
+        #[serde(default = "default_true")]
+        archived: bool,
+    },
+    Deleted {
+        thread: String,
+        #[serde(default)]
+        warning: Option<String>,
+    },
+    ProjectMade {
+        thread: String,
+        cwd: String,
+        #[serde(default)]
+        created: bool,
+    },
+    Dirs(DirListing),
+    Models(Offer),
+    FreeModels {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models_chosen: Option<bool>,
+    },
+    Efforts {
+        model: String,
+        #[serde(default)]
+        efforts: Vec<EffortInfo>,
+    },
+    Commands {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default)]
+        commands: Vec<CommandInfo>,
+        #[serde(default = "default_true")]
+        known: bool,
+    },
+    ModelSet {
+        thread: String,
+        model: String,
+    },
+    EffortSet {
+        thread: String,
+        #[serde(default)]
+        effort: Option<String>,
+    },
+    ModeSet {
+        thread: String,
+        mode: String,
+    },
+    DefaultMode {
+        mode: String,
+    },
+    McpResult {
+        ok: bool,
+        text: String,
+    },
+    /// Any unrecognized future reply tag, kept so clients can preserve reply
+    /// accounting instead of dropping the connection.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Every Lever-to-client broadcast event frame (`{"event": ...}`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "kebab-case")]
+pub enum Event {
+    Activity {
+        #[serde(default)]
+        working: Vec<String>,
+        #[serde(default)]
+        waiting: Vec<String>,
+    },
+    Threads {
+        #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+        threads: Vec<ThreadSummary>,
+        #[serde(default)]
+        finished: bool,
+    },
+    Models(Offer),
+    FreeModels {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models_chosen: Option<bool>,
+    },
+    Commands {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default)]
+        commands: Vec<CommandInfo>,
+    },
+    Archived {
+        thread: String,
+        #[serde(default = "default_true")]
+        archived: bool,
+    },
+    Deleted {
+        thread: String,
+    },
+    ThreadUpdated {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        effort: Option<Option<String>>,
+    },
+    Message {
+        thread: String,
+        turn: u64,
+        text: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_lenient_context"
+        )]
+        context: Option<DesktopContext>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
+    },
+    Text {
+        thread: String,
+        turn: u64,
+        text: String,
+    },
+    Steered {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        steer: SteerWire,
+    },
+    Queued {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        queued: QueuedWire,
+    },
+    Act {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        act: ActWire,
+    },
+    Note {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        note: NoteWire,
+    },
+    Request {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        request: RequestWire,
+    },
+    Subagent {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        subagent: SubagentEventWire,
+    },
+    SubagentText {
+        thread: String,
+        turn: u64,
+        subagent: String,
+        #[serde(default = "default_answer_role")]
+        role: String,
+        text: String,
+    },
+    SubagentAct {
+        thread: String,
+        turn: u64,
+        subagent: String,
+        #[serde(flatten)]
+        act: ActWire,
+    },
+    Done {
+        thread: String,
+        turn: u64,
+    },
+    Stopped {
+        thread: String,
+        turn: u64,
+    },
+    Failed {
+        thread: String,
+        turn: u64,
+        #[serde(default = "default_failed_message")]
+        message: String,
+    },
+    Interrupted {
+        thread: String,
+        turn: u64,
+    },
+    /// Any unrecognized future broadcast event tag, skipped cleanly by clients.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Any message Lever sends on its surface or person socket: either a reply to
+/// a client request or a broadcast event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ServerMessage {
+    Reply(Reply),
+    Event(Event),
+}
+
+impl<'de> Deserialize<'de> for ServerMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let map = serde_json::Map::<String, Value>::deserialize(deserializer)?;
+        if map.contains_key("reply") {
+            Reply::deserialize(Value::Object(map))
+                .map(Self::Reply)
+                .map_err(serde::de::Error::custom)
+        } else if map.contains_key("event") {
+            Event::deserialize(Value::Object(map))
+                .map(Self::Event)
+                .map_err(serde::de::Error::custom)
+        } else {
+            Err(serde::de::Error::custom(
+                "expected a Lever message with a \"reply\" or \"event\" field",
+            ))
+        }
+    }
+}
+
+impl ServerMessage {
+    /// Parses a [`serde_json::Value`] into a typed [`ServerMessage`] without
+    /// cloning the JSON tree.
+    pub fn try_from_value(value: &Value) -> Result<Self, serde_json::Error> {
+        let Some(map) = value.as_object() else {
+            return Err(serde::de::Error::custom("expected a JSON object"));
+        };
+        if map.contains_key("reply") {
+            Reply::deserialize(value).map(Self::Reply)
+        } else if map.contains_key("event") {
+            Event::deserialize(value).map(Self::Event)
+        } else {
+            Err(serde::de::Error::custom(
+                "expected a Lever message with a \"reply\" or \"event\" field",
+            ))
+        }
+    }
+
+    /// Parses a [`serde_json::Value`] into a typed [`ServerMessage`], returning
+    /// `None` for malformed messages.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        Self::try_from_value(value).ok()
+    }
+
+    /// Returns `true` if this message had an unrecognized `reply` or `event` tag.
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::Reply(Reply::Unknown) | Self::Event(Event::Unknown))
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn default_idle() -> String {
+    "idle".to_string()
+}
+
+fn default_other() -> String {
+    "other".to_string()
+}
+
+fn default_act_title() -> String {
+    "Act".to_string()
+}
+
+fn default_subagent_title() -> String {
+    "Subagent".to_string()
+}
+
+fn default_pending() -> String {
+    "pending".to_string()
+}
+
+fn default_waiting() -> String {
+    "waiting".to_string()
+}
+
+fn default_done() -> String {
+    "done".to_string()
+}
+
+fn default_answer_role() -> String {
+    "answer".to_string()
+}
+
+fn default_error_code() -> String {
+    "error".to_string()
+}
+
+fn default_error_message() -> String {
+    "The Agent could not carry out that request.".to_string()
+}
+
+fn default_failed_message() -> String {
+    "The Agent failed to answer.".to_string()
+}
+
+/// Distinguishes an absent field (`None`) from an explicit `null` (`Some(None)`)
+/// or string (`Some(Some(s))`) in `ThreadUpdated`.
+fn deserialize_double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
+/// Ignores malformed `context` payloads instead of dropping the whole message.
+fn deserialize_lenient_context<'de, D>(deserializer: D) -> Result<Option<DesktopContext>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(val.and_then(|v| {
+        if v.is_null() {
+            None
+        } else {
+            serde_json::from_value(v).ok()
+        }
+    }))
+}
+
+/// Skips malformed array items instead of rejecting the entire payload, and
+/// treats `null` or non-array values as an empty list.
+fn deserialize_lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let Value::Array(items) = Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value(item).ok())
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn thread_updated_distinguishes_absent_null_and_set_effort() {
+        let absent: ServerMessage =
+            serde_json::from_value(json!({ "event": "thread-updated", "thread": "t-1", "title": "Hi" })).unwrap();
+        assert_eq!(
+            absent,
+            ServerMessage::Event(Event::ThreadUpdated {
+                thread: "t-1".into(),
+                title: Some("Hi".into()),
+                cwd: None,
+                mode: None,
+                model: None,
+                effort: None,
+            })
+        );
+
+        let cleared: ServerMessage =
+            serde_json::from_value(json!({ "event": "thread-updated", "thread": "t-1", "effort": null })).unwrap();
+        assert_eq!(
+            cleared,
+            ServerMessage::Event(Event::ThreadUpdated {
+                thread: "t-1".into(),
+                title: None,
+                cwd: None,
+                mode: None,
+                model: None,
+                effort: Some(None),
+            })
+        );
+
+        let set: ServerMessage =
+            serde_json::from_value(json!({ "event": "thread-updated", "thread": "t-1", "effort": "high" })).unwrap();
+        assert_eq!(
+            set,
+            ServerMessage::Event(Event::ThreadUpdated {
+                thread: "t-1".into(),
+                title: None,
+                cwd: None,
+                mode: None,
+                model: None,
+                effort: Some(Some("high".into())),
+            })
+        );
+    }
+
+    #[test]
+    fn status_reply_accepts_object_partial_object_and_string_harnesses() {
+        let full: ServerMessage = serde_json::from_value(json!({
+            "reply": "status",
+            "version": "0.1.0",
+            "harness_started": true,
+            "harnesses": [{ "id": "h-1", "name": "OpenCode" }, { "name": "Stub" }, "Bare"],
+            "free_hosted_models": false,
+            "default_mode": "ask-first"
+        }))
+        .unwrap();
+        let ServerMessage::Reply(Reply::Status(status)) = full else {
+            panic!("expected status reply");
+        };
+        assert_eq!(status.lever_version, "0.1.0");
+        assert!(status.models_chosen);
+        assert_eq!(
+            status.harnesses.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+            ["OpenCode", "Stub", "Bare"]
+        );
+    }
+
+    #[test]
+    fn client_request_and_reply_roundtrip() {
+        let req = ClientRequest::Send {
+            thread: Some("t-1".into()),
+            text: "hello".into(),
+            cwd: None,
+            mode: Some("plan".into()),
+            model: None,
+            effort: Some("high".into()),
+        };
+        let encoded = serde_json::to_value(&req).unwrap();
+        assert_eq!(
+            encoded,
+            json!({ "op": "send", "thread": "t-1", "text": "hello", "mode": "plan", "effort": "high" })
+        );
+        assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), req);
+
+        let event = Event::Act {
+            thread: "t-1".into(),
+            turn: 2,
+            act: ActWire {
+                id: "act-1".into(),
+                kind: "command".into(),
+                title: "Run ls".into(),
+                state: "done".into(),
+                detail: Some("ok".into()),
+            },
+        };
+        let encoded = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            encoded,
+            json!({
+                "event": "act",
+                "thread": "t-1",
+                "turn": 2,
+                "act": "act-1",
+                "kind": "command",
+                "title": "Run ls",
+                "state": "done",
+                "detail": "ok"
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(encoded).unwrap(),
+            ServerMessage::Event(event)
+        );
+    }
+
+    #[test]
+    fn steer_offset_and_mode_name_helpers() {
+        let whole = "Looking. Took it.";
+        assert_eq!(steer_offset(whole, 0, 9), 9);
+        assert_eq!(steer_offset(whole, 0, 400), whole.len());
+        assert_eq!(steer_offset(whole, 12, 9), 12);
+        assert_eq!(steer_offset("né", 0, 2), 0);
+
+        let custom = [ModeInfo {
+            id: "ask-first".into(),
+            name: "Confirm".into(),
+        }];
+        assert_eq!(mode_name("ask-first", &custom), "Confirm");
+        assert_eq!(mode_name("full-access", &custom), "Full access");
+        assert_eq!(mode_name("other", &custom), "other");
+    }
+
+    #[test]
+    fn models_reply_and_event_always_serialize_null_default() {
+        let offer = Offer {
+            supported: true,
+            models: Vec::new(),
+            default_model: None,
+            free_hosted_models: false,
+            modes: Vec::new(),
+            steering: true,
+        };
+        let reply = serde_json::to_value(Reply::Models(offer.clone())).unwrap();
+        assert_eq!(reply["reply"], "models");
+        assert!(reply.as_object().unwrap().contains_key("default"));
+        assert!(reply["default"].is_null());
+
+        let event = serde_json::to_value(Event::Models(offer)).unwrap();
+        assert_eq!(event["event"], "models");
+        assert!(event.as_object().unwrap().contains_key("default"));
+        assert!(event["default"].is_null());
+    }
+
+    #[test]
+    fn resumed_tolerates_malformed_sibling_records_and_null_lists() {
+        let raw = json!({
+            "reply": "resumed",
+            "thread": "t-1",
+            "turns": [
+                { "bad": true },
+                {
+                    "turn": 1,
+                    "message": "hello",
+                    "acts": [
+                        { "bad_act": 1 },
+                        { "act": "a-1", "title": "List", "state": "done" }
+                    ],
+                    "requests": [
+                        "not-an-object",
+                        { "request": "r-1", "kind": "command", "title": "ls", "state": "waiting", "answers": [123, { "answer": "once", "name": "Allow once" }] }
+                    ],
+                    "notes": null,
+                    "subagents": [
+                        { "broken": true },
+                        { "subagent": "s-1", "title": "Worker", "acts": [null, { "act": "sa-1", "title": "Read" }] }
+                    ]
+                },
+                {
+                    "turn": 2,
+                    "message": "keep turn despite non-array child list",
+                    "answer": "preserved",
+                    "acts": {}
+                }
+            ]
+        });
+        let ServerMessage::Reply(Reply::Resumed(resumed)) = ServerMessage::try_from_value(&raw).unwrap() else {
+            panic!("expected resumed reply");
+        };
+        assert_eq!(resumed.turns.len(), 2);
+        let turn = &resumed.turns[0];
+        assert_eq!(turn.turn, 1);
+        assert_eq!(turn.acts.len(), 1);
+        assert_eq!(turn.acts[0].id, "a-1");
+        assert_eq!(turn.requests.len(), 1);
+        assert_eq!(turn.requests[0].answers.len(), 1);
+        assert_eq!(turn.requests[0].answers[0].answer, "once");
+        assert!(turn.notes.is_empty());
+        assert_eq!(turn.subagents.len(), 1);
+        assert_eq!(turn.subagents[0].acts.len(), 1);
+
+        let turn2 = &resumed.turns[1];
+        assert_eq!(turn2.turn, 2);
+        assert_eq!(turn2.answer, "preserved");
+        assert!(turn2.acts.is_empty());
+    }
+
+    #[test]
+    fn unknown_event_and_reply_decode_as_unknown_variants() {
+        let ev: ServerMessage = serde_json::from_str(r#"{"event":"future-event","thread":"t-1","extra":42}"#).unwrap();
+        assert_eq!(ev, ServerMessage::Event(Event::Unknown));
+        assert!(ev.is_unknown());
+
+        let rep: ServerMessage = serde_json::from_str(r#"{"reply":"future-reply","ok":true}"#).unwrap();
+        assert_eq!(rep, ServerMessage::Reply(Reply::Unknown));
+        assert!(rep.is_unknown());
+    }
+}

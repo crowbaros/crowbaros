@@ -8,6 +8,7 @@ use super::wire::{
     ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, default_cwd, error_outcome,
     initial_title, store_failed, thread_record_json, thread_summary_json, unix_now,
 };
+use crate::channel::{Channel, DispatchResult, RequestDispatcher};
 use crate::fulcrum;
 use crate::handoff;
 use crate::log::Log;
@@ -40,6 +41,25 @@ struct SendTarget {
     effort_changed: bool,
     needs_handoff: bool,
     woken: Option<u64>,
+}
+
+impl RequestDispatcher for Service {
+    type Broadcast = Broadcast;
+
+    fn dispatch_request(
+        &mut self,
+        peer_id: u64,
+        channel: Channel,
+        request: &Value,
+        log: &mut Log,
+    ) -> DispatchResult<Broadcast> {
+        let outcome = self.handle_request(peer_id, channel.is_person, channel.is_tool, request, log);
+        DispatchResult {
+            reply: outcome.reply,
+            subscribe: outcome.subscribe,
+            broadcasts: outcome.broadcasts,
+        }
+    }
 }
 
 impl Service {

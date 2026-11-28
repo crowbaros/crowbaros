@@ -12,19 +12,9 @@ use std::path::PathBuf;
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
 
-/// Lever's canonical modes in display order, each with the person's name for it.
-const CANONICAL_MODES: [(&str, &str); 3] = [
-    ("ask-first", "Ask first"),
-    ("full-access", "Full access"),
-    ("plan", "Plan"),
-];
-
 /// The person's name for one of Lever's modes.
 pub fn mode_name(lever_id: &str) -> Option<&'static str> {
-    CANONICAL_MODES
-        .iter()
-        .find(|(id, _)| *id == lever_id)
-        .map(|(_, name)| *name)
+    crowbar_ipc::protocol::canonical_mode_name(lever_id)
 }
 
 /// Whether `id` is one of Lever's modes.

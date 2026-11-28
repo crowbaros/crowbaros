@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! Power & Lock idle timeout settings persistence and live Fulcrum wiring.
 
+use crowbar_ipc::line::line_exchange_with_timeouts;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_BRIDGE_REPLY: usize = 64 * 1024;
 
 pub const LOCK_TIMEOUTS: [(u32, &str); 6] = [
     (0, "Never"),
@@ -131,25 +133,18 @@ pub fn save_to(path: &Path, settings: &PowerSettings) -> Result<(), String> {
     })
 }
 
-fn bridge_request(request: serde_json::Value) -> Result<serde_json::Value, String> {
-    let path = std::env::var_os("CROWBAR_DISPLAY_SOCKET")
-        .ok_or_else(|| "Fulcrum settings bridge is not available in this session.".to_string())?;
-    let mut stream = UnixStream::connect(path)
-        .map_err(|e| format!("Could not connect to Fulcrum settings bridge: {e}"))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(4)))
-        .map_err(|e| e.to_string())?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .map_err(|e| e.to_string())?;
-    let mut line = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
-    line.push(b'\n');
-    stream.write_all(&line).map_err(|e| e.to_string())?;
-    let mut response = String::new();
-    BufReader::new(stream)
-        .read_line(&mut response)
-        .map_err(|e| e.to_string())?;
-    let reply: serde_json::Value = serde_json::from_str(&response).map_err(|e| e.to_string())?;
+fn bridge_request_at(
+    path: &Path,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let reply: serde_json::Value = line_exchange_with_timeouts(
+        path,
+        request,
+        MAX_BRIDGE_REPLY,
+        Duration::from_secs(4),
+        Duration::from_secs(2),
+    )
+    .map_err(|e| format!("Could not talk to Fulcrum settings bridge: {e}"))?;
     if reply["reply"] == "error" {
         return Err(reply["message"]
             .as_str()
@@ -157,6 +152,13 @@ fn bridge_request(request: serde_json::Value) -> Result<serde_json::Value, Strin
             .to_string());
     }
     Ok(reply)
+}
+
+fn bridge_request(request: serde_json::Value) -> Result<serde_json::Value, String> {
+    let path = std::env::var_os("CROWBAR_DISPLAY_SOCKET")
+        .map(PathBuf::from)
+        .ok_or_else(|| "Fulcrum settings bridge is not available in this session.".to_string())?;
+    bridge_request_at(&path, &request)
 }
 
 pub fn load_live_or_saved() -> (PowerSettings, bool) {
@@ -214,5 +216,33 @@ mod tests {
         assert_eq!(format_timeout(300), "5 minutes");
         assert_eq!(format_timeout(3600), "1 hour");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bridge_request_rejects_oversized_reply() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixListener;
+
+        let path = PathBuf::from(format!(
+            "/tmp/crowbar-power-oversized-{}.sock",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req = String::new();
+            let _ = BufReader::new(stream.try_clone().unwrap()).read_line(&mut req);
+            let huge = format!(
+                "{{\"reply\":\"power_config\",\"pad\":\"{}\"}}\n",
+                "a".repeat(MAX_BRIDGE_REPLY + 256)
+            );
+            let _ = stream.write_all(huge.as_bytes());
+        });
+
+        let err = bridge_request_at(&path, &serde_json::json!({ "op": "power_config" })).unwrap_err();
+        assert!(err.contains("exceeded maximum size"), "{err}");
+        let _ = server.join();
+        let _ = fs::remove_file(&path);
     }
 }

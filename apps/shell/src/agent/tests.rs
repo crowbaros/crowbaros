@@ -126,6 +126,7 @@ use std::{
                     title: "Check disk".into(),
                     cwd: "/home/crowbar".into(),
                     model: Some("stub/stub-1".into()),
+                    effort: None,
                     started: 100,
                     updated: 105,
                     turns: 2,
@@ -2483,7 +2484,7 @@ use std::{
         assert_eq!(state.mode.as_deref(), Some("ask-first"));
     }
     fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
-        ThreadSummary { archived: false, thread: id.into(), title: id.into(), cwd: cwd.into(), model: None, mode: None, waiting: false, subagents: 0,
+        ThreadSummary { archived: false, thread: id.into(), title: id.into(), cwd: cwd.into(), model: None, effort: None, mode: None, waiting: false, subagents: 0,
             started: 1, updated: 2, turns: 1, state: if working { "working" } else { "done" }.into(), working }
     }
 
@@ -3061,6 +3062,7 @@ use std::{
                     title: "Hello".into(),
                     cwd: "/home/person".into(),
                     model: None,
+                    effort: None,
                     mode: Some("ask-first".into()),
                     state: "working".into(),
                     turns: 1,

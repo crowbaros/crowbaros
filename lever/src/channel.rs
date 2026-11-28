@@ -1,14 +1,36 @@
-//! Framed protocol v1 handling for Lever's surface and person sockets.
+//! Framed protocol v1 handling for Lever's surface, person, and tool sockets.
+//!
+//! Decoupled from `service` behind [`RequestDispatcher`] so framing and
+//! backpressure can be tested or reused without importing Lever's service core.
 
-use crate::frames::{self, FrameReader, MAX_FRAME};
 use crate::log::{Event, Log};
-use crate::service::{Broadcast, Service};
 use crate::version::PROTOCOL_VERSION;
+use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, FrameDecoder};
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+
+/// Result of handling one decoded client request on a [`Peer`].
+pub struct DispatchResult<B> {
+    pub reply: Option<Value>,
+    pub subscribe: Option<String>,
+    pub broadcasts: Vec<B>,
+}
+
+/// Port between the framed channel layer and the request handler (`Service`).
+pub trait RequestDispatcher {
+    type Broadcast;
+
+    fn dispatch_request(
+        &mut self,
+        peer_id: u64,
+        channel: Channel,
+        request: &Value,
+        log: &mut Log,
+    ) -> DispatchResult<Self::Broadcast>;
+}
 /// Once this many bytes of replies wait for a peer, Lever reads no more from
 /// it, and answers no more of what it has read from it, until the peer has
 /// taken them. A peer that reads slowly, or not at all, is then held where it
@@ -37,7 +59,7 @@ pub struct Peer {
     id: u64,
     stream: UnixStream,
     channel: Channel,
-    reader: FrameReader,
+    reader: FrameDecoder,
     write_buf: Vec<u8>,
     /// Bytes of events queued for this peer, less every byte it has taken
     /// since: how far behind the threads it watches it has fallen. A reply it
@@ -76,7 +98,7 @@ impl Peer {
             id,
             stream,
             channel,
-            reader: FrameReader::new(MAX_FRAME),
+            reader: FrameDecoder::new(DEFAULT_MAX_FRAME),
             write_buf: Vec::new(),
             events_waiting: 0,
             longest_events: VecDeque::new(),
@@ -145,7 +167,7 @@ impl Peer {
 
     pub fn queue(&mut self, msg: &Value) {
         if !self.closing {
-            let frame = frames::encode(msg);
+            let frame = frames::encode_frame(msg);
             self.queued += frame.len() as u64;
             self.write_buf.extend_from_slice(&frame);
         }
@@ -154,7 +176,7 @@ impl Peer {
     /// Queues an event of a thread this peer watches.
     pub fn queue_event(&mut self, msg: &Value) {
         if !self.closing {
-            let frame = frames::encode(msg);
+            let frame = frames::encode_frame(msg);
             self.queued += frame.len() as u64;
             while self
                 .longest_events
@@ -205,7 +227,7 @@ impl Peer {
     /// and a stop it sent still stops the turn. That takes in what it sent
     /// and Lever had not yet read. Not for a peer Lever closed for what it
     /// sent, whose later frames mean nothing.
-    pub fn finish_requests(&mut self, service: &mut Service, log: &mut Log) -> Vec<Broadcast> {
+    pub fn finish_requests<D: RequestDispatcher>(&mut self, service: &mut D, log: &mut Log) -> Vec<D::Broadcast> {
         // A peer that has gone left no more than its socket held. One that
         // is still there, and still sending, is not read without end.
         const MOST_READS: usize = 1024;
@@ -256,7 +278,7 @@ impl Peer {
     /// Reads once and answers every complete frame that read finished, then
     /// writes what it can. Returns `(alive, broadcasts)` where `broadcasts`
     /// should be delivered to every subscribed peer.
-    pub fn on_readable(&mut self, service: &mut Service, log: &mut Log) -> (bool, Vec<Broadcast>) {
+    pub fn on_readable<D: RequestDispatcher>(&mut self, service: &mut D, log: &mut Log) -> (bool, Vec<D::Broadcast>) {
         let mut buf = [0u8; 8192];
         let n = loop {
             match self.stream.read(&mut buf) {
@@ -307,7 +329,7 @@ impl Peer {
     /// watching, so that is told before the next request is answered: a
     /// `resume` that follows a `send` then reads a record whose new turn its
     /// peer has been told of once, not twice.
-    pub fn dispatch(&mut self, service: &mut Service, log: &mut Log) -> Vec<Broadcast> {
+    pub fn dispatch<D: RequestDispatcher>(&mut self, service: &mut D, log: &mut Log) -> Vec<D::Broadcast> {
         let mut broadcasts = Vec::new();
         self.held = false;
         while !self.closing && !self.waiting_reply {
@@ -360,9 +382,15 @@ impl Peer {
         !self.is_done()
     }
 
-    fn handle_frame(&mut self, frame: &[u8], service: &mut Service, log: &mut Log, broadcasts: &mut Vec<Broadcast>) {
+    fn handle_frame<D: RequestDispatcher>(
+        &mut self,
+        frame: &[u8],
+        service: &mut D,
+        log: &mut Log,
+        broadcasts: &mut Vec<D::Broadcast>,
+    ) {
         if !self.handshaked {
-            if !states_version(frame) {
+            if !frames::states_version(frame, PROTOCOL_VERSION as u32) {
                 let peer = self.channel.peer;
                 self.close_with_reason(
                     &format!("{peer}'s first frame did not state version {PROTOCOL_VERSION}"),
@@ -385,7 +413,7 @@ impl Peer {
             return;
         };
 
-        let outcome = service.handle_request(self.id, self.channel.is_person, self.channel.is_tool, &value, log);
+        let outcome = service.dispatch_request(self.id, self.channel, &value, log);
         if let Some(thread_id) = outcome.subscribe {
             self.subscriptions.insert(thread_id);
         }
@@ -397,9 +425,111 @@ impl Peer {
     }
 }
 
-fn states_version(frame: &[u8]) -> bool {
-    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(frame) else {
-        return false;
-    };
-    map.len() == 1 && map.get("version").and_then(Value::as_u64) == Some(PROTOCOL_VERSION)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct FakeDispatcher {
+        seen: Vec<Value>,
+        reply_payload: Value,
+    }
+
+    impl RequestDispatcher for FakeDispatcher {
+        type Broadcast = String;
+
+        fn dispatch_request(
+            &mut self,
+            _peer_id: u64,
+            _channel: Channel,
+            request: &Value,
+            _log: &mut Log,
+        ) -> DispatchResult<String> {
+            self.seen.push(request.clone());
+            DispatchResult {
+                reply: Some(self.reply_payload.clone()),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            }
+        }
+    }
+
+    fn test_channel() -> Channel {
+        Channel {
+            peer: "person",
+            whose: "person",
+            uid: 1000,
+            is_person: true,
+            is_tool: false,
+        }
+    }
+
+    fn test_log(name: &str) -> (Log, PathBuf) {
+        let dir = PathBuf::from("/tmp").join(format!("crowbar-lever-channel-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = Log::open(dir.join("lever.log")).unwrap();
+        (log, dir)
+    }
+
+    #[test]
+    fn peer_handshakes_dispatches_and_rejects_oversized_frame_without_service() {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut peer = Peer::new(1, server, test_channel());
+        let mut dispatcher = FakeDispatcher {
+            seen: Vec::new(),
+            reply_payload: json!({ "reply": "ok" }),
+        };
+        let (mut log, dir) = test_log("handshake");
+
+        // Send v1 handshake + one request.
+        client
+            .write_all(&frames::encode_frame(&json!({ "version": PROTOCOL_VERSION })))
+            .unwrap();
+        client
+            .write_all(&frames::encode_frame(&json!({ "op": "status" })))
+            .unwrap();
+
+        let (alive, broadcasts) = peer.on_readable(&mut dispatcher, &mut log);
+        assert!(alive);
+        assert!(broadcasts.is_empty());
+        assert_eq!(dispatcher.seen, vec![json!({ "op": "status" })]);
+
+        let hello: Value = frames::read_frame(&mut client, DEFAULT_MAX_FRAME).unwrap();
+        assert_eq!(hello, json!({ "version": PROTOCOL_VERSION }));
+        let reply: Value = frames::read_frame(&mut client, DEFAULT_MAX_FRAME).unwrap();
+        assert_eq!(reply, json!({ "reply": "ok" }));
+
+        // Advertising a frame larger than DEFAULT_MAX_FRAME closes the peer.
+        let oversized = ((DEFAULT_MAX_FRAME as u32) + 1).to_be_bytes();
+        client.write_all(&oversized).unwrap();
+        let (alive, _) = peer.on_readable(&mut dispatcher, &mut log);
+        assert!(!alive);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peer_holds_back_requests_past_waiting_mark_and_drops_slow_event_reader() {
+        let (server, _client) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut peer = Peer::new(2, server, test_channel());
+        let (mut log, dir) = test_log("backpressure");
+
+        // Queue replies until write_buf crosses WAITING_MARK.
+        let big = json!({ "reply": "ok", "pad": "x".repeat(WAITING_MARK) });
+        peer.queue(&big);
+        assert!(
+            !peer.wants_read(),
+            "peer should pause reads once WAITING_MARK is reached"
+        );
+
+        // Queue events exceeding EVENT_BACKLOG + longest_event.
+        let event = json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "y".repeat(WAITING_MARK) });
+        for _ in 0..6 {
+            peer.queue_event(&event);
+        }
+        assert!(!peer.keeps_up(&mut log), "peer past EVENT_BACKLOG should be dropped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

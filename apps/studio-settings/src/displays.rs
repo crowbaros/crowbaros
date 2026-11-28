@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
+use crowbar_ipc::line::{LineError, line_exchange};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
-    io::{BufRead, BufReader, ErrorKind, Read, Write},
-    os::unix::net::UnixStream,
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -14,8 +14,8 @@ pub const SOCKET_ENV: &str = "CROWBAR_DISPLAY_SOCKET";
 pub const SCALES: [i32; 9] = [120, 150, 180, 210, 240, 270, 300, 330, 360];
 
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_OUTPUTS_REPLY: u64 = 1024 * 1024;
-const MAX_ACK_REPLY: u64 = 4096;
+const MAX_OUTPUTS_REPLY: usize = 1024 * 1024;
+const MAX_ACK_REPLY: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DisplayMode {
@@ -292,38 +292,32 @@ fn socket_path() -> Result<PathBuf, DisplayError> {
 fn exchange(
     path: &Path,
     request: &serde_json::Value,
-    max_reply: u64,
+    max_reply: usize,
 ) -> Result<serde_json::Value, DisplayError> {
-    let mut stream = UnixStream::connect(path).map_err(|e| match e.kind() {
-        ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied => {
-            DisplayError::Unavailable(
-                "Display controls are currently unavailable on this session.".into(),
-            )
-        }
-        _ => DisplayError::Failed(format!("Could not reach the display service: {e}")),
-    })?;
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-
-    let mut payload =
-        serde_json::to_vec(request).map_err(|e| DisplayError::Failed(e.to_string()))?;
-    payload.push(b'\n');
-    stream
-        .write_all(&payload)
-        .map_err(|e| DisplayError::Failed(format!("Could not send display request: {e}")))?;
-
-    let mut line = String::new();
-    let read = BufReader::new(&stream)
-        .take(max_reply + 1)
-        .read_line(&mut line)
-        .map_err(|e| DisplayError::Failed(format!("Could not read display reply: {e}")))?;
-    if read == 0 || !line.ends_with('\n') || (line.len() as u64) > max_reply {
-        return Err(DisplayError::Failed(
-            "Display service returned an incomplete reply.".into(),
-        ));
-    }
-    let reply: serde_json::Value = serde_json::from_str(line.trim_end())
-        .map_err(|e| DisplayError::Failed(format!("Invalid display reply: {e}")))?;
+    let reply: serde_json::Value = line_exchange(path, request, max_reply, IO_TIMEOUT).map_err(
+        |err| match err {
+            LineError::Connect(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied
+                ) =>
+            {
+                DisplayError::Unavailable(
+                    "Display controls are currently unavailable on this session.".into(),
+                )
+            }
+            LineError::Connect(e) => {
+                DisplayError::Failed(format!("Could not reach the display service: {e}"))
+            }
+            LineError::Oversized { .. } | LineError::Incomplete => {
+                DisplayError::Failed("Display service returned an incomplete reply.".into())
+            }
+            LineError::Json(e) => DisplayError::Failed(format!("Invalid display reply: {e}")),
+            LineError::Io(e) => {
+                DisplayError::Failed(format!("Could not talk to the display service: {e}"))
+            }
+        },
+    )?;
     if reply["reply"].as_str() == Some("error") {
         let message = reply["message"]
             .as_str()
@@ -386,6 +380,7 @@ pub fn apply_changes_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

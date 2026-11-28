@@ -64,8 +64,18 @@ name = "crowbar-helpers"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "crowbar-ipc",
  "crowbar-theme",
  "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "crowbar-ipc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
  "serde_json",
 ]
 

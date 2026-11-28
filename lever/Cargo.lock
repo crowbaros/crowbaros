@@ -112,7 +112,17 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 name = "crowbar-agent"
 version = "0.1.0"
 dependencies = [
+ "crowbar-ipc",
  "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "crowbar-ipc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
  "serde_json",
 ]
 
@@ -121,6 +131,7 @@ name = "crowbar-lever"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol-schema",
+ "crowbar-ipc",
  "libc",
  "rusqlite",
  "serde",

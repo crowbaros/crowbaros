@@ -211,8 +211,120 @@ pub fn write_frame(stream: &mut UnixStream, msg: &Value) -> io::Result<()> {
     stream.write_all(&encode_frame(msg))
 }
 
+/// Reads a raw JSON frame without asserting Lever server-message conformance
+/// (used by mock peer servers such as the fake Fulcrum listener).
+pub fn read_raw_frame(stream: &mut UnixStream) -> io::Result<Value> {
+    let mut header = [0u8; 4];
+    stream.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header) as usize;
+    assert!(len <= MAX_FRAME, "unexpectedly large frame: {len}");
+    let mut body = vec![0u8; len];
+    stream.read_exact(&mut body)?;
+    Ok(serde_json::from_slice(&body).unwrap())
+}
+
 pub fn read_frame(stream: &mut UnixStream) -> io::Result<Value> {
     read_frame_up_to(stream, MAX_FRAME)
+}
+
+fn assert_lenient_lists_preserved(raw: &Value, parsed: &crowbar_ipc::protocol::ServerMessage) {
+    use crowbar_ipc::protocol::{Event, Offer, Reply, ServerMessage};
+
+    fn array_len(val: &Value, key: &str) -> usize {
+        val.get(key).and_then(Value::as_array).map_or(0, Vec::len)
+    }
+
+    fn assert_offer(raw: &Value, offer: &Offer) {
+        assert_eq!(offer.models.len(), array_len(raw, "models"), "dropped model in {raw}");
+        assert_eq!(offer.modes.len(), array_len(raw, "modes"), "dropped mode in {raw}");
+    }
+
+    match parsed {
+        ServerMessage::Reply(Reply::List { threads }) | ServerMessage::Event(Event::Threads { threads, .. }) => {
+            assert_eq!(threads.len(), array_len(raw, "threads"), "dropped thread in {raw}");
+        }
+        ServerMessage::Reply(Reply::Models(offer)) | ServerMessage::Event(Event::Models(offer)) => {
+            assert_offer(raw, offer);
+        }
+        ServerMessage::Reply(Reply::Resumed(resumed)) => {
+            let raw_turns = raw
+                .get("turns")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            assert_eq!(resumed.turns.len(), raw_turns.len(), "dropped turn in {raw}");
+            for (raw_turn, turn) in raw_turns.iter().zip(&resumed.turns) {
+                assert_eq!(
+                    turn.acts.len(),
+                    array_len(raw_turn, "acts"),
+                    "dropped act in {raw_turn}"
+                );
+                assert_eq!(
+                    turn.notes.len(),
+                    array_len(raw_turn, "notes"),
+                    "dropped note in {raw_turn}"
+                );
+                assert_eq!(
+                    turn.steered.len(),
+                    array_len(raw_turn, "steered"),
+                    "dropped steered in {raw_turn}"
+                );
+                assert_eq!(
+                    turn.queued.len(),
+                    array_len(raw_turn, "queued"),
+                    "dropped queued in {raw_turn}"
+                );
+                let raw_reqs = raw_turn
+                    .get("requests")
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
+                assert_eq!(turn.requests.len(), raw_reqs.len(), "dropped request in {raw_turn}");
+                for (raw_req, req) in raw_reqs.iter().zip(&turn.requests) {
+                    assert_eq!(
+                        req.answers.len(),
+                        array_len(raw_req, "answers"),
+                        "dropped answer in {raw_req}"
+                    );
+                }
+                let raw_subs = raw_turn
+                    .get("subagents")
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
+                assert_eq!(turn.subagents.len(), raw_subs.len(), "dropped subagent in {raw_turn}");
+                for (raw_sub, sub) in raw_subs.iter().zip(&turn.subagents) {
+                    assert_eq!(
+                        sub.messages.len(),
+                        array_len(raw_sub, "messages"),
+                        "dropped subagent message in {raw_sub}"
+                    );
+                    assert_eq!(
+                        sub.acts.len(),
+                        array_len(raw_sub, "acts"),
+                        "dropped subagent act in {raw_sub}"
+                    );
+                }
+            }
+        }
+        ServerMessage::Event(Event::Request { request, .. }) => {
+            assert_eq!(
+                request.answers.len(),
+                array_len(raw, "answers"),
+                "dropped request answer in {raw}"
+            );
+        }
+        ServerMessage::Event(Event::Subagent { subagent, .. }) => {
+            assert_eq!(
+                subagent.messages.len(),
+                array_len(raw, "messages"),
+                "dropped subagent event message in {raw}"
+            );
+            assert_eq!(
+                subagent.acts.len(),
+                array_len(raw, "acts"),
+                "dropped subagent event act in {raw}"
+            );
+        }
+        _ => {}
+    }
 }
 
 pub fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Value> {
@@ -222,7 +334,20 @@ pub fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Val
     assert!(len <= limit, "unexpectedly large frame: {len}");
     let mut body = vec![0u8; len];
     stream.read_exact(&mut body)?;
-    Ok(serde_json::from_slice(&body).unwrap())
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    // Wire-contract conformance: every frame Lever emits besides the exact
+    // version-1 handshake must decode into a known `ServerMessage` without
+    // losing any records through lenient list deserialization.
+    if !crowbar_ipc::frames::states_version(&body, crowbar_ipc::frames::VERSION_1) {
+        let parsed = crowbar_ipc::protocol::ServerMessage::try_from_value(&value)
+            .unwrap_or_else(|err| panic!("Lever emitted frame outside crowbar_ipc::protocol: {err}: {value}"));
+        assert!(
+            !parsed.is_unknown(),
+            "Lever emitted unrecognized protocol variant: {value}"
+        );
+        assert_lenient_lists_preserved(&value, &parsed);
+    }
+    Ok(value)
 }
 
 pub fn connect(path: &Path) -> UnixStream {

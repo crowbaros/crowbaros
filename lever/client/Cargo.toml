@@ -11,6 +11,7 @@ name = "crowbar-agent"
 path = "src/main.rs"
 
 [dependencies]
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 # Waiting on the socket and the terminal at once, Ctrl-C, and the terminal's
 # echo: what std does not offer.
 libc = "0.2"

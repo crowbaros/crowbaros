@@ -8,6 +8,7 @@ description = "CrowbarOS Studio Settings — appearance and reduced motion"
 
 [dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland"] }
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
 env_logger = "0.11"

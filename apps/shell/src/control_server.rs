@@ -3,9 +3,10 @@
 //! (`CROWBAR_DISPLAY_SOCKET`) for Studio Settings, and saved preference restore.
 
 use anyhow::{Context, Result, bail};
+use crowbar_ipc::line::read_bounded_line;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     os::unix::{
         fs::PermissionsExt,
         net::{UnixListener, UnixStream},
@@ -93,26 +94,9 @@ pub fn server(
     Ok(lock)
 }
 
-fn peer_uid(stream: &UnixStream) -> Option<u32> {
-    use std::os::fd::AsRawFd;
-    // SO_PEERCRED is supplied by the kernel, not by the request.
-    unsafe {
-        let mut peer: libc::ucred = std::mem::zeroed();
-        let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        (libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut peer as *mut libc::ucred).cast(),
-            &mut size,
-        ) == 0)
-            .then_some(peer.uid)
-    }
-}
-
 fn same_user(stream: &UnixStream) -> bool {
     let uid = unsafe { libc::geteuid() };
-    peer_uid(stream) == Some(uid)
+    crowbar_ipc::peer_uid(stream).ok() == Some(uid)
 }
 
 /// Validates and handles one JSON request on the settings bridge.
@@ -358,7 +342,7 @@ pub fn start_display_bridge(compositor: CompositorClient, launcher: LauncherClie
     std::thread::spawn(move || {
         restore_saved_preferences(&compositor, &launcher);
         for stream in listener.incoming().flatten() {
-            let Some(uid) = peer_uid(&stream) else {
+            let Ok(uid) = crowbar_ipc::peer_uid(&stream) else {
                 continue;
             };
             let allowed = uid == self_uid || allowed_uid == Some(uid);
@@ -368,17 +352,14 @@ pub fn start_display_bridge(compositor: CompositorClient, launcher: LauncherClie
             }
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-            let mut line = String::new();
-            let reply = match BufReader::new(&stream).take(4097).read_line(&mut line) {
-                Ok(n) if n > 0 && line.len() <= 4096 && line.ends_with('\n') => {
-                    match compositor.adapter() {
-                        Ok(adapter) => handle_display_request(line.trim_end(), adapter.as_ref()),
-                        Err(e) => {
-                            serde_json::json!({ "reply": "error", "message": e.to_string() })
-                        }
+            let reply = match read_bounded_line(&stream, 4096) {
+                Ok(line) => match compositor.adapter() {
+                    Ok(adapter) => handle_display_request(&line, adapter.as_ref()),
+                    Err(e) => {
+                        serde_json::json!({ "reply": "error", "message": e.to_string() })
                     }
-                }
-                _ => serde_json::json!({
+                },
+                Err(_) => serde_json::json!({
                     "reply": "error",
                     "message": "Invalid or oversized display request",
                 }),
