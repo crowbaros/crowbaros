@@ -59,17 +59,36 @@ impl PowerState {
         Some(clean)
     }
 
-    pub fn finish_apply(&mut self, result: Result<(PowerSettings, bool), String>) -> Result<bool, String> {
+    pub fn finish_apply(
+        &mut self,
+        result: Result<(PowerSettings, power_config::ApplyOutcome), String>,
+    ) -> Result<power_config::ApplyOutcome, String> {
         match result {
-            Ok((applied, live)) => {
-                let status = if live {
-                    "Power & lock timers updated live."
+            Ok((applied, outcome)) => {
+                if let Some(save_err) = &outcome.save_error {
+                    self.async_state.finish_mutation_ok(
+                        PowerData {
+                            settings: applied,
+                            live: outcome.live,
+                        },
+                        "Power timers applied live; could not save.",
+                    );
+                    self.async_state.error = Some(save_err.clone());
                 } else {
-                    "Power & lock timers saved."
-                };
-                self.async_state
-                    .finish_mutation_ok(PowerData { settings: applied, live }, status);
-                Ok(live)
+                    let status = if outcome.live {
+                        "Power & lock timers updated live."
+                    } else {
+                        "Power & lock timers saved."
+                    };
+                    self.async_state.finish_mutation_ok(
+                        PowerData {
+                            settings: applied,
+                            live: outcome.live,
+                        },
+                        status,
+                    );
+                }
+                Ok(outcome)
             }
             Err(err) => {
                 self.async_state
@@ -125,11 +144,14 @@ impl PowerPage {
             let _ = this.update(cx, |this, cx| {
                 let logged = result.as_ref().ok().cloned();
                 match this.pages.power.state.finish_apply(result) {
-                    Ok(live) => {
+                    Ok(outcome) => {
+                        if let Some(save_err) = &outcome.save_error {
+                            log::warn!("STUDIO event=power-save-failed {save_err}");
+                        }
                         if let Some((applied, _)) = logged {
                             log::info!(
                                 "STUDIO event=power-applied live={} lock={} suspend={}",
-                                live,
+                                outcome.live,
                                 applied.lock_after_secs,
                                 applied.suspend_after_secs
                             );
@@ -387,7 +409,13 @@ mod tests {
         let clean = state.begin_apply(next).unwrap();
         let res = power_config::apply_and_save_with(&fulcrum, Some(&cfg_path), &clean)
             .map(|l| (clean, l));
-        assert_eq!(state.finish_apply(res), Ok(true));
+        assert_eq!(
+            state.finish_apply(res),
+            Ok(power_config::ApplyOutcome {
+                live: true,
+                save_error: None,
+            })
+        );
         assert_eq!(state.footer_status(), "Power & lock timers updated live.");
         assert_eq!(state.current().lock_after_secs, 900);
         assert_eq!(power_config::load_from(&cfg_path).unwrap().unwrap().lock_after_secs, 900);
@@ -411,6 +439,29 @@ mod tests {
             state.current().suspend_after_secs,
             3600,
             "rejected apply must preserve previous committed suspend timer"
+        );
+
+        // Live apply succeeding while disk persistence fails must reflect the live timer
+        // and surface the persistence error so subsequent edits do not revert Fulcrum.
+        let unwritable = dir.0.join("not-a-dir");
+        fs::write(&unwritable, "blocker").unwrap();
+        let bad_cfg = unwritable.join("power.json");
+        let live_next = PowerSettings {
+            lock_after_secs: 1800,
+            ..state.current()
+        };
+        let clean3 = state.begin_apply(live_next).unwrap();
+        let partial = power_config::apply_and_save_with(&fulcrum, Some(&bad_cfg), &clean3)
+            .map(|o| (clean3, o));
+        let outcome = state.finish_apply(partial).unwrap();
+        assert!(outcome.live);
+        assert!(outcome.save_error.is_some());
+        assert_eq!(state.current().lock_after_secs, 1800);
+        assert_eq!(state.current().suspend_after_secs, 3600);
+        assert!(state.async_state.error().is_some());
+        assert_eq!(
+            state.footer_status(),
+            "Power timers applied live; could not save."
         );
     }
 }

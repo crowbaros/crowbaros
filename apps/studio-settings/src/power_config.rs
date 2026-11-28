@@ -146,11 +146,19 @@ pub fn load_live_or_saved_with(
     (saved.unwrap_or_default(), false)
 }
 
+/// Result of applying power timers live through Fulcrum and persisting to disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyOutcome {
+    pub live: bool,
+    /// Set when Fulcrum already applied the live change but persisting to disk failed.
+    pub save_error: Option<String>,
+}
+
 pub fn apply_and_save_with(
     fulcrum: &dyn FulcrumControl,
     config_file: Option<&Path>,
     settings: &PowerSettings,
-) -> Result<bool, String> {
+) -> Result<ApplyOutcome, String> {
     let clean = settings.clone().clamped();
     let live_applied = match fulcrum.configure_power(&clean) {
         Ok(()) => true,
@@ -159,10 +167,31 @@ pub fn apply_and_save_with(
     };
     let path = match config_file {
         Some(p) => p.to_path_buf(),
-        None => config_path()?,
+        None => match config_path() {
+            Ok(p) => p,
+            Err(err) => {
+                return if live_applied {
+                    Ok(ApplyOutcome {
+                        live: true,
+                        save_error: Some(err),
+                    })
+                } else {
+                    Err(err)
+                };
+            }
+        },
     };
-    save_to(&path, &clean)?;
-    Ok(live_applied)
+    match save_to(&path, &clean) {
+        Ok(()) => Ok(ApplyOutcome {
+            live: live_applied,
+            save_error: None,
+        }),
+        Err(err) if live_applied => Ok(ApplyOutcome {
+            live: true,
+            save_error: Some(err),
+        }),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]

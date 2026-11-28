@@ -196,7 +196,7 @@ impl DisplaysState {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.async_state.is_in_flight() {
+        if self.async_state.is_in_flight() || !self.dirty() {
             return false;
         }
         if let Some(data) = self.async_state.value_mut() {
@@ -550,10 +550,13 @@ impl SettingsPage for DisplaysPage {
                                 .when(in_flight, |d| d.opacity(0.45))
                                 .when(!in_flight, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
                                 .child(side.label())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.pages.displays.state.arrange_selected(side) {
-                                        this.confirming_close = false;
-                                        cx.notify();
+                                        if this.confirming_close {
+                                            this.dismiss_close_confirmation(window, cx);
+                                        } else {
+                                            cx.notify();
+                                        }
                                     }
                                 }))
                         }),
@@ -658,10 +661,13 @@ impl SettingsPage for DisplaysPage {
                             let is_active = current_scale == scale;
                             action_chip(("display-scale", si), format_scale(scale), p, is_active)
                                 .when(in_flight, |d| d.opacity(0.45))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.pages.displays.state.set_scale(selected, scale) {
-                                        this.confirming_close = false;
-                                        cx.notify();
+                                        if this.confirming_close {
+                                            this.dismiss_close_confirmation(window, cx);
+                                        } else {
+                                            cx.notify();
+                                        }
                                     }
                                 }))
                         }),
@@ -745,10 +751,13 @@ impl SettingsPage for DisplaysPage {
                                     }),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.pages.displays.state.set_mode(selected, mode) {
-                            this.confirming_close = false;
-                            cx.notify();
+                            if this.confirming_close {
+                                this.dismiss_close_confirmation(window, cx);
+                            } else {
+                                cx.notify();
+                            }
                         }
                     })),
             );
@@ -920,6 +929,7 @@ mod tests {
         assert!(state.undo());
         assert!(!state.dirty());
         assert_eq!(state.async_state.error(), None);
+        assert!(!state.undo(), "undo on clean displays must be a no-op");
     }
 
     #[test]

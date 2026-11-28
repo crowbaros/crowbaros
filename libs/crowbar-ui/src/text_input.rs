@@ -424,8 +424,21 @@ impl TextInputState {
         new_text: &str,
     ) -> bool {
         let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
-            // Do not leave a rejected IME commit stuck in composition mode.
-            self.marked_range = None;
+            // If an IME commit was rejected (e.g. exceeded max_len) while composing,
+            // discard the uncommitted marked span rather than silently promoting it
+            // or leaving the field stuck in composition mode.
+            if let Some(marked) = self.marked_range.take() {
+                let mut next = String::with_capacity(self.content.len().saturating_sub(marked.len()));
+                next.push_str(&self.content[..marked.start]);
+                next.push_str(&self.content[marked.end..]);
+                if self.sensitive || self.masked {
+                    zeroize_string(&mut self.content);
+                }
+                self.content = next;
+                self.selected_range = marked.start..marked.start;
+                self.selection_reversed = false;
+                return true;
+            }
             return false;
         };
         let cursor = start + clean.len();
@@ -835,6 +848,7 @@ impl EntityInputHandler for TextInput {
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.state.is_composing() {
             self.state.unmark_text();
+            cx.emit(TextInputEvent::Changed);
             cx.notify();
         }
     }
@@ -1292,20 +1306,26 @@ mod tests {
         assert!(input.paste_text("5678"));
         assert_eq!(input.text(), "12345678");
 
-        // Rejected IME commit that exceeds max_len clears marked_range so Enter is never stuck.
+        // Rejected IME commit that exceeds max_len rolls back the uncommitted marked span
+        // and reports a change so the view repaints and clears composition mode.
         let mut ime = TextInputState::new_masked("Passphrase", 6);
         assert!(ime.replace_text_in_range(None, "abcd"));
         assert!(ime.replace_and_mark_text_in_range(None, "ef", None));
         assert!(ime.is_composing());
-        assert!(!ime.replace_text_in_range(None, "efgh"));
+        assert!(ime.replace_text_in_range(None, "efgh"));
         assert!(
             !ime.is_composing(),
             "rejected IME commit must clear marked_range"
         );
-        assert_eq!(ime.text(), "abcdef");
+        assert_eq!(
+            ime.text(),
+            "abcd",
+            "rejected IME commit must roll back uncommitted preedit text"
+        );
+        assert_eq!(ime.selected_range(), 4..4);
 
         // Explicit cursor/selection movement clears active marked_range.
-        assert!(ime.replace_and_mark_text_in_range(Some(4..6), "xy", None));
+        assert!(ime.replace_and_mark_text_in_range(Some(2..4), "xy", None));
         assert!(ime.is_composing());
         ime.move_to(0);
         assert!(!ime.is_composing());

@@ -55,11 +55,11 @@ impl Settings {
 
         spawn_theme_watcher(cx, |this, active, cx| {
             let any_unsaved = this.pages.has_unsaved_edits();
-            let any_busy = this.pages.any_save_busy();
+            let appearance_busy = this.pages.appearance.state.busy;
             this.pages
                 .appearance
                 .state
-                .apply_external_theme(active, any_unsaved, any_busy);
+                .apply_external_theme(active, any_unsaved, appearance_busy);
             cx.notify();
         });
 
@@ -89,7 +89,11 @@ impl Settings {
         cx.notify();
     }
 
-    fn dismiss_close_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_close_confirmation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.confirming_close = false;
         let target = if self.pages.active(self.page).footer_mode() == FooterMode::SaveUndo {
             &self.save_focus
@@ -100,33 +104,30 @@ impl Settings {
         cx.notify();
     }
 
-    fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.any_save_busy() {
             return;
         }
         if self.pages.active_mut(self.page).save(cx) && self.confirming_close {
-            self.confirming_close = false;
-            cx.notify();
+            self.dismiss_close_confirmation(window, cx);
         }
     }
 
-    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.any_save_busy() {
             return;
         }
         if self.pages.active_mut(self.page).undo(cx) && self.confirming_close {
-            self.confirming_close = false;
-            cx.notify();
+            self.dismiss_close_confirmation(window, cx);
         }
     }
 
-    fn reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
+    fn reload(&mut self, _: &Reload, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.any_save_busy() {
             return;
         }
         if self.pages.active_mut(self.page).refresh(cx) && self.confirming_close {
-            self.confirming_close = false;
-            cx.notify();
+            self.dismiss_close_confirmation(window, cx);
         }
     }
 

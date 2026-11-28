@@ -62,17 +62,36 @@ impl InputState {
         Some(clean)
     }
 
-    pub fn finish_apply(&mut self, result: Result<(InputSettings, bool), String>) -> Result<bool, String> {
+    pub fn finish_apply(
+        &mut self,
+        result: Result<(InputSettings, input_config::ApplyOutcome), String>,
+    ) -> Result<input_config::ApplyOutcome, String> {
         match result {
-            Ok((applied, live)) => {
-                let status = if live {
-                    "Input settings applied live."
+            Ok((applied, outcome)) => {
+                if let Some(save_err) = &outcome.save_error {
+                    self.async_state.finish_mutation_ok(
+                        InputData {
+                            settings: applied,
+                            live: outcome.live,
+                        },
+                        "Input settings applied live; could not save.",
+                    );
+                    self.async_state.error = Some(save_err.clone());
                 } else {
-                    "Input settings saved."
-                };
-                self.async_state
-                    .finish_mutation_ok(InputData { settings: applied, live }, status);
-                Ok(live)
+                    let status = if outcome.live {
+                        "Input settings applied live."
+                    } else {
+                        "Input settings saved."
+                    };
+                    self.async_state.finish_mutation_ok(
+                        InputData {
+                            settings: applied,
+                            live: outcome.live,
+                        },
+                        status,
+                    );
+                }
+                Ok(outcome)
             }
             Err(err) => {
                 self.async_state
@@ -131,11 +150,14 @@ impl InputPage {
             let _ = this.update(cx, |this, cx| {
                 let logged = result.as_ref().ok().cloned();
                 match this.pages.input.state.finish_apply(result) {
-                    Ok(live) => {
+                    Ok(outcome) => {
+                        if let Some(save_err) = &outcome.save_error {
+                            log::warn!("STUDIO event=input-save-failed {save_err}");
+                        }
                         if let Some((applied, _)) = logged {
                             log::info!(
                                 "STUDIO event=input-applied live={} layout={} rate={} delay={} speed={} natural={}",
-                                live,
+                                outcome.live,
                                 applied.layout,
                                 applied.repeat_rate,
                                 applied.repeat_delay,
@@ -499,6 +521,7 @@ mod tests {
     }
 
     struct OfflineFulcrum {
+        live: bool,
         fail_configure: bool,
     }
     impl FulcrumControl for OfflineFulcrum {
@@ -515,6 +538,9 @@ mod tests {
             if self.fail_configure {
                 return Err(FulcrumError::Failed("bridge rejected layout".into()));
             }
+            if self.live {
+                return Ok(());
+            }
             Err(FulcrumError::NotConfigured("no socket".into()))
         }
         fn load_power_config(&self) -> Result<PowerSettings, FulcrumError> {
@@ -530,6 +556,7 @@ mod tests {
         let dir = TempDir::new("persist");
         let cfg_path = dir.0.join("crowbaros/input.json");
         let offline = OfflineFulcrum {
+            live: false,
             fail_configure: false,
         };
 
@@ -552,13 +579,20 @@ mod tests {
         let clean = state.begin_apply(next).unwrap();
         let res = input_config::apply_and_save_with(&offline, Some(&cfg_path), &clean)
             .map(|l| (clean, l));
-        assert_eq!(state.finish_apply(res), Ok(false));
+        assert_eq!(
+            state.finish_apply(res),
+            Ok(input_config::ApplyOutcome {
+                live: false,
+                save_error: None,
+            })
+        );
         assert_eq!(state.footer_status(), "Input settings saved.");
         assert_eq!(state.current().layout, "de");
         assert_eq!(input_config::load_from(&cfg_path).unwrap().unwrap().layout, "de");
 
         // Rejected apply must surface the error without overwriting committed state.
         let rejecting = OfflineFulcrum {
+            live: false,
             fail_configure: true,
         };
         let rejected = InputSettings {
@@ -574,6 +608,32 @@ mod tests {
             state.current().layout,
             "de",
             "rejected apply must not overwrite committed input settings"
+        );
+
+        // Live apply succeeding while disk persistence fails must reflect the live state
+        // and surface the persistence error so subsequent edits do not revert Fulcrum.
+        let live_ok = OfflineFulcrum {
+            live: true,
+            fail_configure: false,
+        };
+        let unwritable_path = dir.0.join("not-a-dir");
+        fs::write(&unwritable_path, "blocker").unwrap();
+        let bad_cfg = unwritable_path.join("input.json");
+        let live_next = InputSettings {
+            layout: "gb".into(),
+            ..state.current()
+        };
+        let clean3 = state.begin_apply(live_next).unwrap();
+        let partial = input_config::apply_and_save_with(&live_ok, Some(&bad_cfg), &clean3)
+            .map(|o| (clean3, o));
+        let outcome = state.finish_apply(partial).unwrap();
+        assert!(outcome.live);
+        assert!(outcome.save_error.is_some());
+        assert_eq!(state.current().layout, "gb");
+        assert!(state.async_state.error().is_some());
+        assert_eq!(
+            state.footer_status(),
+            "Input settings applied live; could not save."
         );
     }
 }

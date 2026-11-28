@@ -186,7 +186,7 @@ impl AppearanceState {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.busy {
+        if self.busy || (!self.has_unsaved_edits() && !self.previewing) {
             return false;
         }
         self.draft = self.saved.clone().unwrap_or_default();
@@ -920,6 +920,7 @@ mod tests {
         assert!(!state.busy);
         assert!(!state.dirty());
         assert!(!state.has_unsaved_edits());
+        assert!(!state.undo(), "undo on clean appearance must be a no-op");
         assert_eq!(state.footer_status(), "Saved.");
 
         // External reload picks up persisted values cleanly.
