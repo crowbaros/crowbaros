@@ -349,8 +349,13 @@ fn call_lever_tool_inner(
     let _ = stream.set_write_timeout(Some(BRIDGE_SOCKET_TIMEOUT));
 
     // Protocol v1 handshake.
-    frames::state_version(&mut stream, PROTOCOL_VERSION as u32, DEFAULT_MAX_FRAME)
-        .map_err(|_| "Lever rejected the tool bridge protocol version.".to_string())?;
+    frames::state_version(&mut stream, PROTOCOL_VERSION as u32, DEFAULT_MAX_FRAME).map_err(|e| match e {
+        frames::FrameError::VersionMismatch { .. } => "Lever rejected the tool bridge protocol version.".to_string(),
+        frames::FrameError::TooLong { .. } => "Lever sent an oversized handshake frame.".to_string(),
+        frames::FrameError::Closed => "Lever closed the tool socket during handshake.".to_string(),
+        frames::FrameError::TimedOut => "Timed out during Lever tool bridge handshake.".to_string(),
+        other => format!("Lever tool bridge handshake failed: {other}"),
+    })?;
 
     let req = ClientRequest::McpCall {
         auth: auth.to_string(),

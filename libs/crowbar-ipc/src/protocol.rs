@@ -190,7 +190,7 @@ pub struct Offer {
     pub supported: bool,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub models: Vec<ModelInfo>,
-    #[serde(rename = "default", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "default", default)]
     pub default_model: Option<String>,
     #[serde(default)]
     pub free_hosted_models: bool,
@@ -301,7 +301,7 @@ pub struct RequestWire {
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub answers: Vec<RequestAnswer>,
     #[serde(default = "default_waiting")]
     pub state: String,
@@ -331,9 +331,9 @@ pub struct SubagentWire {
     pub started: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub messages: Vec<SubagentMessage>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub acts: Vec<ActWire>,
 }
 
@@ -353,9 +353,17 @@ pub struct SubagentEventWire {
     pub started: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<i64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
     pub messages: Vec<SubagentMessage>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
     pub acts: Vec<ActWire>,
 }
 
@@ -413,17 +421,25 @@ pub struct TurnWire {
         deserialize_with = "deserialize_lenient_context"
     )]
     pub context: Option<DesktopContext>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub acts: Vec<ActWire>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub requests: Vec<RequestWire>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub notes: Vec<NoteWire>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub subagents: Vec<SubagentWire>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
     pub steered: Vec<SteerWire>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
     pub queued: Vec<QueuedWire>,
 }
 
@@ -465,6 +481,7 @@ pub struct ResumedWire {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub turns: Vec<TurnWire>,
 }
 
@@ -589,6 +606,7 @@ pub enum Reply {
         waiting: Vec<String>,
     },
     List {
+        #[serde(default, deserialize_with = "deserialize_lenient_vec")]
         threads: Vec<ThreadSummary>,
     },
     Resumed(ResumedWire),
@@ -662,6 +680,10 @@ pub enum Reply {
         ok: bool,
         text: String,
     },
+    /// Any unrecognized future reply tag, kept so clients can preserve reply
+    /// accounting instead of dropping the connection.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Every Lever-to-client broadcast event frame (`{"event": ...}`).
@@ -675,6 +697,7 @@ pub enum Event {
         waiting: Vec<String>,
     },
     Threads {
+        #[serde(default, deserialize_with = "deserialize_lenient_vec")]
         threads: Vec<ThreadSummary>,
         #[serde(default)]
         finished: bool,
@@ -803,22 +826,66 @@ pub enum Event {
         thread: String,
         turn: u64,
     },
+    /// Any unrecognized future broadcast event tag, skipped cleanly by clients.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Any message Lever sends on its surface or person socket: either a reply to
 /// a client request or a broadcast event.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ServerMessage {
     Reply(Reply),
     Event(Event),
 }
 
+impl<'de> Deserialize<'de> for ServerMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let map = serde_json::Map::<String, Value>::deserialize(deserializer)?;
+        if map.contains_key("reply") {
+            Reply::deserialize(Value::Object(map))
+                .map(Self::Reply)
+                .map_err(serde::de::Error::custom)
+        } else if map.contains_key("event") {
+            Event::deserialize(Value::Object(map))
+                .map(Self::Event)
+                .map_err(serde::de::Error::custom)
+        } else {
+            Err(serde::de::Error::custom(
+                "expected a Lever message with a \"reply\" or \"event\" field",
+            ))
+        }
+    }
+}
+
 impl ServerMessage {
+    /// Parses a [`serde_json::Value`] into a typed [`ServerMessage`] without
+    /// cloning the JSON tree.
+    pub fn try_from_value(value: &Value) -> Result<Self, serde_json::Error> {
+        let Some(map) = value.as_object() else {
+            return Err(serde::de::Error::custom("expected a JSON object"));
+        };
+        if map.contains_key("reply") {
+            Reply::deserialize(value).map(Self::Reply)
+        } else if map.contains_key("event") {
+            Event::deserialize(value).map(Self::Event)
+        } else {
+            Err(serde::de::Error::custom(
+                "expected a Lever message with a \"reply\" or \"event\" field",
+            ))
+        }
+    }
+
     /// Parses a [`serde_json::Value`] into a typed [`ServerMessage`], returning
-    /// `None` for unknown or malformed messages.
+    /// `None` for malformed messages.
     pub fn from_value(value: &Value) -> Option<Self> {
-        serde_json::from_value(value.clone()).ok()
+        Self::try_from_value(value).ok()
+    }
+
+    /// Returns `true` if this message had an unrecognized `reply` or `event` tag.
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::Reply(Reply::Unknown) | Self::Event(Event::Unknown))
     }
 }
 
@@ -898,13 +965,14 @@ where
     }))
 }
 
-/// Skips malformed array items instead of rejecting the entire catalog payload.
+/// Skips malformed array items instead of rejecting the entire payload, and
+/// accepts `null` as an empty list.
 fn deserialize_lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: serde::de::DeserializeOwned,
 {
-    let items = Vec::<Value>::deserialize(deserializer)?;
+    let items = Option::<Vec<Value>>::deserialize(deserializer)?.unwrap_or_default();
     Ok(items
         .into_iter()
         .filter_map(|item| serde_json::from_value(item).ok())
@@ -1046,5 +1114,79 @@ mod tests {
         assert_eq!(mode_name("ask-first", &custom), "Confirm");
         assert_eq!(mode_name("full-access", &custom), "Full access");
         assert_eq!(mode_name("other", &custom), "other");
+    }
+
+    #[test]
+    fn models_reply_and_event_always_serialize_null_default() {
+        let offer = Offer {
+            supported: true,
+            models: Vec::new(),
+            default_model: None,
+            free_hosted_models: false,
+            modes: Vec::new(),
+            steering: true,
+        };
+        let reply = serde_json::to_value(Reply::Models(offer.clone())).unwrap();
+        assert_eq!(reply["reply"], "models");
+        assert!(reply.as_object().unwrap().contains_key("default"));
+        assert!(reply["default"].is_null());
+
+        let event = serde_json::to_value(Event::Models(offer)).unwrap();
+        assert_eq!(event["event"], "models");
+        assert!(event.as_object().unwrap().contains_key("default"));
+        assert!(event["default"].is_null());
+    }
+
+    #[test]
+    fn resumed_tolerates_malformed_sibling_records_and_null_lists() {
+        let raw = json!({
+            "reply": "resumed",
+            "thread": "t-1",
+            "turns": [
+                { "bad": true },
+                {
+                    "turn": 1,
+                    "message": "hello",
+                    "acts": [
+                        { "bad_act": 1 },
+                        { "act": "a-1", "title": "List", "state": "done" }
+                    ],
+                    "requests": [
+                        "not-an-object",
+                        { "request": "r-1", "kind": "command", "title": "ls", "state": "waiting", "answers": [123, { "answer": "once", "name": "Allow once" }] }
+                    ],
+                    "notes": null,
+                    "subagents": [
+                        { "broken": true },
+                        { "subagent": "s-1", "title": "Worker", "acts": [null, { "act": "sa-1", "title": "Read" }] }
+                    ]
+                }
+            ]
+        });
+        let ServerMessage::Reply(Reply::Resumed(resumed)) = ServerMessage::try_from_value(&raw).unwrap() else {
+            panic!("expected resumed reply");
+        };
+        assert_eq!(resumed.turns.len(), 1);
+        let turn = &resumed.turns[0];
+        assert_eq!(turn.turn, 1);
+        assert_eq!(turn.acts.len(), 1);
+        assert_eq!(turn.acts[0].id, "a-1");
+        assert_eq!(turn.requests.len(), 1);
+        assert_eq!(turn.requests[0].answers.len(), 1);
+        assert_eq!(turn.requests[0].answers[0].answer, "once");
+        assert!(turn.notes.is_empty());
+        assert_eq!(turn.subagents.len(), 1);
+        assert_eq!(turn.subagents[0].acts.len(), 1);
+    }
+
+    #[test]
+    fn unknown_event_and_reply_decode_as_unknown_variants() {
+        let ev: ServerMessage = serde_json::from_str(r#"{"event":"future-event","thread":"t-1","extra":42}"#).unwrap();
+        assert_eq!(ev, ServerMessage::Event(Event::Unknown));
+        assert!(ev.is_unknown());
+
+        let rep: ServerMessage = serde_json::from_str(r#"{"reply":"future-reply","ok":true}"#).unwrap();
+        assert_eq!(rep, ServerMessage::Reply(Reply::Unknown));
+        assert!(rep.is_unknown());
     }
 }

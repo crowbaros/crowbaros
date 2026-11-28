@@ -85,7 +85,7 @@ impl From<FrameTooLong> for FrameError {
 impl From<io::Error> for FrameError {
     fn from(err: io::Error) -> Self {
         match err.kind() {
-            ErrorKind::TimedOut => Self::TimedOut,
+            ErrorKind::TimedOut | ErrorKind::WouldBlock => Self::TimedOut,
             ErrorKind::UnexpectedEof => Self::Closed,
             _ => Self::Io(err),
         }
@@ -113,7 +113,7 @@ impl From<FrameError> for io::Error {
 }
 
 /// Encodes raw payload bytes with a 4-byte unsigned big-endian length prefix.
-pub fn encode_bytes(payload: &[u8]) -> Result<Vec<u8>, FrameError> {
+fn encode_bytes(payload: &[u8]) -> Result<Vec<u8>, FrameError> {
     let len = u32::try_from(payload.len()).map_err(|_| FrameError::TooLong {
         len: payload.len(),
         limit: u32::MAX as usize,
@@ -132,7 +132,7 @@ pub fn try_encode_frame<T: Serialize + ?Sized>(message: &T) -> Result<Vec<u8>, F
 
 /// Serializes `message` as JSON and wraps it in a 4-byte big-endian length frame.
 pub fn encode_frame<T: Serialize + ?Sized>(message: &T) -> Vec<u8> {
-    try_encode_frame(message).expect("frame serialization fits in u32")
+    try_encode_frame(message).expect("frame JSON serialization failed")
 }
 
 /// Writes one JSON message as one length-prefixed frame.
@@ -184,7 +184,7 @@ pub fn state_version(stream: &mut (impl Read + Write), version: u32, max_bytes: 
 
 /// Incremental frame decoder that checks advertised frame lengths before
 /// buffering an oversized payload.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FrameDecoder {
     limit: usize,
     waiting: Vec<u8>,
@@ -196,10 +196,6 @@ impl FrameDecoder {
             limit,
             waiting: Vec::new(),
         }
-    }
-
-    pub fn limit(&self) -> usize {
-        self.limit
     }
 
     pub fn push(&mut self, bytes: &[u8]) {
@@ -232,14 +228,6 @@ impl FrameDecoder {
         self.waiting.drain(..4 + len);
         Ok(Some(payload))
     }
-
-    /// Decodes the next complete frame as JSON.
-    pub fn next_json<T: DeserializeOwned>(&mut self) -> Result<Option<T>, FrameError> {
-        let Some(payload) = self.next_frame()? else {
-            return Ok(None);
-        };
-        Ok(Some(serde_json::from_slice(&payload)?))
-    }
 }
 
 #[allow(unsafe_code)]
@@ -250,7 +238,7 @@ mod connect_sys {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::net::UnixStream;
     use std::path::Path;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     fn poll_until(fd: RawFd, events: libc::c_short, deadline: Instant) -> Result<bool, io::Error> {
         loop {
@@ -288,10 +276,10 @@ mod connect_sys {
         let bytes = path.as_os_str().as_bytes();
         // SAFETY: an all-zero `sockaddr_un` is valid before setting family and path.
         let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-        if bytes.is_empty() || bytes.len() >= addr.sun_path.len() {
+        if bytes.is_empty() || bytes.contains(&0) || bytes.len() >= addr.sun_path.len() {
             return Err(FrameError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Unix socket path is empty or too long",
+                "Unix socket path is empty, contains NUL, or is too long",
             )));
         }
         addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
@@ -312,12 +300,32 @@ mod connect_sys {
         // SAFETY: `raw_fd` was just returned by `socket`.
         let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
         let addr_len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
-        // SAFETY: `addr` is an initialized `sockaddr_un` of length `addr_len`.
-        let rc = unsafe { libc::connect(fd.as_raw_fd(), (&raw const addr).cast::<libc::sockaddr>(), addr_len) };
-        if rc != 0 {
+        loop {
+            // SAFETY: `addr` is an initialized `sockaddr_un` of length `addr_len`.
+            let rc = unsafe { libc::connect(fd.as_raw_fd(), (&raw const addr).cast::<libc::sockaddr>(), addr_len) };
+            if rc == 0 {
+                break;
+            }
             let err = io::Error::last_os_error();
             let errno = err.raw_os_error();
-            if errno != Some(libc::EINPROGRESS) && errno != Some(libc::EAGAIN) {
+            if errno == Some(libc::EINTR) {
+                if Instant::now() >= deadline {
+                    return Err(FrameError::TimedOut);
+                }
+                continue;
+            }
+            if errno == Some(libc::EAGAIN) {
+                // On Linux, nonblocking AF_UNIX `connect` returns `EAGAIN` when
+                // the listener's backlog is full without starting an async
+                // connection; retry until the deadline instead of polling.
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(FrameError::TimedOut);
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(2)));
+                continue;
+            }
+            if errno != Some(libc::EINPROGRESS) {
                 return Err(FrameError::Io(err));
             }
             if !poll_until(fd.as_raw_fd(), libc::POLLOUT, deadline).map_err(FrameError::Io)? {
@@ -341,6 +349,7 @@ mod connect_sys {
             if so_err != 0 {
                 return Err(FrameError::Io(io::Error::from_raw_os_error(so_err)));
             }
+            break;
         }
         let stream = UnixStream::from(fd);
         stream.set_nonblocking(false).map_err(FrameError::Io)?;
@@ -349,7 +358,7 @@ mod connect_sys {
 }
 
 /// Writes every byte of `buf` before the monotonic `deadline`.
-pub fn write_all_before(stream: &mut UnixStream, buf: &[u8], deadline: Instant) -> Result<(), FrameError> {
+fn write_all_before(stream: &mut UnixStream, buf: &[u8], deadline: Instant) -> Result<(), FrameError> {
     let mut written = 0;
     while written < buf.len() {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -373,7 +382,7 @@ pub fn write_all_before(stream: &mut UnixStream, buf: &[u8], deadline: Instant) 
 }
 
 /// Reads exactly `buf.len()` bytes before the monotonic `deadline`.
-pub fn read_exact_before(stream: &mut UnixStream, buf: &mut [u8], deadline: Instant) -> Result<(), FrameError> {
+fn read_exact_before(stream: &mut UnixStream, buf: &mut [u8], deadline: Instant) -> Result<(), FrameError> {
     let mut read = 0;
     while read < buf.len() {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -410,7 +419,11 @@ impl FramedStream {
         Ok(Self { stream, max_frame })
     }
 
-    /// Wraps an already-connected [`UnixStream`].
+    /// Wraps an already-connected blocking [`UnixStream`].
+    ///
+    /// The `*_before` deadline methods assume a blocking stream and rely on
+    /// `SO_RCVTIMEO`/`SO_SNDTIMEO`; passing a non-blocking stream will surface
+    /// `WouldBlock` as [`FrameError::TimedOut`].
     pub fn from_stream(stream: UnixStream, max_frame: usize) -> Self {
         Self { stream, max_frame }
     }
@@ -467,20 +480,6 @@ impl FramedStream {
         read_frame(&mut self.stream, self.max_frame)
     }
 
-    /// Clears read and write timeouts on the underlying stream.
-    pub fn clear_timeouts(&self) -> io::Result<()> {
-        self.stream.set_read_timeout(None)?;
-        self.stream.set_write_timeout(None)
-    }
-
-    pub fn stream(&self) -> &UnixStream {
-        &self.stream
-    }
-
-    pub fn stream_mut(&mut self) -> &mut UnixStream {
-        &mut self.stream
-    }
-
     pub fn into_inner(self) -> UnixStream {
         self.stream
     }
@@ -508,8 +507,8 @@ mod tests {
         let mut out = Vec::new();
         for b in &combined {
             dec.push(&[*b]);
-            while let Some(val) = dec.next_json::<Value>().unwrap() {
-                out.push(val);
+            while let Some(frame) = dec.next_frame().unwrap() {
+                out.push(serde_json::from_slice::<Value>(&frame).unwrap());
             }
         }
         assert_eq!(out, [json!({ "reply": "ok" }), json!({ "event": "done" })]);
@@ -583,5 +582,61 @@ mod tests {
         );
         let _ = server.join();
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn connect_before_rejects_embedded_and_leading_nul_bytes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        for raw in [b"\0abstract".as_slice(), b"/tmp/crowbar\0nul.sock".as_slice()] {
+            let path = Path::new(OsStr::from_bytes(raw));
+            let err = FramedStream::connect_before(path, 1024, deadline)
+                .err()
+                .expect("NUL path must fail");
+            assert!(
+                matches!(err, FrameError::Io(ref e) if e.kind() == ErrorKind::InvalidInput),
+                "expected InvalidInput for {raw:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn connect_before_times_out_when_listener_backlog_is_full() {
+        use std::os::fd::AsRawFd;
+
+        let path = temp_sock("backlog");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        // Clamp the listen backlog to 1 so a handful of unaccepted clients fill it.
+        // SAFETY: `listener` owns a valid listening socket fd.
+        let rc = unsafe { libc::listen(listener.as_raw_fd(), 1) };
+        assert_eq!(rc, 0);
+
+        let mut held = Vec::new();
+        let mut hit_full = false;
+        for _ in 0..32 {
+            let deadline = Instant::now() + Duration::from_millis(30);
+            match FramedStream::connect_before(&path, 1024, deadline) {
+                Ok(stream) => held.push(stream),
+                Err(FrameError::TimedOut) => {
+                    hit_full = true;
+                    break;
+                }
+                Err(other) => panic!("expected TimedOut on full backlog, got {other:?}"),
+            }
+        }
+        assert!(hit_full, "expected connect_before to time out once backlog filled");
+        drop(held);
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn would_block_maps_to_timed_out() {
+        let err = FrameError::from(io::Error::new(ErrorKind::WouldBlock, "timeout"));
+        assert!(matches!(err, FrameError::TimedOut));
     }
 }

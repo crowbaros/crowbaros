@@ -2,7 +2,8 @@
 //! Client for Base's unlock helper (`CROWBAR_UNLOCK_SOCKET`, ADR 0032).
 
 use anyhow::{Context, Result, bail};
-use crowbar_ipc::line::{LineError, line_exchange_stream};
+use crowbar_ipc::line::{LineError, read_bounded_line, write_json_line, zeroize_bytes};
+use serde::Serialize;
 use std::{os::unix::net::UnixStream, path::PathBuf, time::Duration};
 
 use crate::events::{Event, Sender};
@@ -43,24 +44,36 @@ impl UnlockClient {
     }
 }
 
-/// One request to the unlock helper: the password, and its answer.
-fn ask_unlock_helper(mut stream: UnixStream, password: String) -> Result<()> {
-    let request = serde_json::json!({ "password": password });
-    drop(password);
-    // A wrong password costs a pause before the helper answers.
-    let reply: serde_json::Value = line_exchange_stream(
-        &mut stream,
-        &request,
-        4096,
-        Duration::from_secs(10),
-        Duration::from_secs(2),
-    )
-    .map_err(|err| match err {
+#[derive(Serialize)]
+struct UnlockRequest<'a> {
+    password: &'a str,
+}
+
+fn map_unlock_error(err: LineError) -> anyhow::Error {
+    match err {
         LineError::Oversized { .. } | LineError::Incomplete => {
             anyhow::anyhow!("The unlock helper did not answer")
         }
         other => other.into(),
-    })?;
+    }
+}
+
+/// One request to the unlock helper: the password, and its answer.
+fn ask_unlock_helper(mut stream: UnixStream, password: String) -> Result<()> {
+    // A wrong password costs a pause before the helper answers.
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+
+    let sent = write_json_line(&mut stream, &UnlockRequest { password: &password });
+    // Clear the plaintext password before waiting on the helper's reply
+    // (including when the write fails).
+    let mut secret = password.into_bytes();
+    zeroize_bytes(&mut secret);
+    drop(secret);
+    sent.map_err(map_unlock_error)?;
+
+    let line = read_bounded_line(&stream, 4096).map_err(map_unlock_error)?;
+    let reply: serde_json::Value = serde_json::from_str(&line)?;
     if reply["ok"] != true {
         bail!("{}", reply["error"].as_str().unwrap_or("Could not unlock"));
     }

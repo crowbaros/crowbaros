@@ -17,8 +17,8 @@ use super::types::{
     AgentCommand, AgentEvent, LeverMessage, ResumedThread, StatusInfo, calm_turn_error,
 };
 use super::wire::{
-    MAX_FRAME, SURFACE_VERSION, encode_frame, frame_error_to_anyhow, opt_str, parse_lever_message,
-    read_frame,
+    MAX_FRAME, SURFACE_VERSION, decode_lever_message, encode_frame, frame_error_to_anyhow, opt_str,
+    read_lever_message,
 };
 use crate::events::{Event, Sender};
 
@@ -210,9 +210,6 @@ pub(super) fn start_with_stream_clone(
                     *active = thread.clone();
                 }
                 save_active_thread(path_for_cmds.as_deref(), thread.as_deref());
-                if thread.is_none() {
-                    continue;
-                }
             }
             let op = match &cmd {
                 AgentCommand::Select { .. } => "resume",
@@ -234,9 +231,10 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::RefreshStatus => "status",
             };
             let request = match cmd {
-                AgentCommand::Select { thread } => ClientRequest::Resume {
-                    thread: thread.unwrap_or_default(),
-                },
+                AgentCommand::Select { thread: None } => continue,
+                AgentCommand::Select {
+                    thread: Some(thread),
+                } => ClientRequest::Resume { thread },
                 AgentCommand::Lifecycle { thread, delete } => {
                     if delete {
                         ClientRequest::Delete { thread }
@@ -413,10 +411,9 @@ pub(super) fn start_with_stream_clone(
                         break;
                     }
                     loop {
-                        match read_frame(&mut stream) {
-                            Ok(message) => {
-                                if let Some(parsed) = parse_lever_message(&message) {
-                                    if let Some(mut event) = parsed.into_agent_event() {
+                        match read_lever_message(&mut stream) {
+                            Ok(Some(parsed)) => {
+                                if let Some(mut event) = parsed.into_agent_event() {
                                         if let AgentEvent::Resumed(r) = &event
                                             && resubscribing.as_deref() == Some(r.thread.as_str())
                                         {
@@ -499,8 +496,8 @@ pub(super) fn start_with_stream_clone(
                                             return;
                                         }
                                     }
-                                }
                             }
+                            Ok(None) => {}
                             Err(e) => {
                                 log::info!("SHELL agent-socket connected=false reason={e}");
                                 break;
@@ -608,13 +605,14 @@ fn resume_thread_before(
             other => ResumeError::Fatal(frame_error_to_anyhow(other)),
         });
     }
-    let frame: serde_json::Value = match stream.read_frame_before(deadline) {
-        Ok(f) => f,
+    let bytes = match stream.read_frame_bytes_before(deadline) {
+        Ok(b) => b,
         Err(FrameError::TooLong { len, .. }) => return Err(ResumeError::TooLong(len)),
         Err(FrameError::TimedOut) => return Err(ResumeError::TimedOut),
         Err(other) => return Err(ResumeError::Fatal(frame_error_to_anyhow(other))),
     };
-    match parse_lever_message(&frame) {
+    let parsed = decode_lever_message(&bytes).map_err(ResumeError::Fatal)?;
+    match parsed {
         Some(LeverMessage::Resumed(r)) => Ok(ResumeOutcome::Resumed(r)),
         Some(LeverMessage::Error { code, .. }) if code == "no-thread" => {
             Ok(ResumeOutcome::NotFound)
@@ -631,10 +629,14 @@ fn resume_thread_before(
     }
 }
 
-fn read_bootstrap_frame(stream: &mut FramedStream, deadline: Instant) -> Result<serde_json::Value> {
-    stream
-        .read_frame_before(deadline)
-        .map_err(frame_error_to_anyhow)
+fn read_bootstrap_message(
+    stream: &mut FramedStream,
+    deadline: Instant,
+) -> Result<Option<LeverMessage>> {
+    let bytes = stream
+        .read_frame_bytes_before(deadline)
+        .map_err(frame_error_to_anyhow)?;
+    decode_lever_message(&bytes)
 }
 
 fn connect_and_bootstrap(
@@ -655,9 +657,9 @@ fn connect_and_bootstrap(
     stream
         .write_frame_before(&ClientRequest::Status, deadline)
         .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
-    let status_frame =
-        read_bootstrap_frame(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
-    let status = match parse_lever_message(&status_frame) {
+    let status_msg =
+        read_bootstrap_message(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
+    let status = match status_msg {
         Some(LeverMessage::Status(status)) => status,
         other => {
             return Err(BootstrapError::Fatal(anyhow::anyhow!(
@@ -709,9 +711,9 @@ fn connect_and_bootstrap(
                 deadline,
             )
             .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
-        let list_frame =
-            read_bootstrap_frame(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
-        match parse_lever_message(&list_frame) {
+        let list_msg =
+            read_bootstrap_message(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
+        match list_msg {
             Some(LeverMessage::List { threads }) => {
                 if let Some(chosen) = threads
                     .iter()

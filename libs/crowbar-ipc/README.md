@@ -7,8 +7,9 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`,
   `FrameDecoder`, version-1 handshakes, and monotonic deadline `FramedStream`
   I/O. (`compositor/src/frames.rs` stays independent and zero-`serde`.)
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
-  stream sockets (`line_exchange`, `line_exchange_stream`, `read_bounded_line`),
-  zeroing serialized request buffers before drop.
+  stream sockets (`line_exchange`, `line_exchange_stream`, `write_json_line`,
+  `read_bounded_line`), with best-effort zeroing of serialized request buffers
+  before drop.
 - **`peer`**: Safe `SO_PEERCRED` peer-UID lookup (`peer_uid`).
 - **`protocol`**: Strongly typed `serde` contract for Lever's surface, person,
   and tool sockets (`ClientRequest`, `Reply`, `Event`, `ServerMessage`,

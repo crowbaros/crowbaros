@@ -25,23 +25,66 @@ pub(super) fn encode_frame<T: serde::Serialize + ?Sized>(message: &T) -> Vec<u8>
     frames::encode_frame(message)
 }
 
-/// Reads one framed JSON message from `stream`.
-pub(super) fn read_frame(stream: &mut UnixStream) -> Result<serde_json::Value> {
-    frames::read_frame(stream, MAX_FRAME).map_err(|err| match err {
-        FrameError::TooLong { len, .. } => anyhow::anyhow!("Lever frame too long ({len} bytes)"),
-        FrameError::Json(e) => anyhow::Error::new(e).context("Invalid JSON frame from Lever"),
-        other => anyhow::Error::new(other),
-    })
+/// Reads one framed message from `stream` and decodes it directly into a
+/// [`LeverMessage`] without an intermediate `serde_json::Value` clone.
+pub(super) fn read_lever_message(stream: &mut UnixStream) -> Result<Option<LeverMessage>> {
+    let body = frames::read_frame_bytes(stream, MAX_FRAME).map_err(frame_error_to_anyhow)?;
+    decode_lever_message(&body)
+}
+
+/// Decodes raw UTF-8 JSON frame bytes directly into an optional [`LeverMessage`].
+///
+/// Invalid JSON returns an error (matching the transport's framing contract).
+/// Valid JSON objects that are unrecognized or unsupported return `Ok(None)`
+/// and log at debug level.
+pub(super) fn decode_lever_message(bytes: &[u8]) -> Result<Option<LeverMessage>> {
+    match serde_json::from_slice::<ServerMessage>(bytes) {
+        Ok(msg) => {
+            if msg.is_unknown() {
+                log::debug!("Ignoring unrecognized Lever message variant");
+                return Ok(None);
+            }
+            Ok(from_server_message(msg))
+        }
+        Err(err) => {
+            // Distinguish syntactically invalid JSON (a framing error) from
+            // valid JSON whose schema we do not understand (ignored).
+            if let Err(syntax_err) = serde_json::from_slice::<serde::de::IgnoredAny>(bytes) {
+                return Err(anyhow::Error::new(syntax_err).context("Invalid JSON frame from Lever"));
+            }
+            log::debug!("Ignoring undecodable Lever message: {err}");
+            Ok(None)
+        }
+    }
 }
 
 pub(super) fn opt_str(value: &serde_json::Value, key: &str) -> Option<String> {
     value.get(key).and_then(|v| v.as_str()).map(str::to_string)
 }
 
+/// Reads one framed JSON `Value` in unit tests (used by fake-Lever test servers).
+#[cfg(test)]
+pub(super) fn read_frame(stream: &mut UnixStream) -> Result<serde_json::Value> {
+    frames::read_frame(stream, MAX_FRAME).map_err(frame_error_to_anyhow)
+}
+
 /// Translates one message from Lever's surface socket into a [`LeverMessage`]
 /// using `crowbar-ipc`'s typed [`ServerMessage`] schema.
+#[cfg(test)]
 pub fn parse_lever_message(msg: &serde_json::Value) -> Option<LeverMessage> {
-    from_server_message(ServerMessage::from_value(msg)?)
+    match ServerMessage::try_from_value(msg) {
+        Ok(parsed) => {
+            if parsed.is_unknown() {
+                log::debug!("Ignoring unrecognized Lever message variant");
+                return None;
+            }
+            from_server_message(parsed)
+        }
+        Err(err) => {
+            log::debug!("Ignoring undecodable Lever message: {err}");
+            None
+        }
+    }
 }
 
 pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
@@ -129,7 +172,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireReply::Dirs(listing) => Some(LeverMessage::Dirs(listing)),
             WireReply::Ok => Some(LeverMessage::Ok),
             WireReply::Error { code, message } => Some(LeverMessage::Error { code, message }),
-            WireReply::McpResult { .. } => None,
+            WireReply::McpResult { .. } | WireReply::Unknown => None,
         },
         ServerMessage::Event(event) => match event {
             WireEvent::Activity { working, waiting } => {
@@ -274,6 +317,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireEvent::Interrupted { thread, turn } => {
                 Some(LeverMessage::Interrupted { thread, turn })
             }
+            WireEvent::Unknown => None,
         },
     }
 }

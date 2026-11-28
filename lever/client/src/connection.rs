@@ -217,11 +217,13 @@ impl Connection {
 
     /// Sends a request, and gives its reply. Events that come first are kept
     /// for `next`, in their order. So are the replies to requests `send` did
-    /// not wait for, which are not this one's.
+    /// not wait for, which are not this one's. Unrecognized broadcast events
+    /// are skipped so forward-compatible additions do not terminate the session.
     pub fn request(&mut self, request: &ClientRequest) -> Result<Reply> {
         self.write_request(request)?;
         loop {
             match self.message()? {
+                ServerMessage::Event(Event::Unknown) => continue,
                 ServerMessage::Event(event) => {
                     if !self.withdrawn_by_stop(&event) {
                         self.events.push_back(ServerMessage::Event(event));
@@ -306,6 +308,7 @@ impl Connection {
                         self.owed = self.owed.saturating_sub(1);
                         self.replied();
                     }
+                    ServerMessage::Event(Event::Unknown) => continue,
                     ServerMessage::Event(event) if self.withdrawn_by_stop(event) => continue,
                     ServerMessage::Event(_) => {}
                 }
@@ -571,5 +574,23 @@ mod tests {
             plain("\x1b]52;c;aGk=\x07 \x1b[2J safe\rfake\r\n\u{9b}31m\x7f\0"),
             "␛]52;c;aGk=␇ ␛[2J safefake\n\u{fffd}31m␡␀"
         );
+    }
+
+    #[test]
+    fn unrecognized_events_are_skipped_without_dropping_the_session_or_reply_order() {
+        let (mut lever, _quiet) = against(
+            1,
+            &[
+                r#"{"event":"future-notification","thread":"t-1","extra":123}"#,
+                r#"{"reply":"ok"}"#,
+                r#"{"event":"another-future-event","payload":{"nested":true}}"#,
+                r#"{"event":"done","thread":"t-1","turn":1}"#,
+            ],
+        );
+        assert_eq!(lever.request(&ClientRequest::Status).unwrap(), Reply::Ok);
+        assert!(matches!(
+            lever.next(Typing::Waits).unwrap(),
+            Happening::Server(msg) if matches!(*msg, ServerMessage::Event(Event::Done { ref thread, turn: 1 }) if thread == "t-1")
+        ));
     }
 }

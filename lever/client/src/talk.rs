@@ -196,7 +196,11 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Failed { thread, .. }
         | Event::Interrupted { thread, .. } => Some(thread.as_str()),
         Event::Commands { thread, .. } => thread.as_deref(),
-        Event::Activity { .. } | Event::Threads { .. } | Event::Models(_) | Event::FreeModels { .. } => None,
+        Event::Activity { .. }
+        | Event::Threads { .. }
+        | Event::Models(_)
+        | Event::FreeModels { .. }
+        | Event::Unknown => None,
     }
 }
 
@@ -385,8 +389,12 @@ fn watch(
         if event_thread(&event) != Some(thread) {
             continue;
         }
-        // Subagents, acts, and queued messages are handled uniformly across `watch` and `repl`.
+        // Subagents and acts are handled uniformly across `watch` and `repl`.
         if subagents.handle_shared_event(&mut answer, &event)? {
+            continue;
+        }
+        if let Event::Queued { queued, .. } = &event {
+            show_queued(&mut answer, queued, thread)?;
             continue;
         }
         // A request is its thread's, whichever turn or subagent asked it.
@@ -573,7 +581,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
                 let sub_title = request
                     .subagent
                     .as_deref()
-                    .and_then(|id| subagent_titles.get(id))
+                    .and_then(|id| subagent_titles.get(plain(id).as_ref()))
                     .map(String::as_str);
                 show_request(&mut answer, request, thread, false, sub_title)?;
             }

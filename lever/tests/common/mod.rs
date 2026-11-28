@@ -222,7 +222,18 @@ pub fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Val
     assert!(len <= limit, "unexpectedly large frame: {len}");
     let mut body = vec![0u8; len];
     stream.read_exact(&mut body)?;
-    Ok(serde_json::from_slice(&body).unwrap())
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    // Wire-contract conformance: every non-handshake frame Lever emits must
+    // decode into a known `crowbar_ipc::protocol::ServerMessage` variant.
+    if value.get("reply").is_some() || value.get("event").is_some() {
+        let parsed = crowbar_ipc::protocol::ServerMessage::try_from_value(&value)
+            .unwrap_or_else(|err| panic!("Lever emitted frame outside crowbar_ipc::protocol: {err}: {value}"));
+        assert!(
+            !parsed.is_unknown(),
+            "Lever emitted unrecognized protocol variant: {value}"
+        );
+    }
+    Ok(value)
 }
 
 pub fn connect(path: &Path) -> UnixStream {

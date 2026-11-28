@@ -424,3 +424,112 @@ impl Peer {
         broadcasts.extend(outcome.broadcasts);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct FakeDispatcher {
+        seen: Vec<Value>,
+        reply_payload: Value,
+    }
+
+    impl RequestDispatcher for FakeDispatcher {
+        type Broadcast = String;
+
+        fn dispatch_request(
+            &mut self,
+            _peer_id: u64,
+            _channel: Channel,
+            request: &Value,
+            _log: &mut Log,
+        ) -> DispatchResult<String> {
+            self.seen.push(request.clone());
+            DispatchResult {
+                reply: Some(self.reply_payload.clone()),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            }
+        }
+    }
+
+    fn test_channel() -> Channel {
+        Channel {
+            peer: "person",
+            whose: "person",
+            uid: 1000,
+            is_person: true,
+            is_tool: false,
+        }
+    }
+
+    fn test_log(name: &str) -> (Log, PathBuf) {
+        let dir = PathBuf::from("/tmp").join(format!("crowbar-lever-channel-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = Log::open(dir.join("lever.log")).unwrap();
+        (log, dir)
+    }
+
+    #[test]
+    fn peer_handshakes_dispatches_and_rejects_oversized_frame_without_service() {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut peer = Peer::new(1, server, test_channel());
+        let mut dispatcher = FakeDispatcher {
+            seen: Vec::new(),
+            reply_payload: json!({ "reply": "ok" }),
+        };
+        let (mut log, dir) = test_log("handshake");
+
+        // Send v1 handshake + one request.
+        client
+            .write_all(&frames::encode_frame(&json!({ "version": PROTOCOL_VERSION })))
+            .unwrap();
+        client
+            .write_all(&frames::encode_frame(&json!({ "op": "status" })))
+            .unwrap();
+
+        let (alive, broadcasts) = peer.on_readable(&mut dispatcher, &mut log);
+        assert!(alive);
+        assert!(broadcasts.is_empty());
+        assert_eq!(dispatcher.seen, vec![json!({ "op": "status" })]);
+
+        let hello: Value = frames::read_frame(&mut client, DEFAULT_MAX_FRAME).unwrap();
+        assert_eq!(hello, json!({ "version": PROTOCOL_VERSION }));
+        let reply: Value = frames::read_frame(&mut client, DEFAULT_MAX_FRAME).unwrap();
+        assert_eq!(reply, json!({ "reply": "ok" }));
+
+        // Advertising a frame larger than DEFAULT_MAX_FRAME closes the peer.
+        let oversized = ((DEFAULT_MAX_FRAME as u32) + 1).to_be_bytes();
+        client.write_all(&oversized).unwrap();
+        let (alive, _) = peer.on_readable(&mut dispatcher, &mut log);
+        assert!(!alive);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peer_holds_back_requests_past_waiting_mark_and_drops_slow_event_reader() {
+        let (server, _client) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut peer = Peer::new(2, server, test_channel());
+        let (mut log, dir) = test_log("backpressure");
+
+        // Queue replies until write_buf crosses WAITING_MARK.
+        let big = json!({ "reply": "ok", "pad": "x".repeat(WAITING_MARK) });
+        peer.queue(&big);
+        assert!(
+            !peer.wants_read(),
+            "peer should pause reads once WAITING_MARK is reached"
+        );
+
+        // Queue events exceeding EVENT_BACKLOG + longest_event.
+        let event = json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "y".repeat(WAITING_MARK) });
+        for _ in 0..6 {
+            peer.queue_event(&event);
+        }
+        assert!(!peer.keeps_up(&mut log), "peer past EVENT_BACKLOG should be dropped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

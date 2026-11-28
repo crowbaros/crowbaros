@@ -89,12 +89,12 @@ impl Subagents {
         request
             .subagent
             .as_deref()
-            .and_then(|id| self.titles.get(id))
+            .and_then(|id| self.titles.get(plain(id).as_ref()))
             .map(String::as_str)
     }
 
     /// Applies and renders events that are handled identically in both `watch`
-    /// and `repl` (`Subagent`, `SubagentText`, `SubagentAct`, `Act`, `Queued`).
+    /// and `repl` (`Subagent`, `SubagentText`, `SubagentAct`, `Act`).
     /// Returns `Ok(true)` if the event was handled here.
     pub fn handle_shared_event(&mut self, answer: &mut Answer, event: &Event) -> Result<bool> {
         match event {
@@ -136,10 +136,6 @@ impl Subagents {
             }
             Event::Act { act, .. } => {
                 show_act(answer, act)?;
-                Ok(true)
-            }
-            Event::Queued { thread, queued, .. } => {
-                show_queued(answer, queued, thread)?;
                 Ok(true)
             }
             _ => Ok(false),

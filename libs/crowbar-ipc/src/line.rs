@@ -50,33 +50,63 @@ impl std::error::Error for LineError {
 
 /// Reads one newline-terminated line of at most `max_bytes` bytes (including
 /// the trailing `\n`). Returns the line without its trailing `\n` (or `\r\n`).
+///
+/// This helper wraps `reader` in a temporary [`BufReader`] and may buffer and
+/// discard bytes arriving after the first `\n`. Use it only for one-shot
+/// request/reply exchanges, not multi-line streaming over a shared reader.
 pub fn read_bounded_line(reader: impl Read, max_bytes: usize) -> Result<String, LineError> {
-    let mut line = String::new();
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
     let read = BufReader::new(reader)
-        .take(max_bytes as u64 + 1)
-        .read_line(&mut line)
+        .take(limit)
+        .read_until(b'\n', &mut buf)
         .map_err(LineError::Io)?;
     if read == 0 {
         return Err(LineError::Incomplete);
     }
-    if line.len() > max_bytes {
+    if buf.len() > max_bytes {
         return Err(LineError::Oversized { limit: max_bytes });
     }
-    if !line.ends_with('\n') {
+    if !buf.ends_with(b"\n") {
         return Err(LineError::Incomplete);
     }
-    line.pop();
-    if line.ends_with('\r') {
-        line.pop();
+    buf.pop();
+    if buf.ends_with(b"\r") {
+        buf.pop();
     }
-    Ok(line)
+    String::from_utf8(buf).map_err(|err| LineError::Io(io::Error::new(io::ErrorKind::InvalidData, err)))
+}
+
+/// Serializes `req` as a single JSON line and writes it to `writer`.
+///
+/// The serialized write buffer is pre-sized to avoid typical reallocations and
+/// cleared with a best-effort zero pass before drop (including on write error).
+pub fn write_json_line<Req: Serialize + ?Sized>(writer: &mut impl Write, req: &Req) -> Result<(), LineError> {
+    let mut body = Vec::with_capacity(256);
+    let encoded = serde_json::to_writer(&mut body, req);
+    if let Err(err) = encoded {
+        zeroize_bytes(&mut body);
+        return Err(LineError::Json(err));
+    }
+    body.push(b'\n');
+    let sent = writer.write_all(&body);
+    zeroize_bytes(&mut body);
+    sent.map_err(LineError::Io)
+}
+
+/// Best-effort zeroization of a byte buffer before dropping it.
+pub fn zeroize_bytes(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::hint::black_box(bytes);
 }
 
 /// Sends one newline-delimited JSON request over an already-connected
 /// [`UnixStream`] and reads one bounded newline-delimited JSON reply.
 ///
-/// The serialized request buffer is zeroed before dropping so credentials such
-/// as passwords do not linger on the heap.
+/// The serialized request buffer is cleared with a best-effort zero pass before
+/// reading the reply. Callers handling secrets that must be cleared before the
+/// reply wait (such as passwords) should call [`write_json_line`], zero their
+/// secret, and then call [`read_bounded_line`].
 pub fn line_exchange_stream<Req, Resp>(
     stream: &mut UnixStream,
     req: &Req,
@@ -91,11 +121,7 @@ where
     stream.set_read_timeout(Some(read_timeout)).map_err(LineError::Io)?;
     stream.set_write_timeout(Some(write_timeout)).map_err(LineError::Io)?;
 
-    let mut body = serde_json::to_vec(req).map_err(LineError::Json)?;
-    body.push(b'\n');
-    let sent = stream.write_all(&body);
-    body.fill(0);
-    sent.map_err(LineError::Io)?;
+    write_json_line(stream, req)?;
 
     let line = read_bounded_line(&*stream, max_bytes)?;
     serde_json::from_str(&line).map_err(LineError::Json)
@@ -202,5 +228,18 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let err = line_exchange::<Value, Value>(&path, &json!({}), 1024, Duration::from_secs(1)).unwrap_err();
         assert!(matches!(err, LineError::Connect(_)), "{err:?}");
+    }
+
+    #[test]
+    fn read_bounded_line_classifies_oversized_multibyte_utf8_as_oversized() {
+        // Each 'é' is 2 bytes (0xC3 0xA9). A 9-byte limit splits the 5th 'é'
+        // at byte 10, which must report Oversized rather than an I/O UTF-8 error.
+        let payload = "ééééé\n";
+        let err = read_bounded_line(payload.as_bytes(), 9).unwrap_err();
+        assert!(matches!(err, LineError::Oversized { limit: 9 }), "{err:?}");
+
+        // usize::MAX limit must not overflow when computing the take bound.
+        let ok = read_bounded_line(b"{\"ok\":true}\n".as_slice(), usize::MAX).unwrap();
+        assert_eq!(ok, "{\"ok\":true}");
     }
 }

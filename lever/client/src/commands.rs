@@ -18,9 +18,10 @@ pub fn set_model(lever: &mut Connection, thread: &str, model: &str) -> Result<En
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
-    if let Reply::ModelSet { thread, model } = reply {
-        eprintln!("Model for {} set to {}.", plain(&thread), plain(&model));
-    }
+    let Reply::ModelSet { thread, model } = reply else {
+        return Ok(Ended::Failed);
+    };
+    eprintln!("Model for {} set to {}.", plain(&thread), plain(&model));
     Ok(Ended::Done)
 }
 
@@ -33,9 +34,10 @@ pub fn set_mode(lever: &mut Connection, thread: &str, mode: &str) -> Result<Ende
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
-    if let Reply::ModeSet { thread, mode } = reply {
-        eprintln!("{} is now in {}.", plain(&thread), mode_name(&mode));
-    }
+    let Reply::ModeSet { thread, mode } = reply else {
+        return Ok(Ended::Failed);
+    };
+    eprintln!("{} is now in {}.", plain(&thread), mode_name(&mode));
     Ok(Ended::Done)
 }
 
@@ -49,6 +51,9 @@ pub fn answer(lever: &mut Connection, thread: &str, request: &str, answer: &str)
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
+    if !matches!(reply, Reply::Ok) {
+        return Ok(Ended::Failed);
+    }
     eprintln!("Answered {answer}.");
     Ok(Ended::Done)
 }
@@ -60,6 +65,9 @@ pub fn unqueue(lever: &mut Connection, thread: &str, queued: &str) -> Result<End
         queued: queued.to_string(),
     })?;
     if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    if !matches!(reply, Reply::Ok) {
         return Ok(Ended::Failed);
     }
     eprintln!("Taken back.");
@@ -84,14 +92,15 @@ pub fn make_project(
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
-    if let Reply::ProjectMade { thread, cwd, created } = reply {
-        let thread = plain(&thread);
-        let cwd = plain(&cwd);
-        if created {
-            eprintln!("{thread} is now a project at {cwd} (created).");
-        } else {
-            eprintln!("{thread} is now a project at {cwd}.");
-        }
+    let Reply::ProjectMade { thread, cwd, created } = reply else {
+        return Ok(Ended::Failed);
+    };
+    let thread = plain(&thread);
+    let cwd = plain(&cwd);
+    if created {
+        eprintln!("{thread} is now a project at {cwd} (created).");
+    } else {
+        eprintln!("{thread} is now a project at {cwd}.");
     }
     Ok(Ended::Done)
 }
@@ -104,10 +113,10 @@ pub fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result<Ended>
         if refused(&reply).is_some() {
             return Ok(Ended::Failed);
         }
-        let default = match reply {
-            Reply::Status(status) => status.default_mode.unwrap_or_default(),
-            _ => String::new(),
+        let Reply::Status(status) = reply else {
+            return Ok(Ended::Failed);
         };
+        let default = status.default_mode.unwrap_or_default();
         println!("New threads start in {}.", mode_name(&default));
         return Ok(Ended::Done);
     };
@@ -115,9 +124,10 @@ pub fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result<Ended>
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
-    if let Reply::DefaultMode { mode } = reply {
-        eprintln!("New threads start in {}.", mode_name(&mode));
-    }
+    let Reply::DefaultMode { mode } = reply else {
+        return Ok(Ended::Failed);
+    };
+    eprintln!("New threads start in {}.", mode_name(&mode));
     Ok(Ended::Done)
 }
 
@@ -192,10 +202,10 @@ pub fn set_effort(lever: &mut Connection, thread: &str, effort: &str) -> Result<
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
-    let applied = match reply {
-        Reply::EffortSet { effort, .. } => effort.unwrap_or_default(),
-        _ => String::new(),
+    let Reply::EffortSet { effort, .. } = reply else {
+        return Ok(Ended::Failed);
     };
+    let applied = effort.unwrap_or_default();
     eprintln!("{thread} is now at effort {}.", plain(&applied));
     Ok(Ended::Done)
 }
@@ -241,8 +251,13 @@ pub fn free_models(lever: &mut Connection, enabled: Option<bool>) -> Result<Ende
             if refused(&reply).is_some() {
                 return Ok(Ended::Failed);
             }
-            let on = matches!(reply, Reply::Status(status) if status.free_hosted_models);
-            println!("Free hosted Models: {}.", if on { "on" } else { "off" });
+            let Reply::Status(status) = reply else {
+                return Ok(Ended::Failed);
+            };
+            println!(
+                "Free hosted Models: {}.",
+                if status.free_hosted_models { "on" } else { "off" }
+            );
             Ok(Ended::Done)
         }
         Some(enable) => {
@@ -250,8 +265,10 @@ pub fn free_models(lever: &mut Connection, enabled: Option<bool>) -> Result<Ende
             if refused(&reply).is_some() {
                 return Ok(Ended::Failed);
             }
-            let on = matches!(reply, Reply::FreeModels { enabled: true, .. });
-            eprintln!("Free hosted Models turned {}.", if on { "on" } else { "off" });
+            let Reply::FreeModels { enabled, .. } = reply else {
+                return Ok(Ended::Failed);
+            };
+            eprintln!("Free hosted Models turned {}.", if enabled { "on" } else { "off" });
             Ok(Ended::Done)
         }
     }
@@ -264,6 +281,9 @@ pub fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
         turn: None,
     })?;
     if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    if !matches!(reply, Reply::Ok) {
         return Ok(Ended::Failed);
     }
     // Lever has taken the request. The turn's own end, which `--resume` and
@@ -394,11 +414,14 @@ pub fn lifecycle(lever: &mut Connection, op: &str, thread: &str) -> Result<Ended
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
-    if let Reply::Deleted {
-        warning: Some(warning), ..
-    } = reply
-    {
-        eprintln!("{}", plain(&warning));
+    match (op, reply) {
+        ("archive", Reply::Archived { .. }) => {}
+        (_, Reply::Deleted { warning, .. }) => {
+            if let Some(warning) = warning {
+                eprintln!("{}", plain(&warning));
+            }
+        }
+        _ => return Ok(Ended::Failed),
     }
     eprintln!("Thread {}.", if op == "archive" { "archived" } else { "deleted" });
     Ok(Ended::Done)

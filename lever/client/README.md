@@ -149,7 +149,8 @@ From `lever/`:
 cargo test --locked
 ```
 
-`src/` holds unit tests of the command line and framing. `tests/lever.rs` runs
+`src/` holds unit tests of the command line and connection handling (framing
+and wire-protocol tests live in `libs/crowbar-ipc`). `tests/lever.rs` runs
 `crowbar-agent` against `crowbar-lever` and `crowbar-stub-harness` over a real
 person socket, and verifies every message documented in `lever/README.md`.
 
