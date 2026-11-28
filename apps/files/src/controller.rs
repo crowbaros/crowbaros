@@ -886,8 +886,17 @@ impl FilesController {
         if !self.panes[idx].apply_load(result.generation, result.entries) {
             return false;
         }
-        if idx == self.active_pane {
-            self.unverify_offscreen_selected_image();
+        // Any previewable image in the newly loaded pane that is not already decoded on screen
+        // must be re-probed before it can be newly admitted to Grid thumbnails, Inspector, or
+        // Quick Preview (e.g. an over-budget tile from another pane that now fits this pane).
+        let to_unverify: Vec<PathBuf> = self.panes[idx]
+            .entries
+            .iter()
+            .filter(|e| e.is_previewable_image() && !self.images_on_screen.contains(&e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        for path in to_unverify {
+            self.image_probe.unverify(&path);
         }
         true
     }
@@ -2338,5 +2347,74 @@ mod tests {
         assert!(ctrl.apply_image_probe_result(reprobe2.run()));
         let _ = ctrl.plan_image_release();
         assert!(!ctrl.can_preview_image(&ctrl.panes[1].entries[second_idx]));
+    }
+
+    #[test]
+    fn split_pane_search_revalidates_over_budget_grid_image_before_decoding_thumbnail() {
+        let dir = TempDir::new("split-budget-reprobe");
+        let make_vp8x = |animated: bool, w: u32, h: u32| -> Vec<u8> {
+            let mut buf = Vec::from(&b"RIFF\x18\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00"[..]);
+            buf.push(if animated { 0x02 } else { 0x00 });
+            buf.extend_from_slice(&[0, 0, 0]);
+            let wm1 = (w - 1).to_le_bytes();
+            let hm1 = (h - 1).to_le_bytes();
+            buf.extend_from_slice(&wm1[..3]);
+            buf.extend_from_slice(&hm1[..3]);
+            buf
+        };
+
+        let first = dir.path().join("01_first.webp");
+        let second = dir.path().join("02_second.webp");
+        fs::write(&first, make_vp8x(false, 6000, 6000)).unwrap();
+        fs::write(&second, make_vp8x(false, 6000, 6000)).unwrap();
+
+        let saved = SavedState {
+            view_mode: ViewMode::Grid,
+            show_inspector: false,
+            ..Default::default()
+        };
+        let (mut ctrl, init, _sidebar) = FilesController::new(
+            dir.path().to_path_buf(),
+            saved,
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+
+        // Pane 0 probes both images in Grid; only `first` fits the 64 MP budget.
+        let probe = ctrl.sync_image_probe_job().unwrap();
+        assert!(ctrl.apply_image_probe_result(probe.run()));
+        let _ = ctrl.plan_image_release();
+        assert!(ctrl.grid_thumbnails[0].contains(&first));
+        assert!(!ctrl.grid_thumbnails[0].contains(&second));
+
+        // Replace off-budget `second` with an animated WebP, then open a split pane searching
+        // solely for `second` while pane 0 keeps `second` in `wanted`.
+        fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
+        let split_job = ctrl.toggle_split().unwrap();
+        ctrl.apply_pane_load(split_job.run());
+        let search_job = ctrl.navigate_active(
+            Location::Search {
+                root: dir.path().to_path_buf(),
+                query: "second".into(),
+            },
+            None,
+        );
+        assert!(ctrl.apply_pane_load(search_job.run()));
+
+        // Before the re-probe completes, pane 1 must NOT admit `second` into its thumbnail budget.
+        let reprobe = ctrl
+            .sync_image_probe_job()
+            .expect("off-screen image newly loaded in pane 1 must be re-probed");
+        let _ = ctrl.plan_image_release();
+        assert!(
+            !ctrl.grid_thumbnails[1].contains(&second),
+            "stale verification from pane 0 must not authorize a fresh Grid decode in pane 1"
+        );
+
+        // Once re-probe finishes, animated WebP remains rejected in both panes.
+        assert!(ctrl.apply_image_probe_result(reprobe.run()));
+        let _ = ctrl.plan_image_release();
+        assert!(!ctrl.grid_thumbnails[1].contains(&second));
     }
 }

@@ -385,6 +385,10 @@ impl SavedState {
         let Some(path) = Self::config_path() else {
             return;
         };
+        self.save_to(&path);
+    }
+
+    pub(crate) fn save_to(&self, path: &Path) {
         let Some(parent) = path.parent() else {
             return;
         };
@@ -403,7 +407,7 @@ impl SavedState {
         {
             use std::io::Write;
             if f.write_all(&json).is_ok() {
-                if fs::rename(&tmp, &path).is_err() {
+                if fs::rename(&tmp, path).is_err() {
                     let _ = fs::remove_file(&tmp);
                 }
             } else {
@@ -562,5 +566,59 @@ mod tests {
         assert_eq!(saved.pinned, vec![p.clone()]);
         assert!(!saved.toggle_pin(&p));
         assert!(saved.pinned.is_empty());
+    }
+
+    #[test]
+    fn saved_state_uses_isolated_staging_files_for_concurrent_saves() {
+        let root = temp_dir("save-staging");
+        let cfg = root.join("files.json");
+        // Pre-populate the old shared `files.json.tmp` path; isolated per-save temp files must
+        // never clobber or collide with it.
+        let legacy_tmp = root.join("files.json.tmp");
+        fs::write(&legacy_tmp, "sentinel").unwrap();
+
+        let workers: Vec<_> = (0..4)
+            .map(|i| {
+                let cfg = cfg.clone();
+                std::thread::spawn(move || {
+                    for step in 0..8 {
+                        let state = SavedState {
+                            schema_version: 1,
+                            view_mode: if (i + step) % 2 == 0 {
+                                ViewMode::Grid
+                            } else {
+                                ViewMode::List
+                            },
+                            show_inspector: step % 2 == 0,
+                            show_hidden: i % 2 == 0,
+                            pinned: vec![PathBuf::from(format!("/home/crowbar/p-{i}-{step}"))],
+                        };
+                        state.save_to(&cfg);
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+
+        assert_eq!(
+            fs::read_to_string(&legacy_tmp).unwrap(),
+            "sentinel",
+            "save must use unique staging paths instead of shared files.json.tmp"
+        );
+        let parsed: SavedState = serde_json::from_slice(&fs::read(&cfg).unwrap())
+            .expect("concurrent saves must always leave valid JSON on disk");
+        assert_eq!(parsed.schema_version, 1);
+
+        let leftover_temps: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.starts_with("files.json.") && name.ends_with(".tmp") && name != "files.json.tmp")
+            .collect();
+        assert!(leftover_temps.is_empty(), "staging temp files must be cleaned up");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
