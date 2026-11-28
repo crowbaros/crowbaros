@@ -40,6 +40,7 @@ pub struct InitialOpenResult {
     generation: u64,
     start_dir: PathBuf,
     select_file: Option<PathBuf>,
+    listing: ListingOptions,
     entries: Result<Vec<Entry>, String>,
 }
 
@@ -64,6 +65,7 @@ impl InitialOpenJob {
             generation: self.generation,
             start_dir,
             select_file,
+            listing: self.listing,
             entries,
         }
     }
@@ -743,25 +745,36 @@ impl FilesController {
         self.unverify_offscreen_selected_image();
     }
 
-    pub fn apply_initial_open(&mut self, result: InitialOpenResult) -> bool {
+    /// Apply the startup open result. Returns `(changed, follow_up_reload)` where
+    /// `follow_up_reload` is `Some(job)` if sort order or hidden-file visibility changed while
+    /// startup was still loading.
+    pub fn apply_initial_open(&mut self, result: InitialOpenResult) -> (bool, Option<PaneLoadJob>) {
         if self.initial_open_pending == Some((result.pane_id, result.generation)) {
             self.initial_open_pending = None;
         }
-        let mut changed = false;
-        if let Some(pane) = self.panes.iter_mut().find(|p| p.id == result.pane_id)
-            && pane.load_generation == result.generation
-        {
-            pane.location = Location::Directory(result.start_dir);
-            if pane.apply_load(result.generation, result.entries) {
-                if let Some(file) = result.select_file
-                    && let Some(idx) = pane.entries.iter().position(|e| e.path == file)
-                {
-                    pane.selected = Some(idx);
-                }
-                changed = true;
-            }
+        let current_listing = self.listing_options();
+        let Some(idx) = self.panes.iter().position(|p| p.id == result.pane_id) else {
+            return (false, None);
+        };
+        if self.panes[idx].load_generation != result.generation {
+            return (false, None);
         }
-        changed
+        self.panes[idx].location = Location::Directory(result.start_dir);
+        if !self.panes[idx].apply_load(result.generation, result.entries) {
+            return (false, None);
+        }
+        if let Some(file) = &result.select_file
+            && let Some(pos) = self.panes[idx].entries.iter().position(|e| &e.path == file)
+        {
+            self.panes[idx].selected = Some(pos);
+        }
+        let follow_up = if result.listing != current_listing {
+            let next_gen = self.panes[idx].begin_reload(result.select_file);
+            Some(self.pane_load_job(&self.panes[idx], next_gen))
+        } else {
+            None
+        };
+        (true, follow_up)
     }
 
     pub fn recover_initial_open_panic(&mut self) {
@@ -1541,7 +1554,7 @@ mod tests {
             dir.path().to_path_buf(),
             launcher.clone(),
         );
-        assert!(ctrl.apply_initial_open(init.run()));
+        assert!(ctrl.apply_initial_open(init.run()).0);
         let entry = ctrl.pane().selected_entry().unwrap().clone();
 
         let launch_job = match ctrl.open_entry(entry) {
@@ -2129,13 +2142,40 @@ mod tests {
         drain_reload(&mut ctrl, reload);
 
         // Startup still finishes, opens the parent folder, and selects target.txt.
-        assert!(ctrl.apply_initial_open(init.run()));
+        let (changed, follow_up) = ctrl.apply_initial_open(init.run());
+        assert!(changed);
+        assert!(follow_up.is_none());
         assert_eq!(ctrl.pane().location, Location::Directory(dir.path().to_path_buf()));
         assert_eq!(
             ctrl.pane().selected_entry().map(|e| e.path.as_path()),
             Some(file.as_path())
         );
         assert_eq!(ctrl.pane().error, None);
+
+        // If hidden-file visibility or sort changes during startup, apply_initial_open returns a
+        // follow-up reload using the updated options instead of leaving stale entries on screen.
+        let hidden = dir.path().join(".secret.txt");
+        fs::write(&hidden, "shh").unwrap();
+        let (mut ctrl2, init2, _sidebar2) = FilesController::new(
+            dir.path().to_path_buf(),
+            SavedState::default(),
+            file.clone(),
+            MockLauncher::ok(),
+        );
+        let (_saved, toggle_batch) = ctrl2.toggle_hidden();
+        assert!(toggle_batch.pane_jobs.is_empty());
+        let (changed2, follow_up2) = ctrl2.apply_initial_open(init2.run());
+        assert!(changed2);
+        let reload_job = follow_up2.expect("toggling hidden during startup must queue follow-up reload");
+        assert!(ctrl2.apply_pane_load(reload_job.run()));
+        assert!(
+            ctrl2.pane().entries.iter().any(|e| e.name == ".secret.txt"),
+            "follow-up reload must show hidden files enabled during startup"
+        );
+        assert_eq!(
+            ctrl2.pane().selected_entry().map(|e| e.path.as_path()),
+            Some(file.as_path())
+        );
     }
 
     #[test]

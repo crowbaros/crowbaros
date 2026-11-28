@@ -141,7 +141,11 @@ impl FilesApp {
             move || initial_job.run(),
             |this, result, cx| match result {
                 Ok(result) => {
-                    if this.controller.apply_initial_open(result) {
+                    let (changed, follow_up) = this.controller.apply_initial_open(result);
+                    if let Some(job) = follow_up {
+                        this.spawn_pane_load(job, cx);
+                    }
+                    if changed {
                         log::info!(
                             "FILES event=opened path={} view={:?}",
                             this.controller.pane().location.title(&this.controller.home),
@@ -274,7 +278,7 @@ impl FilesApp {
         self.run_bg(
             move || job.run(),
             move |this, result, cx| {
-                if let Some(next) = this.pane_loads.finish(pane_id, generation) {
+                for next in this.pane_loads.finish(pane_id, generation) {
                     this.run_pane_load(next, cx);
                 }
                 let load_result = result.unwrap_or_else(|_| PaneLoadResult {
@@ -376,7 +380,7 @@ impl FilesApp {
         self.run_bg(
             move || job.run(),
             move |this, result, cx| {
-                if let Some(next) = this.quick_preview_loads.finish(0, generation) {
+                for next in this.quick_preview_loads.finish(0, generation) {
                     this.run_quick_preview(next, cx);
                 }
                 let preview = result.unwrap_or_else(|_| QuickPreviewResult::failed(generation, path));

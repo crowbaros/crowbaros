@@ -498,14 +498,16 @@ impl<J> PaneLoadQueue<J> {
         Some(job)
     }
 
-    /// Mark a finished worker (normally or after a panic). Releases its slot and promotes a
-    /// waiting latest job if capacity is now available.
-    pub fn finish(&mut self, pane_id: u64, generation: u64) -> Option<J> {
+    /// Mark a finished worker (normally or after a panic). Releases its slot and promotes every
+    /// waiting latest job that can now run within [`MAX_CANCELLED_IN_FLIGHT`].
+    pub fn finish(&mut self, pane_id: u64, generation: u64) -> Vec<J> {
+        let mut active_freed = false;
         let mut matched = false;
         if let Some(slot) = self.slots.get_mut(&pane_id)
             && slot.active.as_ref().is_some_and(|(g, _)| *g == generation)
         {
             slot.active = None;
+            active_freed = true;
             matched = true;
         } else if let Some(pos) = self
             .cancelled_in_flight
@@ -516,30 +518,46 @@ impl<J> PaneLoadQueue<J> {
             matched = true;
         }
         if !matched {
-            return None;
+            return Vec::new();
         }
 
-        // Prefer promoting a waiting job on the same pane; otherwise promote any pane that was
-        // waiting on the global cancelled-worker cap.
-        let promote_pane = if self.slots.get(&pane_id).is_some_and(|s| s.queued.is_some()) {
-            Some(pane_id)
-        } else {
-            self.slots.iter().find_map(|(&id, s)| s.queued.is_some().then_some(id))
-        };
+        // Prefer promoting the finishing pane first, then any other panes waiting on the global
+        // cancelled-worker cap.
+        let mut candidates = Vec::with_capacity(self.slots.len());
+        if self.slots.contains_key(&pane_id) {
+            candidates.push(pane_id);
+        }
+        for &id in self.slots.keys() {
+            if id != pane_id {
+                candidates.push(id);
+            }
+        }
 
-        let next = if let Some(target_pane) = promote_pane
-            && let Some(slot) = self.slots.get_mut(&target_pane)
-            && let Some((next_gen, next_cancel, next_job)) = slot.queued.take()
-        {
+        let mut promoted = Vec::new();
+        for target_pane in candidates {
+            let Some(slot) = self.slots.get_mut(&target_pane) else {
+                continue;
+            };
+            if slot.queued.is_none() {
+                continue;
+            }
+            let can_promote = if slot.active.is_none() {
+                (active_freed && target_pane == pane_id) || self.cancelled_in_flight.len() < MAX_CANCELLED_IN_FLIGHT
+            } else {
+                self.cancelled_in_flight.len() < MAX_CANCELLED_IN_FLIGHT
+            };
+            if !can_promote {
+                continue;
+            }
             if let Some((active_gen, active_cancel)) = slot.active.take() {
                 active_cancel.store(true, Ordering::Relaxed);
                 self.cancelled_in_flight.push((target_pane, active_gen));
             }
-            slot.active = Some((next_gen, next_cancel));
-            Some(next_job)
-        } else {
-            None
-        };
+            if let Some((next_gen, next_cancel, next_job)) = slot.queued.take() {
+                slot.active = Some((next_gen, next_cancel));
+                promoted.push(next_job);
+            }
+        }
 
         if self
             .slots
@@ -548,7 +566,7 @@ impl<J> PaneLoadQueue<J> {
         {
             self.slots.remove(&pane_id);
         }
-        next
+        promoted
     }
 
     /// Cancel any active or queued job for `pane_id` without waiting on a hung worker.
@@ -873,12 +891,12 @@ mod tests {
 
         // Finishing a non-existent generation does nothing; finishing any cancelled worker frees a
         // slot and immediately promotes the latest queued job (gen 6).
-        assert_eq!(queue.finish(1, 99), None);
-        assert_eq!(queue.finish(1, 1), Some("nav6"));
-        assert_eq!(queue.finish(1, 2), None);
-        assert_eq!(queue.finish(1, 3), None);
-        assert_eq!(queue.finish(1, 4), None);
-        assert_eq!(queue.finish(1, 6), None);
+        assert!(queue.finish(1, 99).is_empty());
+        assert_eq!(queue.finish(1, 1), vec!["nav6"]);
+        assert!(queue.finish(1, 2).is_empty());
+        assert!(queue.finish(1, 3).is_empty());
+        assert!(queue.finish(1, 4).is_empty());
+        assert!(queue.finish(1, 6).is_empty());
 
         // Closing a split pane keeps its still-running cancelled worker counted against the
         // queue-wide cap so repeated split/collapse cycles on a hung mount cannot flood the pool.
@@ -888,14 +906,19 @@ mod tests {
             queue.retain_panes(&[1]);
             assert!(c.load(Ordering::Relaxed));
         }
-        let c_next = Arc::new(AtomicBool::new(false));
+        // When both live panes wait with no active worker while the cap is full, freeing one
+        // retired worker promotes BOTH live panes at once.
+        let c_p1 = Arc::new(AtomicBool::new(false));
+        let c_p2 = Arc::new(AtomicBool::new(false));
         assert_eq!(
-            queue.enqueue(99, 1, c_next, "blocked-by-cap"),
+            queue.enqueue(99, 1, c_p1, "pane99"),
             None,
             "retired hung split-pane workers remain counted until they finish"
         );
-        // Once one retired split-pane worker finishes, the waiting pane is promoted.
-        assert_eq!(queue.finish(10, 1), Some("blocked-by-cap"));
+        assert_eq!(queue.enqueue(100, 1, c_p2, "pane100"), None);
+        let mut promoted = queue.finish(10, 1);
+        promoted.sort_unstable();
+        assert_eq!(promoted, vec!["pane100", "pane99"]);
     }
 
     #[test]
