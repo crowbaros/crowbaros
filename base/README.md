@@ -280,8 +280,10 @@ asks.
   for settings as well, and GTK's would report GNOME's, which nothing in
   CrowbarOS sets. So settings come from ours alone.
 
-The picker is GTK's own window. It is not yet attached to the window that
-asked for it, as Fulcrum does not offer `xdg-foreign`.
+The picker is GTK's own window. To attach it to the window of the app that
+asked, GTK's backend uses `xdg-foreign`, which Fulcrum offers: a dialog with a
+parent opens over it, on its workspace, and stays above it. The lab's portal
+scenario asks with no parent window, so it does not show the attachment.
 
 ## The person's account
 
