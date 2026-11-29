@@ -171,8 +171,8 @@ with a restart entry in its log, and stays under 50 MiB idle, that the
 person's session bus answers them at `/run/user/1003/bus` as the launcher
 started it, in the apps' environment, comes back from the same launcher after
 a kill, and refuses root, the shell's account, and the compositor's, that a
-login shell and a command over SSH as the person find the bus and the shell's
-login does not, that the image
+login shell and a command over SSH as the person find the bus, and a login
+shell as the shell's account does not, that the image
 holds no retired Harness, no Node.js, and no `crowbar-agent` service, and that
 the kernel logged nothing critical.
 
@@ -212,7 +212,7 @@ says. Nothing in the desktop runs as root to start an app.
 - Before it serves, the launcher starts the person's session bus
   ([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)),
   `dbus-daemon --session`, as the person, at `/run/user/1003/bus`, and starts
-  it again whenever it exits. Every app it starts, and Lever, gets
+  it again whenever it exits or stops answering there. Every app it starts, and Lever, gets
   `DBUS_SESSION_BUS_ADDRESS` for it. The bus runs in the apps' environment, so
   a service it starts on demand has it too. Only the person may connect: the
   runtime directory is theirs alone, and the bus takes their UID alone. A login

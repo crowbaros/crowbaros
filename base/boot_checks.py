@@ -262,6 +262,8 @@ BUS_ADDRESS = f"unix:path={BUS_SOCKET}"
 BUS_COMMAND = f"/usr/bin/dbus-daemon --session --nofork --nopidfile --address={BUS_ADDRESS}"
 LAUNCHER_PROGRAM = "/usr/local/bin/crowbar-helpers"
 LIST_NAMES = "--print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames"
+# Counts the lines of an answer to `ListNames` that name the bus itself.
+COUNT_BUS_NAME = "grep -c '\"org.freedesktop.DBus\"'"
 # In the guest: the bus's process, the launcher's, and `ask ACCOUNT`, which
 # asks the bus for its names as that account and prints how many times the
 # bus's own name is in the answer.
@@ -269,8 +271,7 @@ BUS_IN_GUEST = (
     f"bus() {{ pgrep -x -f '{BUS_COMMAND}'; }}; "
     "launcher() { sv status /var/service/crowbar-launcher | "
     "sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'; }; "
-    f"ask() {{ chpst -u \"$1\" dbus-send --bus={BUS_ADDRESS} {LIST_NAMES} 2>&1 "
-    "| grep -c '\"org.freedesktop.DBus\"'; }; "
+    f"ask() {{ chpst -u \"$1\" dbus-send --bus={BUS_ADDRESS} {LIST_NAMES} 2>&1 | {COUNT_BUS_NAME}; }}; "
 )
 
 
@@ -280,19 +281,20 @@ def bus_report(prefix):
     how many times the bus's own name is in its answer to `ListNames`."""
     return (f"echo \"{prefix}address $DBUS_SESSION_BUS_ADDRESS\"; "
             f"echo \"{prefix}runtime $XDG_RUNTIME_DIR\"; "
-            f"echo \"{prefix}answer $(dbus-send --session {LIST_NAMES} 2>&1 "
-            "| grep -c '\"org.freedesktop.DBus\"')\"")
+            f"echo \"{prefix}answer $(dbus-send --session {LIST_NAMES} 2>&1 | {COUNT_BUS_NAME})\"")
 
 
 def session_bus_answers(out):
     """Whether the person's session bus answers the person at its socket in
     their runtime directory, which is theirs alone, runs as them, was started
-    by the launcher, and has the apps' environment, so a service it starts on
-    demand has it too."""
+    by the launcher, which logged it answering before it served, and has the
+    apps' environment, so a service it starts on demand has it too."""
     lines = labelled(out)
     env = dict(line.split("=", 1) for line in lines.get("env", []) if "=" in line)
     uid = str(image.PERSON_UID)
+    ready = only(lines, "ready") or ""
     return (only(lines, "answer") == "1"
+            and ready.isdigit() and int(ready) >= 1
             and only(lines, "directory") == f"{uid} 700"
             and only(lines, "socket") == f"{uid} socket"
             and only(lines, "process") == " ".join([uid] * 4)
@@ -341,7 +343,7 @@ def only_the_person_reaches_the_session_bus(out):
     account, and the compositor's."""
     lines = labelled(out)
     return only(lines, "person") == "1" and all(
-        only(lines, label) == "0" for label in ("root", "shell", "other"))
+        only(lines, label) == "0" for label in ("root", "shell", "compositor"))
 
 
 # Retired Pi Durable Harness, Node.js, and `crowbar-agent` service artifacts
@@ -595,43 +597,6 @@ CHECKS = [
      + f"[ -S /run/user/{image.PERSON_UID}/pulse/native ] && echo 'pulse-socket yes' || echo 'pulse-socket no'; "
      f"su -s /bin/sh \"$u\" -c 'XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} wpctl status'",
      lambda out: pipewire_audio_ready(out)),
-    # The person's session bus (ADR 0041), after PipeWire's check, as killing
-    # the bus below may disturb what is connected to it. Waits for the bus
-    # to answer the person, for at most 30s.
-    ("the launcher's session bus answers the person in their runtime directory",
-     PERSON_IN_GUEST + BUS_IN_GUEST
-     + wait_in_guest("p=$(bus); [ -n \"$p\" ] && [ \"$(ask \"$u\")\" = 1 ]")
-     + "echo \"answer $(ask \"$u\")\"; "
-     f"stat -c 'directory %u %a' /run/user/{image.PERSON_UID}; "
-     f"stat -c 'socket %u %F' {BUS_SOCKET}; "
-     "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$p/status\"; "
-     "echo \"parent $(readlink \"/proc/$(awk '/^PPid:/ {print $2}' \"/proc/$p/status\")/exe\")\"; "
-     "tr '\\0' '\\n' < \"/proc/$p/environ\" | sed 's/^/env /'",
-     lambda out: session_bus_answers(out)),
-    ("the launcher starts the session bus again after a kill, and logs it",
-     PERSON_IN_GUEST + BUS_IN_GUEST
-     + "l=$(launcher); b=$(bus); kill -KILL \"$b\"; a=; "
-     + wait_in_guest("a=$(bus); [ -n \"$a\" ] && [ \"$a\" != \"$b\" ] && [ \"$(ask \"$u\")\" = 1 ]")
-     + "echo \"before $b\"; echo \"after $a\"; echo \"answer $(ask \"$u\")\"; "
-     "echo \"launcher-before $l\"; echo \"launcher-after $(launcher)\"; "
-     "echo \"logged $(grep -c \"The session bus, process $b, exited\" /var/log/crowbar-launcher.log)\"",
-     lambda out: session_bus_restarted(out)),
-    # su -l starts a login shell with a clean environment, as a console
-    # login does, so what it finds comes from /etc/profile.d.
-    ("a login shell as the person finds the session bus, and the shell's account's does not",
-     PERSON_IN_GUEST
-     + f"su -l \"$u\" -c {shlex.quote(bus_report('login-'))}; "
-     f"su -l crowbar-shell -s /bin/sh -c {shlex.quote(bus_report('shell-'))}",
-     lambda out: logins_find_the_session_bus(out)),
-    # A command over SSH reads no profile: sshd gives the person these.
-    ("a command over SSH as the person finds the session bus",
-     bus_report(""),
-     lambda out: ssh_finds_the_session_bus(out), "person"),
-    ("only the person may connect to their session bus",
-     PERSON_IN_GUEST + BUS_IN_GUEST
-     + "echo \"person $(ask \"$u\")\"; echo \"root $(ask root)\"; "
-     "echo \"shell $(ask crowbar-shell)\"; echo \"other $(ask crowbar-compositor)\"",
-     lambda out: only_the_person_reaches_the_session_bus(out)),
     ("bluetoothd is supervised and reachable over system D-Bus",
      wait_in_guest("dbus-send --system --print-reply --dest=org.bluez / "
                    "org.freedesktop.DBus.ObjectManager.GetManagedObjects >/dev/null 2>&1")
@@ -657,6 +622,44 @@ CHECKS = [
     ("OpenCode answers through Lever against the stub Model, asks before a command, and runs it as the person once answered",
      OPENCODE_STUB_CHECK,
      lambda out: opencode_stub_turn_ok(out)),
+    # The person's session bus (ADR 0041), after the checks of what may use
+    # it, as killing the bus, last, may disturb what is connected to it. Waits
+    # for the bus to answer the person, for at most 30s.
+    ("the launcher's session bus answers the person in their runtime directory",
+     PERSON_IN_GUEST + BUS_IN_GUEST
+     + wait_in_guest("p=$(bus); [ -n \"$p\" ] && [ \"$(ask \"$u\")\" = 1 ]")
+     + "echo \"answer $(ask \"$u\")\"; "
+     "echo \"ready $(grep -c 'The session bus answers at' /var/log/crowbar-launcher.log)\"; "
+     f"stat -c 'directory %u %a' /run/user/{image.PERSON_UID}; "
+     f"stat -c 'socket %u %F' {BUS_SOCKET}; "
+     "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$p/status\"; "
+     "echo \"parent $(readlink \"/proc/$(awk '/^PPid:/ {print $2}' \"/proc/$p/status\")/exe\")\"; "
+     "tr '\\0' '\\n' < \"/proc/$p/environ\" | sed 's/^/env /'",
+     lambda out: session_bus_answers(out)),
+    # su -l starts a login shell with a clean environment, as a console
+    # login does, so what it finds comes from /etc/profile.d.
+    ("a login shell as the person finds the session bus, and the shell's account's does not",
+     PERSON_IN_GUEST
+     + f"su -l \"$u\" -c {shlex.quote(bus_report('login-'))}; "
+     f"su -l crowbar-shell -s /bin/sh -c {shlex.quote(bus_report('shell-'))}",
+     lambda out: logins_find_the_session_bus(out)),
+    # A command over SSH reads no profile: sshd gives the person these.
+    ("a command over SSH as the person finds the session bus",
+     bus_report(""),
+     lambda out: ssh_finds_the_session_bus(out), "person"),
+    ("only the person may connect to their session bus",
+     PERSON_IN_GUEST + BUS_IN_GUEST
+     + "echo \"person $(ask \"$u\")\"; echo \"root $(ask root)\"; "
+     "echo \"shell $(ask crowbar-shell)\"; echo \"compositor $(ask crowbar-compositor)\"",
+     lambda out: only_the_person_reaches_the_session_bus(out)),
+    ("the launcher starts the session bus again after a kill, and logs it",
+     PERSON_IN_GUEST + BUS_IN_GUEST
+     + "l=$(launcher); b=$(bus); kill -KILL \"$b\"; a=; "
+     + wait_in_guest("a=$(bus); [ -n \"$a\" ] && [ \"$a\" != \"$b\" ] && [ \"$(ask \"$u\")\" = 1 ]")
+     + "echo \"before $b\"; echo \"after $a\"; echo \"answer $(ask \"$u\")\"; "
+     "echo \"launcher-before $l\"; echo \"launcher-after $(launcher)\"; "
+     "echo \"logged $(grep -c \"The session bus, process $b, \" /var/log/crowbar-launcher.log)\"",
+     lambda out: session_bus_restarted(out)),
     # ADR 0036 retired the Pi Durable Harness and Node.js: fail if the image
     # still carries any Harness files, Node.js, or the `crowbar-agent` service.
     ("the image holds no Harness, no Node.js, and no crowbar-agent service",

@@ -256,12 +256,12 @@ fn start_session_bus(person: &Account) {
     let socket = session_bus::socket(person.uid);
     let locale = app::system_locale(Path::new(app::LOCALE));
     let person = person.clone();
-    let mut start = {
+    let mut spawn = {
         let socket = socket.clone();
-        move || session_bus::daemon_command(session_bus::DAEMON, &socket, &person, &locale).spawn()
+        move || session_bus::daemon_command(&socket, &person, &locale).spawn()
     };
     let mut log = |line: &str| eprintln!("crowbar-launcher: {line}");
-    let first = session_bus::start(&mut start, &socket, session_bus::TIMING)
+    let first = session_bus::start(&mut spawn, &socket, session_bus::TIMING)
         .inspect(|bus| {
             log(&format!(
                 "The session bus answers at {}, as process {}",
@@ -272,7 +272,7 @@ fn start_session_bus(person: &Account) {
         .inspect_err(|error| log(error))
         .ok();
     std::thread::spawn(move || {
-        session_bus::keep_running(first, &mut start, &socket, session_bus::TIMING, &mut log, None)
+        session_bus::keep_running(first, &mut spawn, &socket, session_bus::TIMING, &mut log, None)
     });
 }
 

@@ -1022,6 +1022,7 @@ class SessionBusChecks(unittest.TestCase):
         uid = self.UID
         good = '\n'.join([
             'answer 1',
+            'ready 1',
             f'directory {uid} 700',
             f'socket {uid} socket',
             f'process {uid} {uid} {uid} {uid}',
@@ -1035,6 +1036,8 @@ class SessionBusChecks(unittest.TestCase):
         ]) + '\n'
         self.assertTrue(ok(good))
         for before, after in (('answer 1', 'answer 0'),
+                              ('ready 1', 'ready 0'),
+                              ('ready 1\n', ''),
                               (f'directory {uid} 700', f'directory {uid} 755'),
                               (f'socket {uid} socket', 'socket 0 socket'),
                               (f'process {uid} {uid} {uid} {uid}', f'process 0 0 0 0'),
@@ -1079,18 +1082,22 @@ class SessionBusChecks(unittest.TestCase):
 
     def test_only_the_person_reaches_the_bus(self):
         _, ok, _ = self.check('only the person may connect to their session bus')
-        good = 'person 1\nroot 0\nshell 0\nother 0\n'
+        good = 'person 1\nroot 0\nshell 0\ncompositor 0\n'
         self.assertTrue(ok(good))
-        for label in ('root', 'shell', 'other'):
+        for label in ('root', 'shell', 'compositor'):
             self.assertFalse(ok(good.replace(f'{label} 0', f'{label} 1')), label)
         self.assertFalse(ok(good.replace('person 1', 'person 0')))
 
-    def test_the_bus_checks_come_after_pipewires(self):
+    def test_the_bus_checks_come_after_what_may_use_it_and_the_kill_comes_last(self):
         names = [name for name, *_ in boot_checks.CHECKS]
-        pipewire = names.index('PipeWire and WirePlumber serve a working audio graph for the person')
-        for name in names:
-            if 'session bus' in name:
-                self.assertGreater(names.index(name), pipewire, name)
+        bus = [i for i, name in enumerate(names) if 'session bus' in name]
+        self.assertEqual(len(bus), 5)
+        for before in ('PipeWire and WirePlumber serve a working audio graph for the person',
+                       'mpv runs cleanly as the person and handles video and audio MIME defaults',
+                       "Lever runs as the person, in an app's environment, with its state theirs alone"):
+            self.assertLess(names.index(before), bus[0], before)
+        self.assertEqual(names[bus[-1]], 'the launcher starts the session bus again after a kill, and logs it')
+        self.assertIn('The session bus, process $b, ', self.checks[names[bus[-1]]][0])
 
     def test_the_image_gives_logins_and_pipewire_the_bus(self):
         script = (rootfs.HERE / 'host/image.sh').read_text()

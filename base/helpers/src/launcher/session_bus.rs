@@ -1,6 +1,6 @@
 //! The person's session bus (ADR 0041). The launcher starts it as the
 //! person, at the standard place in their runtime directory, before it serves
-//! the shell, and starts it again whenever it exits.
+//! the shell, and starts it again whenever it exits or stops answering.
 //!
 //! The bus runs in the apps' environment, so a service it starts on demand,
 //! as D-Bus activation does, finds the compositor, the desktop's name, and
@@ -19,16 +19,19 @@ use std::time::{Duration, Instant};
 /// Void's D-Bus daemon.
 pub const DAEMON: &str = "/usr/bin/dbus-daemon";
 
-/// How long the launcher waits for a bus to answer, and how long it pauses
-/// after one exits before it starts the next.
+/// How long the launcher waits for a bus to answer, how often it asks a
+/// running one whether it still does, and how long it pauses after one ends
+/// before it starts the next.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
     pub answer: Duration,
+    pub check: Duration,
     pub pause: Duration,
 }
 
 pub const TIMING: Timing = Timing {
     answer: Duration::from_secs(10),
+    check: Duration::from_secs(2),
     pause: Duration::from_secs(1),
 };
 
@@ -37,28 +40,38 @@ pub fn socket(uid: u32) -> PathBuf {
     PathBuf::from(format!("/run/user/{uid}/bus"))
 }
 
+/// The address of a bus at this socket.
+pub fn address_at(socket: &Path) -> String {
+    format!("unix:path={}", socket.display())
+}
+
 /// The address every app and login is given.
 pub fn address(uid: u32) -> String {
-    format!("unix:path={}", socket(uid).display())
+    address_at(&socket(uid))
 }
 
 /// `dbus-daemon --session` at `socket`, in the apps' environment and the
-/// person's home. It ends when the launcher does.
-pub fn daemon_command(program: &str, socket: &Path, person: &Account, locale: &str) -> Command {
-    let mut command = app::app_command(program, person, locale);
+/// person's home. It ends when the thread that starts it does, so when the
+/// launcher does.
+pub fn daemon_command(socket: &Path, person: &Account, locale: &str) -> Command {
+    let mut command = app::app_command(DAEMON, person, locale);
     command
         .args(["--session", "--nofork", "--nopidfile"])
-        .arg(format!("--address=unix:path={}", socket.display()))
+        .arg(format!("--address={}", address_at(socket)))
         .stdin(Stdio::null());
     sys::end_with_parent(&mut command);
     command
+}
+
+fn answers(socket: &Path) -> bool {
+    UnixStream::connect(socket).is_ok()
 }
 
 /// Waits until `socket` takes a connection, while `child` still runs.
 pub fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     loop {
-        if UnixStream::connect(socket).is_ok() {
+        if answers(socket) {
             return Ok(());
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -75,10 +88,10 @@ pub fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration
     }
 }
 
-/// Starts a bus with `start` and waits until it answers. One that does not
+/// Starts a bus with `spawn` and waits until it answers. One that does not
 /// is stopped.
-pub fn start(start: &mut dyn FnMut() -> io::Result<Child>, socket: &Path, timing: Timing) -> Result<Child, String> {
-    let mut child = start().map_err(|e| format!("The session bus could not start: {e}"))?;
+pub fn start(spawn: &mut dyn FnMut() -> io::Result<Child>, socket: &Path, timing: Timing) -> Result<Child, String> {
+    let mut child = spawn().map_err(|e| format!("The session bus could not start: {e}"))?;
     if let Err(error) = wait_until_it_answers(&mut child, socket, timing.answer) {
         let _ = child.kill();
         let _ = child.wait();
@@ -87,12 +100,40 @@ pub fn start(start: &mut dyn FnMut() -> io::Result<Child>, socket: &Path, timing
     Ok(child)
 }
 
-/// Keeps a bus running: waits for `current` to exit, says so, and starts the
-/// next, `restarts` times, or for good when that is None. Gives back the bus
-/// that is running when it stops.
+/// Waits until a running bus exits, or stops answering at `socket`, and then
+/// stops it, and says which. A bus whose socket was taken from it, as an
+/// older bus that is shutting down deletes its own, would otherwise run on
+/// where no app can reach it.
+fn watch(child: &mut Child, socket: &Path, timing: Timing) -> String {
+    let pid = child.id();
+    loop {
+        std::thread::sleep(timing.check);
+        match child.try_wait() {
+            Ok(Some(status)) => return format!("The session bus, process {pid}, exited: {status}"),
+            Ok(None) if answers(socket) => continue,
+            Ok(None) => {
+                let _ = child.kill();
+                let status = child.wait().map_or_else(|e| e.to_string(), |s| s.to_string());
+                return format!(
+                    "The session bus, process {pid}, no longer answered at {}, and was stopped: {status}",
+                    socket.display()
+                );
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return format!("The session bus, process {pid}, could not be watched: {error}");
+            }
+        }
+    }
+}
+
+/// Keeps a bus running: watches `current` until it ends, says so, and starts
+/// the next, `restarts` times, or for good when that is None. Gives back the
+/// bus that is running when it stops.
 pub fn keep_running(
     mut current: Option<Child>,
-    start_bus: &mut dyn FnMut() -> io::Result<Child>,
+    spawn: &mut dyn FnMut() -> io::Result<Child>,
     socket: &Path,
     timing: Timing,
     log: &mut dyn FnMut(&str),
@@ -101,17 +142,11 @@ pub fn keep_running(
     let mut started = 0;
     while restarts.is_none_or(|most| started < most) {
         if let Some(mut child) = current.take() {
-            let pid = child.id();
-            match child.wait() {
-                Ok(status) => log(&format!("The session bus, process {pid}, exited: {status}")),
-                Err(error) => log(&format!(
-                    "The session bus, process {pid}, could not be waited for: {error}"
-                )),
-            }
+            log(&watch(&mut child, socket, timing));
         }
         std::thread::sleep(timing.pause);
         started += 1;
-        match start(start_bus, socket, timing) {
+        match start(spawn, socket, timing) {
             Ok(child) => {
                 log(&format!("The session bus started again, as process {}", child.id()));
                 current = Some(child);
@@ -130,6 +165,7 @@ mod tests {
 
     const QUICK: Timing = Timing {
         answer: Duration::from_secs(5),
+        check: Duration::from_millis(20),
         pause: Duration::from_millis(10),
     };
 
@@ -147,12 +183,13 @@ mod tests {
     fn the_bus_is_at_the_standard_place_in_the_persons_runtime_directory() {
         assert_eq!(socket(1003), Path::new("/run/user/1003/bus"));
         assert_eq!(address(1003), "unix:path=/run/user/1003/bus");
+        assert_eq!(address_at(Path::new("/tmp/x/bus")), "unix:path=/tmp/x/bus");
     }
 
     #[test]
     fn the_bus_runs_in_the_apps_environment_alone_and_in_the_persons_home() {
         let alex = person(Path::new("/home/alex"));
-        let command = daemon_command(DAEMON, &socket(1003), &alex, "en_GB.UTF-8");
+        let command = daemon_command(&socket(1003), &alex, "en_GB.UTF-8");
         assert_eq!(command.get_program(), DAEMON);
         let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
@@ -279,6 +316,44 @@ mod tests {
     }
 
     #[test]
+    fn a_bus_whose_socket_is_taken_from_it_is_stopped_and_started_again() {
+        let dir = TempDir::new();
+        let path = dir.0.join("bus");
+        // Stand-in buses that run until stopped; the test plays each one's
+        // socket.
+        let mut listener = Some(UnixListener::bind(&path).unwrap());
+        let mut spawn = || Command::new("/bin/sleep").arg("30").spawn();
+        let first = start(&mut spawn, &path, QUICK).unwrap();
+        let pid = first.id();
+        // An older bus, shutting down, deletes the socket the new one bound.
+        drop(listener.take());
+        std::fs::remove_file(&path).unwrap();
+        let mut logged = Vec::new();
+        let mut spawn_and_bind = || {
+            listener = Some(UnixListener::bind(&path)?);
+            Command::new("/bin/sleep").arg("30").spawn()
+        };
+        let mut last = keep_running(
+            Some(first),
+            &mut spawn_and_bind,
+            &path,
+            QUICK,
+            &mut |line| logged.push(line.to_string()),
+            Some(1),
+        )
+        .unwrap();
+        assert!(
+            logged[0].starts_with(&format!("The session bus, process {pid}, no longer answered at")),
+            "{logged:?}"
+        );
+        assert!(logged[0].contains("was stopped: signal: 9"), "{logged:?}");
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+        assert!(logged[1].contains("started again"), "{logged:?}");
+        last.kill().unwrap();
+        last.wait().unwrap();
+    }
+
+    #[test]
     fn a_bus_that_cannot_start_is_tried_again() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
@@ -313,7 +388,7 @@ mod tests {
         let path = home.0.join("bus");
         let mut alex = person(&home.0);
         alex.uid = sys::uid();
-        let mut start_bus = || daemon_command(DAEMON, &path, &alex, "C.UTF-8").spawn();
+        let mut start_bus = || daemon_command(&path, &alex, "C.UTF-8").spawn();
         let mut first = start(&mut start_bus, &path, QUICK).unwrap();
         let pid = first.id();
         first.kill().unwrap();

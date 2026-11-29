@@ -160,13 +160,19 @@ pub fn new_session(command: &mut Command) {
 }
 
 /// Has the command's process sent SIGTERM when the thread that starts it
-/// ends, as it does when the process ends.
+/// ends, as it does when the process ends. If this process has ended before
+/// the command runs, the command does not run.
 pub fn end_with_parent(command: &mut Command) {
-    // SAFETY: prctl is async-signal-safe, as pre_exec requires.
+    // SAFETY: a plain system call, before the fork.
+    let parent = unsafe { libc::getpid() };
+    // SAFETY: prctl and getppid are async-signal-safe, as pre_exec requires.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) < 0 {
                 Err(io::Error::last_os_error())
+            } else if libc::getppid() != parent {
+                // Not io::Error::other, which allocates.
+                Err(io::Error::from_raw_os_error(libc::ESRCH))
             } else {
                 Ok(())
             }
