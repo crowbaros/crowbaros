@@ -63,19 +63,24 @@ pub fn daemon_command(socket: &Path, person: &Account, locale: &str) -> Command 
     command
 }
 
-fn answers(socket: &Path) -> bool {
-    UnixStream::connect(socket).is_ok()
+/// Whether `pid` answers at `socket`: it takes a connection, and the process
+/// that listens there is `pid`, not an older bus that has not gone yet.
+fn answers(socket: &Path, pid: u32) -> bool {
+    UnixStream::connect(socket)
+        .and_then(|stream| sys::peer_pid(&stream))
+        .is_ok_and(|listener| listener == pid)
 }
 
-/// Waits until `socket` takes a connection, while `child` still runs.
+/// Waits until `child` answers at `socket`, while it still runs.
 pub fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
+    let pid = child.id();
     loop {
-        if answers(socket) {
-            return Ok(());
-        }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return Err(format!("The session bus exited before it answered: {status}"));
+        }
+        if answers(socket, pid) {
+            return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(format!(
@@ -88,9 +93,26 @@ pub fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration
     }
 }
 
-/// Starts a bus with `spawn` and waits until it answers. One that does not
-/// is stopped.
+/// Waits, up to `timeout`, until an older bus that still answers at
+/// `socket`, as one does for a moment while the launcher restarts and the
+/// old bus shuts down, has gone and taken its socket with it. On its way out
+/// it deletes its socket, so a new bus that bound there first would lose its
+/// own. A socket nothing answers at is a gone bus's, and a new one replaces
+/// it at once.
+fn wait_for_an_older_bus_to_go(socket: &Path, timeout: Duration) {
+    if UnixStream::connect(socket).is_err() {
+        return;
+    }
+    let deadline = Instant::now() + timeout;
+    while socket.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Starts a bus with `spawn`, once an older one has gone, and waits until it
+/// answers. One that does not is stopped.
 pub fn start(spawn: &mut dyn FnMut() -> io::Result<Child>, socket: &Path, timing: Timing) -> Result<Child, String> {
+    wait_for_an_older_bus_to_go(socket, timing.answer);
     let mut child = spawn().map_err(|e| format!("The session bus could not start: {e}"))?;
     if let Err(error) = wait_until_it_answers(&mut child, socket, timing.answer) {
         let _ = child.kill();
@@ -110,7 +132,7 @@ fn watch(child: &mut Child, socket: &Path, timing: Timing) -> String {
         std::thread::sleep(timing.check);
         match child.try_wait() {
             Ok(Some(status)) => return format!("The session bus, process {pid}, exited: {status}"),
-            Ok(None) if answers(socket) => continue,
+            Ok(None) if answers(socket, pid) => continue,
             Ok(None) => {
                 let _ = child.kill();
                 let status = child.wait().map_or_else(|e| e.to_string(), |s| s.to_string());
@@ -218,22 +240,104 @@ mod tests {
         assert_eq!(command.get_current_dir(), Some(Path::new("/home/alex")));
     }
 
+    /// A stand-in bus: this test binary again, running `a_stand_in_bus`
+    /// alone, which listens at `socket` itself, as dbus-daemon does, for
+    /// `seconds` and then exits.
+    fn stand_in(socket: &Path, seconds: f64) -> io::Result<Child> {
+        Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "launcher::session_bus::tests::a_stand_in_bus",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env("CROWBAR_STAND_IN_BUS", socket)
+            .env("CROWBAR_STAND_IN_FOR", seconds.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    }
+
     #[test]
-    fn a_bus_is_ready_once_its_socket_takes_a_connection() {
+    #[ignore = "a stand-in bus, which other tests start"]
+    fn a_stand_in_bus() {
+        let Some(socket) = std::env::var_os("CROWBAR_STAND_IN_BUS") else {
+            return;
+        };
+        let seconds: f64 = std::env::var("CROWBAR_STAND_IN_FOR").unwrap().parse().unwrap();
+        // As dbus-daemon does, it replaces a socket left at its path.
+        let _ = std::fs::remove_file(&socket);
+        let _listener = UnixListener::bind(&socket).unwrap();
+        std::thread::sleep(Duration::from_secs_f64(seconds));
+        // Ends while it still listens, as a bus does, and not after the
+        // test harness has closed the socket and reported.
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn a_bus_is_ready_once_it_answers_at_its_socket() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
-        let mut child = Command::new("/bin/sleep").arg("5").spawn().unwrap();
-        let waiting = {
-            let path = path.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                UnixListener::bind(&path).unwrap()
-            })
-        };
+        let mut child = stand_in(&path, 5.0).unwrap();
         assert_eq!(wait_until_it_answers(&mut child, &path, QUICK.answer), Ok(()));
-        drop(waiting.join().unwrap());
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn an_older_bus_that_still_answers_is_not_taken_for_the_new_one() {
+        let dir = TempDir::new();
+        let path = dir.0.join("bus");
+        // An older bus, shutting down, still answers at the socket.
+        let _older = UnixListener::bind(&path).unwrap();
+        let short = Duration::from_millis(200);
+        let mut silent = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        let never = wait_until_it_answers(&mut silent, &path, short).unwrap_err();
+        assert!(never.contains("did not answer"), "{never}");
+        let _ = silent.kill();
+        let _ = silent.wait();
+        let mut failed = Command::new("/bin/false").spawn().unwrap();
+        // Until it has exited, and is not yet reaped.
+        let stat = format!("/proc/{}/stat", failed.id());
+        while !std::fs::read_to_string(&stat).is_ok_and(|s| s.rsplit(") ").next().is_some_and(|f| f.starts_with('Z'))) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let exited = wait_until_it_answers(&mut failed, &path, short).unwrap_err();
+        assert!(exited.contains("exited before it answered"), "{exited}");
+    }
+
+    #[test]
+    fn a_new_bus_starts_once_an_older_one_that_still_answers_has_gone() {
+        let dir = TempDir::new();
+        let path = dir.0.join("bus");
+        // An older bus, shutting down: it answers for a moment, and then
+        // deletes its socket on its way out.
+        let older = UnixListener::bind(&path).unwrap();
+        let going = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(older);
+                std::fs::remove_file(&path).unwrap();
+            })
+        };
+        let mut socket_at_start = None;
+        let mut spawn = || {
+            socket_at_start = Some(path.exists());
+            stand_in(&path, 5.0)
+        };
+        let started = start(&mut spawn, &path, QUICK);
+        going.join().unwrap();
+        assert_eq!(
+            socket_at_start,
+            Some(false),
+            "the new bus started while the older one answered"
+        );
+        let mut bus = started.unwrap();
+        assert!(answers(&path, bus.id()));
+        let _ = bus.kill();
+        let _ = bus.wait();
     }
 
     #[test]
@@ -287,13 +391,11 @@ mod tests {
     fn a_bus_that_exits_is_started_again_and_each_restart_is_logged() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
-        // A stand-in bus: it answers at once, as its socket is already
-        // bound, and exits a moment later.
-        let _listener = UnixListener::bind(&path).unwrap();
+        // Stand-in buses that answer, and exit a moment later.
         let mut starts = 0;
         let mut start_bus = || {
             starts += 1;
-            Command::new("/bin/sleep").arg("0.05").spawn()
+            stand_in(&path, 0.3)
         };
         let first = start(&mut start_bus, &path, QUICK).unwrap();
         let mut logged = Vec::new();
@@ -307,7 +409,9 @@ mod tests {
         );
         let _ = last.unwrap().wait();
         assert_eq!(starts, 3);
-        let exits = logged.iter().filter(|l| l.contains("exited: exit status: 0")).count();
+        // A bus that is exiting has closed its socket a moment before it
+        // can be reaped, so the watcher may find it silent rather than gone.
+        let exits = logged.iter().filter(|l| l.ends_with(": exit status: 0")).count();
         let again = logged
             .iter()
             .filter(|l| l.contains("started again, as process"))
@@ -319,23 +423,16 @@ mod tests {
     fn a_bus_whose_socket_is_taken_from_it_is_stopped_and_started_again() {
         let dir = TempDir::new();
         let path = dir.0.join("bus");
-        // Stand-in buses that run until stopped; the test plays each one's
-        // socket.
-        let mut listener = Some(UnixListener::bind(&path).unwrap());
-        let mut spawn = || Command::new("/bin/sleep").arg("30").spawn();
+        // Stand-in buses that run until stopped.
+        let mut spawn = || stand_in(&path, 30.0);
         let first = start(&mut spawn, &path, QUICK).unwrap();
         let pid = first.id();
         // An older bus, shutting down, deletes the socket the new one bound.
-        drop(listener.take());
         std::fs::remove_file(&path).unwrap();
         let mut logged = Vec::new();
-        let mut spawn_and_bind = || {
-            listener = Some(UnixListener::bind(&path)?);
-            Command::new("/bin/sleep").arg("30").spawn()
-        };
         let mut last = keep_running(
             Some(first),
-            &mut spawn_and_bind,
+            &mut spawn,
             &path,
             QUICK,
             &mut |line| logged.push(line.to_string()),
