@@ -1106,4 +1106,20 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn primary_drawer_button_keeps_accent_fill_when_focused_or_hovered() {
+        let p = crate::appearance::Palette::default();
+        let primary = super::render::button_colors(p, true);
+        assert_eq!(primary.bg, Some(p.accent));
+        assert_eq!(primary.text, p.on_accent);
+        assert_eq!(primary.focus_bg, Some(p.accent));
+        assert_ne!(primary.focus_bg, Some(p.surface));
+        assert_eq!(primary.hover_bg, None);
+
+        let secondary = super::render::button_colors(p, false);
+        assert_eq!(secondary.text, p.text);
+        assert_eq!(secondary.focus_bg, Some(p.surface));
+        assert_eq!(secondary.hover_bg, Some(p.surface));
+    }
 }

@@ -873,3 +873,31 @@ fn closed_drawer_ignores_catalog_fetches_on_status_change() {
         AgentCommand::FetchCommands { .. } | AgentCommand::FetchModes { .. }
     )));
 }
+
+#[test]
+fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
+    let mut ctrl = AgentController::new(true, None, None);
+    let _ = ctrl.handle_event(AgentEvent::Connected {
+        status: status(false, false),
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+
+    let launch = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
+    assert!(launch.contains(&AgentEffect::AgentKeyboard(false)));
+    assert!(launch.contains(&AgentEffect::LaunchSignIn));
+
+    let completed = ctrl.handle_event(AgentEvent::Offer(Offer {
+        free_hosted_models: false,
+        ..sample_offer()
+    }));
+    assert!(!ctrl.state().needs_model_choice());
+    assert!(!ctrl.state().sign_in_launched);
+    assert!(completed.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert!(
+        completed.contains(&AgentEffect::AgentKeyboard(true)),
+        "expected AgentKeyboard(true) after sign-in completes, got {completed:?}"
+    );
+}

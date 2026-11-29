@@ -701,7 +701,7 @@ impl Element for ComposerElement {
         let line_height = px(LINE_HEIGHT);
         let scroll_y = prepaint.scroll_y;
         let lines = std::mem::take(&mut prepaint.lines);
-        let focused = focus_handle.is_focused(window);
+        let focused = focus_handle.is_focused(window) && window.is_window_active();
         let selection = std::mem::take(&mut prepaint.selection);
         let caret = prepaint.cursor.take();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {

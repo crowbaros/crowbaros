@@ -24,6 +24,45 @@ use crate::{
 /// The most rows of a list shown at once. A longer list moves with the keys.
 const LIST_ROWS: usize = 10;
 
+/// Background, border, and text colors for a drawer button across its default,
+/// keyboard-focused, and hovered states. Primary buttons keep their accent fill
+/// under focus and hover so `on_accent` text never loses contrast against a
+/// dark surface background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ButtonColors {
+    pub(crate) bg: Option<u32>,
+    pub(crate) border: u32,
+    pub(crate) text: u32,
+    pub(crate) focus_bg: Option<u32>,
+    pub(crate) focus_border: u32,
+    pub(crate) hover_bg: Option<u32>,
+    pub(crate) hover_opacity: Option<f32>,
+}
+
+pub(crate) fn button_colors(p: Palette, primary: bool) -> ButtonColors {
+    if primary {
+        ButtonColors {
+            bg: Some(p.accent),
+            border: p.accent,
+            text: p.on_accent,
+            focus_bg: Some(p.accent),
+            focus_border: p.text,
+            hover_bg: None,
+            hover_opacity: Some(0.9),
+        }
+    } else {
+        ButtonColors {
+            bg: None,
+            border: p.line,
+            text: p.text,
+            focus_bg: Some(p.surface),
+            focus_border: p.focus,
+            hover_bg: Some(p.surface),
+            hover_opacity: None,
+        }
+    }
+}
+
 impl AgentSurface {
     fn button(
         &self,
@@ -34,7 +73,34 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.button_styled(id, label, action, enabled, false, p, cx)
+    }
+
+    fn primary_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        action: ThreadAction,
+        enabled: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.button_styled(id, label, action, enabled, true, p, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn button_styled(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        action: ThreadAction,
+        enabled: bool,
+        primary: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let click = action.clone();
+        let colors = button_colors(p, primary);
         let control = match &action {
             ThreadAction::New => "new-thread".to_string(),
             ThreadAction::List => "threads".into(),
@@ -69,13 +135,33 @@ impl AgentSurface {
             .py(px(7.))
             .rounded(px(6.))
             .border_1()
-            .border_color(rgb(p.line))
+            .border_color(rgb(colors.border))
             .text_size(px(11.5))
-            .text_color(rgb(p.text))
-            .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
+            .text_color(rgb(colors.text))
+            .when_some(colors.bg, |s, bg| s.bg(rgb(bg)))
+            .when(primary, |s| s.font_weight(FontWeight::SEMIBOLD))
+            .focus(move |s| {
+                let s = s.border_color(rgb(colors.focus_border));
+                if let Some(bg) = colors.focus_bg {
+                    s.bg(rgb(bg))
+                } else {
+                    s
+                }
+            })
             .when(!enabled, |s| s.opacity(0.5))
             .when(enabled, |s| {
-                s.cursor_pointer().hover(move |s| s.bg(rgb(p.surface)))
+                s.cursor_pointer().hover(move |s| {
+                    let s = if let Some(bg) = colors.hover_bg {
+                        s.bg(rgb(bg))
+                    } else {
+                        s
+                    };
+                    if let Some(op) = colors.hover_opacity {
+                        s.opacity(op)
+                    } else {
+                        s
+                    }
+                })
             })
             .child(label.into())
             .child(tracked(&self.frame, control, true))
@@ -1417,26 +1503,19 @@ impl Render for AgentSurface {
                         p,
                         cx,
                     ))
-                    .child(
-                        self.button(
-                            "confirm-make-project-btn",
-                            if state.loading {
-                                "Making project…"
-                            } else {
-                                "Make project"
-                            },
-                            ThreadAction::ConfirmMakeProject,
-                            can_confirm,
-                            p,
-                            cx,
-                        )
-                        .when(can_confirm, |b| {
-                            b.bg(rgb(p.accent))
-                                .border_color(rgb(p.accent))
-                                .text_color(rgb(p.on_accent))
-                                .font_weight(FontWeight::SEMIBOLD)
-                        }),
-                    ),
+                    .child(self.button_styled(
+                        "confirm-make-project-btn",
+                        if state.loading {
+                            "Making project…"
+                        } else {
+                            "Make project"
+                        },
+                        ThreadAction::ConfirmMakeProject,
+                        can_confirm,
+                        can_confirm,
+                        p,
+                        cx,
+                    )),
             );
         } else if needs_choice {
             let ready = state.connected && !state.no_harness;
@@ -1488,20 +1567,14 @@ impl Render for AgentSurface {
                                 .child("Start right away with no account. Requests go to OpenCode's makers."),
                         )
                         .child(
-                            div().pt(px(2.)).flex().child(
-                                self.button(
-                                    "agent-choose-free-models",
-                                    "Use free hosted Models",
-                                    ThreadAction::ChooseFreeModels(true),
-                                    ready,
-                                    p,
-                                    cx,
-                                )
-                                .bg(rgb(p.accent))
-                                .border_color(rgb(p.accent))
-                                .text_color(rgb(p.on_accent))
-                                .font_weight(FontWeight::SEMIBOLD),
-                            ),
+                            div().pt(px(2.)).flex().child(self.primary_button(
+                                "agent-choose-free-models",
+                                "Use free hosted Models",
+                                ThreadAction::ChooseFreeModels(true),
+                                ready,
+                                p,
+                                cx,
+                            )),
                         ),
                 )
                 .child(
