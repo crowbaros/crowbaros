@@ -7,8 +7,8 @@ use gpui::{layer_shell::*, prelude::*, *};
 use crate::{
     catalog::{self, AppEntry},
     ui::{
-        ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if,
-        close_active_popover, icon, layer, palette_keycap,
+        ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if, close_active_popover, icon, layer,
+        palette_keycap,
     },
 };
 
@@ -35,11 +35,7 @@ impl Launcher {
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(
-            &self.model,
-            |p| matches!(p, ActivePopover::Launcher(_)),
-            cx,
-        );
+        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::Launcher(_)), cx);
         window.remove_window();
     }
 
@@ -64,12 +60,7 @@ impl Launcher {
         }
         if let Some(app) = self.results().get(self.selected) {
             let m = self.model.read(cx);
-            if let Some(client) = m
-                .snapshot
-                .clients
-                .iter()
-                .find(|c| app.matches_class(&c.class))
-            {
+            if let Some(client) = m.snapshot.clients.iter().find(|c| app.matches_class(&c.class)) {
                 let address = client.address.clone();
                 let compositor = m.compositor.clone();
                 self.close(window, cx);
@@ -98,8 +89,7 @@ impl Render for Launcher {
         let selected = self.selected;
         let offset = (selected / 6) * 6;
         let busy = self.busy;
-        self.input
-            .update(cx, |input, _| input.set_palette(p.to_ui_palette()));
+        self.input.update(cx, |input, _| input.set_palette(p.to_ui_palette()));
         div()
             .id("launcher-backdrop")
             .size_full()
@@ -116,10 +106,7 @@ impl Render for Launcher {
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Open, w, cx| this.open(w, cx)))
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, w, cx| this.close(w, cx)),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .child(
                 div()
                     .id("launcher-panel")
@@ -167,9 +154,7 @@ impl Render for Launcher {
                             .gap(px(2.))
                             .when_some(calculation, |d, result| {
                                 let valid = result.is_ok();
-                                let text = result
-                                    .map(|v| v.to_string())
-                                    .unwrap_or_else(|e| e.to_string());
+                                let text = result.map(|v| v.to_string()).unwrap_or_else(|e| e.to_string());
                                 d.child(
                                     div()
                                         .id("math-result")
@@ -186,21 +171,16 @@ impl Render for Launcher {
                                                 .text_ellipsis()
                                                 .child(text),
                                         )
-                                        .child(
-                                            div()
-                                                .mt(px(6.))
-                                                .text_size(px(12.))
-                                                .text_color(rgb(p.muted))
-                                                .child(if valid {
-                                                    "Enter to copy result"
-                                                } else {
-                                                    "Edit the expression to try again"
-                                                }),
-                                        )
+                                        .child(div().mt(px(6.)).text_size(px(12.)).text_color(rgb(p.muted)).child(
+                                            if valid {
+                                                "Enter to copy result"
+                                            } else {
+                                                "Edit the expression to try again"
+                                            },
+                                        ))
                                         .when(valid, |d| {
-                                            d.cursor_pointer().on_click(
-                                                cx.listener(|this, _, w, cx| this.open(w, cx)),
-                                            )
+                                            d.cursor_pointer()
+                                                .on_click(cx.listener(|this, _, w, cx| this.open(w, cx)))
                                         }),
                                 )
                             })
@@ -224,93 +204,83 @@ impl Render for Launcher {
                                         ),
                                 )
                             })
-                            .children(results.into_iter().enumerate().skip(offset).take(6).map(
-                                |(index, app)| {
-                                    let is_selected = index == selected;
-                                    div()
-                                        .id(("result", index))
-                                        .relative()
-                                        .h(px(44.))
-                                        .pl(px(10.))
-                                        .pr(px(12.))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(10.))
-                                        .rounded(px(7.))
-                                        .overflow_hidden()
-                                        .bg(rgb(if is_selected {
-                                            p.surface
-                                        } else {
-                                            p.canvas
-                                        }))
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(rgb(p.surface)))
-                                        .when(is_selected, |d| {
-                                            d.child(
-                                                div()
-                                                    .absolute()
-                                                    .left_0()
-                                                    .top(px(6.))
-                                                    .bottom(px(6.))
-                                                    .w(px(2.))
-                                                    .rounded_full()
-                                                    .bg(rgb(p.focus)),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .size(px(28.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(icon(
-                                                    app.icon(),
-                                                    if is_selected { p.focus } else { p.muted },
-                                                    20.,
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .justify_center()
-                                                .child(
+                            .children(
+                                results
+                                    .into_iter()
+                                    .enumerate()
+                                    .skip(offset)
+                                    .take(6)
+                                    .map(|(index, app)| {
+                                        let is_selected = index == selected;
+                                        div()
+                                            .id(("result", index))
+                                            .relative()
+                                            .h(px(44.))
+                                            .pl(px(10.))
+                                            .pr(px(12.))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(10.))
+                                            .rounded(px(7.))
+                                            .overflow_hidden()
+                                            .bg(rgb(if is_selected { p.surface } else { p.canvas }))
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(rgb(p.surface)))
+                                            .when(is_selected, |d| {
+                                                d.child(
                                                     div()
-                                                        .text_size(px(13.))
-                                                        .line_height(px(17.))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(p.text))
-                                                        .text_ellipsis()
-                                                        .child(app.name),
+                                                        .absolute()
+                                                        .left_0()
+                                                        .top(px(6.))
+                                                        .bottom(px(6.))
+                                                        .w(px(2.))
+                                                        .rounded_full()
+                                                        .bg(rgb(p.focus)),
                                                 )
-                                                .when(!app.description.is_empty(), |d| {
-                                                    d.child(
+                                            })
+                                            .child(div().size(px(28.)).flex().items_center().justify_center().child(
+                                                icon(app.icon(), if is_selected { p.focus } else { p.muted }, 20.),
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .justify_center()
+                                                    .child(
                                                         div()
-                                                            .text_size(px(11.5))
-                                                            .line_height(px(15.))
-                                                            .text_color(rgb(p.muted))
+                                                            .text_size(px(13.))
+                                                            .line_height(px(17.))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(p.text))
                                                             .text_ellipsis()
-                                                            .child(app.description),
+                                                            .child(app.name),
                                                     )
-                                                }),
-                                        )
-                                        .when(is_selected, |d| {
-                                            d.child(icon("arrow", p.focus, 15.))
-                                        })
-                                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                            if this.selected != index {
+                                                    .when(!app.description.is_empty(), |d| {
+                                                        d.child(
+                                                            div()
+                                                                .text_size(px(11.5))
+                                                                .line_height(px(15.))
+                                                                .text_color(rgb(p.muted))
+                                                                .text_ellipsis()
+                                                                .child(app.description),
+                                                        )
+                                                    }),
+                                            )
+                                            .when(is_selected, |d| d.child(icon("arrow", p.focus, 15.)))
+                                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                                if this.selected != index {
+                                                    this.selected = index;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .on_click(cx.listener(move |this, _, w, cx| {
                                                 this.selected = index;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .on_click(cx.listener(move |this, _, w, cx| {
-                                            this.selected = index;
-                                            this.open(w, cx)
-                                        }))
-                                },
-                            )),
+                                                this.open(w, cx)
+                                            }))
+                                    }),
+                            ),
                     )
                     .when(self.error.is_some(), |d| {
                         d.child(
@@ -343,11 +313,7 @@ impl Render for Launcher {
                                     } else if is_math {
                                         "Calculator".into()
                                     } else if total > 6 {
-                                        format!(
-                                            "{}–{} of {total}",
-                                            offset + 1,
-                                            (offset + 6).min(total)
-                                        )
+                                        format!("{}–{} of {total}", offset + 1, (offset + 6).min(total))
                                     } else if total == 1 {
                                         "1 application".into()
                                     } else {
@@ -369,8 +335,7 @@ impl Render for Launcher {
                                                         .hover(move |s| s.bg(rgb(p.surface)))
                                                         .child("Prev")
                                                         .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.selected =
-                                                                this.selected.saturating_sub(6);
+                                                            this.selected = this.selected.saturating_sub(6);
                                                             cx.notify();
                                                         })),
                                                 )
@@ -383,13 +348,10 @@ impl Render for Launcher {
                                                         .rounded(px(4.))
                                                         .hover(move |s| s.bg(rgb(p.surface)))
                                                         .child("Next")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.selected = (this.selected + 6)
-                                                                    .min(total - 1);
-                                                                cx.notify();
-                                                            },
-                                                        )),
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.selected = (this.selected + 6).min(total - 1);
+                                                            cx.notify();
+                                                        })),
                                                 ),
                                         )
                                     }),

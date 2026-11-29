@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_ui::{
-    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app,
-    confirm_bar, watch_component_theme,
+    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app, confirm_bar,
+    watch_component_theme,
 };
 use crowbaros_monitor::{metrics::*, system::*};
 use gpui::{
@@ -706,7 +706,14 @@ impl Render for Monitor {
             .control("monitor-close", "Close", Control::Close, true, w, cx)
             .h(px(30.));
         let overview_btn = self.control("page-overview", "Overview", Control::Page(Page::Overview), true, w, cx);
-        let processes_btn = self.control("page-processes", "Processes", Control::Page(Page::Processes), true, w, cx);
+        let processes_btn = self.control(
+            "page-processes",
+            "Processes",
+            Control::Page(Page::Processes),
+            true,
+            w,
+            cx,
+        );
         let services_btn = self.control(
             "page-services",
             "Services & Storage",

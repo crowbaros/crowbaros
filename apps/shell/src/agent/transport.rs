@@ -13,12 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::types::{
-    AgentCommand, AgentEvent, LeverMessage, ResumedThread, StatusInfo, calm_turn_error,
-};
+use super::types::{AgentCommand, AgentEvent, LeverMessage, ResumedThread, StatusInfo, calm_turn_error};
 use super::wire::{
-    MAX_FRAME, SURFACE_VERSION, decode_lever_message, encode_frame, frame_error_to_anyhow, opt_str,
-    read_lever_message,
+    MAX_FRAME, SURFACE_VERSION, decode_lever_message, encode_frame, frame_error_to_anyhow, opt_str, read_lever_message,
 };
 use crate::events::{Event, Sender};
 
@@ -100,11 +97,7 @@ pub(super) fn write_picks(path: Option<&Path>, model: Option<&str>, effort: Opti
 fn default_thread_state_path() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
-        .map(|dir| {
-            PathBuf::from(dir)
-                .join("crowbaros-shell")
-                .join("active-thread")
-        })
+        .map(|dir| PathBuf::from(dir).join("crowbaros-shell").join("active-thread"))
 }
 
 pub(super) fn load_saved_thread(path: Option<&Path>) -> Option<String> {
@@ -135,9 +128,9 @@ pub(super) fn save_active_thread(path: Option<&Path>, thread: Option<&str>) {
 
 fn is_routine_connect_error(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
-        cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
-            matches!(io.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
-        })
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| matches!(io.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused))
     })
 }
 
@@ -164,13 +157,7 @@ pub(super) fn start_with_options(
     init_deadline: Duration,
     state_path: Option<PathBuf>,
 ) -> CommandSender {
-    start_with_stream_clone(
-        path,
-        events,
-        init_deadline,
-        state_path,
-        UnixStream::try_clone,
-    )
+    start_with_stream_clone(path, events, init_deadline, state_path, UnixStream::try_clone)
 }
 
 pub(super) fn start_with_stream_clone(
@@ -219,17 +206,12 @@ pub(super) fn start_with_stream_clone(
             };
             let request = match cmd {
                 AgentCommand::Select { thread: None } => continue,
-                AgentCommand::Select {
-                    thread: Some(thread),
-                } => ClientRequest::Resume { thread },
+                AgentCommand::Select { thread: Some(thread) } => ClientRequest::Resume { thread },
                 AgentCommand::Lifecycle { thread, delete } => {
                     if delete {
                         ClientRequest::Delete { thread }
                     } else {
-                        ClientRequest::Archive {
-                            thread,
-                            archived: None,
-                        }
+                        ClientRequest::Archive { thread, archived: None }
                     }
                 }
                 AgentCommand::MakeProject {
@@ -258,12 +240,8 @@ pub(super) fn start_with_stream_clone(
                     model,
                     effort,
                 },
-                AgentCommand::SetModel { thread, model } => {
-                    ClientRequest::SetModel { thread, model }
-                }
-                AgentCommand::SetEffort { thread, effort } => {
-                    ClientRequest::SetEffort { thread, effort }
-                }
+                AgentCommand::SetModel { thread, model } => ClientRequest::SetModel { thread, model },
+                AgentCommand::SetEffort { thread, effort } => ClientRequest::SetEffort { thread, effort },
                 AgentCommand::FetchEfforts { model } => ClientRequest::Efforts { model },
                 AgentCommand::FetchCommands { thread } => ClientRequest::Commands { thread },
                 AgentCommand::Answer {
@@ -275,14 +253,10 @@ pub(super) fn start_with_stream_clone(
                     request,
                     answer,
                 },
-                AgentCommand::Unqueue { thread, queued } => {
-                    ClientRequest::Unqueue { thread, queued }
-                }
+                AgentCommand::Unqueue { thread, queued } => ClientRequest::Unqueue { thread, queued },
                 AgentCommand::SetMode { thread, mode } => ClientRequest::SetMode { thread, mode },
                 AgentCommand::SetDefaultMode { mode } => ClientRequest::SetDefaultMode { mode },
-                AgentCommand::SetFreeModels { enabled } => {
-                    ClientRequest::SetFreeModels { enabled }
-                }
+                AgentCommand::SetFreeModels { enabled } => ClientRequest::SetFreeModels { enabled },
                 AgentCommand::FetchModes { refresh } => ClientRequest::Models { refresh },
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
                 AgentCommand::RefreshStatus => ClientRequest::Status,
@@ -318,12 +292,11 @@ pub(super) fn start_with_stream_clone(
                     "stop" => {
                         let _ = events_for_cmds.send(Event::Agent(AgentEvent::Error {
                             code: "disconnected".into(),
-                            message: "Could not send Stop — the Agent is not reachable right now."
-                                .into(),
+                            message: "Could not send Stop — the Agent is not reachable right now.".into(),
                         }));
                     }
-                    "answer" | "set-mode" | "set-default-mode" | "set-free-models" | "models"
-                    | "set-model" | "set-effort" | "efforts" => {
+                    "answer" | "set-mode" | "set-default-mode" | "set-free-models" | "models" | "set-model"
+                    | "set-effort" | "efforts" => {
                         let _ = events_for_cmds.send(Event::Agent(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "The Agent is not reachable right now.".into(),
@@ -413,10 +386,7 @@ pub(super) fn start_with_stream_clone(
                                             if let Ok(mut guard) = active_thread.lock() {
                                                 *guard = Some(thread.clone());
                                             }
-                                            save_active_thread(
-                                                state_path.as_deref(),
-                                                Some(thread.as_str()),
-                                            );
+                                            save_active_thread(state_path.as_deref(), Some(thread.as_str()));
                                         }
                                         AgentEvent::Lifecycle { thread, .. } => {
                                             if let Ok(mut active) = active_thread.lock()
@@ -440,10 +410,7 @@ pub(super) fn start_with_stream_clone(
                                             if let Ok(mut guard) = active_thread.lock() {
                                                 *guard = Some(r.thread.clone());
                                             }
-                                            save_active_thread(
-                                                state_path.as_deref(),
-                                                Some(r.thread.as_str()),
-                                            );
+                                            save_active_thread(state_path.as_deref(), Some(r.thread.as_str()));
                                         }
                                         AgentEvent::Error { code, .. } if code == "working" => {
                                             if let Some(thread) = retry_resume.take()
@@ -453,17 +420,14 @@ pub(super) fn start_with_stream_clone(
                                                 && let Some(stream) = guard.as_mut()
                                             {
                                                 if stream
-                                                    .write_all(&encode_frame(
-                                                        &ClientRequest::Resume {
-                                                            thread: thread.clone(),
-                                                        },
-                                                    ))
+                                                    .write_all(&encode_frame(&ClientRequest::Resume {
+                                                        thread: thread.clone(),
+                                                    }))
                                                     .is_ok()
                                                 {
                                                     resubscribing = Some(thread);
                                                 } else {
-                                                    let _ = stream
-                                                        .shutdown(std::net::Shutdown::Both);
+                                                    let _ = stream.shutdown(std::net::Shutdown::Both);
                                                 }
                                             }
                                         }
@@ -597,14 +561,10 @@ fn resume_thread_before(
     let parsed = decode_lever_message(&bytes).map_err(ResumeError::Fatal)?;
     match parsed {
         Some(LeverMessage::Resumed(r)) => Ok(ResumeOutcome::Resumed(r)),
-        Some(LeverMessage::Error { code, .. }) if code == "no-thread" => {
-            Ok(ResumeOutcome::NotFound)
-        }
+        Some(LeverMessage::Error { code, .. }) if code == "no-thread" => Ok(ResumeOutcome::NotFound),
         Some(LeverMessage::Error { code, message }) => {
             log::warn!("Lever could not resume thread {thread_id} ({code}): {message}");
-            Ok(ResumeOutcome::RecoverableError(bootstrap_error_copy(
-                &code, &message,
-            )))
+            Ok(ResumeOutcome::RecoverableError(bootstrap_error_copy(&code, &message)))
         }
         other => Err(ResumeError::Fatal(anyhow::anyhow!(
             "Unexpected resume reply from Lever: {other:?}"
@@ -612,10 +572,7 @@ fn resume_thread_before(
     }
 }
 
-fn read_bootstrap_message(
-    stream: &mut FramedStream,
-    deadline: Instant,
-) -> Result<Option<LeverMessage>> {
+fn read_bootstrap_message(stream: &mut FramedStream, deadline: Instant) -> Result<Option<LeverMessage>> {
     let bytes = stream
         .read_frame_bytes_before(deadline)
         .map_err(frame_error_to_anyhow)?;
@@ -640,8 +597,7 @@ fn connect_and_bootstrap(
     stream
         .write_frame_before(&ClientRequest::Status, deadline)
         .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
-    let status_msg =
-        read_bootstrap_message(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
+    let status_msg = read_bootstrap_message(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
     let status = match status_msg {
         Some(LeverMessage::Status(status)) => status,
         other => {
@@ -694,8 +650,7 @@ fn connect_and_bootstrap(
                 deadline,
             )
             .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
-        let list_msg =
-            read_bootstrap_message(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
+        let list_msg = read_bootstrap_message(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
         match list_msg {
             Some(LeverMessage::List { threads }) => {
                 if let Some(chosen) = threads
@@ -705,9 +660,7 @@ fn connect_and_bootstrap(
                     .or_else(|| threads.first())
                 {
                     match skip_resume {
-                        Some((skipped, SkipResumeReason::TimedOut))
-                            if skipped == chosen.thread =>
-                        {
+                        Some((skipped, SkipResumeReason::TimedOut)) if skipped == chosen.thread => {
                             resume_error = Some(
                                 "Timed out loading the previous thread's history. Send a message to start a new thread."
                                     .into(),

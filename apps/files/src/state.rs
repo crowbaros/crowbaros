@@ -338,6 +338,10 @@ pub struct SavedState {
     pub show_hidden: bool,
     #[serde(default)]
     pub pinned: Vec<PathBuf>,
+    /// Set when an existing state file could not be loaded (e.g. exceeded `MAX_STATE_BYTES`),
+    /// preventing subsequent saves from overwriting the user's file on disk with defaults.
+    #[serde(skip)]
+    pub(crate) persist_blocked: bool,
 }
 
 fn default_schema() -> u32 {
@@ -351,30 +355,37 @@ fn default_true() -> bool {
 const MAX_STATE_BYTES: u64 = 256 * 1024;
 
 impl SavedState {
+    fn defaults(persist_blocked: bool) -> Self {
+        Self {
+            schema_version: 1,
+            show_inspector: true,
+            persist_blocked,
+            ..Default::default()
+        }
+    }
+
     pub fn config_path() -> Option<PathBuf> {
         crowbar_fs::crowbar_config_path("files.json").ok()
     }
 
     pub fn load() -> Self {
         let Some(path) = Self::config_path() else {
-            return Self {
-                schema_version: 1,
-                show_inspector: true,
-                ..Default::default()
-            };
+            return Self::defaults(false);
         };
-        let Ok(bytes) = crowbar_fs::read_regular_bounded(&path, MAX_STATE_BYTES) else {
-            return Self {
-                schema_version: 1,
-                show_inspector: true,
-                ..Default::default()
-            };
-        };
-        serde_json::from_slice(&bytes).unwrap_or_else(|_| Self {
-            schema_version: 1,
-            show_inspector: true,
-            ..Default::default()
-        })
+        Self::load_from(&path)
+    }
+
+    pub(crate) fn load_from(path: &Path) -> Self {
+        match crowbar_fs::read_regular_bounded(path, MAX_STATE_BYTES) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| Self::defaults(false)),
+            Err(crowbar_fs::ReadError::NotFound(_)) => Self::defaults(false),
+            Err(
+                crowbar_fs::ReadError::TooLarge { .. }
+                | crowbar_fs::ReadError::NotRegularFile
+                | crowbar_fs::ReadError::PermissionDenied(_)
+                | crowbar_fs::ReadError::Io(_),
+            ) => Self::defaults(true),
+        }
     }
 
     pub fn save(&self) {
@@ -385,10 +396,16 @@ impl SavedState {
     }
 
     pub(crate) fn save_to(&self, path: &Path) {
+        if self.persist_blocked {
+            return;
+        }
         let Ok(mut json) = serde_json::to_vec_pretty(self) else {
             return;
         };
         json.push(b'\n');
+        if json.len() as u64 > MAX_STATE_BYTES {
+            return;
+        }
         let _ = crowbar_fs::write_private_atomic(path, &json);
     }
 
@@ -569,6 +586,7 @@ mod tests {
                             show_inspector: step % 2 == 0,
                             show_hidden: i % 2 == 0,
                             pinned: vec![PathBuf::from(format!("/home/crowbar/p-{i}-{step}"))],
+                            ..Default::default()
                         };
                         state.save_to(&cfg);
                     }
@@ -595,6 +613,48 @@ mod tests {
             .filter(|name| name.starts_with("files.json.") && name.ends_with(".tmp") && name != "files.json.tmp")
             .collect();
         assert!(leftover_temps.is_empty(), "staging temp files must be cleaned up");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn oversized_saved_state_is_preserved_on_disk_and_save_enforces_load_limit() {
+        let root = temp_dir("oversized-state");
+        let cfg = root.join("files.json");
+
+        // Simulate a valid state file from before the 256 KiB bound containing many pins.
+        let mut legacy = SavedState::defaults(false);
+        for i in 0..6000 {
+            legacy
+                .pinned
+                .push(PathBuf::from(format!("/home/crowbar/projects/pinned-folder-{i:05}")));
+        }
+        let legacy_json = serde_json::to_vec_pretty(&legacy).unwrap();
+        assert!(legacy_json.len() as u64 > MAX_STATE_BYTES);
+        fs::write(&cfg, &legacy_json).unwrap();
+
+        // Loading falls back to defaults without allowing later saves to clobber the file.
+        let mut loaded = SavedState::load_from(&cfg);
+        assert!(loaded.pinned.is_empty());
+        loaded.show_hidden = true;
+        loaded.save_to(&cfg);
+        assert_eq!(
+            fs::read(&cfg).unwrap(),
+            legacy_json,
+            "an oversized existing files.json must remain untouched on disk"
+        );
+
+        // Fresh state exceeding MAX_STATE_BYTES must not write an unreloadable file either.
+        let cfg2 = root.join("files-bounded.json");
+        let baseline = SavedState::defaults(false);
+        baseline.save_to(&cfg2);
+        let before = fs::read(&cfg2).unwrap();
+        legacy.save_to(&cfg2);
+        assert_eq!(
+            fs::read(&cfg2).unwrap(),
+            before,
+            "save_to must not write a state file larger than MAX_STATE_BYTES"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

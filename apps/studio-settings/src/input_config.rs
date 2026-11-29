@@ -18,13 +18,7 @@ pub const LAYOUTS: [(&str, &str); 8] = [
 
 pub const REPEAT_RATES: [i32; 5] = [15, 25, 35, 50, 65];
 pub const REPEAT_DELAYS: [i32; 5] = [150, 200, 300, 450, 600];
-pub const POINTER_SPEEDS: [(i32, &str); 5] = [
-    (-6, "Slow"),
-    (-3, "Slower"),
-    (0, "Default"),
-    (4, "Faster"),
-    (8, "Fast"),
-];
+pub const POINTER_SPEEDS: [(i32, &str); 5] = [(-6, "Slow"), (-3, "Slower"), (0, "Default"), (4, "Faster"), (8, "Fast")];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,18 +60,16 @@ impl InputSettings {
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
 pub fn config_path() -> Result<PathBuf, String> {
-    crowbar_fs::crowbar_config_path("input.json")
-        .map_err(|_| "Cannot find your configuration directory.".into())
+    crowbar_fs::crowbar_config_path("input.json").map_err(|_| "Cannot find your configuration directory.".into())
 }
 
 pub fn load_from(path: &Path) -> Result<Option<InputSettings>, String> {
     let bytes = match crowbar_fs::read_regular_bounded(path, MAX_CONFIG_BYTES) {
         Ok(b) => b,
-        Err(crowbar_fs::ReadError::NotFound) => return Ok(None),
+        Err(crowbar_fs::ReadError::NotFound(_)) => return Ok(None),
         Err(e) => return Err(format!("Could not read input settings: {e}")),
     };
-    let parsed: InputSettings =
-        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid input settings: {e}"))?;
+    let parsed: InputSettings = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid input settings: {e}"))?;
     if parsed.schema_version != 1 {
         return Err(format!("Unsupported input schema {}", parsed.schema_version));
     }
@@ -88,14 +80,10 @@ pub fn save_to(path: &Path, settings: &InputSettings) -> Result<(), String> {
     let clean = settings.clone().clamped();
     let mut json = serde_json::to_vec_pretty(&clean).map_err(|e| e.to_string())?;
     json.push(b'\n');
-    crowbar_fs::write_private_atomic(path, &json)
-        .map_err(|e| format!("Could not save input settings: {e}"))
+    crowbar_fs::write_private_atomic(path, &json).map_err(|e| format!("Could not save input settings: {e}"))
 }
 
-pub fn load_live_or_saved_with(
-    fulcrum: &dyn FulcrumControl,
-    config_file: Option<&Path>,
-) -> (InputSettings, bool) {
+pub fn load_live_or_saved_with(fulcrum: &dyn FulcrumControl, config_file: Option<&Path>) -> (InputSettings, bool) {
     if let Ok(live) = fulcrum.load_input_config() {
         return (live.clamped(), true);
     }
@@ -192,10 +180,7 @@ mod tests {
         use std::io::{BufRead, BufReader};
         use std::os::unix::net::UnixListener;
 
-        let path = PathBuf::from(format!(
-            "/tmp/crowbar-input-oversized-{}.sock",
-            std::process::id()
-        ));
+        let path = PathBuf::from(format!("/tmp/crowbar-input-oversized-{}.sock", std::process::id()));
         let _ = fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
@@ -210,9 +195,7 @@ mod tests {
             huge.clear();
         });
 
-        let err = SocketFulcrumControl::at(&path)
-            .load_input_config()
-            .unwrap_err();
+        let err = SocketFulcrumControl::at(&path).load_input_config().unwrap_err();
         assert!(err.message().contains("exceeded maximum size"), "{err:?}");
         let _ = server.join();
         let _ = fs::remove_file(&path);

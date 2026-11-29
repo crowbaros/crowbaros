@@ -231,6 +231,10 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Test all features
+        if: matrix.project == 'libs/crowbar-ui'
+        run: cargo test --locked --all-features
+
   # Base's desktop helpers: the unlock helper, the launcher, the shell's
   # connection, and Ctrl+Alt+Del. Their tests serve real sockets and hash
   # with libcrypt, which the runner has.

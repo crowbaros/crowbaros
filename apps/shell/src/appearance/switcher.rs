@@ -6,9 +6,7 @@ use crowbar_ui::{FocusPool, bind_activate};
 use gpui::{layer_shell::*, prelude::*, *};
 
 use crate::launcher_client::{LauncherClient, THEME_STUDIO_DESKTOP};
-use crate::ui::{
-    ActivePopover, BAR_HEIGHT, Close, Model, clear_active_popover_if, close_active_popover, layer,
-};
+use crate::ui::{ActivePopover, BAR_HEIGHT, Close, Model, clear_active_popover_if, close_active_popover, layer};
 
 #[derive(Clone)]
 enum SwitcherAction {
@@ -31,9 +29,7 @@ impl SwitcherAction {
             SwitcherAction::ApplyTheme { id, background } => launcher
                 .apply_theme(&id, background.as_deref())
                 .map_err(|e| e.to_string()),
-            SwitcherAction::CycleBackground => {
-                launcher.cycle_background().map_err(|e| e.to_string())
-            }
+            SwitcherAction::CycleBackground => launcher.cycle_background().map_err(|e| e.to_string()),
             SwitcherAction::CreateTheme => launcher
                 .launch_desktop_sync(THEME_STUDIO_DESKTOP)
                 .map_err(|e| e.to_string()),
@@ -55,11 +51,7 @@ pub struct ThemeSwitcher {
 
 impl ThemeSwitcher {
     pub fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(
-            &self.model,
-            |p| matches!(p, ActivePopover::ThemeSwitcher(_)),
-            cx,
-        );
+        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::ThemeSwitcher(_)), cx);
         w.remove_window();
         cx.refresh_windows();
     }
@@ -74,9 +66,7 @@ impl ThemeSwitcher {
         let closes = action.closes_on_success();
         let launcher = self.model.read(cx).launcher_client.clone();
         let model = self.model.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { action.execute(&launcher) });
+        let task = cx.background_executor().spawn(async move { action.execute(&launcher) });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let launched = closes && result.is_ok();
@@ -198,11 +188,7 @@ impl Render for ThemeSwitcher {
                 );
             }
             panel = panel.child(list);
-            if let Some(active) = catalog
-                .themes
-                .iter()
-                .find(|t| t.id == catalog.active.theme_id)
-            {
+            if let Some(active) = catalog.themes.iter().find(|t| t.id == catalog.active.theme_id) {
                 let mut backgrounds = div()
                     .id("theme-backgrounds")
                     .max_h(px(130.))

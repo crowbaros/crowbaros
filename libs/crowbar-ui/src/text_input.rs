@@ -8,11 +8,11 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
-    IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, IntoElement, KeyBinding, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px,
+    relative, rgb, rgba, size,
 };
 
 use crate::{FONT_MONO, TEXT_LABEL, TextBuffer, UiPalette};
@@ -83,11 +83,7 @@ pub struct TextInput {
 impl EventEmitter<TextInputEvent> for TextInput {}
 
 impl TextInput {
-    pub fn new(
-        placeholder: impl Into<String>,
-        max_len: usize,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
         Self {
             palette: UiPalette::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -107,11 +103,7 @@ impl TextInput {
         }
     }
 
-    pub fn new_masked(
-        placeholder: impl Into<String>,
-        max_len: usize,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new_masked(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
         Self {
             palette: UiPalette::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -247,12 +239,7 @@ impl TextInput {
         cx.notify();
     }
 
-    pub fn set_text_selected(
-        &mut self,
-        text: impl Into<String>,
-        select_range: Range<usize>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_text_selected(&mut self, text: impl Into<String>, select_range: Range<usize>, cx: &mut Context<Self>) {
         self.state.set_text_selected(text, select_range);
         self.drop_cached_layout();
         self.scroll_x = px(0.);
@@ -389,8 +376,7 @@ impl TextInput {
         if self.state.is_empty() {
             return 0;
         }
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
+        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref()) else {
             return 0;
         };
         if position.y < bounds.top() {
@@ -432,15 +418,8 @@ impl EntityInputHandler for TextInput {
         })
     }
 
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
-        self.state
-            .marked_range()
-            .as_ref()
-            .map(|r| self.state.range_to_utf16(r))
+    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+        self.state.marked_range().as_ref().map(|r| self.state.range_to_utf16(r))
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -601,9 +580,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if !is_empty
-            && let Some(marked_range) = input.state.marked_display_range()
-        {
+        let runs = if !is_empty && let Some(marked_range) = input.state.marked_display_range() {
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -631,9 +608,7 @@ impl Element for TextElement {
         };
 
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window
-            .text_system()
-            .shape_line(display_text, font_size, &runs, None);
+        let line = window.text_system().shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = if is_empty {
             px(0.)
@@ -701,11 +676,7 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
-        window.handle_input(
-            &focus_handle,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
+        window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
         if let Some(selection) = prepaint.selection.take() {
             window.paint_quad(selection);
         }
@@ -856,9 +827,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn text_input_emits_submit_and_cancel_and_honors_parent_key_delegation(
-        cx: &mut TestAppContext,
-    ) {
+    fn text_input_emits_submit_and_cancel_and_honors_parent_key_delegation(cx: &mut TestAppContext) {
         cx.update(|cx| {
             bind_text_input_keys(cx);
             cx.bind_keys([
@@ -896,18 +865,13 @@ mod tests {
         // Standard Field mode captures enter/escape and emits Submit/Cancel.
         cx.simulate_keystrokes("enter escape");
         cx.run_until_parked();
-        assert_eq!(
-            *events.borrow(),
-            vec![TextInputEvent::Submit, TextInputEvent::Cancel]
-        );
+        assert_eq!(*events.borrow(), vec![TextInputEvent::Submit, TextInputEvent::Cancel]);
         assert_eq!(*parent_enters.borrow(), 0);
         assert_eq!(*parent_escapes.borrow(), 0);
     }
 
     #[gpui::test]
-    fn bare_text_input_without_submit_cancel_lets_parent_handle_enter_and_escape(
-        cx: &mut TestAppContext,
-    ) {
+    fn bare_text_input_without_submit_cancel_lets_parent_handle_enter_and_escape(cx: &mut TestAppContext) {
         cx.update(|cx| {
             bind_text_input_keys(cx);
             cx.bind_keys([

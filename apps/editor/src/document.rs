@@ -8,14 +8,10 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 pub fn read(path: &Path) -> io::Result<String> {
     let bytes = crowbar_fs::read_regular_bounded(path, MAX_BYTES).map_err(|err| match err {
         crowbar_fs::ReadError::NotRegularFile => io::Error::other("Choose a regular file"),
-        crowbar_fs::ReadError::TooLarge { .. } => {
-            io::Error::other("Choose a regular file up to 32 MiB")
-        }
-        crowbar_fs::ReadError::NotFound => io::Error::new(io::ErrorKind::NotFound, "File not found"),
-        crowbar_fs::ReadError::PermissionDenied => {
-            io::Error::new(io::ErrorKind::PermissionDenied, "Permission denied")
-        }
-        crowbar_fs::ReadError::Io(e) => e,
+        crowbar_fs::ReadError::TooLarge { .. } => io::Error::other("Choose a regular file up to 32 MiB"),
+        crowbar_fs::ReadError::NotFound(e)
+        | crowbar_fs::ReadError::PermissionDenied(e)
+        | crowbar_fs::ReadError::Io(e) => e,
     })?;
     if bytes.contains(&0) {
         return Err(io::Error::other("Expected a text file up to 32 MiB"));

@@ -57,11 +57,9 @@ impl PdfDocument {
             crowbar_fs::ReadError::NotRegularFile | crowbar_fs::ReadError::TooLarge { .. } => {
                 "Choose a regular PDF file up to 64 MiB.".into()
             }
-            crowbar_fs::ReadError::NotFound => io_error(std::io::Error::from(std::io::ErrorKind::NotFound)),
-            crowbar_fs::ReadError::PermissionDenied => {
-                io_error(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
-            }
-            crowbar_fs::ReadError::Io(err) => io_error(err),
+            crowbar_fs::ReadError::NotFound(err)
+            | crowbar_fs::ReadError::PermissionDenied(err)
+            | crowbar_fs::ReadError::Io(err) => io_error(err),
         })?;
         let mut snapshot = NamedTempFile::new().map_err(io_error)?;
         let copied = std::io::copy(&mut input.take(MAX_PDF_BYTES + 1), &mut snapshot).map_err(io_error)?;

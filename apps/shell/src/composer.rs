@@ -106,14 +106,9 @@ impl Laid {
         let line = self.starts.iter().rposition(|start| *start <= offset)?;
         let local = (offset - self.starts[line]).min(self.lines.get(line)?.len());
         // An offset where a line wraps is at the start of the row after.
-        let row = rows
-            .iter()
-            .rposition(|row| row.line == line && row.start <= local)?;
+        let row = rows.iter().rposition(|row| row.line == line && row.start <= local)?;
         let layout = &self.lines[line].unwrapped_layout;
-        Some((
-            row,
-            layout.x_for_index(local) - layout.x_for_index(rows[row].start),
-        ))
+        Some((row, layout.x_for_index(local) - layout.x_for_index(rows[row].start)))
     }
 
     /// The offset in the text nearest a place on a row.
@@ -370,8 +365,7 @@ impl Composer {
         };
         let y = (position.y - bounds.top() + self.scroll_y).max(px(0.));
         let row = (f32::from(y) / LINE_HEIGHT).floor() as usize;
-        self.laid
-            .offset(row, (position.x - bounds.left()).max(px(0.)))
+        self.laid.offset(row, (position.x - bounds.left()).max(px(0.)))
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -664,16 +658,14 @@ impl Element for ComposerElement {
                 let start = laid.starts[row.line];
                 let from = selected_range.start.max(start + row.start);
                 let to = selected_range.end.min(start + row.end);
-                let takes_end =
-                    selected_range.end > start + row.end && selected_range.start <= start + row.end;
+                let takes_end = selected_range.end > start + row.end && selected_range.start <= start + row.end;
                 if from > to || (from == to && !takes_end) {
                     continue;
                 }
                 let layout = &laid.lines[row.line].unwrapped_layout;
                 let origin = layout.x_for_index(row.start);
                 let left = layout.x_for_index(from - start) - origin;
-                let right =
-                    layout.x_for_index(to - start) - origin + if takes_end { px(6.) } else { px(0.) };
+                let right = layout.x_for_index(to - start) - origin + if takes_end { px(6.) } else { px(0.) };
                 let top = bounds.top() + px(at as f32 * LINE_HEIGHT) - scroll_y;
                 selection.push(fill(
                     Bounds::from_corners(
@@ -705,11 +697,7 @@ impl Element for ComposerElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
-        window.handle_input(
-            &focus_handle,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
+        window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
         let line_height = px(LINE_HEIGHT);
         let scroll_y = prepaint.scroll_y;
         let lines = std::mem::take(&mut prepaint.lines);

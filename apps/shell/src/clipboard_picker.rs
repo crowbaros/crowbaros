@@ -7,8 +7,8 @@ use gpui::{layer_shell::*, prelude::*, *};
 use crate::{
     picker_history, symbols,
     ui::{
-        ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if,
-        close_active_popover, icon, layer, palette_keycap,
+        ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if, close_active_popover, icon, layer,
+        palette_keycap,
     },
 };
 
@@ -144,8 +144,7 @@ impl Picker {
 impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
-        self.input
-            .update(cx, |input, _| input.set_palette(p.to_ui_palette()));
+        self.input.update(cx, |input, _| input.set_palette(p.to_ui_palette()));
         let history = self.kind == Kind::History;
         let loading = self.history.pending.is_some();
         let status = self.history.status();
@@ -187,10 +186,7 @@ impl Render for Picker {
                     cx.stop_propagation();
                 }
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, w, cx| this.close(w, cx)),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .child(
                 div()
                     .id("picker-panel")
@@ -222,10 +218,7 @@ impl Render for Picker {
                                         "Characters & emoji"
                                     }),
                             )
-                            .child(palette_keycap(
-                                if history { "Super+V" } else { "Super+." },
-                                p,
-                            )),
+                            .child(palette_keycap(if history { "Super+V" } else { "Super+." }, p)),
                     )
                     .child(
                         div()
@@ -271,64 +264,58 @@ impl Render for Picker {
                                         } else {
                                             "Nothing copied yet"
                                         })
-                                        .child(div().text_color(rgb(p.muted)).child(
-                                            if !self.query.is_empty() {
-                                                "Try another name or keyword."
-                                            } else {
-                                                "Copy text in an app to keep it here."
-                                            },
-                                        )),
+                                        .child(div().text_color(rgb(p.muted)).child(if !self.query.is_empty() {
+                                            "Try another name or keyword."
+                                        } else {
+                                            "Copy text in an app to keep it here."
+                                        })),
                                 )
                             })
-                            .children(rows.into_iter().enumerate().skip(page).take(page_size).map(
-                                |(i, row)| {
-                                    let selected = i == self.selected;
-                                    div()
-                                        .id(("picker-row", i))
-                                        .h(px(44.))
-                                        .px(px(10.))
-                                        .flex()
-                                        .gap(px(12.))
-                                        .items_center()
-                                        .rounded(px(6.))
-                                        .bg(rgb(if selected { p.surface } else { p.canvas }))
-                                        .border_1()
-                                        .border_color(rgb(if selected { p.focus } else { p.canvas }))
-                                        .hover(move |s| s.bg(rgb(p.surface)))
-                                        .cursor_pointer()
-                                        .when(!history, |d| {
-                                            d.child(
-                                                div()
-                                                    .w(px(34.))
-                                                    .text_size(px(24.))
-                                                    .when(row.detail == "Emoji", |d| {
-                                                        d.font_family("Noto Color Emoji")
-                                                    })
-                                                    .child(row.text.clone()),
-                                            )
-                                        })
-                                        .child(
+                            .children(rows.into_iter().enumerate().skip(page).take(page_size).map(|(i, row)| {
+                                let selected = i == self.selected;
+                                div()
+                                    .id(("picker-row", i))
+                                    .h(px(44.))
+                                    .px(px(10.))
+                                    .flex()
+                                    .gap(px(12.))
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .bg(rgb(if selected { p.surface } else { p.canvas }))
+                                    .border_1()
+                                    .border_color(rgb(if selected { p.focus } else { p.canvas }))
+                                    .hover(move |s| s.bg(rgb(p.surface)))
+                                    .cursor_pointer()
+                                    .when(!history, |d| {
+                                        d.child(
                                             div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .text_ellipsis()
-                                                .child(row.label),
+                                                .w(px(34.))
+                                                .text_size(px(24.))
+                                                .when(row.detail == "Emoji", |d| d.font_family("Noto Color Emoji"))
+                                                .child(row.text.clone()),
                                         )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_size(px(11.))
-                                                .text_color(rgb(p.muted))
-                                                .child(row.detail),
-                                        )
-                                        .on_click(cx.listener(move |this, _, w, cx| {
-                                            this.selected = i;
-                                            w.focus(&this.input.focus_handle(cx));
-                                            this.copy(w, cx);
-                                        }))
-                                },
-                            )),
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(row.label),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(11.))
+                                            .text_color(rgb(p.muted))
+                                            .child(row.detail),
+                                    )
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.selected = i;
+                                        w.focus(&this.input.focus_handle(cx));
+                                        this.copy(w, cx);
+                                    }))
+                            })),
                     )
                     .child(
                         div()
@@ -340,13 +327,11 @@ impl Render for Picker {
                             .items_center()
                             .justify_between()
                             .gap(px(12.))
-                            .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(
-                                if total == 0 {
-                                    "0 results".into()
-                                } else {
-                                    format!("{} of {total}", self.selected + 1)
-                                },
-                            ))
+                            .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(if total == 0 {
+                                "0 results".into()
+                            } else {
+                                format!("{} of {total}", self.selected + 1)
+                            }))
                             .child(
                                 div()
                                     .flex()
@@ -395,9 +380,7 @@ impl Render for Picker {
                                         .focus(move |s| s.border_color(rgb(p.focus)))
                                         .hover(move |s| s.bg(rgb(p.surface)))
                                         .child("Clear")
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.load(true, w, cx)
-                                        })),
+                                        .on_click(cx.listener(|this, _, w, cx| this.load(true, w, cx))),
                                 ),
                         )
                     }),

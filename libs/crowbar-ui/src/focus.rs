@@ -61,3 +61,33 @@ impl<K: Eq + Hash> FocusPool<K> {
         self.handles.retain(|k, _| keep(k));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn focus_pool_reuses_handles_and_prunes_with_retain(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut pool = FocusPool::new();
+            assert!(pool.is_empty());
+
+            let a1 = pool.handle("a", cx);
+            let a2 = pool.handle("a", cx);
+            let b = pool.handle("b", cx);
+            assert_eq!(a1, a2);
+            assert_ne!(a1, b);
+            assert_eq!(pool.len(), 2);
+            assert_eq!(pool.get(&"a"), Some(&a1));
+
+            pool.retain(|k| *k == "a");
+            assert_eq!(pool.len(), 1);
+            assert!(pool.get(&"a").is_some());
+            assert!(pool.get(&"b").is_none());
+
+            pool.clear();
+            assert!(pool.is_empty());
+        });
+    }
+}

@@ -12,8 +12,8 @@ use std::{
 /// Typed error returned by bounded regular-file opens and reads.
 #[derive(Debug)]
 pub enum ReadError {
-    NotFound,
-    PermissionDenied,
+    NotFound(io::Error),
+    PermissionDenied(io::Error),
     NotRegularFile,
     TooLarge { max_bytes: u64 },
     Io(io::Error),
@@ -23,8 +23,8 @@ impl ReadError {
     /// Convert a standard [`io::Error`] into a [`ReadError`].
     pub fn from_io(err: io::Error) -> Self {
         match err.kind() {
-            io::ErrorKind::NotFound => Self::NotFound,
-            io::ErrorKind::PermissionDenied => Self::PermissionDenied,
+            io::ErrorKind::NotFound => Self::NotFound(err),
+            io::ErrorKind::PermissionDenied => Self::PermissionDenied(err),
             _ => Self::Io(err),
         }
     }
@@ -33,11 +33,9 @@ impl ReadError {
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotFound => write!(f, "file not found"),
-            Self::PermissionDenied => write!(f, "permission denied"),
+            Self::NotFound(err) | Self::PermissionDenied(err) | Self::Io(err) => write!(f, "{err}"),
             Self::NotRegularFile => write!(f, "not a regular file"),
             Self::TooLarge { max_bytes } => write!(f, "file exceeds the {max_bytes} byte limit"),
-            Self::Io(err) => write!(f, "{err}"),
         }
     }
 }
@@ -45,8 +43,8 @@ impl fmt::Display for ReadError {
 impl std::error::Error for ReadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(err) => Some(err),
-            _ => None,
+            Self::NotFound(err) | Self::PermissionDenied(err) | Self::Io(err) => Some(err),
+            Self::NotRegularFile | Self::TooLarge { .. } => None,
         }
     }
 }
@@ -58,6 +56,25 @@ impl From<io::Error> for ReadError {
 }
 
 fn open_regular_flags(path: &Path, flags: i32, max_bytes: Option<u64>) -> Result<(File, Metadata), ReadError> {
+    // Pre-check metadata before calling open() so device nodes and ordinary special files are
+    // rejected without side effects from opening them.
+    let pre = if (flags & libc::O_NOFOLLOW) != 0 {
+        std::fs::symlink_metadata(path)
+    } else {
+        std::fs::metadata(path)
+    }
+    .map_err(ReadError::from_io)?;
+    if !pre.is_file() {
+        return Err(ReadError::NotRegularFile);
+    }
+    if let Some(limit) = max_bytes
+        && pre.len() > limit
+    {
+        return Err(ReadError::TooLarge { max_bytes: limit });
+    }
+
+    // Open with O_NONBLOCK | O_CLOEXEC (and O_NOFOLLOW if requested) and re-validate on the open
+    // descriptor to close TOCTOU replacements between stat and open.
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(flags)
@@ -159,7 +176,7 @@ mod tests {
         ));
         assert!(matches!(
             read_regular_bounded(&root.join("missing"), 1024),
-            Err(ReadError::NotFound)
+            Err(ReadError::NotFound(_))
         ));
 
         let _ = fs::remove_dir_all(&root);

@@ -106,14 +106,14 @@ impl Store {
     pub fn load(&self) -> Result<Option<Preferences>, String> {
         let bytes = match crowbar_fs::read_regular_bounded(&self.path, 65536) {
             Ok(bytes) => bytes,
-            Err(crowbar_fs::ReadError::NotFound) => return Ok(None),
+            Err(crowbar_fs::ReadError::NotFound(_)) => return Ok(None),
             Err(crowbar_fs::ReadError::TooLarge { .. }) => {
                 return Err("Preferences exceed the 64 KiB limit; file left unchanged.".into());
             }
             Err(e) => return Err(format!("Cannot read preferences: {e}")),
         };
-        let prefs: Preferences = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("Preferences are invalid; file left unchanged: {e}"))?;
+        let prefs: Preferences =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Preferences are invalid; file left unchanged: {e}"))?;
         if prefs.schema_version != 1 {
             return Err(format!(
                 "Preferences use schema {}. This version supports schema 1; file left unchanged.",
@@ -204,18 +204,14 @@ impl Store {
             if let Err(error) = motion.set_reduced(draft.reduced_motion) {
                 return match motion.set_reduced(previous) {
                     Ok(()) => Err(error),
-                    Err(rollback) => Err(format!(
-                        "{error} Could not restore desktop motion: {rollback}"
-                    )),
+                    Err(rollback) => Err(format!("{error} Could not restore desktop motion: {rollback}")),
                 };
             }
             if let Err(e) = fs::rename(&temp, &self.path) {
                 let rollback = motion.set_reduced(previous);
                 return Err(match rollback {
                     Ok(()) => format!("Could not save preferences; motion was restored: {e}"),
-                    Err(r) => format!(
-                        "Could not save preferences ({e}); motion could not be restored ({r})."
-                    ),
+                    Err(r) => format!("Could not save preferences ({e}); motion could not be restored ({r})."),
                 });
             }
             // The atomic rename is the commit point. A sync failure is logged,
@@ -260,10 +256,7 @@ mod tests {
                     .join(format!(
                         "studio-test-{}-{}",
                         std::process::id(),
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap()
-                            .as_nanos()
+                        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
                     ))
                     .join("appearance.json"),
             })
@@ -473,12 +466,7 @@ mod tests {
                 "Signal Feather",
                 "wallpaper.png",
             ),
-            (
-                Wallpaper::Nightwatch,
-                "nightwatch",
-                "Nightwatch",
-                "nightwatch.png",
-            ),
+            (Wallpaper::Nightwatch, "nightwatch", "Nightwatch", "nightwatch.png"),
             (
                 Wallpaper::QuietSignal,
                 "quiet-signal",

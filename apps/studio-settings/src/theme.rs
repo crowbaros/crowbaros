@@ -44,11 +44,7 @@ pub fn fallback_active_theme(p: &Preferences) -> ActiveTheme {
         Theme::Light => builtin::nullkeel_light(),
         Theme::WarmPaper => builtin::warm_paper(),
     };
-    ActiveTheme::from_theme(
-        theme,
-        p.studio,
-        Some(background_for_wallpaper(p.wallpaper).to_string()),
-    )
+    ActiveTheme::from_theme(theme, p.studio, Some(background_for_wallpaper(p.wallpaper).to_string()))
 }
 
 /// Choose the active window [`Palette`]: while the person is previewing an unsaved

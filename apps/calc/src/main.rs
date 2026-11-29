@@ -425,7 +425,15 @@ impl Render for Calc {
         }
         let non_prog_actions = if self.calculator.page != Page::Programmer {
             let clear_btn = self
-                .control("calc-clear", FocusKey::Clear, "Clear expression", Control::Clear, true, w, cx)
+                .control(
+                    "calc-clear",
+                    FocusKey::Clear,
+                    "Clear expression",
+                    Control::Clear,
+                    true,
+                    w,
+                    cx,
+                )
                 .flex_1();
             let copy_btn = self
                 .control("calc-copy", FocusKey::Copy, "Copy result", Control::Copy, valid, w, cx)

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crowbar_ui::{
-    FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, watch_component_theme,
-};
+use crowbar_ui::{FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, watch_component_theme};
 use crowbaros_viewer::view_model;
 use crowbaros_viewer::{
     image_document::{self, LoadedImage, ViewState},

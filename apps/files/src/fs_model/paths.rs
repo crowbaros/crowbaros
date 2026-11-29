@@ -90,10 +90,8 @@ pub fn encode_percent_path(path: &Path) -> String {
 
 pub fn expand_path(raw: &str, home: &Path, current: &Path) -> PathBuf {
     let trimmed = raw.trim();
-    if let Some(uri) = trimmed.strip_prefix("file://") {
-        // file:///path, file://localhost/path, or file://host/path: the path starts at the first slash.
-        let path = uri.find('/').map_or("/", |at| &uri[at..]);
-        return normalize_path(&decode_percent_path(path));
+    if let Some(uri_path) = crowbar_fs::parse_file_uri_lenient(std::ffi::OsStr::new(trimmed)) {
+        return normalize_path(&uri_path);
     }
     if trimmed.is_empty() || trimmed == "~" {
         return home.to_path_buf();

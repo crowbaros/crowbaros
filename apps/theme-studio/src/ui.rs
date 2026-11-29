@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use crowbar_theme::{Appearance, Theme as Bundle, ThemeColors, ThemeStore, extract, images};
 use crowbar_ui::{
-    ButtonVariant, DraftGuard, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button,
-    bootstrap_component_app, confirm_bar, status_footer, watch_component_theme,
+    ButtonVariant, DraftGuard, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app,
+    confirm_bar, status_footer, watch_component_theme,
 };
 use gpui::{actions, prelude::*, *};
 use gpui_component::{
@@ -278,6 +278,12 @@ impl Studio {
             let _ = entity.update(cx, |s, cx| {
                 s.busy = false;
                 s.themes = themes;
+                s.controls.retain(|key| match key {
+                    StudioControl::ApplyTheme(id) | StudioControl::DeleteTheme(id) => {
+                        s.themes.iter().any(|t| &t.id == id)
+                    }
+                    _ => true,
+                });
                 s.active = active;
                 match result {
                     Ok(out) => {
@@ -578,7 +584,16 @@ impl Render for Studio {
             w,
             cx,
         );
-        let close_btn = self.control("close-studio", StudioControl::Close, "Close", Action::Close, true, false, w, cx);
+        let close_btn = self.control(
+            "close-studio",
+            StudioControl::Close,
+            "Close",
+            Action::Close,
+            true,
+            false,
+            w,
+            cx,
+        );
         let footer = if self.draft.confirming_close {
             let keep_btn = self.control(
                 "keep-editing",

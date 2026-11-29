@@ -13,6 +13,7 @@ use std::{
 pub enum FileUriError {
     RemoteScheme,
     RemoteHost,
+    QueryOrFragment,
     InvalidFileUri,
     InvalidPercentEncoding,
     NullByte,
@@ -23,6 +24,7 @@ impl fmt::Display for FileUriError {
         match self {
             Self::RemoteScheme => write!(f, "Only local files can be opened."),
             Self::RemoteHost => write!(f, "Only local file URIs can be opened."),
+            Self::QueryOrFragment => write!(f, "A file URI must not contain a query or fragment."),
             Self::InvalidFileUri => write!(f, "Could not read that file URI."),
             Self::InvalidPercentEncoding => write!(f, "Could not decode that file URI."),
             Self::NullByte => write!(f, "File paths cannot contain NUL bytes."),
@@ -89,12 +91,7 @@ pub fn percent_decode_strict(bytes: &[u8]) -> Result<Vec<u8>, FileUriError> {
     Ok(out)
 }
 
-/// Leniently percent-decode a string byte-for-byte, keeping malformed `%` sequences literal.
-///
-/// Intended for FreeDesktop `.trashinfo` `Path=` lines and non-strict path inputs where raw
-/// Unix bytes must survive without failing on literal `%` characters.
-pub fn percent_decode_lenient(input: &str) -> Vec<u8> {
-    let bytes = input.as_bytes();
+fn percent_decode_lenient_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -110,6 +107,14 @@ pub fn percent_decode_lenient(input: &str) -> Vec<u8> {
         i += 1;
     }
     out
+}
+
+/// Leniently percent-decode a string byte-for-byte, keeping malformed `%` sequences literal.
+///
+/// Intended for FreeDesktop `.trashinfo` `Path=` lines and non-strict path inputs where raw
+/// Unix bytes must survive without failing on literal `%` characters.
+pub fn percent_decode_lenient(input: &str) -> Vec<u8> {
+    percent_decode_lenient_bytes(input.as_bytes())
 }
 
 /// Percent-encode a filesystem path byte-for-byte (keeping RFC 3986 unreserved characters and `/`).
@@ -154,7 +159,7 @@ pub fn parse_file_uri(value: &OsStr) -> Result<Option<PathBuf>, FileUriError> {
             return Err(FileUriError::InvalidFileUri);
         };
         if encoded_path.contains(&b'?') || encoded_path.contains(&b'#') {
-            return Err(FileUriError::InvalidFileUri);
+            return Err(FileUriError::QueryOrFragment);
         }
         let decoded = percent_decode_strict(encoded_path)?;
         if !decoded.starts_with(b"/") {
@@ -166,6 +171,28 @@ pub fn parse_file_uri(value: &OsStr) -> Result<Option<PathBuf>, FileUriError> {
         return Err(FileUriError::RemoteScheme);
     }
     Ok(None)
+}
+
+/// Leniently parse a `file://` URI into a [`PathBuf`], returning `None` if `value` does not
+/// start with `file://` (ASCII case-insensitive).
+///
+/// Unlike [`parse_file_uri`], this follows the forgiving file-manager policy: any authority
+/// before the first `/` (such as `file://localhost/path` or `file://laptop/path`) is stripped to
+/// yield the path component (defaulting to `/`), raw non-UTF-8 Unix bytes are preserved, and
+/// malformed `%` sequences stay literal.
+pub fn parse_file_uri_lenient(value: &OsStr) -> Option<PathBuf> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 7 || !bytes[..7].eq_ignore_ascii_case(b"file://") {
+        return None;
+    }
+    let after_slashes = &bytes[7..];
+    let path_bytes = after_slashes
+        .iter()
+        .position(|&b| b == b'/')
+        .map_or(&b"/"[..], |at| &after_slashes[at..]);
+    Some(PathBuf::from(OsString::from_vec(percent_decode_lenient_bytes(
+        path_bytes,
+    ))))
 }
 
 /// Parse a CLI argument or desktop open target into a local [`PathBuf`], decoding local `file:`
@@ -220,11 +247,11 @@ mod tests {
         );
         assert_eq!(
             parse_open_path(OsStr::new("file:///tmp/a.png?v=1")),
-            Err(FileUriError::InvalidFileUri)
+            Err(FileUriError::QueryOrFragment)
         );
         assert_eq!(
             parse_open_path(OsStr::new("file:///tmp/a.png#top")),
-            Err(FileUriError::InvalidFileUri)
+            Err(FileUriError::QueryOrFragment)
         );
         assert_eq!(
             parse_open_path(OsStr::new("file:///tmp/bad%2")),
@@ -246,7 +273,25 @@ mod tests {
         let encoded = percent_encode_path(&raw);
         assert_eq!(encoded, "/tmp/My%20Docs/50%25%20%FF.txt");
         assert_eq!(percent_decode_lenient(&encoded), raw.as_os_str().as_bytes());
-        // Literal invalid `%` preserved leniently.
+        // Literal invalid `%` preserved leniently, including signed-digit forms and trailing escapes.
         assert_eq!(percent_decode_lenient("/tmp/100%_ok"), b"/tmp/100%_ok");
+        assert_eq!(percent_decode_lenient("/a%20"), b"/a ");
+        assert_eq!(percent_decode_lenient("/a%+1"), b"/a%+1");
+
+        // Lenient file:// URI parsing strips authority and preserves raw non-UTF-8 bytes.
+        assert_eq!(
+            parse_file_uri_lenient(OsStr::new("file://laptop/tmp/x%20y")),
+            Some(PathBuf::from("/tmp/x y"))
+        );
+        assert_eq!(
+            parse_file_uri_lenient(OsStr::new("FILE://localhost/tmp/a")),
+            Some(PathBuf::from("/tmp/a"))
+        );
+        let raw_uri = OsString::from_vec(b"file:///tmp/raw-\xff-%20".to_vec());
+        assert_eq!(
+            parse_file_uri_lenient(&raw_uri).unwrap().as_os_str().as_bytes(),
+            b"/tmp/raw-\xff- "
+        );
+        assert_eq!(parse_file_uri_lenient(OsStr::new("/plain/path")), None);
     }
 }

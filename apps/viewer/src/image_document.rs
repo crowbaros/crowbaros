@@ -34,9 +34,7 @@ fn open_regular(path: &Path) -> Result<File, String> {
         .map(|(file, _)| file)
         .map_err(|e| match e {
             crowbar_fs::ReadError::NotRegularFile => "Viewer opens regular files only.".into(),
-            crowbar_fs::ReadError::TooLarge { .. } => {
-                "This image exceeds the 64 MiB file limit.".into()
-            }
+            crowbar_fs::ReadError::TooLarge { .. } => "This image exceeds the 64 MiB file limit.".into(),
             other => format!("Cannot open image: {other}"),
         })
 }

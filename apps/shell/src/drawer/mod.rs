@@ -10,9 +10,7 @@ use gpui::{layer_shell::*, prelude::*, *};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use crate::{
-    agent::{
-        self, AgentEffect, AgentIntent, FocusTarget, ThreadAction, fullscreen_mark_overlay_output,
-    },
+    agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction, fullscreen_mark_overlay_output},
     chrome,
     composer::Composer,
     compositor,
@@ -48,26 +46,13 @@ pub fn agent_surface_width(display_width: f32) -> f32 {
 
 /// Plain Enter in the focused message box counts once per physical press;
 /// held key repeats and modified Enters (like Shift+Enter) are not taken.
-pub(crate) fn should_take_composer_enter(
-    is_held: bool,
-    modifiers: &Modifiers,
-    input_focused: bool,
-) -> bool {
-    input_focused
-        && !is_held
-        && !modifiers.shift
-        && !modifiers.control
-        && !modifiers.alt
-        && !modifiers.platform
+pub(crate) fn should_take_composer_enter(is_held: bool, modifiers: &Modifiers, input_focused: bool) -> bool {
+    input_focused && !is_held && !modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.platform
 }
 
 /// Alt+digit answers a waiting permission request only on an initial key press
 /// while viewing the thread.
-pub(crate) fn should_answer_with_alt_digit(
-    is_held: bool,
-    list_view: bool,
-    confirm_delete: bool,
-) -> bool {
+pub(crate) fn should_answer_with_alt_digit(is_held: bool, list_view: bool, confirm_delete: bool) -> bool {
     !is_held && !list_view && !confirm_delete
 }
 
@@ -81,11 +66,7 @@ pub(crate) struct ControlFrame {
 
 /// An empty element over its parent that records the parent's bounds under
 /// `id` as the drawer prepaints.
-pub(crate) fn tracked(
-    frame: &Rc<RefCell<ControlFrame>>,
-    id: String,
-    in_thread: bool,
-) -> impl IntoElement {
+pub(crate) fn tracked(frame: &Rc<RefCell<ControlFrame>>, id: String, in_thread: bool) -> impl IntoElement {
     let frame = frame.clone();
     canvas(
         move |bounds, _, _| frame.borrow_mut().controls.push((id, bounds, in_thread)),
@@ -109,13 +90,7 @@ pub(crate) fn controls_on_display(frame: &ControlFrame, left: f32) -> Vec<agent:
     frame
         .controls
         .iter()
-        .filter(|(_, b, in_thread)| {
-            !in_thread
-                || frame
-                    .thread_area
-                    .as_ref()
-                    .is_some_and(|area| inside(b, area))
-        })
+        .filter(|(_, b, in_thread)| !in_thread || frame.thread_area.as_ref().is_some_and(|area| inside(b, area)))
         .map(|(id, b, _)| {
             let (x, y, w, h): (f32, f32, f32, f32) = (
                 b.origin.x.into(),
@@ -157,11 +132,7 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
 pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
     let (want_output, existing_output, mark) = {
         let m = model.read(cx);
-        let want = fullscreen_mark_overlay_output(
-            m.agent.state().mark,
-            &m.snapshot,
-            m.agent_window.is_some(),
-        );
+        let want = fullscreen_mark_overlay_output(m.agent.state().mark, &m.snapshot, m.agent_window.is_some());
         let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
         (want, existing, m.agent.state().mark)
     };
@@ -185,11 +156,7 @@ pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
                     Some((px(8.), px(12.), px(0.), px(0.))),
                     KeyboardInteractivity::None,
                 ),
-                move |_, cx| {
-                    cx.new(|_| chrome::MarkOverlay {
-                        model: overlay_model,
-                    })
-                },
+                move |_, cx| cx.new(|_| chrome::MarkOverlay { model: overlay_model }),
             ) {
                 Ok(w) => {
                     log::info!(
@@ -233,10 +200,7 @@ enum ViewEffect {
     SetComposerText(String),
     SetProjectNameText(String),
     SetProjectFolderText(String),
-    SyncComposerMenu {
-        list_open: bool,
-        rail_open: bool,
-    },
+    SyncComposerMenu { list_open: bool, rail_open: bool },
     Focus(FocusTarget),
     ScrollToBottom,
     ScrollToBottomIfNearBottom,
@@ -255,42 +219,24 @@ enum RoutedEffect {
 fn classify_effect(effect: AgentEffect) -> RoutedEffect {
     match effect {
         AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(ShellEffect::SendLeverCommand(cmd)),
-        AgentEffect::SavePicks { model, effort } => {
-            RoutedEffect::Shell(ShellEffect::SavePicks { model, effort })
-        }
+        AgentEffect::SavePicks { model, effort } => RoutedEffect::Shell(ShellEffect::SavePicks { model, effort }),
         AgentEffect::LaunchSignIn => RoutedEffect::Shell(ShellEffect::LaunchSignIn),
-        AgentEffect::AgentKeyboard(to_surface) => {
-            RoutedEffect::Shell(ShellEffect::AgentKeyboard(to_surface))
-        }
+        AgentEffect::AgentKeyboard(to_surface) => RoutedEffect::Shell(ShellEffect::AgentKeyboard(to_surface)),
         AgentEffect::SyncMarkOverlay => RoutedEffect::Shell(ShellEffect::SyncMarkOverlay),
         AgentEffect::SyncAgentView => RoutedEffect::Shell(ShellEffect::SyncAgentView),
-        AgentEffect::LogMarkChange { prev, next } => {
-            RoutedEffect::Shell(ShellEffect::LogMarkChange { prev, next })
-        }
-        AgentEffect::LogRequestAnswer(answer) => {
-            RoutedEffect::Shell(ShellEffect::LogRequestAnswer(answer))
-        }
+        AgentEffect::LogMarkChange { prev, next } => RoutedEffect::Shell(ShellEffect::LogMarkChange { prev, next }),
+        AgentEffect::LogRequestAnswer(answer) => RoutedEffect::Shell(ShellEffect::LogRequestAnswer(answer)),
         AgentEffect::NotifyMarkOverlay => RoutedEffect::Shell(ShellEffect::NotifyMarkOverlay),
         AgentEffect::RefreshWindows => RoutedEffect::Shell(ShellEffect::RefreshWindows),
         AgentEffect::SetComposerText(text) => RoutedEffect::View(ViewEffect::SetComposerText(text)),
-        AgentEffect::SetProjectNameText(text) => {
-            RoutedEffect::View(ViewEffect::SetProjectNameText(text))
+        AgentEffect::SetProjectNameText(text) => RoutedEffect::View(ViewEffect::SetProjectNameText(text)),
+        AgentEffect::SetProjectFolderText(text) => RoutedEffect::View(ViewEffect::SetProjectFolderText(text)),
+        AgentEffect::SyncComposerMenu { list_open, rail_open } => {
+            RoutedEffect::View(ViewEffect::SyncComposerMenu { list_open, rail_open })
         }
-        AgentEffect::SetProjectFolderText(text) => {
-            RoutedEffect::View(ViewEffect::SetProjectFolderText(text))
-        }
-        AgentEffect::SyncComposerMenu {
-            list_open,
-            rail_open,
-        } => RoutedEffect::View(ViewEffect::SyncComposerMenu {
-            list_open,
-            rail_open,
-        }),
         AgentEffect::Focus(target) => RoutedEffect::View(ViewEffect::Focus(target)),
         AgentEffect::ScrollToBottom => RoutedEffect::View(ViewEffect::ScrollToBottom),
-        AgentEffect::ScrollToBottomIfNearBottom => {
-            RoutedEffect::View(ViewEffect::ScrollToBottomIfNearBottom)
-        }
+        AgentEffect::ScrollToBottomIfNearBottom => RoutedEffect::View(ViewEffect::ScrollToBottomIfNearBottom),
         AgentEffect::ResetScroll => RoutedEffect::View(ViewEffect::ResetScroll),
         AgentEffect::NotifyDrawer => RoutedEffect::View(ViewEffect::NotifyDrawer),
     }
@@ -316,11 +262,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
         ShellEffect::LaunchSignIn => {
             let (launcher, compositor, tx) = {
                 let m = model.read(cx);
-                (
-                    m.launcher_client.clone(),
-                    m.compositor.clone(),
-                    m.tx.clone(),
-                )
+                (m.launcher_client.clone(), m.compositor.clone(), m.tx.clone())
             };
             launcher.launch_agent_sign_in(compositor, tx);
             false
@@ -335,11 +277,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             false
         }
         ShellEffect::LogMarkChange { prev, next } => {
-            log::info!(
-                "SHELL agent-mark state={} prev={}",
-                next.label(),
-                prev.label()
-            );
+            log::info!("SHELL agent-mark state={} prev={}", next.label(), prev.label());
             false
         }
         ShellEffect::LogRequestAnswer(answer) => {
@@ -358,19 +296,13 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
 
 /// Applies effects emitted outside `AgentSurface` (e.g. from Lever events or
 /// summon gestures). Returns `true` when GPUI windows should be refreshed.
-pub fn apply_effects_from_app(
-    model: &Entity<Model>,
-    effects: Vec<AgentEffect>,
-    cx: &mut App,
-) -> bool {
+pub fn apply_effects_from_app(model: &Entity<Model>, effects: Vec<AgentEffect>, cx: &mut App) -> bool {
     let mut refresh = false;
     for effect in effects {
         match classify_effect(effect) {
             RoutedEffect::View(view_effect) => {
                 if let Some(w) = model.read(cx).agent_window {
-                    let _ = w.update(cx, |view, w, cx| {
-                        view.apply_view_effect(view_effect, Some(w), cx)
-                    });
+                    let _ = w.update(cx, |view, w, cx| view.apply_view_effect(view_effect, Some(w), cx));
                 }
             }
             RoutedEffect::Shell(shell_effect) => {
@@ -408,12 +340,7 @@ pub struct AgentSurface {
 }
 
 impl AgentSurface {
-    pub fn new(
-        model: Entity<Model>,
-        output: String,
-        left: f32,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(model: Entity<Model>, output: String, left: f32, cx: &mut Context<Self>) -> Self {
         let palette = model.read(cx).palette();
         let ui_palette = palette.to_ui_palette();
         let input = cx.new(|cx| {
@@ -456,16 +383,15 @@ impl AgentSurface {
         });
         let project_name_sub = cx.observe(&project_name_input, |this, name_input, cx| {
             let name = name_input.read(cx).text().to_string();
-            let effects = this.model.update(cx, |m, _| {
-                m.agent.handle_intent(AgentIntent::ProjectNameChanged(name))
-            });
+            let effects = this
+                .model
+                .update(cx, |m, _| m.agent.handle_intent(AgentIntent::ProjectNameChanged(name)));
             this.apply_effects(effects, None, cx);
         });
         let project_folder_sub = cx.observe(&project_folder_input, |this, folder_input, cx| {
             let folder = folder_input.read(cx).text().to_string();
             let effects = this.model.update(cx, |m, _| {
-                m.agent
-                    .handle_intent(AgentIntent::ProjectFolderChanged(folder))
+                m.agent.handle_intent(AgentIntent::ProjectFolderChanged(folder))
             });
             this.apply_effects(effects, None, cx);
         });
@@ -513,10 +439,8 @@ impl AgentSurface {
         let p = self.model.read(cx).palette();
         let ui_p = p.to_ui_palette();
         self.input.update(cx, |input, _| input.palette = p);
-        self.project_name_input
-            .update(cx, |input, _| input.set_palette(ui_p));
-        self.project_folder_input
-            .update(cx, |input, _| input.set_palette(ui_p));
+        self.project_name_input.update(cx, |input, _| input.set_palette(ui_p));
+        self.project_folder_input.update(cx, |input, _| input.set_palette(ui_p));
         cx.notify();
     }
 
@@ -526,15 +450,8 @@ impl AgentSurface {
 
     /// Dispatches an `AgentIntent` from a view handler where `window` is at
     /// hand, returning `true` if any effects were emitted.
-    pub(crate) fn dispatch_intent(
-        &mut self,
-        intent: AgentIntent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let effects = self
-            .model
-            .update(cx, |m, _| m.agent.handle_intent(intent));
+    pub(crate) fn dispatch_intent(&mut self, intent: AgentIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
         let had_effects = !effects.is_empty();
         self.apply_effects(effects, Some(window), cx);
         had_effects
@@ -542,12 +459,7 @@ impl AgentSurface {
 
     /// Single exhaustive effect executor used by both windowed handlers and
     /// entity observers (`window = None`).
-    fn apply_effects(
-        &mut self,
-        effects: Vec<AgentEffect>,
-        mut window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_effects(&mut self, effects: Vec<AgentEffect>, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         let mut refresh = false;
         for effect in effects {
             match classify_effect(effect) {
@@ -566,12 +478,7 @@ impl AgentSurface {
         }
     }
 
-    fn apply_view_effect(
-        &mut self,
-        effect: ViewEffect,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_view_effect(&mut self, effect: ViewEffect, window: Option<&mut Window>, cx: &mut Context<Self>) {
         match effect {
             ViewEffect::SetComposerText(text) => {
                 if self.input.read(cx).text() != text {
@@ -580,8 +487,7 @@ impl AgentSurface {
             }
             ViewEffect::SetProjectNameText(text) => {
                 if self.project_name_input.read(cx).text() != text {
-                    self.project_name_input
-                        .update(cx, |input, cx| input.set_text(text, cx));
+                    self.project_name_input.update(cx, |input, cx| input.set_text(text, cx));
                 }
             }
             ViewEffect::SetProjectFolderText(text) => {
@@ -590,10 +496,7 @@ impl AgentSurface {
                         .update(cx, |input, cx| input.set_text(text, cx));
                 }
             }
-            ViewEffect::SyncComposerMenu {
-                list_open,
-                rail_open,
-            } => {
+            ViewEffect::SyncComposerMenu { list_open, rail_open } => {
                 self.input.update(cx, |input, _| {
                     input.list_open = list_open;
                     input.rail_open = rail_open;
@@ -604,12 +507,8 @@ impl AgentSurface {
                     match target {
                         FocusTarget::Surface => window.focus(&self.focus),
                         FocusTarget::Composer => window.focus(&self.input.focus_handle(cx)),
-                        FocusTarget::ProjectName => {
-                            window.focus(&self.project_name_input.focus_handle(cx))
-                        }
-                        FocusTarget::ProjectFolder => {
-                            window.focus(&self.project_folder_input.focus_handle(cx))
-                        }
+                        FocusTarget::ProjectName => window.focus(&self.project_name_input.focus_handle(cx)),
+                        FocusTarget::ProjectFolder => window.focus(&self.project_folder_input.focus_handle(cx)),
                     }
                 } else {
                     log::warn!("SHELL agent-surface dropped Focus({target:?}) without window");
@@ -635,12 +534,7 @@ impl AgentSurface {
         }
     }
 
-    pub(crate) fn action(
-        &mut self,
-        action: ThreadAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
     }
 
@@ -711,11 +605,7 @@ pub fn reconcile_drawer_window(model: &Entity<Model>, cx: &mut App) -> bool {
 /// Reconciles external drawer closure (if any) and processes one Lever
 /// `AgentEvent`, applying its emitted effects. Returns `true` when windows
 /// should be refreshed.
-pub fn handle_agent_event(
-    model: &Entity<Model>,
-    agent_event: agent::AgentEvent,
-    cx: &mut App,
-) -> bool {
+pub fn handle_agent_event(model: &Entity<Model>, agent_event: agent::AgentEvent, cx: &mut App) -> bool {
     let live = model
         .read(cx)
         .agent_window
@@ -733,10 +623,7 @@ pub fn handle_agent_event(
 /// of it wide, and asks the compositor to give it the keyboard.
 fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Summon, cx: &mut App) {
     let width = agent_surface_width(summon.width);
-    log::info!(
-        "SHELL agent-surface up=true output={} width={width}",
-        summon.output
-    );
+    log::info!("SHELL agent-surface up=true output={} width={width}", summon.output);
     let surface = model.clone();
     let output = summon.output.clone();
     let left = (summon.width - width).max(0.);
@@ -796,16 +683,12 @@ pub fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &mut App)
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Gesture, agent_surface_width, gesture_does, should_answer_with_alt_digit,
-        should_take_composer_enter,
-    };
+    use super::{Gesture, agent_surface_width, gesture_does, should_answer_with_alt_digit, should_take_composer_enter};
     use crate::agent::{
         AgentState,
         controller::{
-            PlaceSuggestion, browse_start_path, display_folder_path, join_project_place,
-            list_for_key, place_suggestions, reconcile_draft_on_sent,
-            should_reset_offer_on_menu_close, validate_project_form,
+            PlaceSuggestion, browse_start_path, display_folder_path, join_project_place, list_for_key,
+            place_suggestions, reconcile_draft_on_sent, should_reset_offer_on_menu_close, validate_project_form,
         },
         types::{ModeInfo, ModelInfo, ThreadSummary},
     };
@@ -906,9 +789,7 @@ mod tests {
         assert!(dead_effects.contains(&AgentEffect::AgentKeyboard(false)));
         assert!(!dead_effects.iter().any(|e| matches!(
             e,
-            AgentEffect::SendLeverCommand(
-                AgentCommand::FetchCommands { .. } | AgentCommand::FetchModes { .. }
-            )
+            AgentEffect::SendLeverCommand(AgentCommand::FetchCommands { .. } | AgentCommand::FetchModes { .. })
         )));
     }
 
@@ -978,11 +859,7 @@ mod tests {
         assert!(!should_take_composer_enter(true, &plain, true));
         assert!(!should_take_composer_enter(false, &plain, false));
         assert!(!should_take_composer_enter(false, &Modifiers::shift(), true));
-        assert!(!should_take_composer_enter(
-            false,
-            &Modifiers::control(),
-            true
-        ));
+        assert!(!should_take_composer_enter(false, &Modifiers::control(), true));
         assert!(!should_take_composer_enter(false, &Modifiers::alt(), true));
     }
 
@@ -1013,10 +890,7 @@ mod tests {
             .to_vec();
         let loaded = slash::menu("/mode ", &state, None).unwrap();
         assert_eq!(loaded.start(), 2);
-        assert_ne!(
-            list_for_key(&loading, "/mode "),
-            list_for_key(&loaded, "/mode ")
-        );
+        assert_ne!(list_for_key(&loading, "/mode "), list_for_key(&loaded, "/mode "));
     }
 
     #[test]
@@ -1044,28 +918,16 @@ mod tests {
         let mut drafts = HashMap::from([("".to_string(), "rewritten before ack".to_string())]);
         reconcile_draft_on_sent(&mut drafts, "", "t-2", "hello", None);
         assert!(!drafts.contains_key(""));
-        assert_eq!(
-            drafts.get("t-2").map(String::as_str),
-            Some("rewritten before ack")
-        );
+        assert_eq!(drafts.get("t-2").map(String::as_str), Some("rewritten before ack"));
     }
 
     #[test]
     fn closing_effort_menu_resets_offer_guard_after_failed_model_lookup() {
         let mut state = AgentState::new(true);
         state.modes_error = Some("Models and modes are not available right now.".into());
-        assert!(should_reset_offer_on_menu_close(
-            Some(MenuKind::Efforts),
-            &state
-        ));
-        assert!(should_reset_offer_on_menu_close(
-            Some(MenuKind::Models),
-            &state
-        ));
-        assert!(!should_reset_offer_on_menu_close(
-            Some(MenuKind::Commands),
-            &state
-        ));
+        assert!(should_reset_offer_on_menu_close(Some(MenuKind::Efforts), &state));
+        assert!(should_reset_offer_on_menu_close(Some(MenuKind::Models), &state));
+        assert!(!should_reset_offer_on_menu_close(Some(MenuKind::Commands), &state));
 
         state.modes_error = None;
         state.models.push(ModelInfo {
@@ -1078,23 +940,14 @@ mod tests {
             id: "ask-first".into(),
             name: "Ask first".into(),
         });
-        assert!(!should_reset_offer_on_menu_close(
-            Some(MenuKind::Efforts),
-            &state
-        ));
-        assert!(should_reset_offer_on_menu_close(
-            Some(MenuKind::Models),
-            &state
-        ));
+        assert!(!should_reset_offer_on_menu_close(Some(MenuKind::Efforts), &state));
+        assert!(should_reset_offer_on_menu_close(Some(MenuKind::Models), &state));
     }
 
     #[test]
     fn make_project_form_offers_projects_folder_and_allows_custom_folder() {
         assert_eq!(join_project_place("~/Projects", ""), "~/Projects");
-        assert_eq!(
-            join_project_place("~/Projects", "  notes "),
-            "~/Projects/notes"
-        );
+        assert_eq!(join_project_place("~/Projects", "  notes "), "~/Projects/notes");
         assert_eq!(join_project_place("~/Code", "notes"), "~/Code/notes");
         assert_eq!(join_project_place("~/Code/", ""), "~/Code");
         assert_eq!(join_project_place("~/notes ", "my-app"), "~/notes /my-app");
@@ -1105,10 +958,7 @@ mod tests {
             display_folder_path("/home/crowbar/Projects/notes", Some("/home/crowbar")),
             "~/Projects/notes"
         );
-        assert_eq!(
-            display_folder_path("/home/crowbar", Some("/home/crowbar")),
-            "~"
-        );
+        assert_eq!(display_folder_path("/home/crowbar", Some("/home/crowbar")), "~");
 
         assert_eq!(
             validate_project_form("notes", "~/Projects/notes", Some("~/Projects")),

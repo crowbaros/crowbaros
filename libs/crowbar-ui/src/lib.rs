@@ -13,22 +13,19 @@ pub mod text_input;
 pub mod theme;
 
 pub use components::{
-    ButtonVariant, action_button, action_chip, badge, bind_activate, button, card, confirm_bar,
-    divider, is_activate_key, prompt_bar, section_header, sidebar, status_footer, swatch_strip,
-    titlebar,
+    ButtonVariant, action_button, action_chip, badge, bind_activate, button, card, confirm_bar, divider,
+    is_activate_key, prompt_bar, section_header, sidebar, status_footer, swatch_strip, titlebar,
 };
 pub use draft::DraftGuard;
 pub use focus::FocusPool;
 pub use text_buffer::{OverflowPolicy, TextBuffer, TextBufferMode};
-pub use text_input::{
-    TextInput, TextInputEvent, TextInputState, TextInputStyle, bind_text_input_keys,
+pub use text_input::{TextInput, TextInputEvent, TextInputState, TextInputStyle, bind_text_input_keys};
+pub use theme::{
+    DEFAULT_WATCH_INTERVAL, ThemeWatcher, UiPalette, load_user_active_theme, load_user_palette, spawn_theme_watcher,
+    spawn_theme_watcher_with, watch_user_palette, watch_user_theme,
 };
 #[cfg(feature = "gpui-component")]
 pub use theme::{sync_component_theme, watch_component_theme};
-pub use theme::{
-    DEFAULT_WATCH_INTERVAL, ThemeWatcher, UiPalette, load_user_active_theme, load_user_palette,
-    spawn_theme_watcher, spawn_theme_watcher_with, watch_user_palette, watch_user_theme,
-};
 
 use std::borrow::Cow;
 

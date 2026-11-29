@@ -16,5 +16,6 @@ pub use read::{
     ReadError, open_regular_nofollow_nonblock, open_regular_nonblock, read_regular_bounded, read_regular_prefix,
 };
 pub use uri::{
-    FileUriError, parse_file_uri, parse_open_path, percent_decode_lenient, percent_decode_strict, percent_encode_path,
+    FileUriError, parse_file_uri, parse_file_uri_lenient, parse_open_path, percent_decode_lenient,
+    percent_decode_strict, percent_encode_path,
 };

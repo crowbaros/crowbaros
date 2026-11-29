@@ -4,10 +4,12 @@
 use crate::Settings;
 use crate::theme::Palette;
 use crowbar_ui::{
-    ButtonVariant, TEXT_BODY, TEXT_SUPPORTING, TEXT_TITLE, action_button, badge,
-    button as ui_button, card, section_header,
+    ButtonVariant, TEXT_BODY, TEXT_SUPPORTING, TEXT_TITLE, action_button, badge, button as ui_button, card,
+    section_header,
 };
-use gpui::{Context, Div, ElementId, FocusHandle, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, ElementId, FocusHandle, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+};
 
 /// Creates a page-local keyboard tab stop.
 pub fn tab_focus(cx: &mut Context<Settings>) -> FocusHandle {
@@ -127,12 +129,7 @@ pub fn page_header(
                         .font_weight(FontWeight::BOLD)
                         .child(title),
                 )
-                .child(
-                    div()
-                        .text_size(px(TEXT_BODY))
-                        .text_color(rgb(p.muted))
-                        .child(subtitle),
-                ),
+                .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(subtitle)),
         )
         .child(right)
 }
@@ -147,12 +144,7 @@ pub fn message_card(p: Palette, message: impl Into<SharedString>) -> Div {
 }
 
 /// Calm unavailable-service card with heading, reason, and guidance.
-pub fn unavailable_card(
-    heading: &'static str,
-    reason: &str,
-    guidance: &'static str,
-    p: Palette,
-) -> Div {
+pub fn unavailable_card(heading: &'static str, reason: &str, guidance: &'static str, p: Palette) -> Div {
     card(p)
         .p_5()
         .gap_2()
@@ -176,9 +168,10 @@ pub fn toggle_pill(value: bool, p: Palette) -> Div {
         .rounded_full()
         .bg(rgb(if value { p.accent } else { p.line }))
         .when(value, |d| d.justify_end())
-        .child(div().size(px(20.)).rounded_full().bg(rgb(if value {
-            p.on_accent
-        } else {
-            p.text
-        })))
+        .child(
+            div()
+                .size(px(20.))
+                .rounded_full()
+                .bg(rgb(if value { p.on_accent } else { p.text })),
+        )
 }

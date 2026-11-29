@@ -144,11 +144,7 @@ impl MimeApps {
     }
 
     pub fn set_default(&mut self, mime: &str, desktop_id: &str) {
-        if let Some((_, entries)) = self
-            .sections
-            .iter_mut()
-            .find(|(s, _)| s == "Default Applications")
-        {
+        if let Some((_, entries)) = self.sections.iter_mut().find(|(s, _)| s == "Default Applications") {
             if let Some(existing) = entries.iter_mut().find(|(k, _)| k == mime) {
                 existing.1 = desktop_id.to_string();
             } else {
@@ -186,8 +182,7 @@ impl MimeApps {
 }
 
 pub fn user_mimeapps_path() -> Result<PathBuf, String> {
-    let base = crowbar_fs::xdg_config_dir()
-        .map_err(|_| "Cannot find your configuration directory.".to_string())?;
+    let base = crowbar_fs::xdg_config_dir().map_err(|_| "Cannot find your configuration directory.".to_string())?;
     Ok(base.join("mimeapps.list"))
 }
 
@@ -348,13 +343,8 @@ fn build_category_states(
             let mut candidates: Vec<AppCandidate> = installed
                 .iter()
                 .filter(|d| {
-                    category
-                        .mimes()
-                        .iter()
-                        .any(|m| d.mimes.iter().any(|dm| dm == m))
-                        || d.categories
-                            .iter()
-                            .any(|c| c == category.desktop_category_hint())
+                    category.mimes().iter().any(|m| d.mimes.iter().any(|dm| dm == m))
+                        || d.categories.iter().any(|c| c == category.desktop_category_hint())
                 })
                 .map(|d| AppCandidate {
                     desktop_id: d.desktop_id.clone(),
@@ -389,11 +379,7 @@ pub fn set_category_default(category: AppCategory, desktop_id: &str) -> Result<(
     set_category_default_at(&path, category, desktop_id)
 }
 
-pub fn set_category_default_at(
-    path: &Path,
-    category: AppCategory,
-    desktop_id: &str,
-) -> Result<(), String> {
+pub fn set_category_default_at(path: &Path, category: AppCategory, desktop_id: &str) -> Result<(), String> {
     let mut mimeapps = fs::read_to_string(path)
         .map(|t| MimeApps::parse(&t))
         .unwrap_or_default();
@@ -429,10 +415,7 @@ text/plain=foot.desktop
             reparsed.get_default("inode/directory"),
             Some("com.crowbaros.Files.desktop")
         );
-        assert_eq!(
-            reparsed.get_default("text/plain"),
-            Some("custom-editor.desktop")
-        );
+        assert_eq!(reparsed.get_default("text/plain"), Some("custom-editor.desktop"));
         assert!(serialized.contains("[Added Associations]\ntext/plain=foot.desktop\n"));
     }
 

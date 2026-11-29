@@ -51,10 +51,17 @@ pub struct Palette {
     pub accent: u32,
     pub on_accent: u32,
     pub focus: u32,
+    surface_elevated: u32,
+    danger: u32,
+    warning: u32,
+    success: u32,
+    is_dark: bool,
 }
 
 impl Palette {
     pub fn from_colors(c: &crowbar_theme::ThemeColors) -> Self {
+        let is_dark =
+            crowbar_theme::contrast_ratio(0xffffff, c.canvas) >= crowbar_theme::contrast_ratio(0x000000, c.canvas);
         Self {
             canvas: c.canvas,
             surface: c.surface,
@@ -64,6 +71,11 @@ impl Palette {
             accent: c.accent,
             on_accent: c.on_accent,
             focus: c.focus,
+            surface_elevated: c.surface_elevated,
+            danger: c.danger,
+            warning: c.warning,
+            success: c.success,
+            is_dark,
         }
     }
 
@@ -81,16 +93,21 @@ impl Palette {
     }
 
     pub fn to_ui_palette(self) -> crowbar_ui::UiPalette {
-        let mut p = crowbar_ui::UiPalette::default();
-        p.canvas = self.canvas;
-        p.surface = self.surface;
-        p.text = self.text;
-        p.muted = self.muted;
-        p.line = self.line;
-        p.accent = self.accent;
-        p.on_accent = self.on_accent;
-        p.focus = self.focus;
-        p
+        crowbar_ui::UiPalette {
+            canvas: self.canvas,
+            surface: self.surface,
+            surface_elevated: self.surface_elevated,
+            text: self.text,
+            muted: self.muted,
+            line: self.line,
+            accent: self.accent,
+            on_accent: self.on_accent,
+            focus: self.focus,
+            danger: self.danger,
+            warning: self.warning,
+            success: self.success,
+            is_dark: self.is_dark,
+        }
     }
 }
 
@@ -123,8 +140,7 @@ mod tests {
 
     #[test]
     fn preferences_without_wallpaper_field_loads_with_default() {
-        let legacy =
-            r#"{"schema_version":1,"theme":"light","studio":false,"reduced_motion":true}"#;
+        let legacy = r#"{"schema_version":1,"theme":"light","studio":false,"reduced_motion":true}"#;
         let prefs: Preferences = serde_json::from_str(legacy).unwrap();
         assert_eq!(
             prefs,
@@ -146,5 +162,13 @@ mod tests {
         assert!(prefs.studio);
         assert_eq!(prefs.wallpaper, Wallpaper::QuietSignal);
         assert_eq!(Palette::for_preferences(&prefs).canvas, 0x111111);
+
+        let light = Palette::for_preferences(&Preferences {
+            theme: Theme::Light,
+            ..Default::default()
+        })
+        .to_ui_palette();
+        let expected = crowbar_ui::UiPalette::from_theme(&crowbar_theme::builtin::nullkeel_light());
+        assert_eq!(light, expected);
     }
 }

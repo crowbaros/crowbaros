@@ -56,11 +56,7 @@ pub fn format_timeout(secs: u32) -> String {
         format!("{secs} seconds")
     } else if secs.is_multiple_of(3600) {
         let h = secs / 3600;
-        if h == 1 {
-            "1 hour".into()
-        } else {
-            format!("{h} hours")
-        }
+        if h == 1 { "1 hour".into() } else { format!("{h} hours") }
     } else {
         let m = secs / 60;
         if m == 1 {
@@ -74,18 +70,16 @@ pub fn format_timeout(secs: u32) -> String {
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
 pub fn config_path() -> Result<PathBuf, String> {
-    crowbar_fs::crowbar_config_path("power.json")
-        .map_err(|_| "Cannot find your configuration directory.".into())
+    crowbar_fs::crowbar_config_path("power.json").map_err(|_| "Cannot find your configuration directory.".into())
 }
 
 pub fn load_from(path: &Path) -> Result<Option<PowerSettings>, String> {
     let bytes = match crowbar_fs::read_regular_bounded(path, MAX_CONFIG_BYTES) {
         Ok(b) => b,
-        Err(crowbar_fs::ReadError::NotFound) => return Ok(None),
+        Err(crowbar_fs::ReadError::NotFound(_)) => return Ok(None),
         Err(e) => return Err(format!("Could not read power settings: {e}")),
     };
-    let parsed: PowerSettings =
-        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid power settings: {e}"))?;
+    let parsed: PowerSettings = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid power settings: {e}"))?;
     if parsed.schema_version != 1 {
         return Err(format!("Unsupported power schema {}", parsed.schema_version));
     }
@@ -96,14 +90,10 @@ pub fn save_to(path: &Path, settings: &PowerSettings) -> Result<(), String> {
     let clean = settings.clone().clamped();
     let mut json = serde_json::to_vec_pretty(&clean).map_err(|e| e.to_string())?;
     json.push(b'\n');
-    crowbar_fs::write_private_atomic(path, &json)
-        .map_err(|e| format!("Could not save power settings: {e}"))
+    crowbar_fs::write_private_atomic(path, &json).map_err(|e| format!("Could not save power settings: {e}"))
 }
 
-pub fn load_live_or_saved_with(
-    fulcrum: &dyn FulcrumControl,
-    config_file: Option<&Path>,
-) -> (PowerSettings, bool) {
+pub fn load_live_or_saved_with(fulcrum: &dyn FulcrumControl, config_file: Option<&Path>) -> (PowerSettings, bool) {
     if let Ok(live) = fulcrum.load_power_config() {
         return (live.clamped(), true);
     }
@@ -196,10 +186,7 @@ mod tests {
         use std::io::{BufRead, BufReader};
         use std::os::unix::net::UnixListener;
 
-        let path = PathBuf::from(format!(
-            "/tmp/crowbar-power-oversized-{}.sock",
-            std::process::id()
-        ));
+        let path = PathBuf::from(format!("/tmp/crowbar-power-oversized-{}.sock", std::process::id()));
         let _ = fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
@@ -213,9 +200,7 @@ mod tests {
             let _ = stream.write_all(huge.as_bytes());
         });
 
-        let err = SocketFulcrumControl::at(&path)
-            .load_power_config()
-            .unwrap_err();
+        let err = SocketFulcrumControl::at(&path).load_power_config().unwrap_err();
         assert!(err.message().contains("exceeded maximum size"), "{err:?}");
         let _ = server.join();
         let _ = fs::remove_file(&path);

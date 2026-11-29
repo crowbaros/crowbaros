@@ -13,15 +13,13 @@ const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// Reject special files and bound compressed bytes, dimensions, and decoded memory.
 pub fn load(path: &Path) -> Result<RgbaImage, String> {
     let bytes = crowbar_fs::read_regular_bounded(path, MAX_FILE).map_err(|e| match e {
-        crowbar_fs::ReadError::NotFound => {
+        crowbar_fs::ReadError::NotFound(_) => {
             "Image not found. Check the path, then choose Extract colors again.".to_string()
         }
-        crowbar_fs::ReadError::PermissionDenied => {
+        crowbar_fs::ReadError::PermissionDenied(_) => {
             "This image cannot be read. Choose a file you can open, then try again.".to_string()
         }
-        crowbar_fs::ReadError::NotRegularFile => {
-            "Choose a regular image file of at most 64 MiB.".to_string()
-        }
+        crowbar_fs::ReadError::NotRegularFile => "Choose a regular image file of at most 64 MiB.".to_string(),
         crowbar_fs::ReadError::TooLarge { .. } => "Image exceeds 64 MiB.".to_string(),
         crowbar_fs::ReadError::Io(_) => {
             "Cannot open this image. Choose a readable image file, then try again.".to_string()

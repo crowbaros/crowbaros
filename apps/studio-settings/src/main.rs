@@ -16,21 +16,18 @@ mod system_info;
 mod theme;
 
 use crowbar_ui::{
-    DraftGuard, FONT_UI, SIDEBAR_WIDTH, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
-    spawn_theme_watcher, status_footer, titlebar,
+    DraftGuard, FONT_UI, SIDEBAR_WIDTH, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar, spawn_theme_watcher,
+    status_footer, titlebar,
 };
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, KeyBinding, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    App, Application, Bounds, Context, FocusHandle, KeyBinding, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    actions, div, prelude::*, px, rgb, size,
 };
 use pages::common::{page_action_button, page_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages};
 use settings::Store;
 
-actions!(
-    studio,
-    [Next, Previous, Save, Undo, Reload, Quit, CancelClose]
-);
+actions!(studio, [Next, Previous, Save, Undo, Reload, Quit, CancelClose]);
 
 pub struct Settings {
     root: FocusHandle,
@@ -89,11 +86,7 @@ impl Settings {
         cx.notify();
     }
 
-    pub(crate) fn dismiss_close_confirmation(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn dismiss_close_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_guard.keep_editing();
         let target = if self.pages.active(self.page).footer_mode() == FooterMode::SaveUndo {
             &self.save_focus
@@ -135,10 +128,7 @@ impl Settings {
         if self.pages.any_save_busy() {
             return;
         }
-        if !self
-            .close_guard
-            .request_close_if(self.pages.has_unsaved_edits())
-        {
+        if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
             window.focus(&self.keep_editing_focus);
             cx.notify();
         } else {
@@ -150,10 +140,7 @@ impl Settings {
         if self.pages.any_save_busy() {
             return false;
         }
-        if !self
-            .close_guard
-            .request_close_if(self.pages.has_unsaved_edits())
-        {
+        if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
             window.focus(&self.keep_editing_focus);
             cx.notify();
             false
@@ -194,12 +181,9 @@ impl Render for Settings {
                 cx,
             ));
         }
-        nav = nav.child(div().flex_1()).child(
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(p.muted))
-                .child("CrowbarOS"),
-        );
+        nav = nav
+            .child(div().flex_1())
+            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child("CrowbarOS"));
 
         let footer = if self.close_guard.confirming_close {
             confirm_bar(
@@ -322,63 +306,50 @@ impl Render for Settings {
                 p,
             ))
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(nav)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .flex_col()
-                            .child(
+                div().flex().flex_1().min_h(px(0.)).child(nav).child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .id("settings-content")
+                                .flex_1()
+                                .min_h(px(0.))
+                                .overflow_y_scroll()
+                                .p_6()
+                                .child(content),
+                        )
+                        .when_some(active_error, |d, error_msg| {
+                            d.child(
                                 div()
-                                    .id("settings-content")
-                                    .flex_1()
-                                    .min_h(px(0.))
-                                    .overflow_y_scroll()
-                                    .p_6()
-                                    .child(content),
-                            )
-                            .when_some(active_error, |d, error_msg| {
-                                d.child(
-                                    div()
-                                        .px_6()
-                                        .py_3()
-                                        .border_t_1()
-                                        .border_color(rgb(p.line))
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .flex_shrink_0()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(0.))
-                                                .text_size(px(12.))
-                                                .child(error_msg),
+                                    .px_6()
+                                    .py_3()
+                                    .border_t_1()
+                                    .border_color(rgb(p.line))
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .flex_shrink_0()
+                                    .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).child(error_msg))
+                                    .child(
+                                        page_button(
+                                            "error-reload",
+                                            &self.reload_focus,
+                                            reload_label,
+                                            p,
+                                            window,
+                                            false,
+                                            !save_busy && can_refresh,
                                         )
-                                        .child(
-                                            page_button(
-                                                "error-reload",
-                                                &self.reload_focus,
-                                                reload_label,
-                                                p,
-                                                window,
-                                                false,
-                                                !save_busy && can_refresh,
-                                            )
-                                            .flex_shrink_0()
-                                            .on_click(cx.listener(|this, _, w, cx| {
-                                                this.reload(&Reload, w, cx)
-                                            })),
-                                        ),
-                                )
-                            })
-                            .child(footer),
-                    ),
+                                        .flex_shrink_0()
+                                        .on_click(cx.listener(|this, _, w, cx| this.reload(&Reload, w, cx))),
+                                    ),
+                            )
+                        })
+                        .child(footer),
+                ),
             )
     }
 }
@@ -395,8 +366,7 @@ fn cli() -> Result<bool, String> {
         ),
         [arg] if arg == "--print-settings" => println!(
             "{}",
-            serde_json::to_string_pretty(&Store::for_user()?.load()?.unwrap_or_default())
-                .map_err(|e| e.to_string())?
+            serde_json::to_string_pretty(&Store::for_user()?.load()?.unwrap_or_default()).map_err(|e| e.to_string())?
         ),
         [arg] if arg == "--apply-session" => {
             if let Some(p) = Store::for_user()?.load()? {
@@ -404,10 +374,7 @@ fn cli() -> Result<bool, String> {
             }
         }
         _ => {
-            return Err(
-                "Usage: crowbaros-studio-settings [--version|--print-settings|--apply-session]"
-                    .into(),
-            );
+            return Err("Usage: crowbaros-studio-settings [--version|--print-settings|--apply-session]".into());
         }
     }
     Ok(true)

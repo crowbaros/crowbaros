@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod appearance;
-use crowbar_ui::{
-    FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, prompt_bar, watch_user_palette,
-};
+use crowbar_ui::{FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, prompt_bar, watch_user_palette};
 use crowbaros_editor::document;
 use gpui::{
     Action, App, Application, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding,

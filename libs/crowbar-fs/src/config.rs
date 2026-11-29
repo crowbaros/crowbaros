@@ -57,12 +57,17 @@ impl WriteOptions {
 }
 
 /// Resolve the person's XDG configuration directory: `$XDG_CONFIG_HOME` if set and absolute,
-/// otherwise `$HOME/.config`.
+/// otherwise `$HOME/.config` if `$HOME` is set and absolute.
 pub fn xdg_config_dir() -> io::Result<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|h| h.join(".config"))
+        })
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -99,14 +104,23 @@ pub fn ensure_dir(dir: &Path, mode: u32) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(mode).create(dir)
 }
 
-/// Best-effort `fsync` of the parent directory containing `path`.
-pub fn sync_parent_dir(path: &Path) -> io::Result<()> {
+fn resolved_parent(path: &Path) -> io::Result<&Path> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("Path '{}' has no parent directory.", path.display()),
         )
     })?;
+    if parent.as_os_str().is_empty() {
+        Ok(Path::new("."))
+    } else {
+        Ok(parent)
+    }
+}
+
+/// Best-effort `fsync` of the parent directory containing `path`.
+pub fn sync_parent_dir(path: &Path) -> io::Result<()> {
+    let parent = resolved_parent(path)?;
     File::open(parent)?.sync_all()
 }
 
@@ -150,12 +164,7 @@ pub fn write_private_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 ///
 /// Always cleans up the temporary file if writing, syncing, or renaming fails.
 pub fn write_atomic(path: &Path, data: &[u8], options: WriteOptions) -> io::Result<()> {
-    let parent = path.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("Invalid target path '{}': missing parent directory.", path.display()),
-        )
-    })?;
+    let parent = resolved_parent(path)?;
     if options.refuse_symlink_ancestors {
         refuse_symlink_ancestors(parent)?;
     }
@@ -251,5 +260,11 @@ mod tests {
         assert_eq!(mode & 0o111, 0);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolved_parent_treats_bare_relative_filename_as_current_dir() {
+        assert_eq!(resolved_parent(Path::new("state.json")).unwrap(), Path::new("."));
+        assert!(sync_parent_dir(Path::new("state.json")).is_ok());
     }
 }

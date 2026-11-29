@@ -18,9 +18,8 @@ pub enum TextBufferMode {
     /// Single-line input: strips control characters (`\n`, `\r`, `\t`, etc.); paste turns line
     /// breaks into spaces (or removes them when sensitive/masked).
     SingleLine,
-    /// Multiline input: normalizes `\r\n` and `\r` to `\n` and preserves `\n` while stripping
-    /// other control characters (except `\t` if allowed — here `\n` is preserved and other
-    /// control characters are stripped).
+    /// Multiline input: normalizes `\r\n` and `\r` to `\n` and preserves `\n` and `\t` while
+    /// stripping other control characters.
     MultiLine,
 }
 
@@ -219,7 +218,7 @@ impl TextBuffer {
                 let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
                 normalized
                     .chars()
-                    .filter(|&c| c == '\n' || !c.is_control())
+                    .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
                     .collect()
             }
         }
@@ -298,9 +297,9 @@ impl TextBuffer {
     }
 
     pub fn marked_display_range(&self) -> Option<Range<usize>> {
-        self.marked_range.as_ref().map(|r| {
-            self.content_to_display_offset(r.start)..self.content_to_display_offset(r.end)
-        })
+        self.marked_range
+            .as_ref()
+            .map(|r| self.content_to_display_offset(r.start)..self.content_to_display_offset(r.end))
     }
 
     pub fn cursor_display_offset(&self) -> usize {
@@ -311,7 +310,9 @@ impl TextBuffer {
         let clamped = self.clamp_char_boundary(offset);
         self.selected_range = clamped..clamped;
         self.selection_reversed = false;
-        self.marked_range = None;
+        if self.mode == TextBufferMode::SingleLine {
+            self.marked_range = None;
+        }
     }
 
     pub fn select_to(&mut self, offset: usize) {
@@ -325,7 +326,9 @@ impl TextBuffer {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
-        self.marked_range = None;
+        if self.mode == TextBufferMode::SingleLine {
+            self.marked_range = None;
+        }
     }
 
     pub fn left(&mut self) {
@@ -420,9 +423,7 @@ impl TextBuffer {
     pub fn paste_text(&mut self, raw: &str) -> bool {
         let sanitized = match self.mode {
             TextBufferMode::MultiLine => raw.replace("\r\n", "\n").replace('\r', "\n"),
-            TextBufferMode::SingleLine if self.sensitive || self.masked => {
-                raw.replace(['\r', '\n'], "")
-            }
+            TextBufferMode::SingleLine if self.sensitive || self.masked => raw.replace(['\r', '\n'], ""),
             TextBufferMode::SingleLine => raw.replace("\r\n", " ").replace(['\r', '\n'], " "),
         };
         if sanitized.is_empty() {
@@ -435,11 +436,7 @@ impl TextBuffer {
         self.marked_range = None;
     }
 
-    fn splice_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        raw_text: &str,
-    ) -> Option<(usize, String)> {
+    fn splice_range(&mut self, range_utf16: Option<Range<usize>>, raw_text: &str) -> Option<(usize, String)> {
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
@@ -458,7 +455,7 @@ impl TextBuffer {
                 OverflowPolicy::Reject => return None,
                 OverflowPolicy::Truncate => {
                     Self::truncate_to_bytes(&mut clean, room);
-                    if clean.is_empty() && range.is_empty() {
+                    if clean.is_empty() {
                         return None;
                     }
                 }
@@ -476,11 +473,7 @@ impl TextBuffer {
         Some((range.start, clean))
     }
 
-    pub fn replace_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-    ) -> bool {
+    pub fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, new_text: &str) -> bool {
         let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
             // If an IME commit was rejected (e.g. exceeded max_len) while composing,
             // discard the uncommitted marked span rather than silently promoting it
@@ -746,6 +739,38 @@ mod tests {
         assert_eq!(emoji.offset_to_utf16(1), 1);
         assert_eq!(emoji.offset_to_utf16(5), 3);
         assert_eq!(emoji.offset_from_utf16(3), 5);
+    }
+
+    #[test]
+    fn multiline_preserves_tabs_selection_on_zero_fit_and_ime_mark_across_navigation() {
+        // Tabs survive paste and set_text in multiline mode (while other control chars strip).
+        let mut tabs = TextBuffer::new_multiline("Message", 64);
+        assert!(tabs.paste_text("fn main() {\r\n\tprintln!(\"hi\");\x07\n}"));
+        assert_eq!(tabs.text(), "fn main() {\n\tprintln!(\"hi\");\n}");
+        tabs.set_text("\tindented\tline");
+        assert_eq!(tabs.text(), "\tindented\tline");
+
+        // Replacing a 1-byte ASCII selection in a full buffer with a 2-byte UTF-8 char
+        // truncates to 0 bytes and must leave the selection intact instead of deleting it.
+        let mut bounded = TextBuffer::new_multiline("Message", 4);
+        bounded.set_text_selected("abcd", 3..4);
+        assert!(!bounded.replace_text_in_range(None, "é"));
+        assert_eq!(bounded.text(), "abcd");
+        assert_eq!(bounded.selected_range(), 3..4);
+
+        // Moving the caret during multiline IME composition preserves marked_range so a
+        // subsequent IME commit replaces the preedit rather than stranding it.
+        let mut ime = TextBuffer::new_multiline("Message", 64);
+        ime.set_text("hi ");
+        assert!(ime.replace_and_mark_text_in_range(None, "nihon", None));
+        assert_eq!(ime.marked_range(), Some(3..8));
+        ime.move_to(0);
+        assert_eq!(ime.marked_range(), Some(3..8));
+        ime.select_to(2);
+        assert_eq!(ime.marked_range(), Some(3..8));
+        assert!(ime.replace_text_in_range(None, "日本"));
+        assert_eq!(ime.text(), "hi 日本");
+        assert!(!ime.is_composing());
     }
 
     #[test]

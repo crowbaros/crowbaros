@@ -216,16 +216,11 @@ pub fn parse_open_path(value: &OsStr) -> Result<PathBuf, String> {
         return Err("Enter an image or PDF path.".into());
     }
     crowbar_fs::parse_open_path(value).map_err(|err| match err {
-        crowbar_fs::FileUriError::RemoteScheme => {
-            "Viewer opens local files. Save this document first.".into()
-        }
-        crowbar_fs::FileUriError::RemoteHost => {
-            "Viewer opens file URLs on this machine only.".into()
-        }
+        crowbar_fs::FileUriError::RemoteScheme => "Viewer opens local files. Save this document first.".into(),
+        crowbar_fs::FileUriError::RemoteHost => "Viewer opens file URLs on this machine only.".into(),
+        crowbar_fs::FileUriError::QueryOrFragment => "A file URL must not contain a query or fragment.".into(),
         crowbar_fs::FileUriError::InvalidFileUri => "A file URL needs a valid absolute path.".into(),
-        crowbar_fs::FileUriError::InvalidPercentEncoding => {
-            "The file URL contains an invalid escape.".into()
-        }
+        crowbar_fs::FileUriError::InvalidPercentEncoding => "The file URL contains an invalid escape.".into(),
         crowbar_fs::FileUriError::NullByte => "A file path cannot contain a NUL byte.".into(),
     })
 }

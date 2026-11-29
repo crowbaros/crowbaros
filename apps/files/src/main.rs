@@ -14,9 +14,7 @@ use controller::{
     FilesController, OpenEntryAction, PaneLoadJob, PaneLoadResult, PromptSubmitAction, QuickPreviewJob,
     QuickPreviewResult, ReloadBatch, SidebarLoadJob,
 };
-use crowbar_ui::{
-    TextInput, TextInputEvent, TextInputStyle, bind_text_input_keys, bootstrap_app, spawn_theme_watcher,
-};
+use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle, bind_text_input_keys, bootstrap_app, spawn_theme_watcher};
 use fs_model::{Entry, SortField};
 use gpui::{
     App, Application, Bounds, Context, Entity, FocusHandle, Focusable, ImgResourceLoader, KeyBinding, Resource,
@@ -114,15 +112,16 @@ impl FilesApp {
             input.palette = palette;
             input
         });
-        let _prompt_sub = cx.subscribe_in(
-            &prompt_input,
-            window,
-            |this, _, event: &TextInputEvent, window, cx| match event {
-                TextInputEvent::Submit => this.submit_prompt(window, cx),
-                TextInputEvent::Cancel => this.close_prompt(window, cx),
-                TextInputEvent::Changed => {}
-            },
-        );
+        let _prompt_sub =
+            cx.subscribe_in(
+                &prompt_input,
+                window,
+                |this, _, event: &TextInputEvent, window, cx| match event {
+                    TextInputEvent::Submit => this.submit_prompt(window, cx),
+                    TextInputEvent::Cancel => this.close_prompt(window, cx),
+                    TextInputEvent::Changed => {}
+                },
+            );
 
         spawn_theme_watcher(cx, |this, active, cx| {
             let next_palette = Palette::from_active(&active);
@@ -1164,8 +1163,8 @@ fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
         }
         [arg] if !arg.as_bytes().starts_with(b"-") => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| home.to_path_buf());
-            if let Some(uri) = arg.to_str().filter(|a| a.starts_with("file://")) {
-                return Ok(CliAction::Launch(fs_model::expand_path(uri, home, &cwd)));
+            if let Some(uri_path) = crowbar_fs::parse_file_uri_lenient(arg) {
+                return Ok(CliAction::Launch(fs_model::normalize_path(&uri_path)));
             }
             // A path is taken as given, byte for byte, spaces and all.
             Ok(CliAction::Launch(fs_model::normalize_path(&cwd.join(arg))))
@@ -1455,6 +1454,19 @@ mod tests {
                 !app_code.contains(pat),
                 "FilesApp/Render in main.rs must delegate disk I/O and process spawning to background jobs ({pat})"
             );
+        }
+    }
+
+    #[test]
+    fn parse_cli_decodes_non_utf8_file_uris_byte_for_byte() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = OsString::from_vec(b"file://laptop/tmp/dir-\xff-%20".to_vec());
+        let action = parse_cli(&[raw], Path::new("/home/alex")).unwrap();
+        match action {
+            CliAction::Launch(path) => {
+                assert_eq!(path.as_os_str().as_bytes(), b"/tmp/dir-\xff- ");
+            }
+            CliAction::ExitOk => panic!("expected Launch"),
         }
     }
 }
