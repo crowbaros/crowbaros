@@ -185,6 +185,7 @@ portal's scenario alone, in place of Base's boot checks and the rest
 libadwaita's demo, from the lab-only `libadwaita-demo` package, draws light
 with the portal shut off, then dark through the portal on a dark desktop, and
 turns light and dark again, with no restart, as Light and then Dark are saved
-in Studio Settings. A file picker asked for through the portal, as an app asks,
+in Studio Settings. Each reading is inside the demo's window, found by what its
+opening changed on the dark desktop, so the shell's colours count for nothing. A file picker asked for through the portal, as an app asks,
 opens, and returns the file typed into it. Captures of each are in the run's
 directory, as `portal-*.png`.

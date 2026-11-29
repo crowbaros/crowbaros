@@ -54,6 +54,11 @@ while reply and not answered and time.monotonic() < end:
 '''
 # Studio Settings' saved appearance and what saving it generates.
 SAVED = ['crowbaros/appearance.json', 'crowbaros/current-theme.json', 'foot', 'gtk-3.0', 'gtk-4.0']
+# The guest's display.
+WIDTH, HEIGHT = 1280, 960
+# Inside the app's window, libadwaita's light background reads about 0.9 and
+# its dark one about 0.15.
+LIGHT, DARK = 0.6, 0.35
 
 
 def luminance(pixels):
@@ -62,6 +67,56 @@ def luminance(pixels):
     total = sum(0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]
                 for i in range(0, count * 3, 3))
     return total / count / 255 if count else 0.0
+
+
+def window_area(desktop, shown, width, height, least=100, inset=6):
+    """Where a window that opened between two captures of the same still
+    desktop is, as (x, y, width, height), or None: the longest runs of rows
+    and of columns in which at least `least` pixels changed, so the bar's
+    title and clock, which change a few, are left out. It is drawn in by
+    `inset` on each side, past the window's border."""
+    rows, columns = [0] * height, [0] * width
+    stride = width * 3
+    for y in range(height):
+        before, after = desktop[y * stride:(y + 1) * stride], shown[y * stride:(y + 1) * stride]
+        if before == after:
+            continue
+        for x in range(width):
+            if before[3 * x:3 * x + 3] != after[3 * x:3 * x + 3]:
+                rows[y] += 1
+                columns[x] += 1
+
+    def longest(counts):
+        best, start = None, None
+        for i, count in enumerate(counts + [0]):
+            if count >= least and start is None:
+                start = i
+            elif count < least and start is not None:
+                if best is None or i - start > best[1] - best[0]:
+                    best = (start, i)
+                start = None
+        return best
+
+    across, down = longest(columns), longest(rows)
+    if across is None or down is None:
+        return None
+    x, y = across[0] + inset, down[0] + inset
+    w, h = across[1] - across[0] - 2 * inset, down[1] - down[0] - 2 * inset
+    return (x, y, w, h) if w > 0 and h > 0 else None
+
+
+def crop(pixels, width, area):
+    """The RGB bytes of `area`, (x, y, width, height), of a capture `width`
+    pixels wide."""
+    x, y, w, h = area
+    stride = width * 3
+    return b''.join(pixels[row * stride + 3 * x:row * stride + 3 * (x + w)] for row in range(y, y + h))
+
+
+def one_pid(out):
+    """The one process ID `pgrep` printed, or '' if it printed none or more."""
+    pids = out.split()
+    return pids[0] if len(pids) == 1 and pids[0].isdigit() else ''
 
 
 def response_uris(monitor):
@@ -121,12 +176,34 @@ def _classes(session):
     return {c['class'] for c in session.snapshot()['clients']}
 
 
-def _display_luminance(session, name):
-    """Captures the display as `name`, and gives its mean luminance. The
-    shell and the wallpaper are dark and stay as they are, so a light window
-    raises it and a dark one lowers it, wherever the window is."""
+def _display(session, name):
+    """Captures the whole display as `name`, once what it shows has settled."""
     time.sleep(2)
-    return luminance(session.region(name, 0, 0, 1280, 960))
+    return session.region(name, 0, 0, WIDTH, HEIGHT)
+
+
+def _app_window(session, desktop, name, log):
+    """Captures the display as `name` with the app's window on it, and gives
+    where the window is, from what changed since `desktop`, and its pixels."""
+    shown = _display(session, name)
+    area = window_area(desktop, shown, WIDTH, HEIGHT)
+    if area is None or area[2] < 200 or area[3] < 150:
+        session.run(f'cat {log} || true')
+        raise RuntimeError(f'the app\'s window is not found in {name}.png: {area}')
+    return area, crop(shown, WIDTH, area)
+
+
+def _window_luminance(session, cls, area, name):
+    """Captures the display as `name`, with the app's window, which has not
+    moved, still on it, and gives the mean luminance inside the window."""
+    if _client(session, cls) is None:
+        raise RuntimeError(f'the app\'s window closed before {name}')
+    return luminance(crop(_display(session, name), WIDTH, area))
+
+
+def _app_pid(session):
+    """The one process running the app as the person, or ''."""
+    return one_pid(session.run(f'pgrep -u 1003 -x -f {shlex.quote(APP)} || true'))
 
 
 def _close_app(session, cls):
@@ -183,25 +260,29 @@ def appearance(session):
     """Before: the app with the portal shut off, as Base was without one,
     draws light on the dark desktop. After: through the portal it draws
     dark, and follows Light and then Dark saved in Studio Settings, with no
-    restart. Each reading is of the whole display with Settings closed."""
+    restart. Each reading is inside the app's window, found by what its
+    opening changed on the dark desktop, with Settings closed."""
     _save_dark(session)
     session.wait('the portal reports dark', lambda: scheme(session) == '1')
-    desktop = _display_luminance(session, 'portal-00-desktop')
+    desktop = _display(session, 'portal-00-desktop')
     # libadwaita's own switch: it asks no portal.
     before_classes = _classes(session)
     _start_app(session, f'ADW_DISABLE_PORTAL=1 GDK_DEBUG=no-portals {APP}', '/tmp/portal-app-before.log')
     app = _new_client(session, before_classes, '/tmp/portal-app-before.log')
-    before = _display_luminance(session, 'portal-01-before-no-portal-light')
-    session.check('with no portal asked, the app draws light on a dark desktop', before > desktop + 0.1,
-                  f'mean luminance {desktop:.2f} without it, {before:.2f} with it')
+    area, window = _app_window(session, desktop, 'portal-01-before-no-portal-light', '/tmp/portal-app-before.log')
+    before = luminance(window)
+    session.check('with no portal asked, the app draws light on a dark desktop', before > LIGHT,
+                  f'mean luminance {before:.2f} inside its window, at {area}, '
+                  f'where the desktop reads {luminance(crop(desktop, WIDTH, area)):.2f}')
     _close_app(session, app['class'])
 
     _start_app(session, APP, '/tmp/portal-app.log')
     app = _new_client(session, before_classes, '/tmp/portal-app.log')
-    dark = _display_luminance(session, 'portal-02-after-portal-dark')
-    session.check('through the portal, the same app draws dark on the dark desktop', dark < before - 0.1,
-                  f'mean luminance {dark:.2f}, against {before:.2f} with no portal')
-    pid = session.run(f'pgrep -u 1003 -f {shlex.quote(APP)}').strip()
+    area, window = _app_window(session, desktop, 'portal-02-after-portal-dark', '/tmp/portal-app.log')
+    dark = luminance(window)
+    session.check('through the portal, the same app draws dark on the dark desktop', dark < DARK,
+                  f'mean luminance {dark:.2f} inside its window, at {area}, against {before:.2f} with no portal')
+    pid = _app_pid(session)
 
     # Studio Settings, as the person changes it: Tab, Space chooses Light,
     # and Ctrl+S saves. Opened again, its focus may be on Dark or on Light.
@@ -210,19 +291,20 @@ def appearance(session):
     session.wait('the portal reports light', lambda: scheme(session) == '2')
     session.capture('portal-03-settings-saved-light-live')
     _close_settings(session)
-    light = _display_luminance(session, 'portal-04-light-live')
-    session.check('the running app turns light when Light is saved in Studio Settings', light > dark + 0.1,
-                  f'mean luminance {light:.2f}, against {dark:.2f} dark')
+    light = _window_luminance(session, app['class'], area, 'portal-04-light-live')
+    session.check('the running app turns light when Light is saved in Studio Settings', light > LIGHT,
+                  f'mean luminance {light:.2f} inside its window, against {dark:.2f} dark')
     _open_settings(session)
     _choose(session, 'Dark', [[('spc',)], [('shift', 'tab'), ('spc',)], [('tab',), ('spc',)]])
     session.wait('the portal reports dark again', lambda: scheme(session) == '1')
     session.capture('portal-05-settings-saved-dark-live')
     _close_settings(session)
-    again = _display_luminance(session, 'portal-06-dark-live')
-    session.check('and dark again when Dark is saved, with no restart', again < light - 0.1,
-                  f'mean luminance {again:.2f}, against {light:.2f} light')
-    session.check('the app ran as one process throughout',
-                  session.run(f'pgrep -u 1003 -f {shlex.quote(APP)}').strip() == pid, pid)
+    again = _window_luminance(session, app['class'], area, 'portal-06-dark-live')
+    session.check('and dark again when Dark is saved, with no restart', again < DARK,
+                  f'mean luminance {again:.2f} inside its window, against {light:.2f} light')
+    after = _app_pid(session)
+    session.check('the app ran as one process throughout', bool(pid) and after == pid,
+                  f'{pid or "none"} then {after or "none"}')
     _close_app(session, app['class'])
 
 
