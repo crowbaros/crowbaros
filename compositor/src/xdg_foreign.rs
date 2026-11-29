@@ -27,7 +27,6 @@ use crate::{
     State,
     client::{ClientId, ObjectKind, ProtocolError},
     surface::SurfaceId,
-    xdg::XdgRole,
 };
 
 /// The `zxdg_exporter_v2` and `zxdg_importer_v2` version Fulcrum offers.
@@ -63,6 +62,14 @@ pub(crate) struct Foreign {
 }
 
 impl Foreign {
+    /// The window an import names, while its export lasts.
+    fn parent_given_by(&self, import: &Import) -> Option<SurfaceId> {
+        import
+            .export
+            .and_then(|export| self.exports.get(&export))
+            .map(|export| export.surface)
+    }
+
     /// How many exports a client holds.
     pub(crate) fn exports_held(&self, client_id: ClientId) -> usize {
         self.exports
@@ -93,7 +100,7 @@ impl State {
             });
         }
         self.may_export(client_id).map_err(|over| ProtocolError {
-            object,
+            object: 1,
             code: wl_display::error::NO_MEMORY,
             message: format!("no export: {over}"),
         })?;
@@ -198,9 +205,7 @@ impl State {
             .foreign
             .imports
             .get(&import)
-            .and_then(|import| import.export)
-            .and_then(|export| self.foreign.exports.get(&export))
-            .map(|export| export.surface)
+            .and_then(|import| self.foreign.parent_given_by(import))
         else {
             // The handle named nothing, or no longer does: the import was
             // told so, and the request does nothing.
@@ -222,28 +227,6 @@ impl State {
         }
         self.lift_children(parent);
         Ok(())
-    }
-
-    fn is_toplevel(&self, surface: SurfaceId) -> bool {
-        matches!(
-            self.xdg.get(&surface).map(|xdg| xdg.role),
-            Some(XdgRole::Toplevel { .. })
-        )
-    }
-
-    /// Whether `ancestor` is `surface` or one of its parents.
-    pub(crate) fn is_ancestor_or_self(&self, ancestor: SurfaceId, surface: SurfaceId) -> bool {
-        let mut at = Some(surface);
-        // Parents never form a loop; the bound only keeps a mistake from
-        // hanging the compositor.
-        for _ in 0..=self.xdg.len() {
-            match at {
-                Some(found) if found == ancestor => return true,
-                Some(found) => at = self.xdg.get(&found).and_then(|xdg| xdg.toplevel.parent),
-                None => return false,
-            }
-        }
-        false
     }
 
     /// An exported object is destroyed, or its client is gone: each import
@@ -272,8 +255,16 @@ impl State {
         }
     }
 
-    /// A toplevel is gone, or is no longer a toplevel: its exports go.
-    pub(crate) fn forget_exports_of(&mut self, surface: SurfaceId) {
+    /// A toplevel is gone, or is no longer a toplevel: its exports go, and
+    /// no import counts it among its children any longer.
+    pub(crate) fn forget_foreign_toplevel(&mut self, surface: SurfaceId) {
+        for import in self.foreign.imports.values_mut() {
+            import.children.retain(|child| *child != surface);
+        }
+        self.forget_exports_of(surface);
+    }
+
+    fn forget_exports_of(&mut self, surface: SurfaceId) {
         let exports: Vec<ExportId> = self
             .foreign
             .exports
@@ -292,11 +283,7 @@ impl State {
         let Some(gone) = self.foreign.imports.remove(&import) else {
             return;
         };
-        if let Some(parent) = gone
-            .export
-            .and_then(|export| self.foreign.exports.get(&export))
-            .map(|export| export.surface)
-        {
+        if let Some(parent) = self.foreign.parent_given_by(&gone) {
             self.take_back_parent(parent, &gone.children);
         }
     }
@@ -305,13 +292,10 @@ impl State {
     /// of the same window still gives it.
     fn take_back_parent(&mut self, parent: SurfaceId, children: &[SurfaceId]) {
         for child in children {
-            let still_given = self.foreign.imports.values().any(|import| {
-                import.children.contains(child)
-                    && import
-                        .export
-                        .and_then(|export| self.foreign.exports.get(&export))
-                        .is_some_and(|export| export.surface == parent)
-            });
+            let still_given =
+                self.foreign.imports.values().any(|import| {
+                    import.children.contains(child) && self.foreign.parent_given_by(import) == Some(parent)
+                });
             if still_given {
                 continue;
             }
@@ -323,9 +307,11 @@ impl State {
         }
     }
 
-    /// How many exports and imports the compositor holds.
+    /// How many exports and imports the compositor holds, and how many
+    /// children the imports count.
     #[doc(hidden)]
-    pub fn foreign_counts(&self) -> (usize, usize) {
-        (self.foreign.exports.len(), self.foreign.imports.len())
+    pub fn foreign_counts(&self) -> (usize, usize, usize) {
+        let children = self.foreign.imports.values().map(|import| import.children.len()).sum();
+        (self.foreign.exports.len(), self.foreign.imports.len(), children)
     }
 }

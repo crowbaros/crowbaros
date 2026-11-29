@@ -393,7 +393,7 @@ impl State {
         };
         match request {
             xdg_toplevel::Request::Destroy => {
-                self.forget_exports_of(surface);
+                self.forget_foreign_toplevel(surface);
                 self.unmap_xdg(surface);
                 if let Some(xdg) = self.xdg.get_mut(&surface) {
                     xdg.role = XdgRole::None;
@@ -404,16 +404,21 @@ impl State {
                     ObjectKind::Toplevel(parent) => parent,
                     _ => unreachable!("the dispatch checked the argument's interface"),
                 });
-                // A toplevel may not be its own ancestor.
-                let mut at = parent;
-                while let Some(ancestor) = at {
-                    if ancestor == surface {
+                // A toplevel may not be its own ancestor. Where the loop
+                // runs through another client's window, given by
+                // xdg-foreign, that client decided part of it: the parent is
+                // not set, and no client is ended for it.
+                if let Some(parent) = parent
+                    && self.is_ancestor_or_self(surface, parent)
+                {
+                    if self.ancestors_all_of(client_id, parent) {
                         return Err(fail(
                             xdg_toplevel::error::INVALID_PARENT,
                             "a toplevel would be its own ancestor",
                         ));
                     }
-                    at = self.xdg.get(&ancestor).and_then(|xdg| xdg.toplevel.parent);
+                    crate::log::debug!("surface {surface} would be its own ancestor; parent not set");
+                    return Ok(());
                 }
                 self.xdg_mut(surface).toplevel.parent = parent;
                 if let Some(parent) = parent {
@@ -481,6 +486,32 @@ impl State {
             xdg_toplevel::Request::ShowWindowMenu { .. } | xdg_toplevel::Request::SetMinimized => {}
         }
         Ok(())
+    }
+
+    pub(crate) fn is_toplevel(&self, surface: SurfaceId) -> bool {
+        matches!(
+            self.xdg.get(&surface).map(|xdg| xdg.role),
+            Some(XdgRole::Toplevel { .. })
+        )
+    }
+
+    /// The chain of a toplevel's parents, from the toplevel up. Parents
+    /// never form a loop; the bound only keeps a mistake from hanging the
+    /// compositor.
+    fn lineage(&self, surface: SurfaceId) -> impl Iterator<Item = SurfaceId> + '_ {
+        std::iter::successors(Some(surface), |at| self.xdg.get(at).and_then(|xdg| xdg.toplevel.parent))
+            .take(self.xdg.len() + 1)
+    }
+
+    /// Whether `ancestor` is `surface` or one of its parents.
+    pub(crate) fn is_ancestor_or_self(&self, ancestor: SurfaceId, surface: SurfaceId) -> bool {
+        self.lineage(surface).any(|at| at == ancestor)
+    }
+
+    /// Whether `surface` and every parent above it are the client's own.
+    fn ancestors_all_of(&self, client_id: ClientId, surface: SurfaceId) -> bool {
+        self.lineage(surface)
+            .all(|at| self.xdg.get(&at).is_none_or(|xdg| xdg.client == client_id))
     }
 
     fn xdg_mut(&mut self, surface: SurfaceId) -> &mut XdgSurface {
@@ -716,7 +747,7 @@ impl State {
     /// The xdg surfaces of a client that is gone, or a surface destroyed:
     /// their windows and popups go, and child popups are told they are done.
     pub(crate) fn forget_xdg(&mut self, surface: SurfaceId) {
-        self.forget_exports_of(surface);
+        self.forget_foreign_toplevel(surface);
         self.unmap_xdg(surface);
         self.popups.retain(|popup| *popup != surface);
         self.xdg.remove(&surface);

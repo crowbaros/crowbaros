@@ -217,7 +217,15 @@ impl State {
             .find(|output| output.rect().contains(center_x, center_y))
             .or_else(|| self.outputs.first())?
             .number;
+        // The frame is drawn outside the window, and stays in the area too.
+        let frame = crate::scene::FRAME_WIDTH;
         let area = self.usable_area(output);
+        let area = crate::geometry::Rect::new(
+            area.x + frame,
+            area.y + frame,
+            area.width - 2 * frame,
+            area.height - 2 * frame,
+        );
         let size = self.window_geometry(surface);
         let x = center_x - size.width / 2;
         let y = center_y - size.height / 2;
