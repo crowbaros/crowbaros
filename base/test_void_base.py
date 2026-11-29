@@ -1279,6 +1279,16 @@ class SharedVmHelpers(unittest.TestCase):
             vm.wait_for(lambda: False, lambda: False, timeout=1, what='SSH', serial_log='serial.log', interval=0)
         self.assertIn('QEMU exited', str(error.exception))
 
+    def test_check_preserves_hash_error_if_stop_fails(self):
+        with patch.object(void_base.image, 'preflight', lambda **_kw: None), \
+                patch.object(void_base.image, 'build', lambda **_kw: None), \
+                patch.object(void_base, 'boot', lambda: 1.0), \
+                patch.object(void_base, 'sha256', side_effect=OSError('I/O error')), \
+                patch.object(void_base, 'stop', side_effect=SystemExit('The guest (pid 99) is still running')):
+            with self.assertRaises(SystemExit) as error:
+                void_base.check()
+        self.assertIn('Could not hash', str(error.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

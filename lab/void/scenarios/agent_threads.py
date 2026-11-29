@@ -253,17 +253,24 @@ class StubModelSession:
 
     def _cleanup(self):
         s = self.session
+
+        def safe_log(message):
+            try:
+                s.log(message)
+            except Exception:
+                pass
+
         # Retain the synthetic conversation and service diagnostics before
         # restoring the guest's empty settings and state below. Each step is
-        # best-effort so a diagnostic failure never skips teardown or masks
-        # an earlier setup/body exception.
+        # best-effort so a diagnostic or log-write failure never skips teardown
+        # or masks an earlier setup/body exception.
         for name, path in [('agent-lever.log', f'{self.home}/.local/state/crowbaros/lever/lever.log'),
                            ('agent-model.jsonl', f'{self.tmp}/stub.jsonl')]:
             try:
                 result = s.guest.ssh(f'cat {path}', check=False)
                 (s.work / name).write_text(result.stdout)
             except Exception as error:
-                s.log(f'stub cleanup: could not save {name}: {error}')
+                safe_log(f'stub cleanup: could not save {name}: {error}')
         for command in (
             "pkill -f '[s]tub-model.py'; pkill -f '[c]rowbar-probe copy'; pkill -f '[s]leep 45'; true",
             f"sv stop /var/service/crowbar-lever >/dev/null 2>&1 || true; "
@@ -277,7 +284,7 @@ class StubModelSession:
             try:
                 s.guest.ssh(command, check=False)
             except Exception as error:
-                s.log(f'stub cleanup command failed: {error}')
+                safe_log(f'stub cleanup command failed: {error}')
 
     def __exit__(self, exc_type, exc, tb):
         self._cleanup()

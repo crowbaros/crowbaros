@@ -467,7 +467,16 @@ class EvidenceAndStubSession(unittest.TestCase):
                 return real_wait(name, probe, timeout=timeout)
 
             session.wait = fast_wait
-            # Original setup TimeoutError is preserved even though log collection raised OSError.
+            # Also simulate a full evidence disk causing session.log() itself to raise during cleanup.
+            real_log = session.log
+
+            def failing_log(message):
+                if 'stub cleanup' in message:
+                    raise OSError('no space left on device')
+                real_log(message)
+
+            session.log = failing_log
+            # Original setup TimeoutError is preserved even when both log collection and log writing fail.
             with self.assertRaises(TimeoutError):
                 with agent_threads.StubModelSession(session):
                     self.fail('should not enter body when port wait fails')
