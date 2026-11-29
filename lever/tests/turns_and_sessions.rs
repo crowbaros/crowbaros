@@ -360,9 +360,21 @@ fn no_harness_id_or_message_type_appears_on_levers_sockets() {
         "end_turn",
         "in_progress",
         "vendor_secret_tag",
-        "acp-secret-tool-99-777",
-        "-777",
+        "acp-secret-tool-99-zzz",
+        // What follows the ID Lever knows, were only that part taken out.
+        // Not hex, so none of Lever's own IDs can hold it by chance.
+        "-zzz",
     ];
+    // Lever names notes, acts, and threads with random hex after a dash, so
+    // a fragment that a dash and hex alone make could be one of those.
+    for bad in &forbidden {
+        if let Some(rest) = bad.strip_prefix('-') {
+            assert!(
+                !rest.chars().all(|c| c.is_ascii_hexdigit()),
+                "{bad:?} could be part of one of Lever's own IDs"
+            );
+        }
+    }
     std::fs::write(
         &script,
         serde_json::to_string(&json!({
@@ -378,8 +390,8 @@ fn no_harness_id_or_message_type_appears_on_levers_sockets() {
                         { "kind": "unknown", "update": { "sessionUpdate": "vendor_secret_tag", "summary": "Plain note" } },
                         // An update that names a tool call Lever has seen no act for.
                         // Its ID begins with one Lever does know, and all of it is taken out.
-                        { "kind": "unknown", "update": { "sessionUpdate": "vendor_secret_tag", "toolCallId": "acp-secret-tool-99-777",
-                          "message": "Waiting on acp-secret-tool-99-777" } },
+                        { "kind": "unknown", "update": { "sessionUpdate": "vendor_secret_tag", "toolCallId": "acp-secret-tool-99-zzz",
+                          "message": "Waiting on acp-secret-tool-99-zzz" } },
                         { "kind": "text", "text": "All good." }
                     ]
                 },
