@@ -125,6 +125,13 @@ install -D -m 644 "$DESKTOP/crowbar-session.sh" "$R/etc/profile.d/crowbar-sessio
 sed -i "s/@PERSON_UID@/$PERSON_UID/g" "$R/etc/profile.d/crowbar-session.sh"
 printf 'Match User %s\n    SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus\n' \
   "$PERSON" "$PERSON_UID" "$PERSON_UID" > "$R/etc/ssh/sshd_config.d/20-crowbaros-person.conf"
+# The portal (ADR 0041): GTK's backend opens file pickers, and ours reports
+# the person's appearance, as the portals file for the CrowbarOS desktop says.
+# The session bus starts each when an app first asks.
+install -D -m 644 "$DESKTOP/CrowbarOS-portals.conf" "$R/usr/share/xdg-desktop-portal/CrowbarOS-portals.conf"
+install -D -m 644 "$DESKTOP/crowbar.portal" "$R/usr/share/xdg-desktop-portal/portals/crowbar.portal"
+install -D -m 644 "$DESKTOP/org.freedesktop.impl.portal.desktop.crowbar.service" \
+  "$R/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.crowbar.service"
 install -d "$R/usr/share/crowbaros-shell" "$R/usr/share/applications" "$R/usr/share/fonts/crowbaros" "$R/usr/share/icons/default"
 install -m 644 "$REPO_ROOT/apps/shell/assets/wallpaper.png" "$REPO_ROOT/apps/shell/assets/nightwatch.png" "$REPO_ROOT/apps/shell/assets/mark.png" "$REPO_ROOT/apps/shell/assets/quiet-signal.png" "$R/usr/share/crowbaros-shell/"
 install -m 644 "$REPO_ROOT/apps/studio-settings/packaging/com.crowbaros.StudioSettings.desktop" "$R/usr/share/applications/"

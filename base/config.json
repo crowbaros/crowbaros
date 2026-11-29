@@ -62,7 +62,9 @@
     "xdg-utils",
     "perl-File-MimeInfo",
     "ripgrep",
-    "git"
+    "git",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-gtk"
   ],
   "lab_packages": ["python3", "wl-clipboard"],
   "build_packages": [

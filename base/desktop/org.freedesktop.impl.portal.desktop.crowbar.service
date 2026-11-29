@@ -1,0 +1,5 @@
+# The session bus starts Base's portal backend when the portal first asks for
+# it, as the person and in the apps' environment.
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.crowbar
+Exec=/usr/local/bin/crowbar-portal
