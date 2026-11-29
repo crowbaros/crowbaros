@@ -1454,6 +1454,13 @@ class NotificationChecks(unittest.TestCase):
         self.assertIn('SHELL notification dropped id=$i reason=locked', self.command)
         self.assertIn(boot_checks.SHELL_LOG, self.command)
 
+    def test_the_first_notification_is_sent_once_and_must_cross(self):
+        # Sent again until one crossed, a first notification the service
+        # dropped would go unseen.
+        send, wait = self.command.index('i=$(send "$m")'), self.command.index('until ')
+        self.assertLess(send, wait)
+        self.assertEqual(self.command.count('send "$m"'), 1)
+
     def test_it_runs_while_the_bus_is_up_before_the_bus_is_killed(self):
         names = [name for name, *_ in boot_checks.CHECKS]
         self.assertLess(names.index("the launcher's session bus answers the person in their runtime directory"),
@@ -1469,6 +1476,7 @@ class NotificationChecks(unittest.TestCase):
         self.assertEqual(names.index(name),
                          names.index('the launcher starts the session bus again after a kill, and logs it') + 1)
         self.assertIn(f'pgrep -c -x -f {boot_checks.NOTIFY_PROGRAM}', command)
+        self.assertLess(command.index('send crowbar-check-again'), command.index('until '))
         good = 'dropped-before 1\ndropped-after 2\nservices 1\nstopped 1\n'
         self.assertTrue(ok(good))
         for before, after in (('services 1', 'services 2'),

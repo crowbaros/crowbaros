@@ -892,12 +892,12 @@ CHECKS = [
      lambda out: only_the_person_reaches_the_session_bus(out)),
     # The desktop is locked from boot, so the shell drops what it is sent and
     # logs that: the drop shows the notification crossed. The service starts
-    # on the first ask, and reaches the shell soon after, so this sends
-    # again, for at most 30s, until the shell logs one.
+    # on this first ask, and reaches the shell before it takes its name, so
+    # this sends once, and waits for at most 30s for the shell to log it.
     ("an app's notification reaches the shell through the person's notification service",
      PERSON_IN_GUEST + NOTIFY_IN_GUEST
-     + "m=crowbar-check-$$; i=; "
-     + wait_in_guest(f"i=$(send \"$m\"); [ -n \"$i\" ] && "
+     + "m=crowbar-check-$$; i=$(send \"$m\"); "
+     + wait_in_guest(f"[ -n \"$i\" ] && "
                      f"grep -q \"SHELL notification dropped id=$i reason=locked\" {SHELL_LOG}")
      + "echo \"names $(info | grep -c 'string \"CrowbarOS\"')\"; "
      f"p=$(pgrep -x -f {NOTIFY_PROGRAM}); "
@@ -979,13 +979,12 @@ CHECKS = [
      "echo \"logged $(grep -c \"The session bus, process $b, \" /var/log/crowbar-launcher.log)\"",
      lambda out: session_bus_restarted(out)),
     # After the bus above was killed: the service it had started ends with
-    # it, and the new bus starts the one that reaches the shell. The new
-    # service's IDs start again, so this counts the shell's drops.
+    # it, and the new bus starts, on this first ask, the one that reaches the
+    # shell. Its IDs start again, so this counts the shell's drops.
     ("after the bus is started again, one notification service serves it and reaches the shell",
      PERSON_IN_GUEST + NOTIFY_IN_GUEST
-     + f"d=$(grep -c 'SHELL notification dropped' {SHELL_LOG}); "
-     + wait_in_guest(f"send crowbar-check-again >/dev/null; "
-                     f"[ \"$(grep -c 'SHELL notification dropped' {SHELL_LOG})\" -gt \"$d\" ]")
+     + f"d=$(grep -c 'SHELL notification dropped' {SHELL_LOG}); send crowbar-check-again >/dev/null; "
+     + wait_in_guest(f"[ \"$(grep -c 'SHELL notification dropped' {SHELL_LOG})\" -gt \"$d\" ]")
      + f"echo \"dropped-before $d\"; echo \"dropped-after $(grep -c 'SHELL notification dropped' {SHELL_LOG})\"; "
      f"echo \"services $(pgrep -c -x -f {NOTIFY_PROGRAM})\"; "
      "echo \"stopped $(cat /var/log/crowbar-launcher.log /var/log/socklog/*/current 2>/dev/null | "

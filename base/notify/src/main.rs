@@ -194,6 +194,8 @@ fn send_closed(connection: &'static OnceLock<Connection>, waiting: Receiver<Clos
     });
 }
 
+/// How long the service waits for the shell before it takes its name.
+const FIRST_SHELL: Duration = Duration::from_secs(2);
 /// How often the service looks whether its bus went.
 const BUS_POLL: Duration = Duration::from_millis(500);
 
@@ -213,6 +215,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = closed.try_send((id, reason, Instant::now() + SIGNAL_DELAY));
     });
     let link = Link::start(socket, closed.clone());
+    // The app whose call started this service waits for the name; the shell
+    // should hear what it sends.
+    if !link.wait_connected(FIRST_SHELL) {
+        log::info!("NOTIFY the shell is not there yet: serving, and dropping until it is");
+    }
     let service = Notifications {
         state: Mutex::new(State::new(Instant::now())),
         link,

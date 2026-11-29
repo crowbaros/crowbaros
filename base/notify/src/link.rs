@@ -51,6 +51,21 @@ impl Link {
         link
     }
 
+    /// Waits until the shell is connected, for at most `limit`, and returns
+    /// whether it is. The bus holds an app's first call until the service
+    /// takes its name, so a service that waits here before taking it passes
+    /// that first notification on rather than dropping it.
+    pub fn wait_connected(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while !self.connected.load(Ordering::Acquire) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
     /// Passes a message to the shell. A notification that cannot go, as the
     /// shell is not connected or too many wait, is closed at once.
     pub fn send(&self, message: ToShell) {
@@ -226,6 +241,35 @@ mod tests {
         link.send(show(3));
         link.send(ToShell::Close { id: 3 });
         assert_eq!(*seen.lock().unwrap(), [(3, CloseReason::Undefined)]);
+    }
+
+    #[test]
+    fn a_service_that_waits_for_the_shell_passes_on_its_first_notification() {
+        let path = temp_sock("first");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let shell = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            let _ = read_frame_bytes(&mut peer, 64).unwrap();
+            write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
+            read_frame::<ToShell>(&mut peer, MAX_FRAME).unwrap()
+        });
+        let (on_closed, seen) = recorder();
+        let link = Link::start(path.clone(), on_closed);
+        assert!(link.wait_connected(Duration::from_secs(5)));
+        link.send(show(1));
+        assert_eq!(shell.join().unwrap(), show(1));
+        assert!(seen.lock().unwrap().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn with_no_shell_waiting_for_it_ends_at_its_limit() {
+        let (on_closed, _) = recorder();
+        let link = Link::start(temp_sock("never"), on_closed);
+        let started = Instant::now();
+        assert!(!link.wait_connected(Duration::from_millis(300)));
+        assert!(started.elapsed() >= Duration::from_millis(300));
     }
 
     #[test]
