@@ -118,7 +118,11 @@ fn connect(path: &Path) -> Result<UnixStream, crowbar_ipc::frames::FrameError> {
     let deadline = Instant::now() + DEADLINE;
     let mut framed = FramedStream::connect_before(path, MAX_FRAME, deadline)?;
     framed.handshake_before(VERSION_1, deadline)?;
-    Ok(framed.into_inner())
+    let stream = framed.into_inner();
+    // The handshake left its deadline on the socket. The shell may send
+    // nothing for a long time, and that is no reason to go.
+    stream.set_read_timeout(None)?;
+    Ok(stream)
 }
 
 /// Writes what waits to the shell, and reads what the shell answers, until
@@ -259,6 +263,30 @@ mod tests {
             *seen.lock().unwrap(),
             [(10, CloseReason::Dismissed), (11, CloseReason::Dismissed)]
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_quiet_shell_keeps_the_link() {
+        let path = temp_sock("quiet");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let (on_closed, seen) = recorder();
+        let link = Link::start(path.clone(), on_closed);
+        let (mut peer, _) = listener.accept().unwrap();
+        let _ = read_frame_bytes(&mut peer, 64).unwrap();
+        write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
+        wait_for(|| link.connected.load(Ordering::Acquire));
+        // Longer than the handshake may take, with nothing from the shell.
+        std::thread::sleep(DEADLINE + Duration::from_millis(500));
+        assert!(
+            link.connected.load(Ordering::Acquire),
+            "the link went when the shell was quiet"
+        );
+        link.send(show(1));
+        let got: ToShell = read_frame(&mut peer, MAX_FRAME).unwrap();
+        assert_eq!(got, show(1));
+        assert!(seen.lock().unwrap().is_empty());
         let _ = std::fs::remove_file(&path);
     }
 
