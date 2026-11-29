@@ -182,9 +182,9 @@ directory. The desktop's accounts and services are described in
 `desktop_check.py --only portal` boots the same image, unlocks, and runs the
 portal's scenario alone, in place of Base's boot checks and the rest
 ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)).
-GTK 4's widget factory, from the lab-only `gtk4-demo` package, draws light
-with no bus to ask, then dark through the portal on a dark desktop, and turns
-light and dark again, with no restart, as Light and then Dark are saved in
-Studio Settings. A file picker asked for through the portal, as an app asks,
+libadwaita's demo, from the lab-only `libadwaita-demo` package, draws light
+with the portal shut off, then dark through the portal on a dark desktop, and
+turns light and dark again, with no restart, as Light and then Dark are saved
+in Studio Settings. A file picker asked for through the portal, as an app asks,
 opens, and returns the file typed into it. Captures of each are in the run's
 directory, as `portal-*.png`.

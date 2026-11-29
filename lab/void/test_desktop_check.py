@@ -749,9 +749,9 @@ class PortalScenario(unittest.TestCase):
     def test_only_portal_runs_the_portal_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['portal'], desktop_check.run_portal)
 
-    def test_the_lab_image_has_gtk4s_widget_factory(self):
-        self.assertIn('gtk4-demo', base.CFG['lab_packages'])
-        self.assertEqual(portal.FACTORY, '/usr/bin/gtk4-widget-factory')
+    def test_the_lab_image_has_libadwaitas_demo(self):
+        self.assertIn('libadwaita-demo', base.CFG['lab_packages'])
+        self.assertEqual(portal.APP, '/usr/bin/adwaita-1-demo')
 
 
 if __name__ == '__main__':

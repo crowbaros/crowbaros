@@ -2,16 +2,15 @@
 follows a change made in Studio Settings with no restart, and a file picker
 asked for through it opens and returns the chosen file.
 
-The app is GTK 4's widget factory, from the lab-only `gtk4-demo`: GTK 4 asks
-the portal for the colour scheme and follows its changes. Run it alone with
-`lab/void/desktop_check.py --only portal`."""
+The app is libadwaita's demo, from the lab-only `libadwaita-demo`:
+libadwaita asks the portal for the colour scheme and follows its changes.
+Run it alone with `lab/void/desktop_check.py --only portal`."""
 import json
 import shlex
 import time
 
 SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
-FACTORY_CLASS = 'org.gtk.WidgetFactory4'
-FACTORY = '/usr/bin/gtk4-widget-factory'
+APP = '/usr/bin/adwaita-1-demo'
 PICKER_CLASS = 'xdg-desktop-portal-gtk'
 PICKED = 'portal-pick.txt'
 # What the check writes in the guest, as the person.
@@ -91,28 +90,32 @@ def _client(session, cls):
     return next((c for c in session.snapshot()['clients'] if c['class'] == cls), None)
 
 
-# A strip of the widget factory's header bar, between its tabs and its menu
-# button, on a 1280 by 960 display. The shell's snapshot gives no window's
-# place; the factory opens larger than the display, at its top left, and
-# Studio Settings opens over its left half.
-HEADER_STRIP = (940, 82, 260, 28)
-
-
-def _window_luminance(session, name, cls, log='/tmp/portal-factory.log'):
-    """Captures the display as `name` once the window of class `cls` shows,
-    and gives the mean luminance of the factory's header bar. If the window
-    never shows, the app's `log` goes in the evidence."""
+def _new_client(session, before, log):
+    """The first window whose class is not in `before`. If none shows, the
+    app's `log` goes in the evidence."""
     try:
-        session.wait(f'{cls} is on screen', lambda: _client(session, cls))
+        return session.wait('the app is on screen', lambda: next(
+            (c for c in session.snapshot()['clients'] if c['class'] not in before), None))
     except TimeoutError:
         session.run(f'cat {log} || true')
         raise
-    return luminance(session.region(name, *HEADER_STRIP))
 
 
-def _close_factory(session):
-    session.run(f'pkill -u 1003 -f {shlex.quote(FACTORY)} || true')
-    session.wait('the widget factory closes', lambda: _client(session, FACTORY_CLASS) is None)
+def _classes(session):
+    return {c['class'] for c in session.snapshot()['clients']}
+
+
+def _display_luminance(session, name):
+    """Captures the display as `name`, and gives its mean luminance. The
+    shell and the wallpaper are dark and stay as they are, so a light window
+    raises it and a dark one lowers it, wherever the window is."""
+    time.sleep(2)
+    return luminance(session.region(name, 0, 0, 1280, 960))
+
+
+def _close_app(session, cls):
+    session.run(f'pkill -u 1003 -f {shlex.quote(APP)} || true')
+    session.wait('the app closes', lambda: _client(session, cls) is None)
 
 
 def _save_dark(session):
@@ -129,58 +132,82 @@ def _save_dark(session):
         person)
 
 
-def appearance(session):
-    """Before: the app with the portal shut off, as Base was without one,
-    draws light on the dark desktop. After: through the portal it draws dark, and follows Light
-    and then Dark saved in Studio Settings, with no restart."""
-    _save_dark(session)
-    session.wait('the portal reports dark', lambda: scheme(session) == '1')
-    # GTK's own switch: it asks no portal.
-    _start_app(session, f'GDK_DEBUG=no-portals {FACTORY}', '/tmp/portal-factory-before.log')
-    time.sleep(3)
-    before = _window_luminance(session, 'portal-01-before-no-portal-light', FACTORY_CLASS,
-                               '/tmp/portal-factory-before.log')
-    session.check('with no portal asked, a GTK app draws light on a dark desktop', before > 0.5,
-                  f'mean luminance {before:.2f}')
-    _close_factory(session)
-
-    _start_app(session, FACTORY, '/tmp/portal-factory.log')
-    time.sleep(3)
-    dark = _window_luminance(session, 'portal-02-after-portal-dark', FACTORY_CLASS)
-    session.check('through the portal, the same app draws dark on the dark desktop', dark < 0.35,
-                  f'mean luminance {dark:.2f}')
-
-    # Studio Settings, as the person changes it: Tab, Space chooses Light,
-    # Ctrl+S saves; Shift+Tab, Space chooses Dark again.
+def _open_settings(session):
     session.click(720, 935)
     settings = session.wait('Settings launched', lambda: _client(session, SETTINGS_CLASS))
     session.wait('Settings focus', lambda: session.snapshot()['active']['address'] == settings['address'])
-    log = len(session.app_log())
-    session.key('tab')
-    session.key('spc')
-    session.wait('Light preview', lambda: 'event=preview theme=Light' in session.app_log()[log:])
+    time.sleep(1)
+
+
+def _choose(session, theme, keys):
+    """Tries each key sequence in `keys` until Studio Settings previews
+    `theme`, then saves it."""
+    for sequence in keys:
+        log = len(session.app_log())
+        for key in sequence:
+            session.key(*key)
+        try:
+            session.wait(f'{theme} preview', lambda: f'event=preview theme={theme}' in session.app_log()[log:],
+                         timeout=5)
+            break
+        except TimeoutError:
+            continue
+    else:
+        raise TimeoutError(f'Studio Settings never previewed {theme}')
     session.key('ctrl', 's')
-    session.wait('Settings saves Light', lambda: (session.preferences() or {}).get('theme') == 'light')
-    session.wait('the portal reports light', lambda: scheme(session) == '2')
-    time.sleep(2)
-    light = _window_luminance(session, 'portal-03-settings-light-live', FACTORY_CLASS)
-    session.check('the running app turns light when Light is saved in Studio Settings', light > 0.5,
-                  f'mean luminance {light:.2f}')
-    log = len(session.app_log())
-    session.key('shift', 'tab')
-    session.key('spc')
-    session.wait('Dark preview', lambda: 'event=preview theme=Dark' in session.app_log()[log:])
-    session.key('ctrl', 's')
-    session.wait('Settings saves Dark', lambda: (session.preferences() or {}).get('theme') == 'dark')
-    session.wait('the portal reports dark again', lambda: scheme(session) == '1')
-    time.sleep(2)
-    again = _window_luminance(session, 'portal-04-settings-dark-live', FACTORY_CLASS)
-    session.check('and dark again when Dark is saved, with no restart', again < 0.35,
-                  f'mean luminance {again:.2f}')
-    pid = session.run(f'pgrep -u 1003 -f {shlex.quote(FACTORY)} | wc -l').strip()
-    session.check('the app ran once throughout', pid == '1', pid)
+    session.wait(f'Settings saves {theme}', lambda: (session.preferences() or {}).get('theme') == theme.lower())
+
+
+def _close_settings(session):
     session.key('ctrl', 'q')
-    _close_factory(session)
+    session.wait('Settings closes', lambda: _client(session, SETTINGS_CLASS) is None)
+
+
+def appearance(session):
+    """Before: the app with the portal shut off, as Base was without one,
+    draws light on the dark desktop. After: through the portal it draws
+    dark, and follows Light and then Dark saved in Studio Settings, with no
+    restart. Each reading is of the whole display with Settings closed."""
+    _save_dark(session)
+    session.wait('the portal reports dark', lambda: scheme(session) == '1')
+    desktop = _display_luminance(session, 'portal-00-desktop')
+    # libadwaita's own switch: it asks no portal.
+    before_classes = _classes(session)
+    _start_app(session, f'ADW_DISABLE_PORTAL=1 GDK_DEBUG=no-portals {APP}', '/tmp/portal-app-before.log')
+    app = _new_client(session, before_classes, '/tmp/portal-app-before.log')
+    before = _display_luminance(session, 'portal-01-before-no-portal-light')
+    session.check('with no portal asked, the app draws light on a dark desktop', before > desktop + 0.1,
+                  f'mean luminance {desktop:.2f} without it, {before:.2f} with it')
+    _close_app(session, app['class'])
+
+    _start_app(session, APP, '/tmp/portal-app.log')
+    app = _new_client(session, before_classes, '/tmp/portal-app.log')
+    dark = _display_luminance(session, 'portal-02-after-portal-dark')
+    session.check('through the portal, the same app draws dark on the dark desktop', dark < before - 0.1,
+                  f'mean luminance {dark:.2f}, against {before:.2f} with no portal')
+    pid = session.run(f'pgrep -u 1003 -f {shlex.quote(APP)}').strip()
+
+    # Studio Settings, as the person changes it: Tab, Space chooses Light,
+    # and Ctrl+S saves. Opened again, its focus may be on Dark or on Light.
+    _open_settings(session)
+    _choose(session, 'Light', [[('tab',), ('spc',)]])
+    session.wait('the portal reports light', lambda: scheme(session) == '2')
+    session.capture('portal-03-settings-saved-light-live')
+    _close_settings(session)
+    light = _display_luminance(session, 'portal-04-light-live')
+    session.check('the running app turns light when Light is saved in Studio Settings', light > dark + 0.1,
+                  f'mean luminance {light:.2f}, against {dark:.2f} dark')
+    _open_settings(session)
+    _choose(session, 'Dark', [[('spc',)], [('shift', 'tab'), ('spc',)], [('tab',), ('spc',)]])
+    session.wait('the portal reports dark again', lambda: scheme(session) == '1')
+    session.capture('portal-05-settings-saved-dark-live')
+    _close_settings(session)
+    again = _display_luminance(session, 'portal-06-dark-live')
+    session.check('and dark again when Dark is saved, with no restart', again < light - 0.1,
+                  f'mean luminance {again:.2f}, against {light:.2f} light')
+    session.check('the app ran as one process throughout',
+                  session.run(f'pgrep -u 1003 -f {shlex.quote(APP)}').strip() == pid, pid)
+    _close_app(session, app['class'])
 
 
 def picker(session):
@@ -198,14 +225,14 @@ def picker(session):
                   handle)
     session.wait('the picker opens', lambda: _client(session, PICKER_CLASS), timeout=60)
     time.sleep(2)
-    session.capture('portal-05-picker-open')
+    session.capture('portal-07-picker-open')
     session.key('ctrl', 'l')
     time.sleep(0.5)
     session.type(path)
     time.sleep(0.5)
     session.key('ret')
     answer = session.wait('the portal answers', lambda: response_uris(session.run(f'cat {MONITOR_LOG}')))
-    session.capture('portal-06-picker-answered')
+    session.capture('portal-08-picker-answered')
     code, uris = answer
     session.check('the picker returns the chosen file', code == '0' and uris == [f'file://{path}'],
                   json.dumps({'response': code, 'uris': uris}))

@@ -522,7 +522,7 @@ class Desktop(BuildFixture):
         self.envs.clear()
         image.build(lab_account=True)
         _, lab = self.image_step()
-        self.assertEqual(lab['LAB_PACKAGES'].split(), ['python3', 'wl-clipboard', 'gtk4-demo'])
+        self.assertEqual(lab['LAB_PACKAGES'].split(), ['python3', 'wl-clipboard', 'libadwaita-demo'])
         self.assertEqual(lab['XBPS'], '/xbps-static/usr/bin')
         self.assertTrue(lab['STUB_MODEL'].endswith('lab/void/stub_model.py'))
         self.assertEqual(lab['OPENCODE'], '/opencode')
