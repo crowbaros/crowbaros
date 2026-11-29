@@ -33,6 +33,13 @@ def logged(session, text):
     return session.shell_log().count(text)
 
 
+def cards_log(session):
+    """The shell's lines about notifications and the lock, for a check's
+    detail."""
+    return '\n'.join(line for line in session.shell_log().splitlines()
+                     if 'SHELL notification' in line or 'SHELL lock' in line)
+
+
 def wait_logged(session, name, text, before=0, timeout=20):
     session.wait(name, lambda: logged(session, text) > before, timeout=timeout)
 
@@ -75,7 +82,7 @@ def notification_cards(session, theme):
         wait_logged(session, f'three cards show in {theme}', f'SHELL notification show id={three} app="Monitor"')
         session.check('a critical card stays until clicked',
                       logged(session, f'SHELL notification show id={two} app="Editor" urgency=critical '
-                                      'stays=until-clicked') == 1)
+                                      'stays=until-clicked') == 1, f'id {two!r}\n' + cards_log(session))
         time.sleep(0.5)
         session.capture(f'notifications-{theme}-three')
         log = session.shell_log()
@@ -100,7 +107,8 @@ def notification_cards(session, theme):
         for _ in range(4):
             frame()
         session.check('a fourth card pushes out the oldest that is not critical',
-                      logged(session, f'SHELL notification hide id={one} reason=pushed-out') == 1)
+                      logged(session, f'SHELL notification hide id={one} reason=pushed-out') == 1,
+                      cards_log(session))
         session.click(*NEWEST)
         wait_logged(session, 'a click dismisses a card', f'SHELL notification hide id={four} reason=dismissed')
         for _ in range(4):
@@ -113,7 +121,8 @@ def notification_cards(session, theme):
         session.run('/usr/local/bin/crowbar-unlock lock')
         wait_logged(session, 'the desktop locks', 'SHELL lock open=true', locked)
         session.check('locking takes the cards down',
-                      logged(session, f'SHELL notification hide id={two} reason=locked') == 1)
+                      logged(session, f'SHELL notification hide id={two} reason=locked') == 1,
+                      cards_log(session))
         while_locked = send(session, '-a', 'Files', 'While locked')
         wait_logged(session, 'what comes while locked is dropped',
                     f'SHELL notification dropped id={while_locked} reason=locked')
