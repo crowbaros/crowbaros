@@ -542,7 +542,7 @@ NOTIFY_IN_GUEST = (
 
 def notification_reaches_the_shell(out):
     """Whether the notification service answers as CrowbarOS's, runs as the
-    person under their session bus, and passed a notification sent with
+    person, was started by their session bus, and passed a notification sent with
     `notify-send` to the shell through a socket in a directory that is the
     shell's and the person's group's alone, and the shell, locked, dropped
     it and logged that without its words."""
@@ -553,7 +553,7 @@ def notification_reaches_the_shell(out):
     sent = only(lines, "sent") or ""
     return (only(lines, "names") == "2"
             and only(lines, "process") == " ".join([uid] * 4)
-            and only(lines, "parent") == "/usr/bin/dbus-daemon"
+            and (only(lines, "activated") or "").isdigit() and int(only(lines, "activated")) >= 1
             and len(shell) == 1 and bool(group)
             and only(lines, "directory") == f"{shell[0]} {group} 2750"
             and only(lines, "socket") == f"{shell[0]} {group} 660 socket"
@@ -890,7 +890,11 @@ CHECKS = [
      + "echo \"names $(info | grep -c 'string \"CrowbarOS\"')\"; "
      f"p=$(pgrep -x -f {NOTIFY_PROGRAM}); "
      "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$p/status\"; "
-     "echo \"parent $(readlink \"/proc/$(awk '/^PPid:/ {print $2}' \"/proc/$p/status\")/exe\")\"; "
+     # The bus starts a service through a process that then exits, so the
+     # bus's own word says it started this one: in the launcher's log, where
+     # the bus writes, or the system's, if it writes there.
+     "echo \"activated $(cat /var/log/crowbar-launcher.log /var/log/socklog/*/current 2>/dev/null | "
+     "grep -c \"Successfully activated service 'org.freedesktop.Notifications'\")\"; "
      "echo \"shell-account $(id -u crowbar-shell)\"; "
      f"echo \"person-group $(getent passwd {image.PERSON_UID} | cut -d: -f4)\"; "
      f"stat -c 'directory %u %g %a' {NOTIFY_DIRECTORY}; "

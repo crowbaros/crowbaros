@@ -97,7 +97,7 @@ def notification_cards(session, theme):
 
         def frame():
             nonlocal n
-            session.qmp.screendump(frames / f'frame-{n:03d}.png')
+            session.qmp.screendump(frames / f'frame-{n:03d}.png', 0)
             n += 1
 
         for _ in range(3):

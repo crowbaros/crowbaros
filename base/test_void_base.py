@@ -1415,7 +1415,7 @@ class NotificationChecks(unittest.TestCase):
         return '\n'.join([
             'names 2',
             f'process {uid} {uid} {uid} {uid}',
-            'parent /usr/bin/dbus-daemon',
+            'activated 1',
             'shell-account 1001',
             'person-group 1003',
             'directory 1001 1003 2750',
@@ -1434,7 +1434,8 @@ class NotificationChecks(unittest.TestCase):
         good = self.good()
         for before, after in (('names 2', 'names 0'),
                               (f'process {self.UID} {self.UID} {self.UID} {self.UID}', 'process 0 0 0 0'),
-                              ('parent /usr/bin/dbus-daemon', 'parent /usr/local/bin/crowbar-helpers'),
+                              ('activated 1', 'activated 0'),
+                              ('activated 1\n', ''),
                               ('directory 1001 1003 2750', 'directory 1001 1003 2755'),
                               ('directory 1001 1003 2750', 'directory 1001 1001 2750'),
                               ('socket 1001 1003 660 socket', 'socket 1001 1003 666 socket'),
