@@ -1196,6 +1196,15 @@ class PortalChecks(unittest.TestCase):
             self.assertFalse(ok(good.replace(before, after)), (before, after))
         self.assertFalse(ok(''))
 
+    def test_a_service_s_bus_is_read_without_the_id_the_bus_adds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = subprocess.run(
+                ['env', '-i', 'PATH=/usr/bin:/bin', f'HOME={tmp}',
+                 f'DBUS_SESSION_BUS_ADDRESS={boot_checks.BUS_ADDRESS},guid=05a60d1f', 'sh', '-c',
+                 boot_checks.PORTAL_IN_GUEST + 'sleep 7.0314 & proc "sleep 7.0314"; kill $!'],
+                text=True, capture_output=True, check=True).stdout
+        self.assertEqual(out.split(), [str(os.getuid()), boot_checks.BUS_ADDRESS])
+
     def test_the_portal_offers_a_file_chooser_from_gtk(self):
         ok = self.checks[self.FILE_CHOOSER][1]
         good = ('gtk org.freedesktop.DBus.Introspectable org.freedesktop.impl.portal.FileChooser '

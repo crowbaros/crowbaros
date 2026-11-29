@@ -91,10 +91,15 @@ def _client(session, cls):
     return next((c for c in session.snapshot()['clients'] if c['class'] == cls), None)
 
 
-def _window_luminance(session, name, cls):
+def _window_luminance(session, name, cls, log='/tmp/portal-factory.log'):
     """Captures the display as `name` and gives the mean luminance of the
-    window of class `cls`, inside its edges."""
-    client = session.wait(f'{cls} is on screen', lambda: _client(session, cls))
+    window of class `cls`, inside its edges. If it never shows, the app's
+    `log` goes in the evidence."""
+    try:
+        client = session.wait(f'{cls} is on screen', lambda: _client(session, cls))
+    except TimeoutError:
+        session.run(f'cat {log} || true')
+        raise
     x, y, w, h = (int(client[k]) for k in ('x', 'y', 'w', 'h'))
     inset = 8
     return luminance(session.region(name, x + inset, y + inset, max(w - 2 * inset, 1), max(h - 2 * inset, 1)))
@@ -120,15 +125,17 @@ def _save_dark(session):
 
 
 def appearance(session):
-    """Before: the app with no bus to ask, as Base was, draws light on the
-    dark desktop. After: through the portal it draws dark, and follows Light
+    """Before: the app with the portal shut off, as Base was without one,
+    draws light on the dark desktop. After: through the portal it draws dark, and follows Light
     and then Dark saved in Studio Settings, with no restart."""
     _save_dark(session)
     session.wait('the portal reports dark', lambda: scheme(session) == '1')
-    _start_app(session, f'DBUS_SESSION_BUS_ADDRESS=disabled: {FACTORY}', '/tmp/portal-factory-before.log')
+    # GTK's own switch: it asks no portal.
+    _start_app(session, f'GDK_DEBUG=no-portals {FACTORY}', '/tmp/portal-factory-before.log')
     time.sleep(3)
-    before = _window_luminance(session, 'portal-01-before-no-portal-light', FACTORY_CLASS)
-    session.check('with no portal to ask, a GTK app draws light on a dark desktop', before > 0.5,
+    before = _window_luminance(session, 'portal-01-before-no-portal-light', FACTORY_CLASS,
+                               '/tmp/portal-factory-before.log')
+    session.check('with no portal asked, a GTK app draws light on a dark desktop', before > 0.5,
                   f'mean luminance {before:.2f}')
     _close_factory(session)
 

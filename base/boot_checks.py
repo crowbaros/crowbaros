@@ -376,7 +376,8 @@ DARK, LIGHT = "1", "2"
 # THEME` saves an appearance the way Studio Settings does, written aside and
 # renamed into place; `introspect NAME` prints the interfaces NAME serves at
 # the portal's path; and `proc PROGRAM` the user ID of that program's process
-# and the session bus it was given. The bus starts each service in a process
+# and the session bus it was given, without the bus's own ID, which the bus
+# adds for what it starts. The bus starts each service in a process
 # that then leaves it to init, so its parent says nothing.
 PORTAL_IN_GUEST = (
     "scheme() { dbus-send --session --print-reply=literal --reply-timeout=30000 "
@@ -391,7 +392,7 @@ PORTAL_IN_GUEST = (
     "grep -o 'interface name=\"[^\"]*\"' | cut -d'\"' -f2 | tr '\\n' ' '; }; "
     "proc() { p=$(pgrep -u \"$(id -u)\" -x -f \"$1\" | head -n 1); [ -n \"$p\" ] && "
     "echo \"$(awk '/^Uid:/ {print $2}' \"/proc/$p/status\") "
-    "$(tr '\\0' '\\n' < \"/proc/$p/environ\" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')\"; }; "
+    "$(tr '\\0' '\\n' < \"/proc/$p/environ\" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=\\([^,]*\\).*/\\1/p')\"; }; "
 )
 
 
