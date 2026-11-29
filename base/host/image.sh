@@ -141,6 +141,19 @@ done
 # services name, as the default for anything that names none.
 install -m 644 "$REPO_ROOT/apps/shell/fonts/IBMPlexMono-Regular.ttf" "$REPO_ROOT"/apps/shell/fonts/Manrope-*.ttf "$R/usr/share/fonts/crowbaros/"
 chroot "$R" fc-cache -f
+# The locale /etc/locale.conf sets, which every app gets as LANG. Void lists
+# each locale in /etc/default/libc-locales commented out, so glibc has only
+# C.UTF-8 and apps warn that LANG is not supported. Uncomment that one and
+# have glibc-locales generate it, as it does again whenever it is updated.
+LOCALE=$(sed -n 's/^LANG=//p' "$R/etc/locale.conf" | tr -d '"')
+[ -n "$LOCALE" ] || { echo "/etc/locale.conf sets no LANG" >&2; exit 1; }
+sed -i "s/^#\($LOCALE \)/\1/" "$R/etc/default/libc-locales"
+grep -q "^$LOCALE " "$R/etc/default/libc-locales" || { echo "glibc-locales lists no $LOCALE" >&2; exit 1; }
+chroot "$R" xbps-reconfigure -f glibc-locales
+test -z "$(chroot "$R" env -i LANG="$LOCALE" locale 2>&1 >/dev/null)" || {
+  echo "glibc-locales did not generate $LOCALE" >&2
+  exit 1
+}
 install -D -m 644 "$DESKTOP/foot.ini" "$R/etc/xdg/foot/foot.ini"
 # PipeWire spawns WirePlumber and pipewire-pulse, and takes default ALSA output.
 install -d "$R/etc/pipewire/pipewire.conf.d" "$R/etc/alsa/conf.d"
