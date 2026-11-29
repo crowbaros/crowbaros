@@ -87,6 +87,10 @@ pub struct Link {
     live: Arc<AtomicU64>,
     /// Whether an end waits for the interface. One end takes every card
     /// down, so a peer that connects again and again queues one at most.
+    /// It and `live` are read and written in one order for every thread
+    /// (`SeqCst`), so the interface that takes an end and then asks whether
+    /// a service is live, and a service going, which clears `live` and then
+    /// asks whether an end waits, cannot each miss the other.
     ending: Arc<AtomicBool>,
 }
 
@@ -101,17 +105,17 @@ impl Link {
     /// Whether a message read from service `number` is from the one
     /// connected now. One that took its place has the screen.
     pub fn is_live(&self, number: u64) -> bool {
-        number != 0 && self.live.load(Ordering::Acquire) == number
+        number != 0 && self.live.load(Ordering::SeqCst) == number
     }
 
     /// The interface took the end that waited.
     pub fn end_taken(&self) {
-        self.ending.store(false, Ordering::Release);
+        self.ending.store(false, Ordering::SeqCst);
     }
 
     /// Tells the interface a connection ended, unless an end already waits.
     fn end(&self, tx: &Sender) {
-        if !self.ending.swap(true, Ordering::AcqRel) {
+        if !self.ending.swap(true, Ordering::SeqCst) {
             let _ = tx.send(Event::NotificationsEnded);
         }
     }
@@ -232,7 +236,7 @@ fn connect(
         // The end of a connection is told while the lock is held, so it
         // reaches the interface before anything a newer connection sends.
         let mut current = current.lock().ok()?;
-        link.live.store(number, Ordering::Release);
+        link.live.store(number, Ordering::SeqCst);
         if let Some((_, old)) = current.replace((number, stream)) {
             // The last service's cards go before this one's can come, and
             // what it sent that is still on its way is not drawn.
@@ -286,7 +290,7 @@ fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &L
         && c.as_ref().is_some_and(|(n, _)| *n == number)
     {
         c.take();
-        link.live.store(0, Ordering::Release);
+        link.live.store(0, Ordering::SeqCst);
         log::info!("SHELL notifications connected=false");
         link.end(tx);
     }
@@ -545,6 +549,11 @@ mod tests {
             }
         }
         assert_eq!(ends, 1);
+        // Once the interface has taken it, the next end is told again.
+        link.taken();
+        link.end_taken();
+        drop(last);
+        assert!(matches!(next(&mut rx), Event::NotificationsEnded));
         let _ = fs::remove_file(&path);
     }
 
