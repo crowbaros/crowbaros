@@ -51,9 +51,11 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   positioners, `wl_surface.enter` and `leave`, and the protocol's errors. A
   new window opens inside the usable area of the output the pointer is on,
   offset from the last, opens above, and takes the keyboard, as on any
-  desktop. A dialog, a window with a parent, opens centred over its parent,
-  inside the usable area, and stays above it: raising a window raises its
-  dialogs with it. A dialog takes the keyboard only if its parent has it.
+  desktop. A dialog, a window with a parent, opens on its parent's
+  workspace, centred over its parent, inside the usable area, and stays
+  above it: raising a window raises its dialogs with it. A dialog takes the
+  keyboard only if its parent has it. When a parent unmaps, its dialogs take
+  its own parent, or none, and it does not get them back when it maps again.
 - **xdg-foreign**, version 1 of `zxdg_exporter_v2` and `zxdg_importer_v2`:
   one client exports a window and is sent a handle of 128 random bits.
   Another imports the handle and makes the window its dialog's parent, as a

@@ -4,8 +4,9 @@
 //! A new window opens on the workspace showing, on the output the pointer is
 //! on, inside the room the shell's layers leave, offset a little from the
 //! last. It opens above and takes the keyboard, as on any desktop. A dialog,
-//! a window with a parent, opens centred over its parent instead, and stays
-//! above it: raising a window raises its dialogs with it. The parent may be
+//! a window with a parent, opens on its parent's workspace, centred over its
+//! parent, and stays above it: raising a window raises its dialogs with it.
+//! A parent that unmaps passes its dialogs to its own parent. The parent may be
 //! another client's window, named through xdg-foreign (`xdg_foreign.rs`).
 //! A dialog takes the keyboard only if its parent has it. A new window
 //! that does not get the keyboard, as one that maps while the session is
@@ -135,11 +136,15 @@ impl State {
         self.xdg.get_mut(&surface).expect("exists").mapped = true;
         if let XdgRole::Toplevel { .. } = role {
             let over = self.place_over_parent(surface);
-            let Some(output) = over.map(|(output, _)| output).or_else(|| self.output_for_new_window()) else {
+            let Some(output) = over
+                .map(|(output, _, _)| output)
+                .or_else(|| self.output_for_new_window())
+            else {
                 return;
             };
+            let workspace = over.map_or(self.workspace, |(_, _, workspace)| workspace);
             let location = match over {
-                Some((_, location)) => location,
+                Some((_, location, _)) => location,
                 None => {
                     let area = self.usable_area(output);
                     let showing = self
@@ -154,7 +159,7 @@ impl State {
             self.windows.push(Window {
                 surface,
                 location,
-                workspace: self.workspace,
+                workspace,
                 mode: crate::modes::Mode::Floating,
                 floating: None,
                 restore: None,
@@ -200,15 +205,13 @@ impl State {
         }
     }
 
-    /// Where a dialog opens: centred over its parent's window, kept inside
-    /// the usable area of the output the parent's centre is on. None for a
-    /// window with no parent showing.
-    fn place_over_parent(&self, surface: SurfaceId) -> Option<(u64, (i32, i32))> {
+    /// Where a dialog opens: on its parent's workspace, which need not be
+    /// the one showing, centred over its parent's window, kept inside the
+    /// usable area of the output the parent's centre is on. None for a
+    /// window with no parent mapped.
+    fn place_over_parent(&self, surface: SurfaceId) -> Option<(u64, (i32, i32), u32)> {
         let parent = self.xdg.get(&surface)?.toplevel.parent?;
-        let parent = self
-            .windows
-            .iter()
-            .find(|window| window.surface == parent && window.workspace == self.workspace)?;
+        let parent = self.windows.iter().find(|window| window.surface == parent)?;
         let over = self.window_rect(parent);
         let (center_x, center_y) = (over.x + over.width / 2, over.y + over.height / 2);
         let output = self
@@ -232,7 +235,7 @@ impl State {
         // A dialog larger than the area keeps its top-left corner in it.
         let x = x.min(area.x + area.width - size.width).max(area.x);
         let y = y.min(area.y + area.height - size.height).max(area.y);
-        Some((output, (x, y)))
+        Some((output, (x, y), parent.workspace))
     }
 
     /// Moves every window that has `parent` among its ancestors to just

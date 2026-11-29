@@ -611,6 +611,35 @@ fn map_again(client: &mut Client, window: &Toplevel, size: (i32, i32)) {
     client.redraw(window, size, 0xff80_0000).unwrap();
 }
 
+/// The person moved to another workspace while the portal started: its
+/// picker opens on the workspace of the window it belongs to.
+#[test]
+fn a_dialog_opens_on_its_parents_workspace_whichever_is_showing() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+
+    compositor.with(|state| state.show_workspace(2));
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+    assert!(has_parent(&compositor, "picker"));
+    assert!(
+        compositor.with(|state| state.window_rects()).is_empty(),
+        "the dialog opened on the workspace showing, away from its parent"
+    );
+
+    compositor.with(|state| state.show_workspace(1));
+    assert_eq!(titles(&compositor), ["editor", "picker"]);
+    assert_eq!(
+        centre(rect_of(&compositor, "picker")),
+        centre(rect_of(&compositor, "editor"))
+    );
+}
+
 /// xdg-shell: when a parent unmaps, its children take its own parent, or
 /// none, and mapping it again does not bring them back.
 #[test]
