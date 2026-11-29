@@ -91,18 +91,23 @@ def _client(session, cls):
     return next((c for c in session.snapshot()['clients'] if c['class'] == cls), None)
 
 
+# A strip of the widget factory's header bar, between its tabs and its menu
+# button, on a 1280 by 960 display. The shell's snapshot gives no window's
+# place; the factory opens larger than the display, at its top left, and
+# Studio Settings opens over its left half.
+HEADER_STRIP = (940, 82, 260, 28)
+
+
 def _window_luminance(session, name, cls, log='/tmp/portal-factory.log'):
-    """Captures the display as `name` and gives the mean luminance of the
-    window of class `cls`, inside its edges. If it never shows, the app's
-    `log` goes in the evidence."""
+    """Captures the display as `name` once the window of class `cls` shows,
+    and gives the mean luminance of the factory's header bar. If the window
+    never shows, the app's `log` goes in the evidence."""
     try:
-        client = session.wait(f'{cls} is on screen', lambda: _client(session, cls))
+        session.wait(f'{cls} is on screen', lambda: _client(session, cls))
     except TimeoutError:
         session.run(f'cat {log} || true')
         raise
-    x, y, w, h = (int(client[k]) for k in ('x', 'y', 'w', 'h'))
-    inset = 8
-    return luminance(session.region(name, x + inset, y + inset, max(w - 2 * inset, 1), max(h - 2 * inset, 1)))
+    return luminance(session.region(name, *HEADER_STRIP))
 
 
 def _close_factory(session):
