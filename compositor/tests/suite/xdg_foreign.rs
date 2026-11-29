@@ -590,3 +590,103 @@ fn a_loop_through_another_clients_window_ends_no_client() {
     assert!(!has_parent(&compositor, "w"));
     assert!(served(&mut first));
 }
+
+/// A dialog given a parent by one import, let go, then given it by a
+/// second: destroying the second takes the parent back, whatever the first
+/// once gave.
+#[test]
+fn an_import_destroyed_takes_back_the_parent_it_gave_even_if_an_earlier_import_once_gave_it() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let first = import(&mut portal, &handle);
+    let picker = open_dialog(&mut portal, first, "picker", (300, 200));
+    portal
+        .request(picker.toplevel, xdg_toplevel::Request::SetParent { parent: None })
+        .unwrap();
+    portal.roundtrip().unwrap();
+    assert!(!has_parent(&compositor, "picker"));
+
+    let second = import(&mut portal, &handle);
+    portal
+        .request(
+            second,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(picker.surface),
+            },
+        )
+        .unwrap();
+    portal.roundtrip().unwrap();
+    assert!(has_parent(&compositor, "picker"));
+
+    portal.request(second, zxdg_imported_v2::Request::Destroy).unwrap();
+    assert!(served(&mut portal));
+    assert!(
+        !has_parent(&compositor, "picker"),
+        "a stale import still held the parent"
+    );
+    assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 1, 0));
+}
+
+/// Two imports of the same window that both gave a dialog its parent: it
+/// keeps that parent until the last of them goes.
+#[test]
+fn a_parent_two_imports_gave_lasts_until_both_are_destroyed() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let first = import(&mut portal, &handle);
+    let picker = open_dialog(&mut portal, first, "picker", (300, 200));
+    let second = import(&mut portal, &handle);
+    portal
+        .request(
+            second,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(picker.surface),
+            },
+        )
+        .unwrap();
+    portal.request(first, zxdg_imported_v2::Request::Destroy).unwrap();
+    assert!(served(&mut portal));
+    assert!(has_parent(&compositor, "picker"));
+    portal.request(second, zxdg_imported_v2::Request::Destroy).unwrap();
+    assert!(served(&mut portal));
+    assert!(!has_parent(&compositor, "picker"));
+}
+
+/// A client that imports its own window, parents a dialog through the
+/// import, then sets the same parent with `xdg_toplevel.set_parent`: the
+/// newer, direct parent outlives the import.
+#[test]
+fn a_parent_set_directly_after_an_import_gave_it_outlives_the_import() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let imported = import(&mut app, &handle);
+    let dialog = open_dialog(&mut app, imported, "dialog", (200, 100));
+    app.request(
+        dialog.toplevel,
+        xdg_toplevel::Request::SetParent {
+            parent: Some(ObjectId(editor.toplevel)),
+        },
+    )
+    .unwrap();
+    app.request(imported, zxdg_imported_v2::Request::Destroy).unwrap();
+    assert!(served(&mut app));
+    assert!(
+        has_parent(&compositor, "dialog"),
+        "the import took a parent it no longer held"
+    );
+    assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 0, 0));
+}

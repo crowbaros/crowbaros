@@ -421,6 +421,7 @@ impl State {
                     return Ok(());
                 }
                 self.xdg_mut(surface).toplevel.parent = parent;
+                self.foreign.parent_changed(surface);
                 if let Some(parent) = parent {
                     self.lift_children(parent);
                 }

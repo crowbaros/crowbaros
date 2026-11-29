@@ -45,13 +45,12 @@ struct Export {
     handle: String,
 }
 
-/// One import of a handle, and the toplevels it made children.
+/// One import of a handle.
 struct Import {
     client: ClientId,
     object: u32,
     /// The export it names, while that export lasts.
     export: Option<ExportId>,
-    children: Vec<SurfaceId>,
 }
 
 #[derive(Default)]
@@ -59,6 +58,10 @@ pub(crate) struct Foreign {
     exports: HashMap<ExportId, Export>,
     handles: HashMap<String, ExportId>,
     imports: HashMap<ImportId, Import>,
+    /// For each toplevel whose parent an import gave, the imports that
+    /// still hold that parent. A parent set or changed any other way is
+    /// held by no import, and the toplevel is not here.
+    given: HashMap<SurfaceId, Vec<ImportId>>,
 }
 
 impl Foreign {
@@ -68,6 +71,12 @@ impl Foreign {
             .export
             .and_then(|export| self.exports.get(&export))
             .map(|export| export.surface)
+    }
+
+    /// A toplevel's parent was set or changed by something other than an
+    /// import: no import holds it any longer.
+    pub(crate) fn parent_changed(&mut self, child: SurfaceId) {
+        self.given.remove(&child);
     }
 
     /// How many exports a client holds.
@@ -174,7 +183,6 @@ impl State {
                 client: client_id,
                 object: id.0,
                 export,
-                children: Vec::new(),
             },
         );
         Ok(())
@@ -218,12 +226,19 @@ impl State {
             crate::log::debug!("xdg-foreign: surface {child} would be its own ancestor; parent not set");
             return Ok(());
         }
-        if let Some(xdg) = self.xdg.get_mut(&child) {
-            xdg.toplevel.parent = Some(parent);
+        let Some(xdg) = self.xdg.get_mut(&child) else {
+            return Ok(());
+        };
+        let had = xdg.toplevel.parent.replace(parent);
+        // Imports of the same window that gave this parent before hold it
+        // too. A different parent before was someone else's doing, and no
+        // import holds what replaced it.
+        let holders = self.foreign.given.entry(child).or_default();
+        if had != Some(parent) {
+            holders.clear();
         }
-        let record = self.foreign.imports.get_mut(&import).expect("found above");
-        if !record.children.contains(&child) {
-            record.children.push(child);
+        if !holders.contains(&import) {
+            holders.push(import);
         }
         self.lift_children(parent);
         Ok(())
@@ -247,8 +262,7 @@ impl State {
             let import = self.foreign.imports.get_mut(&id).expect("listed above");
             import.export = None;
             let (client, object) = (import.client, import.object);
-            let children = std::mem::take(&mut import.children);
-            self.take_back_parent(gone.surface, &children);
+            self.take_back_parents(id);
             if let Some(client) = self.clients.get_mut(&client) {
                 client.send(object, zxdg_imported_v2::Event::Destroyed);
             }
@@ -256,11 +270,9 @@ impl State {
     }
 
     /// A toplevel is gone, or is no longer a toplevel: its exports go, and
-    /// no import counts it among its children any longer.
+    /// no import holds a parent for it any longer.
     pub(crate) fn forget_foreign_toplevel(&mut self, surface: SurfaceId) {
-        for import in self.foreign.imports.values_mut() {
-            import.children.retain(|child| *child != surface);
-        }
+        self.foreign.given.remove(&surface);
         self.forget_exports_of(surface);
     }
 
@@ -280,38 +292,34 @@ impl State {
     /// An imported object is destroyed, or its client is gone: the parents
     /// it gave are taken back.
     pub(crate) fn forget_import(&mut self, import: ImportId) {
-        let Some(gone) = self.foreign.imports.remove(&import) else {
-            return;
-        };
-        if let Some(parent) = self.foreign.parent_given_by(&gone) {
-            self.take_back_parent(parent, &gone.children);
+        if self.foreign.imports.remove(&import).is_some() {
+            self.take_back_parents(import);
         }
     }
 
-    /// Clears `parent` from children an import made, unless another import
-    /// of the same window still gives it.
-    fn take_back_parent(&mut self, parent: SurfaceId, children: &[SurfaceId]) {
-        for child in children {
-            let still_given =
-                self.foreign.imports.values().any(|import| {
-                    import.children.contains(child) && self.foreign.parent_given_by(import) == Some(parent)
-                });
-            if still_given {
-                continue;
+    /// Clears each parent an import still holds, unless another import
+    /// holds it too.
+    fn take_back_parents(&mut self, import: ImportId) {
+        let mut released = Vec::new();
+        self.foreign.given.retain(|child, holders| {
+            holders.retain(|holder| *holder != import);
+            if holders.is_empty() {
+                released.push(*child);
             }
-            if let Some(xdg) = self.xdg.get_mut(child)
-                && xdg.toplevel.parent == Some(parent)
-            {
+            !holders.is_empty()
+        });
+        for child in released {
+            if let Some(xdg) = self.xdg.get_mut(&child) {
                 xdg.toplevel.parent = None;
             }
         }
     }
 
     /// How many exports and imports the compositor holds, and how many
-    /// children the imports count.
+    /// parents the imports hold.
     #[doc(hidden)]
     pub fn foreign_counts(&self) -> (usize, usize, usize) {
-        let children = self.foreign.imports.values().map(|import| import.children.len()).sum();
+        let children = self.foreign.given.values().map(Vec::len).sum();
         (self.foreign.exports.len(), self.foreign.imports.len(), children)
     }
 }
