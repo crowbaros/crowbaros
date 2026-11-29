@@ -3,7 +3,6 @@ mod assets;
 mod cache;
 mod controller;
 mod fs_model;
-mod input;
 mod launcher;
 mod state;
 mod theme;
@@ -15,13 +14,13 @@ use controller::{
     FilesController, OpenEntryAction, PaneLoadJob, PaneLoadResult, PromptSubmitAction, QuickPreviewJob,
     QuickPreviewResult, ReloadBatch, SidebarLoadJob,
 };
-use crowbar_ui::{load_fonts, spawn_theme_watcher};
+use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle, bind_text_input_keys, bootstrap_app, spawn_theme_watcher};
 use fs_model::{Entry, SortField};
 use gpui::{
     App, Application, Bounds, Context, Entity, FocusHandle, Focusable, ImgResourceLoader, KeyBinding, Resource,
-    ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    ScrollHandle, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px,
+    rgb, size,
 };
-use input::TextInput;
 use launcher::SystemLauncher;
 use state::{Location, Overlay, PromptMode, SavedState, ViewMode};
 use std::{
@@ -70,8 +69,6 @@ actions!(
         Refresh,
         CancelOverlay,
         Quit,
-        PromptSubmit,
-        PromptCancel,
     ]
 );
 
@@ -81,6 +78,7 @@ pub(crate) struct FilesApp {
     pub(crate) controller: FilesController,
     pub(crate) pane_scrolls: Vec<ScrollHandle>,
     pub(crate) prompt_input: Entity<TextInput>,
+    _prompt_sub: Subscription,
     last_window_title: String,
     save_in_flight: bool,
     pending_save: Option<SavedState>,
@@ -108,10 +106,22 @@ impl FilesApp {
 
         let palette = Palette::from_active(&active_theme);
         let prompt_input = cx.new(|cx| {
-            let mut input = TextInput::with_placeholder("", 4096, cx);
+            let mut input = TextInput::new("", 4096, cx)
+                .with_style(TextInputStyle::Bare)
+                .with_tab_stop(false);
             input.palette = palette;
             input
         });
+        let _prompt_sub =
+            cx.subscribe_in(
+                &prompt_input,
+                window,
+                |this, _, event: &TextInputEvent, window, cx| match event {
+                    TextInputEvent::Submit => this.submit_prompt(window, cx),
+                    TextInputEvent::Cancel => this.close_prompt(window, cx),
+                    TextInputEvent::Changed => {}
+                },
+            );
 
         spawn_theme_watcher(cx, |this, active, cx| {
             let next_palette = Palette::from_active(&active);
@@ -126,6 +136,7 @@ impl FilesApp {
             controller,
             pane_scrolls: vec![ScrollHandle::new()],
             prompt_input,
+            _prompt_sub,
             last_window_title: "Files".into(),
             save_in_flight: false,
             pending_save: None,
@@ -255,8 +266,12 @@ impl FilesApp {
         self.save_in_flight = true;
         self.run_bg(
             move || snapshot.save(),
-            |this, _, cx| {
+            |this, result, cx| {
                 this.save_in_flight = false;
+                if let Ok(Err(err)) = result {
+                    this.controller.error = Some(err);
+                    cx.notify();
+                }
                 this.drain_pending_save(cx);
             },
             cx,
@@ -615,7 +630,7 @@ impl FilesApp {
     }
 
     pub(crate) fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.prompt_input.read(cx).text();
+        let value = self.prompt_input.read(cx).text().to_string();
         let action = self.controller.submit_prompt(value);
         if self.controller.prompt.is_none() {
             window.focus(&self.focus);
@@ -719,8 +734,8 @@ impl FilesApp {
     pub(crate) fn toggle_pin_current(&mut self, target_dir: Option<PathBuf>, cx: &mut Context<Self>) {
         if let Some(snapshot) = self.controller.toggle_pin_current(target_dir) {
             self.enqueue_save(snapshot, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(crate) fn paste_into_active(&mut self, cx: &mut Context<Self>) {
@@ -1152,8 +1167,8 @@ fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
         }
         [arg] if !arg.as_bytes().starts_with(b"-") => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| home.to_path_buf());
-            if let Some(uri) = arg.to_str().filter(|a| a.starts_with("file://")) {
-                return Ok(CliAction::Launch(fs_model::expand_path(uri, home, &cwd)));
+            if let Some(uri_path) = crowbar_fs::parse_file_uri_lenient(arg) {
+                return Ok(CliAction::Launch(fs_model::normalize_path(&uri_path)));
             }
             // A path is taken as given, byte for byte, spaces and all.
             Ok(CliAction::Launch(fs_model::normalize_path(&cwd.join(arg))))
@@ -1166,8 +1181,6 @@ fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
 /// way out.
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("enter", PromptSubmit, Some("FilesPrompt")),
-        KeyBinding::new("escape", PromptCancel, Some("FilesPrompt")),
         KeyBinding::new("up", MoveUp, Some("FilesBrowser")),
         KeyBinding::new("down", MoveDown, Some("FilesBrowser")),
         KeyBinding::new("left", MoveLeft, Some("FilesBrowser")),
@@ -1243,17 +1256,10 @@ fn main() {
     let saved = SavedState::load();
 
     Application::new().with_assets(Assets).run(move |cx: &mut App| {
-        load_fonts(cx);
+        bootstrap_app(cx);
 
-        input::bind_keys(cx);
+        bind_text_input_keys(cx);
         cx.bind_keys(key_bindings());
-
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
 
         let bounds = Bounds::centered(None, size(px(1160.), px(740.)), cx);
         cx.open_window(
@@ -1452,6 +1458,19 @@ mod tests {
                 !app_code.contains(pat),
                 "FilesApp/Render in main.rs must delegate disk I/O and process spawning to background jobs ({pat})"
             );
+        }
+    }
+
+    #[test]
+    fn parse_cli_decodes_non_utf8_file_uris_byte_for_byte() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = OsString::from_vec(b"file://laptop/tmp/dir-\xff-%20".to_vec());
+        let action = parse_cli(&[raw], Path::new("/home/alex")).unwrap();
+        match action {
+            CliAction::Launch(path) => {
+                assert_eq!(path.as_os_str().as_bytes(), b"/tmp/dir-\xff- ");
+            }
+            CliAction::ExitOk => panic!("expected Launch"),
         }
     }
 }

@@ -51,10 +51,17 @@ pub struct Palette {
     pub accent: u32,
     pub on_accent: u32,
     pub focus: u32,
+    surface_elevated: u32,
+    danger: u32,
+    warning: u32,
+    success: u32,
+    is_dark: bool,
 }
 
 impl Palette {
     pub fn from_colors(c: &crowbar_theme::ThemeColors) -> Self {
+        let is_dark =
+            crowbar_theme::contrast_ratio(0xffffff, c.canvas) >= crowbar_theme::contrast_ratio(0x000000, c.canvas);
         Self {
             canvas: c.canvas,
             surface: c.surface,
@@ -64,54 +71,42 @@ impl Palette {
             accent: c.accent,
             on_accent: c.on_accent,
             focus: c.focus,
+            surface_elevated: c.surface_elevated,
+            danger: c.danger,
+            warning: c.warning,
+            success: c.success,
+            is_dark,
         }
     }
 
     pub fn for_preferences(p: &Preferences) -> Self {
         if p.studio {
-            Self {
-                canvas: 0x111111,
-                surface: 0x212121,
-                text: 0xe5e5e5,
-                muted: 0xb8b8b8,
-                line: 0x555555,
-                accent: 0xe5e5e5,
-                on_accent: 0x111111,
-                focus: 0xe5e5e5,
-            }
+            Self::from_colors(&crowbar_theme::ThemeColors::studio_neutral())
         } else {
-            match p.theme {
-                Theme::Dark => Self {
-                    canvas: 0x080d12,
-                    surface: 0x17212b,
-                    text: 0xd8e5ec,
-                    muted: 0xa8bac7,
-                    line: 0x364957,
-                    accent: 0x49d7e8,
-                    on_accent: 0x080d12,
-                    focus: 0x49d7e8,
-                },
-                Theme::Light => Self {
-                    canvas: 0xf4f7f9,
-                    surface: 0xeaf0f3,
-                    text: 0x080d12,
-                    muted: 0x3e515d,
-                    line: 0xb2c2cc,
-                    accent: 0x49d7e8,
-                    on_accent: 0x080d12,
-                    focus: 0x086a78,
-                },
-                Theme::WarmPaper => Self {
-                    canvas: 0xf7f2e8,
-                    surface: 0xeae3d7,
-                    text: 0x211f1c,
-                    muted: 0x5c564b,
-                    line: 0xbcb3a3,
-                    accent: 0x49d7e8,
-                    on_accent: 0x080d12,
-                    focus: 0x526c6c,
-                },
-            }
+            let theme = match p.theme {
+                Theme::Dark => crowbar_theme::builtin::nullkeel_dark(),
+                Theme::Light => crowbar_theme::builtin::nullkeel_light(),
+                Theme::WarmPaper => crowbar_theme::builtin::warm_paper(),
+            };
+            Self::from_colors(&theme.colors)
+        }
+    }
+
+    pub fn to_ui_palette(self) -> crowbar_ui::UiPalette {
+        crowbar_ui::UiPalette {
+            canvas: self.canvas,
+            surface: self.surface,
+            surface_elevated: self.surface_elevated,
+            text: self.text,
+            muted: self.muted,
+            line: self.line,
+            accent: self.accent,
+            on_accent: self.on_accent,
+            focus: self.focus,
+            danger: self.danger,
+            warning: self.warning,
+            success: self.success,
+            is_dark: self.is_dark,
         }
     }
 }
@@ -145,8 +140,7 @@ mod tests {
 
     #[test]
     fn preferences_without_wallpaper_field_loads_with_default() {
-        let legacy =
-            r#"{"schema_version":1,"theme":"light","studio":false,"reduced_motion":true}"#;
+        let legacy = r#"{"schema_version":1,"theme":"light","studio":false,"reduced_motion":true}"#;
         let prefs: Preferences = serde_json::from_str(legacy).unwrap();
         assert_eq!(
             prefs,
@@ -168,5 +162,13 @@ mod tests {
         assert!(prefs.studio);
         assert_eq!(prefs.wallpaper, Wallpaper::QuietSignal);
         assert_eq!(Palette::for_preferences(&prefs).canvas, 0x111111);
+
+        let light = Palette::for_preferences(&Preferences {
+            theme: Theme::Light,
+            ..Default::default()
+        })
+        .to_ui_palette();
+        let expected = crowbar_ui::UiPalette::from_theme(&crowbar_theme::builtin::nullkeel_light());
+        assert_eq!(light, expected);
     }
 }

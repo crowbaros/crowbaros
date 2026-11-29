@@ -79,50 +79,19 @@ pub fn display_path(path: &Path, home: &Path) -> String {
     }
 }
 
-fn decode_percent_bytes(input: &str) -> Vec<u8> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
-            && let Ok(val) = u8::from_str_radix(hex, 16)
-        {
-            out.push(val);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    out
-}
-
 /// Decodes a percent-encoded path byte for byte, so names that are not UTF-8 survive.
 pub(super) fn decode_percent_path(input: &str) -> PathBuf {
-    PathBuf::from(OsString::from_vec(decode_percent_bytes(input)))
+    PathBuf::from(OsString::from_vec(crowbar_fs::percent_decode_lenient(input)))
 }
 
 pub fn encode_percent_path(path: &Path) -> String {
-    let mut out = String::new();
-    for b in path.as_os_str().as_encoded_bytes() {
-        let keep = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~');
-        if keep {
-            out.push(*b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    crowbar_fs::percent_encode_path(path)
 }
 
 pub fn expand_path(raw: &str, home: &Path, current: &Path) -> PathBuf {
     let trimmed = raw.trim();
-    if let Some(uri) = trimmed.strip_prefix("file://") {
-        // file:///path, file://localhost/path, or file://host/path: the path starts at the first slash.
-        let path = uri.find('/').map_or("/", |at| &uri[at..]);
-        return normalize_path(&decode_percent_path(path));
+    if let Some(uri_path) = crowbar_fs::parse_file_uri_lenient(std::ffi::OsStr::new(trimmed)) {
+        return normalize_path(&uri_path);
     }
     if trimmed.is_empty() || trimmed == "~" {
         return home.to_path_buf();

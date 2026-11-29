@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
-use crowbar_ui::{ButtonVariant, FONT_MONO, FONT_UI, ThemeWatcher, UiPalette, button, load_fonts, spawn_theme_watcher};
+use crowbar_ui::{
+    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app, confirm_bar,
+    watch_component_theme,
+};
 use crowbaros_monitor::{metrics::*, system::*};
 use gpui::{
     App, Application, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, PathBuilder, ScrollStrategy,
@@ -7,7 +10,7 @@ use gpui::{
     prelude::*, px, rgb, size, uniform_list,
 };
 use gpui_component::{
-    Root, Theme, ThemeMode,
+    Root,
     input::{Input, InputEvent, InputState},
 };
 use std::{collections::BTreeMap, time::Duration};
@@ -18,13 +21,13 @@ actions!(
         Overview, Processes, Services, Search, End, Force, Confirm, Dismiss, Next, Previous, Quit, Tab, BackTab
     ]
 );
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Page {
     Overview,
     Processes,
     Services,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Control {
     Page(Page),
     Sort(Sort),
@@ -51,34 +54,15 @@ struct Monitor {
     confirmation: Option<Process>,
     busy: bool,
     focus: FocusHandle,
-    controls: Vec<FocusHandle>,
+    controls: FocusPool<Control>,
     _search: Subscription,
     _poll: Task<()>,
-}
-fn appearance(p: UiPalette, cx: &mut App) {
-    Theme::change(if p.is_dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
-    let t = Theme::global_mut(cx);
-    t.font_family = FONT_UI.into();
-    t.mono_font_family = FONT_MONO.into();
-    t.background = rgb(p.canvas).into();
-    t.foreground = rgb(p.text).into();
-    t.border = rgb(p.line).into();
-    t.ring = rgb(p.focus).into();
-    t.caret = rgb(p.focus).into();
-    t.input = rgb(p.surface).into();
-    t.muted_foreground = rgb(p.muted).into();
 }
 impl Monitor {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         w.set_window_title("Monitor");
-        let palette = ThemeWatcher::for_user()
-            .ok()
-            .map(|t| UiPalette::from_active(&t.current()))
-            .unwrap_or_default();
-        appearance(palette, cx);
-        spawn_theme_watcher(cx, |this, active, cx| {
-            this.palette = UiPalette::from_active(&active);
-            appearance(this.palette, cx);
+        let (_, palette) = watch_component_theme(cx, |this, _, palette, cx| {
+            this.palette = palette;
             cx.notify();
         });
         let query = cx.new(|cx| InputState::new(w, cx).placeholder("Search by name, PID, or user"));
@@ -137,7 +121,7 @@ impl Monitor {
             confirmation: None,
             busy: false,
             focus,
-            controls: (0..14).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+            controls: FocusPool::new(),
             _search: search,
             _poll: poll,
         }
@@ -253,7 +237,7 @@ impl Monitor {
                 {
                     self.message.clear();
                     self.confirmation = Some(p);
-                    self.controls[12].focus(w);
+                    self.controls.handle(Control::Cancel, cx).focus(w);
                 }
             }
             Control::Confirm => {
@@ -332,19 +316,21 @@ impl Monitor {
         }
     }
     fn control(
-        &self,
-        index: usize,
+        &mut self,
+        id: impl Into<gpui::ElementId>,
         label: impl Into<gpui::SharedString>,
         action: Control,
         enabled: bool,
         w: &Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let enabled = enabled
             && (self.confirmation.is_none() || matches!(action, Control::Confirm | Control::Cancel | Control::Close));
-        button(
-            ("control", index),
-            &self.controls[index],
+        let focus = self.controls.handle(action, cx);
+        let entity = cx.entity().downgrade();
+        action_button(
+            id,
+            &focus,
             label,
             self.palette,
             w,
@@ -354,16 +340,10 @@ impl Monitor {
                 ButtonVariant::Secondary
             },
             enabled,
+            move |w, cx| {
+                let _ = entity.update(cx, |m, cx| m.execute(action, w, cx));
+            },
         )
-        .when(enabled, |d| {
-            d.on_click(cx.listener(move |m, _, w, cx| m.execute(action, w, cx)))
-                .on_key_down(cx.listener(move |m, event: &gpui::KeyDownEvent, w, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        m.execute(action, w, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-        })
     }
     fn chart(&self, label: &str, key: &str, value: String, maximum: Option<f64>) -> gpui::Div {
         let p = self.palette;
@@ -529,7 +509,7 @@ impl Monitor {
         }
         body.into_any_element()
     }
-    fn processes(&self, w: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn processes(&mut self, w: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = self.palette;
         let headers = [
             ("Name", Sort::Name),
@@ -548,7 +528,7 @@ impl Monitor {
             };
             header = header.child(
                 div().when(i == 0, |d| d.flex_1()).when(i > 0, |d| d.w(px(100.))).child(
-                    self.control(i + 3, label, Control::Sort(sort), true, w, cx)
+                    self.control(("sort", i), label, Control::Sort(sort), true, w, cx)
                         .w_full()
                         .px_1(),
                 ),
@@ -617,6 +597,8 @@ impl Monitor {
             && self
                 .selection()
                 .is_some_and(|p| can_signal(p, person_uid(), std::process::id()));
+        let end_btn = self.control("end-process", "End Process", Control::End, allowed, w, cx);
+        let force_btn = self.control("force-quit", "Force Quit…", Control::Force, allowed, w, cx);
         div()
             .flex_1()
             .min_h_0()
@@ -638,8 +620,8 @@ impl Monitor {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(self.control(9, "End Process", Control::End, allowed, w, cx))
-                    .child(self.control(10, "Force Quit…", Control::Force, allowed, w, cx))
+                    .child(end_btn)
+                    .child(force_btn)
                     .child(
                         div()
                             .text_color(rgb(p.muted))
@@ -720,6 +702,26 @@ impl Render for Monitor {
             Page::Processes => self.processes(w, cx),
             Page::Services => self.services(),
         };
+        let close_btn = self
+            .control("monitor-close", "Close", Control::Close, true, w, cx)
+            .h(px(30.));
+        let overview_btn = self.control("page-overview", "Overview", Control::Page(Page::Overview), true, w, cx);
+        let processes_btn = self.control(
+            "page-processes",
+            "Processes",
+            Control::Page(Page::Processes),
+            true,
+            w,
+            cx,
+        );
+        let services_btn = self.control(
+            "page-services",
+            "Services & Storage",
+            Control::Page(Page::Services),
+            true,
+            w,
+            cx,
+        );
         let mut root = div()
             .key_context("Monitor")
             .track_focus(&self.focus)
@@ -750,11 +752,7 @@ impl Render for Monitor {
             .on_action(cx.listener(|m, _: &Quit, w, cx| m.execute(Control::Close, w, cx)))
             .on_action(|_: &Tab, w, _| w.focus_next())
             .on_action(|_: &BackTab, w, _| w.focus_prev())
-            .child(crowbar_ui::titlebar(
-                "Monitor",
-                self.control(13, "Close", Control::Close, true, w, cx).h(px(30.)),
-                p,
-            ))
+            .child(crowbar_ui::titlebar("Monitor", close_btn, p))
             .child(
                 div()
                     .flex()
@@ -763,32 +761,25 @@ impl Render for Monitor {
                     .gap_2()
                     .border_b_1()
                     .border_color(rgb(p.line))
-                    .child(self.control(0, "Overview", Control::Page(Page::Overview), true, w, cx))
-                    .child(self.control(1, "Processes", Control::Page(Page::Processes), true, w, cx))
-                    .child(self.control(2, "Services & Storage", Control::Page(Page::Services), true, w, cx)),
+                    .child(overview_btn)
+                    .child(processes_btn)
+                    .child(services_btn),
             )
             .child(content);
-        if let Some(process) = &self.confirmation {
+        if let Some(process) = self.confirmation.clone() {
+            let cancel_btn = self.control("confirm-cancel", "Cancel", Control::Cancel, true, w, cx);
+            let confirm_btn = self.control("confirm-kill", "Force Quit", Control::Confirm, !self.busy, w, cx);
             root = root.child(
-                div()
-                    .px_6()
-                    .py_4()
-                    .border_t_1()
-                    .border_color(rgb(p.danger))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(format!(
+                confirm_bar(
+                    format!(
                         "Force quit {} ({})? Unsaved work may be lost.",
                         process.name, process.pid
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .child(self.control(12, "Cancel", Control::Cancel, true, w, cx))
-                            .child(self.control(11, "Force Quit", Control::Confirm, !self.busy, w, cx)),
                     ),
+                    p,
+                    cancel_btn,
+                    confirm_btn,
+                )
+                .border_color(rgb(p.danger)),
             );
         }
         let status = footer_text(
@@ -843,8 +834,7 @@ fn main() {
         return;
     }
     Application::new().with_assets(gpui_component_assets::Assets).run(|cx| {
-        gpui_component::init(cx);
-        load_fonts(cx);
+        bootstrap_component_app(cx);
         cx.bind_keys([
             KeyBinding::new("alt-1", Overview, Some("Monitor")),
             KeyBinding::new("alt-2", Processes, Some("Monitor")),
@@ -860,12 +850,6 @@ fn main() {
             KeyBinding::new("tab", Tab, Some("Monitor")),
             KeyBinding::new("shift-tab", BackTab, Some("Monitor")),
         ]);
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
         let bounds = Bounds::centered(None, size(px(1000.), px(760.)), cx);
         cx.open_window(
             WindowOptions {

@@ -4,7 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-description = "CrowbarOS shared GPUI 0.2.2 UI components, bundled typography, and live theme watcher"
+description = "CrowbarOS shared GPUI 0.2.2 UI components, bundled typography, text input, and live theme watcher"
+
+[features]
+default = []
+gpui-component = ["dep:gpui-component"]
 
 [dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland"] }
@@ -13,6 +17,10 @@ unicode-segmentation = "1"
 # GPUI 0.2.2 -> zed-async-tar -> xattr 0.2.3 references ENOATTR, removed in
 # libc 0.2.190. Keep the same pin as CrowbarOS native apps.
 libc = "=0.2.189"
+gpui-component = { version = "=0.5.1", optional = true }
+
+[dev-dependencies]
+gpui = { version = "=0.2.2", features = ["test-support"] }
 
 # The shell's GPUI 0.2.2, with its patches: among them, a still window
 # commits nothing. apps/shell/packaging/prepare-gpui.py makes it.

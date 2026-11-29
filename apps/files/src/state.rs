@@ -7,8 +7,6 @@
 use crate::fs_model::{self, Entry, SortField, SortOrder};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
@@ -340,6 +338,10 @@ pub struct SavedState {
     pub show_hidden: bool,
     #[serde(default)]
     pub pinned: Vec<PathBuf>,
+    /// Set when an existing state file could not be loaded (e.g. exceeded `MAX_STATE_BYTES`),
+    /// preventing subsequent saves from overwriting the user's file on disk with defaults.
+    #[serde(skip)]
+    pub(crate) persist_blocked: bool,
 }
 
 fn default_schema() -> u32 {
@@ -350,86 +352,91 @@ fn default_true() -> bool {
     true
 }
 
+const MAX_STATE_BYTES: u64 = 256 * 1024;
+
 impl SavedState {
+    fn defaults(persist_blocked: bool) -> Self {
+        Self {
+            schema_version: 1,
+            show_inspector: true,
+            persist_blocked,
+            ..Default::default()
+        }
+    }
+
     pub fn config_path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join("crowbaros/files.json"))
+        crowbar_fs::crowbar_config_path("files.json").ok()
     }
 
     pub fn load() -> Self {
         let Some(path) = Self::config_path() else {
-            return Self {
-                schema_version: 1,
-                show_inspector: true,
-                ..Default::default()
-            };
+            return Self::defaults(false);
         };
-        let Ok(bytes) = fs::read(path) else {
-            return Self {
-                schema_version: 1,
-                show_inspector: true,
-                ..Default::default()
-            };
-        };
-        serde_json::from_slice(&bytes).unwrap_or_else(|_| Self {
-            schema_version: 1,
-            show_inspector: true,
-            ..Default::default()
-        })
+        Self::load_from(&path)
     }
 
-    pub fn save(&self) {
-        let Some(path) = Self::config_path() else {
-            return;
-        };
-        self.save_to(&path);
-    }
-
-    pub(crate) fn save_to(&self, path: &Path) {
-        let Some(parent) = path.parent() else {
-            return;
-        };
-        let _ = fs::create_dir_all(parent);
-        let Ok(json) = serde_json::to_vec_pretty(self) else {
-            return;
-        };
-        static TMP_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
-        if let Ok(mut f) = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-        {
-            use std::io::Write;
-            if f.write_all(&json).is_ok() {
-                if fs::rename(&tmp, path).is_err() {
-                    let _ = fs::remove_file(&tmp);
-                }
-            } else {
-                let _ = fs::remove_file(&tmp);
-            }
+    pub(crate) fn load_from(path: &Path) -> Self {
+        match crowbar_fs::read_regular_bounded(path, MAX_STATE_BYTES) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| Self::defaults(false)),
+            Err(crowbar_fs::ReadError::NotFound(_)) => Self::defaults(false),
+            Err(
+                crowbar_fs::ReadError::TooLarge { .. }
+                | crowbar_fs::ReadError::NotRegularFile
+                | crowbar_fs::ReadError::PermissionDenied(_)
+                | crowbar_fs::ReadError::Io(_),
+            ) => Self::defaults(true),
         }
     }
 
-    pub fn toggle_pin(&mut self, dir: &Path) -> bool {
+    pub fn save(&self) -> Result<(), String> {
+        let Some(path) = Self::config_path() else {
+            return Err("Cannot determine configuration directory for Files preferences.".into());
+        };
+        self.save_to(&path)
+    }
+
+    pub(crate) fn save_to(&self, path: &Path) -> Result<(), String> {
+        if self.persist_blocked {
+            return Err("Saved preferences could not be loaded; existing file left unchanged.".into());
+        }
+        let mut json = serde_json::to_vec_pretty(self)
+            .map_err(|e| format!("Could not serialize preferences: {e}"))?;
+        json.push(b'\n');
+        if json.len() as u64 > MAX_STATE_BYTES {
+            return Err("Preferences exceed the 256 KiB limit; changes were not saved.".into());
+        }
+        crowbar_fs::write_private_atomic(path, &json)
+            .map_err(|e| format!("Could not save preferences: {e}"))
+    }
+
+    pub fn try_toggle_pin(&mut self, dir: &Path) -> Result<bool, String> {
+        if self.persist_blocked {
+            return Err("Saved preferences could not be loaded; existing file left unchanged.".into());
+        }
         if let Some(pos) = self.pinned.iter().position(|p| p == dir) {
             self.pinned.remove(pos);
-            false
-        } else {
-            self.pinned.push(dir.to_path_buf());
-            true
+            return Ok(false);
         }
+        self.pinned.push(dir.to_path_buf());
+        let fits = serde_json::to_vec_pretty(self)
+            .is_ok_and(|json| (json.len() as u64).saturating_add(1) <= MAX_STATE_BYTES);
+        if !fits {
+            self.pinned.pop();
+            return Err("Too many pinned folders to save preferences (256 KiB limit).".into());
+        }
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub fn toggle_pin(&mut self, dir: &Path) -> bool {
+        self.try_toggle_pin(dir).unwrap_or(false)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -592,8 +599,9 @@ mod tests {
                             show_inspector: step % 2 == 0,
                             show_hidden: i % 2 == 0,
                             pinned: vec![PathBuf::from(format!("/home/crowbar/p-{i}-{step}"))],
+                            ..Default::default()
                         };
-                        state.save_to(&cfg);
+                        let _ = state.save_to(&cfg);
                     }
                 })
             })
@@ -618,6 +626,59 @@ mod tests {
             .filter(|name| name.starts_with("files.json.") && name.ends_with(".tmp") && name != "files.json.tmp")
             .collect();
         assert!(leftover_temps.is_empty(), "staging temp files must be cleaned up");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn oversized_saved_state_is_preserved_on_disk_and_save_enforces_load_limit() {
+        let root = temp_dir("oversized-state");
+        let cfg = root.join("files.json");
+
+        // Simulate a valid state file from before the 256 KiB bound containing many pins.
+        let mut legacy = SavedState::defaults(false);
+        for i in 0..6000 {
+            legacy
+                .pinned
+                .push(PathBuf::from(format!("/home/crowbar/projects/pinned-folder-{i:05}")));
+        }
+        let legacy_json = serde_json::to_vec_pretty(&legacy).unwrap();
+        assert!(legacy_json.len() as u64 > MAX_STATE_BYTES);
+        fs::write(&cfg, &legacy_json).unwrap();
+
+        // Loading falls back to defaults without allowing later saves to clobber the file.
+        let mut loaded = SavedState::load_from(&cfg);
+        assert!(loaded.persist_blocked);
+        assert!(loaded.pinned.is_empty());
+        loaded.show_hidden = true;
+        assert!(
+            loaded.save_to(&cfg).is_err(),
+            "saving over a blocked oversized state must report an error"
+        );
+        assert_eq!(
+            fs::read(&cfg).unwrap(),
+            legacy_json,
+            "an oversized existing files.json must remain untouched on disk"
+        );
+
+        // Fresh state exceeding MAX_STATE_BYTES must refuse both save_to and try_toggle_pin.
+        let cfg2 = root.join("files-bounded.json");
+        let baseline = SavedState::defaults(false);
+        baseline.save_to(&cfg2).unwrap();
+        let before = fs::read(&cfg2).unwrap();
+        assert!(legacy.save_to(&cfg2).is_err());
+        assert_eq!(
+            fs::read(&cfg2).unwrap(),
+            before,
+            "save_to must not write a state file larger than MAX_STATE_BYTES"
+        );
+
+        let before_pins = legacy.pinned.len();
+        assert!(
+            legacy.try_toggle_pin(Path::new("/home/crowbar/one-too-many")).is_err(),
+            "adding a pin past MAX_STATE_BYTES must return an error"
+        );
+        assert_eq!(legacy.pinned.len(), before_pins, "failed pin addition must roll back");
 
         let _ = fs::remove_dir_all(&root);
     }

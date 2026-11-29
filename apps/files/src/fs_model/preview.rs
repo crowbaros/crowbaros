@@ -6,7 +6,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, Metadata},
     io::{self, BufReader, Read},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -33,14 +32,7 @@ pub fn fits_preview((width, height): (u32, u32)) -> bool {
 pub fn still_image_size(path: &Path) -> Option<(u32, u32)> {
     use image::ImageReader;
     // Opened without blocking and checked once open, so a pipe in a picture's place never blocks.
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
+    let (file, _) = crowbar_fs::open_regular_nonblock(path, None).ok()?;
     let mut head = Vec::new();
     let mut file = file.take(IMAGE_HEADER_BYTES);
     (&mut file).take(30).read_to_end(&mut head).ok()?;
@@ -254,16 +246,7 @@ pub fn thumbnail_choices(
 pub fn read_text_preview(path: &Path, max_bytes: usize, max_lines: usize) -> Option<String> {
     // Opening without blocking, then checking the kind, keeps a pipe named like a text file
     // from freezing the window.
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+    let buf = crowbar_fs::read_regular_prefix(path, max_bytes as u64).ok()?;
     // Reject binary files containing NUL bytes.
     if buf.contains(&0) {
         return None;

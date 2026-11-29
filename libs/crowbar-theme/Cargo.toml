@@ -7,18 +7,15 @@ publish = false
 description = "CrowbarOS native theming model, palette tokens, WCAG contrast helpers, theme store, and per-app config renderers"
 
 [dependencies]
+crowbar-fs = { path = "../crowbar-fs" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [features]
-images = ["dep:image", "dep:libc"]
+images = ["dep:image"]
 
 [dependencies.image]
 version = "=0.25.10"
 optional = true
 default-features = false
 features = ["png", "jpeg", "webp", "bmp", "gif", "tiff"]
-
-[dependencies.libc]
-version = "0.2"
-optional = true

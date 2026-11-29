@@ -3,9 +3,8 @@
 use crate::{ActiveTheme, ThemeStore, wallpaper};
 use image::{ImageDecoder, ImageReader, RgbaImage};
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{Cursor, Read},
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 const MAX_FILE: u64 = 64 * 1024 * 1024;
@@ -13,30 +12,19 @@ const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// PNG, JPEG, WebP, GIF (first frame), BMP, and TIFF, with EXIF orientation.
 /// Reject special files and bound compressed bytes, dimensions, and decoded memory.
 pub fn load(path: &Path) -> Result<RgbaImage, String> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => {
-                "Image not found. Check the path, then choose Extract colors again.".to_string()
-            }
-            std::io::ErrorKind::PermissionDenied => {
-                "This image cannot be read. Choose a file you can open, then try again.".to_string()
-            }
-            _ => "Cannot open this image. Choose a readable image file, then try again.".to_string(),
-        })?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
-    if !meta.is_file() || meta.len() > MAX_FILE {
-        return Err("Choose a regular image file of at most 64 MiB.".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_FILE {
-        return Err("Image exceeds 64 MiB.".into());
-    }
+    let bytes = crowbar_fs::read_regular_bounded(path, MAX_FILE).map_err(|e| match e {
+        crowbar_fs::ReadError::NotFound(_) => {
+            "Image not found. Check the path, then choose Extract colors again.".to_string()
+        }
+        crowbar_fs::ReadError::PermissionDenied(_) => {
+            "This image cannot be read. Choose a file you can open, then try again.".to_string()
+        }
+        crowbar_fs::ReadError::NotRegularFile => "Choose a regular image file of at most 64 MiB.".to_string(),
+        crowbar_fs::ReadError::TooLarge { .. } => "Image exceeds 64 MiB.".to_string(),
+        crowbar_fs::ReadError::Io(_) => {
+            "Cannot open this image. Choose a readable image file, then try again.".to_string()
+        }
+    })?;
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;

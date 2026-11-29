@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod appearance;
-use crowbar_ui::{FONT_MONO, FONT_UI, ThemeWatcher, UiPalette, load_fonts, spawn_theme_watcher};
+use crowbar_ui::{FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, prompt_bar, watch_user_palette};
 use crowbaros_editor::document;
 use gpui::{
     Action, App, Application, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding,
@@ -99,16 +99,12 @@ struct Editor {
 impl Editor {
     fn new(paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| InputState::new(w, cx));
-        let palette = ThemeWatcher::for_user()
-            .ok()
-            .map(|watcher| UiPalette::from_active(&watcher.current()))
-            .unwrap_or_default();
-        appearance::apply(palette, cx);
-        spawn_theme_watcher(cx, |this, active, cx| {
-            this.palette = UiPalette::from_active(&active);
-            appearance::apply(this.palette, cx);
+        let palette = watch_user_palette(cx, |this, palette, cx| {
+            this.palette = palette;
+            appearance::apply(palette, cx);
             cx.notify();
         });
+        appearance::apply(palette, cx);
         let mut this = Self {
             tabs: Vec::new(),
             active: 0,
@@ -439,14 +435,7 @@ impl Render for Editor {
         }
         view = view.child(tabs);
         if let Some(prompt) = &self.prompt {
-            let mut bar = div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_4()
-                .py_2()
-                .bg(rgb(p.surface_elevated))
-                .child(prompt.label());
+            let mut bar = prompt_bar(prompt.label(), p);
             if prompt.confirmation() {
                 let detail = match prompt {
                     Prompt::Overwrite(path) => path.display().to_string(),
@@ -513,8 +502,7 @@ impl Render for Editor {
 }
 
 fn init(cx: &mut App) {
-    gpui_component::init(cx);
-    load_fonts(cx);
+    bootstrap_component_app(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-n", New, Some("Editor")),
         KeyBinding::new("ctrl-o", Open, Some("Editor")),
@@ -543,12 +531,6 @@ fn main() {
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx| {
             init(cx);
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
             let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
             cx.open_window(
                 WindowOptions {

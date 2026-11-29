@@ -2,11 +2,8 @@
 //! Default Applications management via `$XDG_CONFIG_HOME/mimeapps.list`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AppCategory {
@@ -147,11 +144,7 @@ impl MimeApps {
     }
 
     pub fn set_default(&mut self, mime: &str, desktop_id: &str) {
-        if let Some((_, entries)) = self
-            .sections
-            .iter_mut()
-            .find(|(s, _)| s == "Default Applications")
-        {
+        if let Some((_, entries)) = self.sections.iter_mut().find(|(s, _)| s == "Default Applications") {
             if let Some(existing) = entries.iter_mut().find(|(k, _)| k == mime) {
                 existing.1 = desktop_id.to_string();
             } else {
@@ -189,43 +182,18 @@ impl MimeApps {
 }
 
 pub fn user_mimeapps_path() -> Result<PathBuf, String> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|p| PathBuf::from(p).is_absolute())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))
-        .ok_or("Cannot find your configuration directory.")?;
+    let base = crowbar_fs::xdg_config_dir().map_err(|_| "Cannot find your configuration directory.".to_string())?;
     Ok(base.join("mimeapps.list"))
 }
 
 pub fn save_mimeapps_atomic(path: &Path, mimeapps: &MimeApps) -> Result<(), String> {
-    let parent = path.parent().ok_or("Invalid mimeapps.list path.")?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(|e| format!("Could not create config directory: {e}"))?;
     let content = mimeapps.serialize();
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let tmp = parent.join(format!(".mimeapps.list.tmp.{}.{stamp}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o644)
-        .open(&tmp)
-        .map_err(|e| format!("Could not stage mimeapps.list: {e}"))?;
-    file.write_all(content.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("Could not write mimeapps.list: {e}")
-        })?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Could not save mimeapps.list: {e}")
-    })
+    crowbar_fs::write_atomic(
+        path,
+        content.as_bytes(),
+        crowbar_fs::WriteOptions::private().with_file_mode(0o644),
+    )
+    .map_err(|e| format!("Could not save mimeapps.list: {e}"))
 }
 
 struct DesktopInfo {
@@ -375,13 +343,8 @@ fn build_category_states(
             let mut candidates: Vec<AppCandidate> = installed
                 .iter()
                 .filter(|d| {
-                    category
-                        .mimes()
-                        .iter()
-                        .any(|m| d.mimes.iter().any(|dm| dm == m))
-                        || d.categories
-                            .iter()
-                            .any(|c| c == category.desktop_category_hint())
+                    category.mimes().iter().any(|m| d.mimes.iter().any(|dm| dm == m))
+                        || d.categories.iter().any(|c| c == category.desktop_category_hint())
                 })
                 .map(|d| AppCandidate {
                     desktop_id: d.desktop_id.clone(),
@@ -416,11 +379,7 @@ pub fn set_category_default(category: AppCategory, desktop_id: &str) -> Result<(
     set_category_default_at(&path, category, desktop_id)
 }
 
-pub fn set_category_default_at(
-    path: &Path,
-    category: AppCategory,
-    desktop_id: &str,
-) -> Result<(), String> {
+pub fn set_category_default_at(path: &Path, category: AppCategory, desktop_id: &str) -> Result<(), String> {
     let mut mimeapps = fs::read_to_string(path)
         .map(|t| MimeApps::parse(&t))
         .unwrap_or_default();
@@ -456,10 +415,7 @@ text/plain=foot.desktop
             reparsed.get_default("inode/directory"),
             Some("com.crowbaros.Files.desktop")
         );
-        assert_eq!(
-            reparsed.get_default("text/plain"),
-            Some("custom-editor.desktop")
-        );
+        assert_eq!(reparsed.get_default("text/plain"), Some("custom-editor.desktop"));
         assert!(serialized.contains("[Added Associations]\ntext/plain=foot.desktop\n"));
     }
 

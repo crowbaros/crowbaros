@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: MIT
+//! XDG configuration paths and atomic file persistence with `fsync` and private modes.
+
+use std::{
+    env,
+    fs::{self, DirBuilder, File, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Options controlling [`write_atomic`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteOptions {
+    /// Mode passed to `DirBuilder` when creating missing parent directories.
+    pub dir_mode: u32,
+    /// Mode passed to `OpenOptions` when creating the temporary file.
+    pub file_mode: u32,
+    /// Whether to `fsync` the parent directory after renaming (best-effort; errors ignored).
+    pub sync_dir: bool,
+    /// Whether to refuse writing if any existing ancestor of the parent directory is a symlink.
+    pub refuse_symlink_ancestors: bool,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        Self::private()
+    }
+}
+
+impl WriteOptions {
+    /// Private user configuration file (`0o700` directory, `0o600` file, `fsync` file & dir).
+    pub const fn private() -> Self {
+        Self {
+            dir_mode: 0o700,
+            file_mode: 0o600,
+            sync_dir: true,
+            refuse_symlink_ancestors: false,
+        }
+    }
+
+    /// Standard shared user config file (e.g. `mimeapps.list` with `0o644` mode).
+    pub const fn with_file_mode(mut self, file_mode: u32) -> Self {
+        self.file_mode = file_mode;
+        self
+    }
+
+    /// Require no symlink ancestors on the destination directory path.
+    pub const fn with_refuse_symlink_ancestors(mut self, refuse: bool) -> Self {
+        self.refuse_symlink_ancestors = refuse;
+        self
+    }
+}
+
+/// Resolve the person's XDG configuration directory: `$XDG_CONFIG_HOME` if set and absolute,
+/// otherwise `$HOME/.config` if `$HOME` is set and absolute.
+pub fn xdg_config_dir() -> io::Result<PathBuf> {
+    env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|h| h.join(".config"))
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Cannot determine configuration directory (HOME/XDG_CONFIG_HOME unset).",
+            )
+        })
+}
+
+/// Resolve `<xdg_config_dir>/crowbaros`.
+pub fn crowbar_config_dir() -> io::Result<PathBuf> {
+    Ok(xdg_config_dir()?.join("crowbaros"))
+}
+
+/// Resolve `<xdg_config_dir>/crowbaros/<filename>`.
+pub fn crowbar_config_path(filename: &str) -> io::Result<PathBuf> {
+    Ok(crowbar_config_dir()?.join(filename))
+}
+
+/// Refuse if any existing ancestor of `path` is a symbolic link.
+pub fn refuse_symlink_ancestors(path: &Path) -> io::Result<()> {
+    for ancestor in path.ancestors() {
+        if fs::symlink_metadata(ancestor).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Path '{}' must not traverse a symbolic link.", path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Recursively create `dir` with the requested Unix mode for newly created directories.
+pub fn ensure_dir(dir: &Path, mode: u32) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(mode).create(dir)
+}
+
+fn resolved_parent(path: &Path) -> io::Result<&Path> {
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Path '{}' has no parent directory.", path.display()),
+        )
+    })?;
+    if parent.as_os_str().is_empty() {
+        Ok(Path::new("."))
+    } else {
+        Ok(parent)
+    }
+}
+
+/// Best-effort `fsync` of the parent directory containing `path`.
+pub fn sync_parent_dir(path: &Path) -> io::Result<()> {
+    let parent = resolved_parent(path)?;
+    File::open(parent)?.sync_all()
+}
+
+/// Create a uniquely named temporary file in `dir` using `O_CREAT | O_EXCL` with `file_mode`.
+///
+/// The returned path is hidden (`.<prefix>.<pid>.<nanos>.<seq>.tmp`) and guaranteed not to
+/// collide with or overwrite an existing file or symlink.
+pub fn create_private_temp(dir: &Path, prefix: &str, file_mode: u32) -> io::Result<(PathBuf, File)> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = std::process::id();
+    for _ in 0..16 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_path = dir.join(format!(".{prefix}.{pid}.{stamp}.{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(file_mode)
+            .open(&temp_path)
+        {
+            Ok(file) => return Ok((temp_path, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("Failed to allocate unique temporary file in '{}'.", dir.display()),
+    ))
+}
+
+/// Atomically write `data` to `path` with `0o700` parent dirs, `0o600` temp file, `fsync`,
+/// atomic rename, and best-effort parent directory `fsync`.
+pub fn write_private_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    write_atomic(path, data, WriteOptions::private())
+}
+
+/// Atomically write `data` to `path` using the supplied [`WriteOptions`].
+///
+/// Always cleans up the temporary file if writing, syncing, or renaming fails.
+pub fn write_atomic(path: &Path, data: &[u8], options: WriteOptions) -> io::Result<()> {
+    let parent = resolved_parent(path)?;
+    if options.refuse_symlink_ancestors {
+        refuse_symlink_ancestors(parent)?;
+    }
+    ensure_dir(parent, options.dir_mode)?;
+
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let (temp_path, mut file) = create_private_temp(parent, file_name, options.file_mode)?;
+
+    let res = (|| -> io::Result<()> {
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp_path, path)?;
+        if options.sync_dir {
+            let _ = sync_parent_dir(path);
+        }
+        Ok(())
+    })();
+
+    if res.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn temp_root(label: &str) -> PathBuf {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!(
+            "crowbar-fs-config-{label}-{}-{stamp}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn write_private_atomic_sets_modes_replaces_content_and_leaves_no_temps() {
+        let root = temp_root("atomic");
+        let nested = root.join("private/crowbaros");
+        let target = nested.join("state.json");
+
+        write_private_atomic(&target, b"{\"v\":1}\n").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"{\"v\":1}\n");
+        let file_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+        let dir_mode = fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+
+        // Overwrite existing file atomically and verify no leftover temp files.
+        write_private_atomic(&target, b"{\"v\":2}\n").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"{\"v\":2}\n");
+        let entries: Vec<_> = fs::read_dir(&nested)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["state.json"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_atomic_respects_custom_mode_and_refuses_symlink_ancestors() {
+        let root = temp_root("symlink");
+        let real_dir = root.join("real");
+        fs::create_dir_all(&real_dir).unwrap();
+        let link_dir = root.join("link");
+        symlink(&real_dir, &link_dir).unwrap();
+
+        let err = write_atomic(
+            &link_dir.join("theme.json"),
+            b"{}\n",
+            WriteOptions::private().with_refuse_symlink_ancestors(true),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(!real_dir.join("theme.json").exists());
+
+        let pub_file = real_dir.join("mimeapps.list");
+        write_atomic(
+            &pub_file,
+            b"[Default Applications]\n",
+            WriteOptions::private().with_file_mode(0o644),
+        )
+        .unwrap();
+        let mode = fs::metadata(&pub_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o600, 0o600);
+        assert_eq!(mode & 0o111, 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolved_parent_treats_bare_relative_filename_as_current_dir() {
+        assert_eq!(resolved_parent(Path::new("state.json")).unwrap(), Path::new("."));
+        assert!(sync_parent_dir(Path::new("state.json")).is_ok());
+    }
+}

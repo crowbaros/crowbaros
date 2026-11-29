@@ -18,9 +18,7 @@ pub fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
         return Some(installed);
     }
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let shell_asset = manifest_dir
-        .join("../shell/assets")
-        .join(wallpaper.asset_name());
+    let shell_asset = manifest_dir.join("../shell/assets").join(wallpaper.asset_name());
     if shell_asset.is_file() {
         return Some(shell_asset);
     }
@@ -84,8 +82,7 @@ impl AppearanceState {
     }
 
     pub fn has_unsaved_edits(&self) -> bool {
-        self.builtin_wallpaper_selected
-            || (self.dirty() && self.draft != self.saved.clone().unwrap_or_default())
+        self.builtin_wallpaper_selected || (self.dirty() && self.draft != self.saved.clone().unwrap_or_default())
     }
 
     pub fn can_save(&self) -> bool {
@@ -161,8 +158,7 @@ impl AppearanceState {
         self.busy = false;
         match result {
             Ok(outcome) => {
-                self.live_theme =
-                    synced_theme.unwrap_or_else(|| theme::fallback_active_theme(&draft));
+                self.live_theme = synced_theme.unwrap_or_else(|| theme::fallback_active_theme(&draft));
                 self.previewing = false;
                 self.saved = Some(draft);
                 match outcome {
@@ -268,11 +264,7 @@ enum AppearanceToggle {
 }
 
 impl AppearancePage {
-    pub fn new(
-        store: Store,
-        motion_connect: MotionConnector,
-        cx: &mut Context<Settings>,
-    ) -> Self {
+    pub fn new(store: Store, motion_connect: MotionConnector, cx: &mut Context<Settings>) -> Self {
         let theme_store = ThemeStore::for_user().ok();
         let state = AppearanceState::load(store, theme_store.as_ref());
         log::info!(
@@ -360,27 +352,9 @@ impl AppearancePage {
                             .flex_col()
                             .justify_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .h(px(5.))
-                                    .w(px(42.))
-                                    .rounded(px(2.))
-                                    .bg(rgb(preview.text)),
-                            )
-                            .child(
-                                div()
-                                    .h(px(4.))
-                                    .w_full()
-                                    .rounded(px(2.))
-                                    .bg(rgb(preview.line)),
-                            )
-                            .child(
-                                div()
-                                    .h(px(12.))
-                                    .w(px(32.))
-                                    .rounded(px(3.))
-                                    .bg(rgb(preview.accent)),
-                            ),
+                            .child(div().h(px(5.)).w(px(42.)).rounded(px(2.)).bg(rgb(preview.text)))
+                            .child(div().h(px(4.)).w_full().rounded(px(2.)).bg(rgb(preview.line)))
+                            .child(div().h(px(12.)).w(px(32.)).rounded(px(3.)).bg(rgb(preview.accent))),
                     ),
             )
             .child(
@@ -392,17 +366,16 @@ impl AppearancePage {
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(theme.label())
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(rgb(p.muted))
-                            .child(if selected { "Selected" } else { "" }),
-                    ),
+                    .child(div().text_size(px(10.)).text_color(rgb(p.muted)).child(if selected {
+                        "Selected"
+                    } else {
+                        ""
+                    })),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.pages.appearance.state.select_theme(theme) {
                     window.focus(&focus_click);
-                    this.confirming_close = false;
+                    this.close_guard.keep_editing();
                     this.pages.appearance.log_preview();
                     cx.notify();
                 }
@@ -440,18 +413,9 @@ impl AppearancePage {
                 )
                 .child(div().w(px(28.)).h(px(4.)).rounded_full().bg(rgb(p.line)))
         } else {
-            let mut box_div = div()
-                .h(px(72.))
-                .rounded(px(6.))
-                .overflow_hidden()
-                .bg(rgb(0x080d12));
+            let mut box_div = div().h(px(72.)).rounded(px(6.)).overflow_hidden().bg(rgb(0x080d12));
             if let Some(path) = self.wallpaper_paths[index].clone() {
-                box_div = box_div.child(
-                    img(path)
-                        .size_full()
-                        .rounded(px(6.))
-                        .object_fit(ObjectFit::Cover),
-                );
+                box_div = box_div.child(img(path).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover));
             }
             box_div
         };
@@ -481,17 +445,16 @@ impl AppearancePage {
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(wallpaper.label())
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(rgb(p.muted))
-                            .child(if selected { "Selected" } else { "" }),
-                    ),
+                    .child(div().text_size(px(10.)).text_color(rgb(p.muted)).child(if selected {
+                        "Selected"
+                    } else {
+                        ""
+                    })),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.pages.appearance.state.select_wallpaper(wallpaper) {
                     window.focus(&focus_click);
-                    this.confirming_close = false;
+                    this.close_guard.keep_editing();
                     this.pages.appearance.log_preview();
                     cx.notify();
                 }
@@ -522,11 +485,7 @@ impl AppearancePage {
             .px_3()
             .rounded(px(10.))
             .border_2()
-            .border_color(rgb(if handle.is_focused(window) {
-                p.focus
-            } else {
-                p.canvas
-            }))
+            .border_color(rgb(if handle.is_focused(window) { p.focus } else { p.canvas }))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(p.surface)))
             .child(
@@ -536,18 +495,8 @@ impl AppearancePage {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(description),
-                    ),
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(description)),
             )
             .child(
                 div()
@@ -559,13 +508,11 @@ impl AppearancePage {
             .on_click(cx.listener(move |this, _, window, cx| {
                 let changed = match toggle {
                     AppearanceToggle::Studio => this.pages.appearance.state.toggle_studio(),
-                    AppearanceToggle::ReducedMotion => {
-                        this.pages.appearance.state.toggle_reduced_motion()
-                    }
+                    AppearanceToggle::ReducedMotion => this.pages.appearance.state.toggle_reduced_motion(),
                 };
                 if changed {
                     window.focus(&focus_click);
-                    this.confirming_close = false;
+                    this.close_guard.keep_editing();
                     this.pages.appearance.log_preview();
                     cx.notify();
                 }
@@ -590,25 +537,17 @@ impl SettingsPage for AppearancePage {
     }
 
     fn save(&mut self, cx: &mut Context<Settings>) -> bool {
-        let Some((store, expected, draft, builtin_wallpaper_selected)) = self.state.begin_save()
-        else {
+        let Some((store, expected, draft, builtin_wallpaper_selected)) = self.state.begin_save() else {
             return false;
         };
         let motion_connect = self.motion_connect.clone();
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let result = motion_connect().and_then(|motion| {
-                store.save_with_wallpaper_choice(
-                    &draft,
-                    &expected,
-                    motion.as_ref(),
-                    builtin_wallpaper_selected,
-                )
+                store.save_with_wallpaper_choice(&draft, &expected, motion.as_ref(), builtin_wallpaper_selected)
             });
             let synced_theme = if result.is_ok() {
-                match ThemeStore::for_user()
-                    .and_then(|theme_store| theme::sync_theme_store(&theme_store, &draft))
-                {
+                match ThemeStore::for_user().and_then(|theme_store| theme::sync_theme_store(&theme_store, &draft)) {
                     Ok(active) => Some(active),
                     Err(err) => {
                         log::warn!("STUDIO event=theme-sync-failed {err}");
@@ -637,13 +576,8 @@ impl SettingsPage for AppearancePage {
                         log::warn!("STUDIO event=save-failed {error}");
                     }
                 }
-                if this
-                    .pages
-                    .appearance
-                    .state
-                    .finish_save(draft, result, synced_theme)
-                {
-                    this.confirming_close = false;
+                if this.pages.appearance.state.finish_save(draft, result, synced_theme) {
+                    this.close_guard.keep_editing();
                 }
                 cx.notify();
             });
@@ -667,11 +601,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn primary_label(&self) -> &'static str {
-        if self.state.busy {
-            "Saving…"
-        } else {
-            "Save changes"
-        }
+        if self.state.busy { "Saving…" } else { "Save changes" }
     }
 
     fn can_primary(&self) -> bool {
@@ -852,10 +782,7 @@ mod tests {
 
     impl TempAppearance {
         fn new(label: &str) -> Self {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
             let id = SEQ.fetch_add(1, Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!(
                 "cb-appearance-page-{label}-{}-{stamp}-{id}",
@@ -933,13 +860,8 @@ mod tests {
     #[test]
     fn wallpaper_paths_resolve_in_checkout() {
         for wallpaper in Wallpaper::ALL {
-            let path = wallpaper_path(wallpaper)
-                .unwrap_or_else(|| panic!("expected preview asset for {wallpaper:?}"));
-            assert!(
-                path.is_file(),
-                "resolved path must exist: {}",
-                path.display()
-            );
+            let path = wallpaper_path(wallpaper).unwrap_or_else(|| panic!("expected preview asset for {wallpaper:?}"));
+            assert!(path.is_file(), "resolved path must exist: {}", path.display());
         }
     }
 }

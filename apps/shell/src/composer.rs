@@ -2,14 +2,20 @@
 //! The message box of the Agent's surface: text of many lines, wrapped to
 //! its width. It grows with what it holds, up to a limit, and then scrolls.
 //!
+//! Core UTF-8/UTF-16 offsets, grapheme boundaries, selection, IME composition,
+//! and bounded multiline edits live in `crowbar_ui::TextBuffer`; this module
+//! owns the wrapped-line layout (`Laid`/`Row`), 2D vertical caret movement,
+//! auto-growing vertical scroll, and menu/rail key propagation.
+//!
 //! Enter is not the box's: whoever holds it decides what Enter does.
 //! Shift+Enter begins a new line. While a list is open above the box
 //! (`list_open`), Up, Down, Tab, and Escape pass through to whoever holds it,
 //! and Left and Right too while the list has a rail (`rail_open`).
+
 use std::ops::Range;
 
+use crowbar_ui::TextBuffer;
 use gpui::{prelude::*, *};
-use unicode_segmentation::*;
 
 actions!(
     composer,
@@ -100,9 +106,7 @@ impl Laid {
         let line = self.starts.iter().rposition(|start| *start <= offset)?;
         let local = (offset - self.starts[line]).min(self.lines.get(line)?.len());
         // An offset where a line wraps is at the start of the row after.
-        let row = rows
-            .iter()
-            .rposition(|row| row.line == line && row.start <= local)?;
+        let row = rows.iter().rposition(|row| row.line == line && row.start <= local)?;
         let layout = &self.lines[line].unwrapped_layout;
         Some((row, layout.x_for_index(local) - layout.x_for_index(rows[row].start)))
     }
@@ -128,11 +132,7 @@ pub struct Composer {
     /// The list has a rail beside it, which takes Left and Right.
     pub rail_open: bool,
     focus_handle: FocusHandle,
-    content: SharedString,
-    placeholder: SharedString,
-    selected_range: Range<usize>,
-    selection_reversed: bool,
-    marked_range: Option<Range<usize>>,
+    state: TextBuffer,
     laid: Laid,
     /// How many rows the text wrapped to, when it was last laid out.
     rows: usize,
@@ -142,108 +142,66 @@ pub struct Composer {
     /// Where Up and Down keep the caret, across rows of other lengths.
     goal_x: Option<Pixels>,
     is_selecting: bool,
-    max_len: usize,
 }
 
 impl Composer {
-    pub fn new(placeholder: impl Into<SharedString>, max_len: usize, cx: &mut Context<Self>) -> Self {
+    pub fn new(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
         Self {
             palette: crate::appearance::Palette::default(),
             list_open: false,
             rail_open: false,
             focus_handle: cx.focus_handle(),
-            content: "".into(),
-            placeholder: placeholder.into(),
-            selected_range: 0..0,
-            selection_reversed: false,
-            marked_range: None,
+            state: TextBuffer::new_multiline(placeholder, max_len),
             laid: Laid::default(),
             rows: 1,
             scroll_y: px(0.),
             manual_scroll: false,
             goal_x: None,
             is_selecting: false,
-            max_len,
         }
     }
 
     pub fn text(&self) -> String {
-        self.content.to_string()
+        self.state.text().to_string()
     }
 
     /// Puts `text` in the box, with the caret after it.
-    pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let text: SharedString = text.into();
-        if self.content == text {
+    pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        let text = text.into();
+        if self.state.text() == text {
             return;
         }
-        let end = text.len();
-        self.content = text;
-        self.selected_range = end..end;
-        self.selection_reversed = false;
-        self.marked_range = None;
+        self.state.set_text(text);
         self.goal_x = None;
         self.scroll_y = px(0.);
         self.manual_scroll = false;
         cx.notify();
     }
 
-
-    fn cursor_offset(&self) -> usize {
-        if self.selection_reversed {
-            self.selected_range.start
-        } else {
-            self.selected_range.end
-        }
-    }
-
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.selected_range = offset..offset;
-        self.selection_reversed = false;
+        self.state.move_to(offset);
         self.manual_scroll = false;
-        cx.notify()
+        cx.notify();
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        if self.selection_reversed {
-            self.selected_range.start = offset
-        } else {
-            self.selected_range.end = offset
-        };
-        if self.selected_range.end < self.selected_range.start {
-            self.selection_reversed = !self.selection_reversed;
-            self.selected_range = self.selected_range.end..self.selected_range.start;
-        }
+        self.state.select_to(offset);
         self.manual_scroll = false;
-        cx.notify()
-    }
-
-    fn previous_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(idx, _)| (idx < offset).then_some(idx))
-            .unwrap_or(0)
-    }
-
-    fn next_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .find_map(|(idx, _)| (idx > offset).then_some(idx))
-            .unwrap_or(self.content.len())
+        cx.notify();
     }
 
     /// The offset a row up or down from the caret, keeping to the place
     /// along the row the caret set out from.
     fn vertical(&mut self, down: bool) -> usize {
-        let Some((row, x)) = self.laid.place(self.cursor_offset()) else {
-            return self.cursor_offset();
+        let cursor = self.state.cursor_offset();
+        let Some((row, x)) = self.laid.place(cursor) else {
+            return cursor;
         };
         let x = *self.goal_x.get_or_insert(x);
         let rows = self.laid.rows().len();
         match (down, row) {
             (false, 0) => 0,
-            (true, last) if last + 1 >= rows => self.content.len(),
+            (true, last) if last + 1 >= rows => self.state.text().len(),
             (false, _) => self.laid.offset(row - 1, x),
             (true, _) => self.laid.offset(row + 1, x),
         }
@@ -254,11 +212,9 @@ impl Composer {
             return cx.propagate();
         }
         self.goal_x = None;
-        if self.selected_range.is_empty() {
-            self.move_to(self.previous_boundary(self.cursor_offset()), cx);
-        } else {
-            self.move_to(self.selected_range.start, cx)
-        }
+        self.manual_scroll = false;
+        self.state.left();
+        cx.notify();
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
@@ -266,11 +222,9 @@ impl Composer {
             return cx.propagate();
         }
         self.goal_x = None;
-        if self.selected_range.is_empty() {
-            self.move_to(self.next_boundary(self.selected_range.end), cx);
-        } else {
-            self.move_to(self.selected_range.end, cx)
-        }
+        self.manual_scroll = false;
+        self.state.right();
+        cx.notify();
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
@@ -301,24 +255,29 @@ impl Composer {
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.goal_x = None;
-        self.select_to(self.previous_boundary(self.cursor_offset()), cx);
+        self.manual_scroll = false;
+        self.state.select_left();
+        cx.notify();
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
         self.goal_x = None;
-        self.select_to(self.next_boundary(self.cursor_offset()), cx);
+        self.manual_scroll = false;
+        self.state.select_right();
+        cx.notify();
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
-        self.select_to(self.content.len(), cx)
+        self.manual_scroll = false;
+        self.state.select_all();
+        cx.notify();
     }
 
     /// The start and the end of the row the caret is on.
     fn row_ends(&self) -> (usize, usize) {
-        let offset = self.cursor_offset();
+        let offset = self.state.cursor_offset();
         let Some((row, _)) = self.laid.place(offset) else {
-            return (0, self.content.len());
+            return (0, self.state.text().len());
         };
         let rows = self.laid.rows();
         let start = self.laid.starts[rows[row].line];
@@ -335,22 +294,28 @@ impl Composer {
         self.move_to(self.row_ends().1, cx);
     }
 
-    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor_offset()), cx)
+    fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        if self.state.backspace() {
+            self.goal_x = None;
+            self.manual_scroll = false;
+            cx.notify();
         }
-        self.replace_text_in_range(None, "", window, cx)
     }
 
-    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.select_to(self.next_boundary(self.cursor_offset()), cx)
+    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        if self.state.delete() {
+            self.goal_x = None;
+            self.manual_scroll = false;
+            cx.notify();
         }
-        self.replace_text_in_range(None, "", window, cx)
     }
 
-    fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
-        self.replace_text_in_range(None, "\n", window, cx);
+    fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        if self.state.insert_newline() {
+            self.goal_x = None;
+            self.manual_scroll = false;
+            cx.notify();
+        }
     }
 
     fn take(&mut self, _: &Take, window: &mut Window, cx: &mut Context<Self>) {
@@ -366,33 +331,33 @@ impl Composer {
         cx.propagate();
     }
 
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            // What was copied keeps its lines.
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            self.replace_text_in_range(None, &text, window, cx);
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+            && self.state.paste_text(&text)
+        {
+            self.goal_x = None;
+            self.manual_scroll = false;
+            cx.notify();
         }
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+        if let Some(text) = self.state.copy_selection() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
-    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
-            self.replace_text_in_range(None, "", window, cx)
+    fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.state.cut_selection() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.goal_x = None;
+            self.manual_scroll = false;
+            cx.notify();
         }
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        if self.content.is_empty() {
+        if self.state.is_empty() {
             return 0;
         }
         let Some(bounds) = self.laid.bounds else {
@@ -409,7 +374,7 @@ impl Composer {
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), cx);
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), cx)
+            self.move_to(self.index_for_mouse_position(event.position), cx);
         }
     }
 
@@ -436,74 +401,6 @@ impl Composer {
             self.select_to(self.index_for_mouse_position(event.position), cx);
         }
     }
-
-    fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-        for ch in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += ch.len_utf16();
-            utf8_offset += ch.len_utf8();
-        }
-        utf8_offset
-    }
-
-    fn offset_to_utf16(&self, offset: usize) -> usize {
-        let mut utf16_offset = 0;
-        let mut utf8_count = 0;
-        for ch in self.content.chars() {
-            if utf8_count >= offset {
-                break;
-            }
-            utf8_count += ch.len_utf8();
-            utf16_offset += ch.len_utf16();
-        }
-        utf16_offset
-    }
-
-    fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
-    }
-
-    fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
-    }
-
-    fn replace(&mut self, range: Range<usize>, new_text: &str) -> Option<usize> {
-        let (next, inserted) = replace_bounded(&self.content, range, new_text, self.max_len)?;
-        self.content = next.into();
-        self.goal_x = None;
-        self.manual_scroll = false;
-        Some(inserted)
-    }
-}
-
-/// Replaces `range` in `content` with `new_text`, truncating `new_text` at the
-/// largest UTF-8 character boundary that fits within `max_len`. Returns the new
-/// string and the actual byte count inserted, or `None` if `new_text` is
-/// non-empty and nothing fits.
-fn replace_bounded(content: &str, range: Range<usize>, new_text: &str, max_len: usize) -> Option<(String, usize)> {
-    let base_len = content.len().saturating_sub(range.len());
-    let allowed = max_len.saturating_sub(base_len);
-    let insert = if new_text.len() > allowed {
-        if allowed == 0 {
-            return None;
-        }
-        let mut end = allowed;
-        while end > 0 && !new_text.is_char_boundary(end) {
-            end -= 1;
-        }
-        if end == 0 {
-            return None;
-        }
-        &new_text[..end]
-    } else {
-        new_text
-    };
-    let next = content[0..range.start].to_owned() + insert + &content[range.end..];
-    Some((next, insert.len()))
 }
 
 impl EntityInputHandler for Composer {
@@ -514,9 +411,9 @@ impl EntityInputHandler for Composer {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
-        actual_range.replace(self.range_to_utf16(&range));
-        Some(self.content[range].to_string())
+        let range = self.state.range_from_utf16(&range_utf16);
+        actual_range.replace(self.state.range_to_utf16(&range));
+        Some(self.state.text()[range].to_string())
     }
 
     fn selected_text_range(
@@ -526,17 +423,20 @@ impl EntityInputHandler for Composer {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.range_to_utf16(&self.selected_range),
-            reversed: self.selection_reversed,
+            range: self.state.range_to_utf16(&self.state.selected_range()),
+            reversed: self.state.selection_reversed(),
         })
     }
 
     fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked_range.as_ref().map(|range| self.range_to_utf16(range))
+        self.state
+            .marked_range()
+            .as_ref()
+            .map(|range| self.state.range_to_utf16(range))
     }
 
     fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.marked_range = None;
+        self.state.unmark_text();
     }
 
     fn replace_text_in_range(
@@ -546,19 +446,11 @@ impl EntityInputHandler for Composer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-        let Some(inserted) = self.replace(range.clone(), new_text) else {
-            return;
-        };
-        let end = range.start + inserted;
-        self.selected_range = end..end;
-        self.selection_reversed = false;
-        self.marked_range.take();
-        cx.notify();
+        if self.state.replace_text_in_range(range_utf16, new_text) {
+            self.goal_x = None;
+            self.manual_scroll = false;
+            cx.notify();
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -569,31 +461,14 @@ impl EntityInputHandler for Composer {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-        let Some(inserted) = self.replace(range.clone(), new_text) else {
-            return;
-        };
-        let end = range.start + inserted;
-        if inserted > 0 {
-            self.marked_range = Some(range.start..end);
-        } else {
-            self.marked_range = None;
+        if self
+            .state
+            .replace_and_mark_text_in_range(range_utf16, new_text, new_selected_range_utf16)
+        {
+            self.goal_x = None;
+            self.manual_scroll = false;
+            cx.notify();
         }
-        let max = self.content.len();
-        self.selected_range = new_selected_range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .map(|new_range| {
-                let s = (new_range.start + range.start).min(max);
-                let e = (new_range.end + range.start).min(max);
-                s..e.max(s)
-            })
-            .unwrap_or(end..end);
-        cx.notify();
     }
 
     fn bounds_for_range(
@@ -603,7 +478,7 @@ impl EntityInputHandler for Composer {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let range = self.range_from_utf16(&range_utf16);
+        let range = self.state.range_from_utf16(&range_utf16);
         let (row, x) = self.laid.place(range.start)?;
         let top = bounds.top() + px(row as f32 * LINE_HEIGHT) - self.scroll_y;
         Some(Bounds::from_corners(
@@ -620,7 +495,7 @@ impl EntityInputHandler for Composer {
     ) -> Option<usize> {
         let bounds = self.laid.bounds?;
         bounds.localize(&point)?;
-        Some(self.offset_to_utf16(self.index_for_mouse_position(point)))
+        Some(self.state.offset_to_utf16(self.index_for_mouse_position(point)))
     }
 }
 
@@ -664,9 +539,6 @@ impl Element for ComposerElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        // As tall as the rows the text wrapped to when it was last laid
-        // out: a row more or fewer is found as it is painted, and laid out
-        // again.
         let rows = self.input.read(cx).rows.clamp(1, MAX_LINES);
         let mut style = Style::default();
         style.size.width = relative(1.).into();
@@ -684,16 +556,19 @@ impl Element for ComposerElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let is_empty = input.state.is_empty();
+        let selected_range = input.state.selected_range();
+        let cursor = input.state.cursor_offset();
         let style = window.text_style();
         let line_height = px(LINE_HEIGHT);
 
-        let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(input.palette.muted).into())
+        let (display_text, text_color): (SharedString, Hsla) = if is_empty {
+            (
+                input.state.placeholder().to_string().into(),
+                rgb(input.palette.muted).into(),
+            )
         } else {
-            (content.clone(), style.color)
+            (input.state.text().to_string().into(), style.color)
         };
         let run = TextRun {
             len: display_text.len(),
@@ -703,14 +578,14 @@ impl Element for ComposerElement {
             underline: None,
             strikethrough: None,
         };
-        let runs: Vec<TextRun> = match input.marked_range.as_ref().filter(|_| !content.is_empty()) {
+        let runs: Vec<TextRun> = match input.state.marked_range().filter(|_| !is_empty) {
             Some(marked) => vec![
                 TextRun {
                     len: marked.start,
                     ..run.clone()
                 },
                 TextRun {
-                    len: marked.end - marked.start,
+                    len: marked.end.saturating_sub(marked.start),
                     underline: Some(UnderlineStyle {
                         color: Some(run.color),
                         thickness: px(1.0),
@@ -719,7 +594,7 @@ impl Element for ComposerElement {
                     ..run.clone()
                 },
                 TextRun {
-                    len: display_text.len() - marked.end,
+                    len: display_text.len().saturating_sub(marked.end),
                     ..run
                 },
             ]
@@ -731,7 +606,7 @@ impl Element for ComposerElement {
         let wrap = (bounds.size.width - px(2.)).max(px(20.));
         let lines: Vec<WrappedLine> = window
             .text_system()
-            .shape_text(display_text.clone(), px(TEXT_SIZE), &runs, Some(wrap), None)
+            .shape_text(display_text, px(TEXT_SIZE), &runs, Some(wrap), None)
             .map(|lines| lines.into_iter().collect())
             .unwrap_or_default();
         let mut starts = Vec::with_capacity(lines.len());
@@ -748,8 +623,7 @@ impl Element for ComposerElement {
         let all_rows = laid.rows();
         let rows = all_rows.len().max(1);
 
-        // The placeholder is not the text: the caret stays at the start.
-        let (caret_row, caret_x) = if content.is_empty() {
+        let (caret_row, caret_x) = if is_empty {
             (0, px(0.))
         } else {
             laid.place(cursor).unwrap_or((0, px(0.)))
@@ -770,7 +644,7 @@ impl Element for ComposerElement {
 
         let mut selection = Vec::new();
         let mut caret = None;
-        if selected_range.is_empty() || content.is_empty() {
+        if selected_range.is_empty() || is_empty {
             caret = Some(fill(
                 Bounds::new(
                     point(bounds.left() + caret_x, bounds.top() + caret_top - scroll_y),
@@ -779,11 +653,11 @@ impl Element for ComposerElement {
                 rgb(input.palette.focus),
             ));
         } else {
+            let sel_bg = input.palette.to_ui_palette().selection_bg();
             for (at, row) in all_rows.iter().enumerate() {
                 let start = laid.starts[row.line];
                 let from = selected_range.start.max(start + row.start);
                 let to = selected_range.end.min(start + row.end);
-                // A row whose line end is selected shows it past its text.
                 let takes_end = selected_range.end > start + row.end && selected_range.start <= start + row.end;
                 if from > to || (from == to && !takes_end) {
                     continue;
@@ -798,7 +672,7 @@ impl Element for ComposerElement {
                         point(bounds.left() + left, top),
                         point(bounds.left() + right, top + line_height),
                     ),
-                    rgba((input.palette.accent << 8) | 0x50),
+                    rgba(sel_bg),
                 ));
             }
         }
@@ -836,7 +710,14 @@ impl Element for ComposerElement {
             }
             let mut top = bounds.top() - scroll_y;
             for line in &lines {
-                let _ = line.paint(point(bounds.left(), top), line_height, TextAlign::Left, None, window, cx);
+                let _ = line.paint(
+                    point(bounds.left(), top),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
                 top += px((line.wrap_boundaries().len() + 1) as f32 * LINE_HEIGHT);
             }
             if focused && let Some(caret) = caret {
@@ -854,7 +735,6 @@ impl Element for ComposerElement {
                 bounds: Some(bounds),
             };
             if input.rows != rows {
-                // The box is as tall as its rows: lay it out again.
                 input.rows = rows;
                 cx.notify();
             }
@@ -939,28 +819,25 @@ pub fn bind(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::replace_bounded;
+    use crowbar_ui::TextBuffer;
 
     #[test]
     fn oversized_paste_truncates_on_utf8_boundary_and_reports_inserted_bytes() {
-        // ASCII truncation at max_len.
-        let (next, inserted) = replace_bounded("ab", 2..2, "cdefgh", 5).unwrap();
-        assert_eq!(next, "abcde");
-        assert_eq!(inserted, 3);
-        assert!(2 + inserted <= next.len());
-        assert!(next.is_char_boundary(2 + inserted));
+        let mut buf = TextBuffer::new_multiline("", 5);
+        buf.set_text("ab");
+        assert!(buf.paste_text("cdefgh"));
+        assert_eq!(buf.text(), "abcde");
+        assert_eq!(buf.cursor_offset(), 5);
 
-        // Multi-byte UTF-8 truncation never splits a character.
-        let (next, inserted) = replace_bounded("a", 1..1, "ééé", 4).unwrap();
-        assert_eq!(next, "aé");
-        assert_eq!(inserted, "é".len());
-        assert_eq!(1 + inserted, next.len());
-        assert!(next.is_char_boundary(1 + inserted));
+        let mut utf8 = TextBuffer::new_multiline("", 4);
+        utf8.set_text("a");
+        assert!(utf8.paste_text("ééé"));
+        assert_eq!(utf8.text(), "aé");
+        assert!(utf8.text().is_char_boundary(utf8.cursor_offset()));
 
         // Full buffer rejects further insertion while still allowing deletion.
-        assert_eq!(replace_bounded("abcde", 5..5, "x", 5), None);
-        let (next, inserted) = replace_bounded("abcde", 2..5, "", 5).unwrap();
-        assert_eq!(next, "ab");
-        assert_eq!(inserted, 0);
+        assert!(!buf.replace_text_in_range(None, "x"));
+        assert!(buf.replace_text_in_range(Some(2..5), ""));
+        assert_eq!(buf.text(), "ab");
     }
 }

@@ -6,17 +6,58 @@ use crate::{
     TITLEBAR_HEIGHT, UiPalette,
 };
 use gpui::{
-    Div, ElementId, FocusHandle, FontWeight, IntoElement, MouseButton, SharedString, Stateful, Window, div, prelude::*,
-    px, rgb, rgba, transparent_black,
+    App, Div, ElementId, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, SharedString, Stateful,
+    Window, div, prelude::*, px, rgb, rgba, transparent_black,
 };
+use std::rc::Rc;
 
-/// Visual intent variants for [`button`].
+/// Visual intent variants for [`button`] and [`action_button`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
     Primary,
     Secondary,
     Ghost,
     Danger,
+}
+
+/// Whether `event` is a fresh, unmodified Enter or Space press that should activate a focused control.
+///
+/// Key-repeat events (`is_held == true`) are ignored so holding Enter/Space cannot fire a button
+/// repeatedly or activate a second button after focus moves.
+pub fn is_activate_key(event: &KeyDownEvent) -> bool {
+    !event.is_held
+        && !event.keystroke.modifiers.modified()
+        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+}
+
+/// Attach pointer click and keyboard (`Enter`/`Space`) activation to any stateful GPUI element.
+///
+/// GPUI synthesizes a keyboard [`gpui::ClickEvent`] on Enter/Space key-up for focused clickable
+/// elements; `bind_activate` filters those out in `on_click` so `on_key_down` is the single
+/// keyboard activation path (preventing double activation and preventing a key-up from firing on
+/// a button that just received focus during key-down).
+///
+/// When `enabled` is `false`, neither click nor key handlers are attached.
+pub fn bind_activate<F>(el: Stateful<Div>, enabled: bool, on_activate: F) -> Stateful<Div>
+where
+    F: Fn(&mut Window, &mut App) + 'static,
+{
+    if !enabled {
+        return el;
+    }
+    let click_cb = Rc::new(on_activate);
+    let key_cb = click_cb.clone();
+    el.on_click(move |event, window, cx| {
+        if !event.is_keyboard() {
+            click_cb(window, cx);
+        }
+    })
+    .on_key_down(move |event, window, cx| {
+        if is_activate_key(event) {
+            cx.stop_propagation();
+            key_cb(window, cx);
+        }
+    })
 }
 
 /// Standard CrowbarOS button (`DESIGN.md`: 40px height, 10px radius, 2px border,
@@ -81,6 +122,27 @@ pub fn button<'a>(
     };
 
     styled.when(!enabled, |d| d.opacity(0.5)).child(label.into())
+}
+
+/// Keyboard-activatable (`Enter`/`Space`) and clickable CrowbarOS [`button`].
+pub fn action_button<'a, F>(
+    id: impl Into<ElementId>,
+    focus_handle: impl Into<Option<&'a FocusHandle>>,
+    label: impl Into<SharedString>,
+    palette: UiPalette,
+    window: &Window,
+    variant: ButtonVariant,
+    enabled: bool,
+    on_activate: F,
+) -> Stateful<Div>
+where
+    F: Fn(&mut Window, &mut App) + 'static,
+{
+    bind_activate(
+        button(id, focus_handle, label, palette, window, variant, enabled),
+        enabled,
+        on_activate,
+    )
 }
 
 /// Compact toggleable action / filter chip (32px height, 10px radius, 2px border).
@@ -225,6 +287,10 @@ pub fn divider(palette: UiPalette) -> Div {
 
 /// Stable bottom footer bar (`DESIGN.md`: `save-footer`, 24px × 16px padding, top divider,
 /// left-aligned supporting status text). Append action buttons directly via `.child(...)`.
+///
+/// The default `palette.muted` text color is set on the outer container so callers can override
+/// status text styling (e.g. `.text_color(rgb(p.danger))` for errors) while child buttons keep
+/// their own explicit foreground colors.
 pub fn status_footer(status_text: impl Into<SharedString>, palette: UiPalette) -> Div {
     div()
         .flex_shrink_0()
@@ -233,6 +299,7 @@ pub fn status_footer(status_text: impl Into<SharedString>, palette: UiPalette) -
         .border_t_1()
         .border_color(rgb(palette.line))
         .bg(rgb(palette.canvas))
+        .text_color(rgb(palette.muted))
         .flex()
         .items_center()
         .gap_3()
@@ -241,7 +308,203 @@ pub fn status_footer(status_text: impl Into<SharedString>, palette: UiPalette) -
                 .flex_1()
                 .min_w(px(0.))
                 .text_size(px(TEXT_SUPPORTING))
-                .text_color(rgb(palette.muted))
                 .child(status_text.into()),
         )
+}
+
+/// Confirmation footer bar built on [`status_footer`] with left-aligned confirmation message
+/// and caller-provided cancel and confirm buttons.
+pub fn confirm_bar(
+    message: impl Into<SharedString>,
+    palette: UiPalette,
+    cancel_button: impl IntoElement,
+    confirm_button: impl IntoElement,
+) -> Div {
+    status_footer(message, palette)
+        .child(cancel_button)
+        .child(confirm_button)
+}
+
+/// Compact horizontal inline prompt bar (`surface_elevated` background, 1px hairline borders,
+/// leading label, and caller-provided input/action children).
+pub fn prompt_bar(label: impl Into<SharedString>, palette: UiPalette) -> Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .py_2()
+        .bg(rgb(palette.surface_elevated))
+        .border_b_1()
+        .border_color(rgb(palette.line))
+        .text_size(px(TEXT_LABEL))
+        .text_color(rgb(palette.text))
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label.into()),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+    use std::cell::Cell;
+
+    struct ButtonHost {
+        enabled_handle: FocusHandle,
+        disabled_handle: FocusHandle,
+        shift_focus_handle: FocusHandle,
+        target_handle: FocusHandle,
+        enabled_hits: Rc<Cell<usize>>,
+        disabled_hits: Rc<Cell<usize>>,
+        shift_focus_hits: Rc<Cell<usize>>,
+        target_hits: Rc<Cell<usize>>,
+    }
+
+    impl Render for ButtonHost {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let p = UiPalette::default();
+            let hits = self.enabled_hits.clone();
+            let dhits = self.disabled_hits.clone();
+            let sf_hits = self.shift_focus_hits.clone();
+            let target_h = self.target_handle.clone();
+            let thits = self.target_hits.clone();
+            div()
+                .child(action_button(
+                    "enabled-btn",
+                    &self.enabled_handle,
+                    "Save",
+                    p,
+                    window,
+                    ButtonVariant::Primary,
+                    true,
+                    move |_, _| hits.set(hits.get() + 1),
+                ))
+                .child(action_button(
+                    "disabled-btn",
+                    &self.disabled_handle,
+                    "Disabled",
+                    p,
+                    window,
+                    ButtonVariant::Secondary,
+                    false,
+                    move |_, _| dhits.set(dhits.get() + 1),
+                ))
+                .child(action_button(
+                    "shift-focus-btn",
+                    &self.shift_focus_handle,
+                    "Close",
+                    p,
+                    window,
+                    ButtonVariant::Secondary,
+                    true,
+                    move |window, _| {
+                        sf_hits.set(sf_hits.get() + 1);
+                        window.focus(&target_h);
+                    },
+                ))
+                .child(action_button(
+                    "target-btn",
+                    &self.target_handle,
+                    "Keep editing",
+                    p,
+                    window,
+                    ButtonVariant::Primary,
+                    true,
+                    move |_, _| thits.set(thits.get() + 1),
+                ))
+        }
+    }
+
+    fn press_and_release(cx: &mut VisualTestContext, key: &str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+        });
+        cx.run_until_parked();
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn action_button_activates_once_per_enter_or_space_and_ignores_modified_or_disabled(cx: &mut TestAppContext) {
+        let enabled_hits = Rc::new(Cell::new(0));
+        let disabled_hits = Rc::new(Cell::new(0));
+        let shift_focus_hits = Rc::new(Cell::new(0));
+        let target_hits = Rc::new(Cell::new(0));
+        let eh = enabled_hits.clone();
+        let dh = disabled_hits.clone();
+        let sfh = shift_focus_hits.clone();
+        let th = target_hits.clone();
+
+        let (view, cx): (Entity<ButtonHost>, &mut VisualTestContext) = cx.add_window_view(|_, cx| ButtonHost {
+            enabled_handle: cx.focus_handle().tab_stop(true),
+            disabled_handle: cx.focus_handle().tab_stop(true),
+            shift_focus_handle: cx.focus_handle().tab_stop(true),
+            target_handle: cx.focus_handle().tab_stop(true),
+            enabled_hits: eh,
+            disabled_hits: dh,
+            shift_focus_hits: sfh,
+            target_hits: th,
+        });
+
+        cx.update(|window, cx| {
+            let h = view.read(cx).enabled_handle.clone();
+            window.focus(&h);
+        });
+        cx.run_until_parked();
+
+        // Full key-down + key-up cycle must fire exactly once (no GPUI key-up double activation).
+        press_and_release(cx, "enter");
+        press_and_release(cx, "space");
+        press_and_release(cx, "ctrl-enter");
+        press_and_release(cx, "shift-enter");
+        press_and_release(cx, "shift-space");
+        assert_eq!(
+            enabled_hits.get(),
+            2,
+            "enter and space each fire once; ctrl/shift modified keys ignored"
+        );
+
+        // Moving focus to another action_button on key-down must not activate the new button on
+        // key-repeat (is_held) or on key-up.
+        cx.update(|window, cx| {
+            let h = view.read(cx).shift_focus_handle.clone();
+            window.focus(&h);
+        });
+        cx.run_until_parked();
+        let enter = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+        });
+        cx.run_until_parked();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: true,
+        });
+        cx.run_until_parked();
+        cx.simulate_event(KeyUpEvent { keystroke: enter });
+        cx.run_until_parked();
+        assert_eq!(shift_focus_hits.get(), 1, "focused button fires once on key-down");
+        assert_eq!(
+            target_hits.get(),
+            0,
+            "newly focused button must not be activated by held Enter repeat or Enter key-up"
+        );
+
+        cx.update(|window, cx| {
+            let h = view.read(cx).disabled_handle.clone();
+            window.focus(&h);
+        });
+        cx.run_until_parked();
+        press_and_release(cx, "enter");
+        press_and_release(cx, "space");
+        assert_eq!(disabled_hits.get(), 0, "disabled button never activates");
+    }
 }

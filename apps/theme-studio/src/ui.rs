@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 use crowbar_theme::{Appearance, Theme as Bundle, ThemeColors, ThemeStore, extract, images};
-use crowbar_ui::{ButtonVariant, FONT_MONO, FONT_UI, ThemeWatcher, UiPalette, button, load_fonts, spawn_theme_watcher};
+use crowbar_ui::{
+    ButtonVariant, DraftGuard, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app,
+    confirm_bar, status_footer, watch_component_theme,
+};
 use gpui::{actions, prelude::*, *};
 use gpui_component::{
-    Root, Theme, ThemeMode,
+    Root,
     input::{Input, InputEvent, InputState},
 };
 use std::{path::PathBuf, sync::Arc};
@@ -21,6 +24,21 @@ enum Action {
     Mode(Appearance),
     Accent(u32),
     Remove(usize),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum StudioControl {
+    Extract,
+    AddBackground,
+    Mode(Appearance),
+    Refresh,
+    Save,
+    Close,
+    KeepEditing,
+    DiscardClose,
+    Accent(u32),
+    ApplyTheme(String),
+    DeleteTheme(String),
+    RemoveBackground(usize),
 }
 struct Loaded {
     path: PathBuf,
@@ -50,36 +68,17 @@ struct Studio {
     busy: bool,
     confirm_delete: Option<String>,
     focus: FocusHandle,
-    controls: Vec<FocusHandle>,
-    draft: crowbaros_theme_studio::DraftState,
+    controls: FocusPool<StudioControl>,
+    draft: DraftGuard,
     _name_subscription: Subscription,
-}
-fn appearance(p: UiPalette, cx: &mut App) {
-    Theme::change(if p.is_dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
-    let t = Theme::global_mut(cx);
-    t.font_family = FONT_UI.into();
-    t.mono_font_family = FONT_MONO.into();
-    t.background = rgb(p.canvas).into();
-    t.foreground = rgb(p.text).into();
-    t.border = rgb(p.line).into();
-    t.ring = rgb(p.focus).into();
-    t.caret = rgb(p.focus).into();
-    t.input = rgb(p.surface).into();
-    t.muted_foreground = rgb(p.muted).into();
 }
 impl Studio {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         w.set_window_title("Theme Studio");
         let store = ThemeStore::for_user().expect("person configuration directory");
-        let palette = ThemeWatcher::for_user()
-            .ok()
-            .map(|t| UiPalette::from_active(&t.current()))
-            .unwrap_or_default();
-        appearance(palette, cx);
-        spawn_theme_watcher(cx, |s, active, cx| {
+        let (_, palette) = watch_component_theme(cx, |s, active, palette, cx| {
             s.active = active.theme_id.clone();
-            s.palette = UiPalette::from_active(&active);
-            appearance(s.palette, cx);
+            s.palette = palette;
             cx.notify();
         });
         let path = cx.new(|cx| {
@@ -99,7 +98,7 @@ impl Studio {
             }
         });
         let mut s = Self {
-            draft: Default::default(),
+            draft: DraftGuard::default(),
             _name_subscription: name_subscription,
             store,
             themes: vec![],
@@ -118,7 +117,7 @@ impl Studio {
             busy: false,
             confirm_delete: None,
             focus: cx.focus_handle(),
-            controls: (0..640).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+            controls: FocusPool::new(),
         };
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
@@ -129,7 +128,7 @@ impl Studio {
                 if s.draft.request_close() {
                     true
                 } else {
-                    s.controls[16].focus(w);
+                    s.controls.handle(StudioControl::KeepEditing, cx).focus(w);
                     cx.notify();
                     false
                 }
@@ -149,7 +148,7 @@ impl Studio {
                     w.remove_window();
                     return;
                 } else {
-                    self.controls[16].focus(w);
+                    self.controls.handle(StudioControl::KeepEditing, cx).focus(w);
                 }
                 cx.notify();
                 return;
@@ -279,6 +278,12 @@ impl Studio {
             let _ = entity.update(cx, |s, cx| {
                 s.busy = false;
                 s.themes = themes;
+                s.controls.retain(|key| match key {
+                    StudioControl::ApplyTheme(id) | StudioControl::DeleteTheme(id) => {
+                        s.themes.iter().any(|t| &t.id == id)
+                    }
+                    _ => true,
+                });
                 s.active = active;
                 match result {
                     Ok(out) => {
@@ -314,20 +319,22 @@ impl Studio {
         .detach();
     }
     fn control(
-        &self,
-        id: usize,
+        &mut self,
+        id: impl Into<ElementId>,
+        key: StudioControl,
         label: impl Into<SharedString>,
         action: Action,
         enabled: bool,
         primary: bool,
         w: &Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let enabled = enabled && (!self.busy || matches!(action, Action::Close));
-        let key_action = action.clone();
-        button(
-            ("theme-control", id),
-            &self.controls[id],
+        let focus = self.controls.handle(key, cx);
+        let entity = cx.entity().downgrade();
+        action_button(
+            id,
+            &focus,
             label,
             self.palette,
             w,
@@ -337,22 +344,19 @@ impl Studio {
                 ButtonVariant::Secondary
             },
             enabled,
+            move |w, cx| {
+                let _ = entity.update(cx, |s, cx| s.execute(action.clone(), w, cx));
+            },
         )
-        .when(enabled, |d| {
-            d.on_click(cx.listener(move |s, _, w, cx| s.execute(action.clone(), w, cx)))
-                .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        s.execute(key_action.clone(), w, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-        })
     }
 }
 impl Render for Studio {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let c = &self.colors;
+        let c = self.colors.clone();
+        let themes = self.themes.clone();
+        let candidates = self.candidates.clone();
+        let bg_paths = self.backgrounds.clone();
         let mut library = div()
             .id("themes")
             .w(px(250.))
@@ -370,8 +374,18 @@ impl Render for Studio {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Installed themes"),
             );
-        for (i, theme) in self.themes.iter().enumerate() {
+        for (i, theme) in themes.iter().enumerate() {
             let active = theme.id == self.active;
+            let apply_btn = self.control(
+                ("theme-apply", i),
+                StudioControl::ApplyTheme(theme.id.clone()),
+                theme.name.clone(),
+                Action::Apply(theme.id.clone()),
+                true,
+                active,
+                w,
+                cx,
+            );
             let mut row = div()
                 .flex()
                 .flex_col()
@@ -379,15 +393,7 @@ impl Render for Studio {
                 .py(px(8.))
                 .border_b_1()
                 .border_color(rgb(p.line))
-                .child(self.control(
-                    32 + i * 3,
-                    theme.name.clone(),
-                    Action::Apply(theme.id.clone()),
-                    true,
-                    active,
-                    w,
-                    cx,
-                ))
+                .child(apply_btn)
                 .child(swatches(&theme.colors))
                 .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(if active {
                     "Active theme".into()
@@ -395,13 +401,15 @@ impl Render for Studio {
                     format!("{} backgrounds", theme.backgrounds.len())
                 }));
             if !theme.builtin {
+                let delete_label = if self.confirm_delete.as_ref() == Some(&theme.id) {
+                    "Confirm delete"
+                } else {
+                    "Delete"
+                };
                 row = row.child(self.control(
-                    33 + i * 3,
-                    if self.confirm_delete.as_ref() == Some(&theme.id) {
-                        "Confirm delete"
-                    } else {
-                        "Delete"
-                    },
+                    ("theme-delete", i),
+                    StudioControl::DeleteTheme(theme.id.clone()),
+                    delete_label,
                     Action::Delete(theme.id.clone()),
                     true,
                     false,
@@ -412,10 +420,11 @@ impl Render for Studio {
             library = library.child(row);
         }
         let mut accents = div().flex().flex_wrap().gap(px(8.));
-        for (i, color) in self.candidates.iter().copied().enumerate() {
+        for (i, color) in candidates.into_iter().enumerate() {
             accents = accents.child(
                 self.control(
-                    8 + i,
+                    ("accent", i),
+                    StudioControl::Accent(color),
                     crowbar_theme::hex(color),
                     Action::Accent(color),
                     true,
@@ -429,7 +438,17 @@ impl Render for Studio {
             );
         }
         let mut backgrounds = div().flex().flex_col().gap(px(6.));
-        for (i, path) in self.backgrounds.iter().enumerate() {
+        for (i, path) in bg_paths.iter().enumerate() {
+            let remove_btn = self.control(
+                ("remove-bg", i),
+                StudioControl::RemoveBackground(i),
+                "Remove",
+                Action::Remove(i),
+                true,
+                false,
+                w,
+                cx,
+            );
             backgrounds = backgrounds.child(
                 div()
                     .flex()
@@ -443,7 +462,7 @@ impl Render for Studio {
                             .truncate()
                             .child(path.file_name().unwrap_or_default().to_string_lossy().into_owned()),
                     )
-                    .child(self.control(440 + i, "Remove", Action::Remove(i), true, false, w, cx)),
+                    .child(remove_btn),
             );
         }
         let preview = div()
@@ -463,6 +482,46 @@ impl Render for Studio {
                     .text_color(rgb(c.muted))
                     .child("Your image becomes your palette")
             });
+        let extract_btn = self.control(
+            "extract-colors",
+            StudioControl::Extract,
+            "Extract colors",
+            Action::Load(false),
+            true,
+            true,
+            w,
+            cx,
+        );
+        let add_bg_btn = self.control(
+            "add-background",
+            StudioControl::AddBackground,
+            "Add background",
+            Action::Load(true),
+            self.preview.is_some(),
+            false,
+            w,
+            cx,
+        );
+        let dark_btn = self.control(
+            "mode-dark",
+            StudioControl::Mode(Appearance::Dark),
+            "Dark",
+            Action::Mode(Appearance::Dark),
+            true,
+            self.appearance == Appearance::Dark,
+            w,
+            cx,
+        );
+        let light_btn = self.control(
+            "mode-light",
+            StudioControl::Mode(Appearance::Light),
+            "Light",
+            Action::Mode(Appearance::Light),
+            true,
+            self.appearance == Appearance::Light,
+            w,
+            cx,
+        );
         let editor_content = div()
             .p(px(24.))
             .flex()
@@ -481,44 +540,8 @@ impl Render for Studio {
             )
             .child(preview)
             .child(Input::new(&self.path))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(self.control(0, "Extract colors", Action::Load(false), true, true, w, cx))
-                    .child(self.control(
-                        1,
-                        "Add background",
-                        Action::Load(true),
-                        self.preview.is_some(),
-                        false,
-                        w,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(self.control(
-                        2,
-                        "Dark",
-                        Action::Mode(Appearance::Dark),
-                        true,
-                        self.appearance == Appearance::Dark,
-                        w,
-                        cx,
-                    ))
-                    .child(self.control(
-                        3,
-                        "Light",
-                        Action::Mode(Appearance::Light),
-                        true,
-                        self.appearance == Appearance::Light,
-                        w,
-                        cx,
-                    )),
-            )
+            .child(div().flex().gap(px(8.)).child(extract_btn).child(add_bg_btn))
+            .child(div().flex().gap(px(8.)).child(dark_btn).child(light_btn))
             .child(accents)
             .child(
                 div()
@@ -540,7 +563,7 @@ impl Render for Studio {
                             .text_color(rgb(c.muted))
                             .child("Text and accent labels meet WCAG AA contrast."),
                     )
-                    .child(swatches(c)),
+                    .child(swatches(&c)),
             )
             .child(Input::new(&self.name))
             .child(backgrounds);
@@ -551,6 +574,63 @@ impl Render for Studio {
             .h_full()
             .overflow_y_scroll()
             .child(editor_content);
+        let refresh_btn = self.control(
+            "refresh-themes",
+            StudioControl::Refresh,
+            "Refresh themes",
+            Action::Refresh,
+            true,
+            false,
+            w,
+            cx,
+        );
+        let close_btn = self.control(
+            "close-studio",
+            StudioControl::Close,
+            "Close",
+            Action::Close,
+            true,
+            false,
+            w,
+            cx,
+        );
+        let footer = if self.draft.confirming_close {
+            let keep_btn = self.control(
+                "keep-editing",
+                StudioControl::KeepEditing,
+                "Keep editing",
+                Action::KeepEditing,
+                true,
+                true,
+                w,
+                cx,
+            );
+            let discard_btn = self.control(
+                "discard-close",
+                StudioControl::DiscardClose,
+                "Discard & close",
+                Action::DiscardClose,
+                true,
+                false,
+                w,
+                cx,
+            );
+            confirm_bar("Discard this unsaved theme?", p, keep_btn, discard_btn)
+        } else {
+            let save_btn = self.control(
+                "save-apply",
+                StudioControl::Save,
+                "Save & apply",
+                Action::Save,
+                !self.backgrounds.is_empty(),
+                true,
+                w,
+                cx,
+            );
+            status_footer(self.message.clone(), p)
+                .when(self.error, |d| d.text_color(rgb(p.danger)))
+                .child(save_btn)
+        };
         div()
             .size_full()
             .flex()
@@ -571,52 +651,11 @@ impl Render for Studio {
             .on_action(cx.listener(|_, _: &BackTab, w, _| w.focus_prev()))
             .child(crowbar_ui::titlebar(
                 "Theme Studio",
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(self.control(4, "Refresh themes", Action::Refresh, true, false, w, cx))
-                    .child(self.control(6, "Close", Action::Close, true, false, w, cx)),
+                div().flex().gap(px(8.)).child(refresh_btn).child(close_btn),
                 p,
             ))
             .child(div().flex_1().min_h_0().flex().child(library).child(editor))
-            .child(
-                div()
-                    .min_h(px(70.))
-                    .flex_shrink_0()
-                    .px(px(20.))
-                    .py(px(12.))
-                    .flex()
-                    .gap(px(16.))
-                    .items_center()
-                    .border_t_1()
-                    .border_color(rgb(p.line))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(rgb(if self.error { p.danger } else { p.muted }))
-                            .child(if self.draft.confirming_close {
-                                "Discard this unsaved theme?".to_string()
-                            } else {
-                                self.message.clone()
-                            }),
-                    )
-                    .when(self.draft.confirming_close, |d| {
-                        d.child(self.control(16, "Keep editing", Action::KeepEditing, true, true, w, cx))
-                            .child(self.control(17, "Discard & close", Action::DiscardClose, true, false, w, cx))
-                    })
-                    .when(!self.draft.confirming_close, |d| {
-                        d.child(self.control(
-                            5,
-                            "Save & apply",
-                            Action::Save,
-                            !self.backgrounds.is_empty(),
-                            true,
-                            w,
-                            cx,
-                        ))
-                    }),
-            )
+            .child(footer)
     }
 }
 fn swatches(c: &ThemeColors) -> Div {
@@ -628,20 +667,13 @@ fn swatches(c: &ThemeColors) -> Div {
 }
 pub fn run() {
     Application::new().with_assets(gpui_component_assets::Assets).run(|cx| {
-        gpui_component::init(cx);
-        load_fonts(cx);
+        bootstrap_component_app(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
             KeyBinding::new("escape", CancelClose, Some("ThemeStudio")),
             KeyBinding::new("tab", Tab, Some("ThemeStudio")),
             KeyBinding::new("shift-tab", BackTab, Some("ThemeStudio")),
         ]);
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
         let bounds = Bounds::centered(None, size(px(1000.), px(850.)), cx);
         cx.open_window(
             WindowOptions {

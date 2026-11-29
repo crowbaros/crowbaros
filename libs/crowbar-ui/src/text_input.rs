@@ -1,36 +1,24 @@
 // SPDX-License-Identifier: MIT AND Apache-2.0
-//! Shared single-line GPUI 0.2.2 text input with clipboard, IME composition,
-//! grapheme-cluster navigation, optional masking, and best-effort secret zeroization.
+//! Shared single-line GPUI 0.2.2 text input backed by [`TextBuffer`], with clipboard,
+//! IME composition, grapheme-cluster navigation, optional masking, best-effort secret
+//! zeroization, and configurable [`TextInputStyle`] (bordered form field or bare inline input).
 //!
 //! Adapted from GPUI 0.2.2 `examples/input.rs` (Copyright Zed Industries, Apache-2.0).
-//!
-//! # Security & Wayland IME notes
-//! - Zeroization is best-effort: `TextInputState` wipes its owned buffer on edit,
-//!   clear, and drop, and `TextInput` drops cached `ShapedLine` layouts when
-//!   cleared/taken/remasked, while callers receive a plain `String` from
-//!   `take_text`.
-//! - Sensitive inputs block copy/cut even while temporarily revealed, redact
-//!   `Debug` output, and return `None` from `EntityInputHandler::text_for_range`.
-//! - GPUI 0.2.2's Wayland client requires `zwp_text_input_manager_v3` and sends
-//!   `ContentPurpose::Normal`. App-side IME composition callbacks are implemented
-//!   here; end-to-end IME on CrowbarOS/Fulcrum requires compositor
-//!   `zwp_text_input_manager_v3` support (tracked separately).
 
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
-    IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, IntoElement, KeyBinding, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px,
+    relative, rgb, rgba, size,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{FONT_MONO, TEXT_LABEL, UiPalette};
+use crate::{FONT_MONO, TEXT_LABEL, TextBuffer, UiPalette};
 
-const MASK_CHAR: char = '•';
-const MASK_CHAR_BYTES: usize = MASK_CHAR.len_utf8();
+/// Backwards-compatible alias for single-line [`TextBuffer`] state.
+pub type TextInputState = TextBuffer;
 
 actions!(
     crowbar_text_input,
@@ -60,538 +48,121 @@ pub enum TextInputEvent {
     Cancel,
 }
 
-fn zeroize_string(s: &mut String) {
-    let mut bytes = std::mem::take(s).into_bytes();
-    bytes.fill(0);
-    std::hint::black_box(&bytes);
-}
-
-/// Pure editing, selection, IME, and masking state machine for [`TextInput`].
-///
-/// Kept independent of GPUI window state so editing, UTF-16/UTF-8 conversion,
-/// grapheme boundaries, paste sanitization, and masked coordinate mapping can
-/// be unit-tested headlessly.
-pub struct TextInputState {
-    content: String,
-    placeholder: String,
-    selected_range: Range<usize>,
-    selection_reversed: bool,
-    marked_range: Option<Range<usize>>,
-    max_len: usize,
-    masked: bool,
-    sensitive: bool,
-}
-
-impl std::fmt::Debug for TextInputState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let content_view: &dyn std::fmt::Debug = if self.sensitive || self.masked {
-            &"<redacted>"
-        } else {
-            &self.content
-        };
-        f.debug_struct("TextInputState")
-            .field("content", content_view)
-            .field("placeholder", &self.placeholder)
-            .field("selected_range", &self.selected_range)
-            .field("selection_reversed", &self.selection_reversed)
-            .field("marked_range", &self.marked_range)
-            .field("max_len", &self.max_len)
-            .field("masked", &self.masked)
-            .field("sensitive", &self.sensitive)
-            .finish()
-    }
-}
-
-impl Drop for TextInputState {
-    fn drop(&mut self) {
-        if self.sensitive || self.masked {
-            zeroize_string(&mut self.content);
-        }
-    }
-}
-
-impl TextInputState {
-    pub fn new(placeholder: impl Into<String>, max_len: usize) -> Self {
-        Self {
-            content: String::new(),
-            placeholder: placeholder.into(),
-            selected_range: 0..0,
-            selection_reversed: false,
-            marked_range: None,
-            max_len,
-            masked: false,
-            sensitive: false,
-        }
-    }
-
-    pub fn new_masked(placeholder: impl Into<String>, max_len: usize) -> Self {
-        let mut state = Self::new(placeholder, max_len);
-        state.masked = true;
-        state.sensitive = true;
-        state
-    }
-
-    pub fn text(&self) -> &str {
-        &self.content
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.content.is_empty()
-    }
-
-    pub fn placeholder(&self) -> &str {
-        &self.placeholder
-    }
-
-    pub fn set_placeholder(&mut self, placeholder: impl Into<String>) {
-        self.placeholder = placeholder.into();
-    }
-
-    pub fn is_masked(&self) -> bool {
-        self.masked
-    }
-
-    pub fn is_sensitive(&self) -> bool {
-        self.sensitive
-    }
-
-    pub fn set_masked(&mut self, masked: bool) {
-        self.masked = masked;
-        if masked {
-            self.sensitive = true;
-        }
-    }
-
-    pub fn is_composing(&self) -> bool {
-        self.marked_range.is_some()
-    }
-
-    pub fn selected_range(&self) -> Range<usize> {
-        self.selected_range.clone()
-    }
-
-    pub fn selection_reversed(&self) -> bool {
-        self.selection_reversed
-    }
-
-    pub fn marked_range(&self) -> Option<Range<usize>> {
-        self.marked_range.clone()
-    }
-
-    pub fn cursor_offset(&self) -> usize {
-        if self.selection_reversed {
-            self.selected_range.start
-        } else {
-            self.selected_range.end
-        }
-    }
-
-    pub fn clear(&mut self) {
-        if self.sensitive || self.masked {
-            zeroize_string(&mut self.content);
-        } else {
-            self.content.clear();
-        }
-        self.selected_range = 0..0;
-        self.selection_reversed = false;
-        self.marked_range = None;
-    }
-
-    /// Takes the current text out of the input and resets selection/IME state.
-    pub fn take_text(&mut self) -> String {
-        let taken = std::mem::take(&mut self.content);
-        self.selected_range = 0..0;
-        self.selection_reversed = false;
-        self.marked_range = None;
-        taken
-    }
-
-    pub fn set_text(&mut self, text: impl Into<String>) {
-        let mut raw = text.into();
-        let mut next: String = raw.chars().filter(|c| !c.is_control()).collect();
-        if self.sensitive || self.masked {
-            zeroize_string(&mut raw);
-        }
-        if next.len() > self.max_len {
-            let mut end = self.max_len;
-            while end > 0 && !next.is_char_boundary(end) {
-                end -= 1;
-            }
-            next.truncate(end);
-        }
-        if self.sensitive || self.masked {
-            zeroize_string(&mut self.content);
-        }
-        let len = next.len();
-        self.content = next;
-        self.selected_range = len..len;
-        self.selection_reversed = false;
-        self.marked_range = None;
-    }
-
-    pub fn display_text(&self) -> String {
-        if self.masked {
-            MASK_CHAR.to_string().repeat(self.content.chars().count())
-        } else {
-            self.content.clone()
-        }
-    }
-
-    pub fn content_to_display_offset(&self, offset: usize) -> usize {
-        let clamped = self.clamp_char_boundary(offset);
-        if self.masked {
-            self.content[..clamped].chars().count() * MASK_CHAR_BYTES
-        } else {
-            clamped
-        }
-    }
-
-    pub fn display_to_content_offset(&self, display_offset: usize) -> usize {
-        if !self.masked {
-            return self.clamp_char_boundary(display_offset);
-        }
-        let target_chars = display_offset / MASK_CHAR_BYTES;
-        self.content
-            .char_indices()
-            .nth(target_chars)
-            .map(|(idx, _)| idx)
-            .unwrap_or(self.content.len())
-    }
-
-    pub fn selected_display_range(&self) -> Range<usize> {
-        self.content_to_display_offset(self.selected_range.start)
-            ..self.content_to_display_offset(self.selected_range.end)
-    }
-
-    pub fn marked_display_range(&self) -> Option<Range<usize>> {
-        self.marked_range.as_ref().map(|r| {
-            self.content_to_display_offset(r.start)..self.content_to_display_offset(r.end)
-        })
-    }
-
-    pub fn cursor_display_offset(&self) -> usize {
-        self.content_to_display_offset(self.cursor_offset())
-    }
-
-    pub fn move_to(&mut self, offset: usize) {
-        let clamped = self.clamp_char_boundary(offset);
-        self.selected_range = clamped..clamped;
-        self.selection_reversed = false;
-        self.marked_range = None;
-    }
-
-    pub fn select_to(&mut self, offset: usize) {
-        let clamped = self.clamp_char_boundary(offset);
-        if self.selection_reversed {
-            self.selected_range.start = clamped;
-        } else {
-            self.selected_range.end = clamped;
-        }
-        if self.selected_range.end < self.selected_range.start {
-            self.selection_reversed = !self.selection_reversed;
-            self.selected_range = self.selected_range.end..self.selected_range.start;
-        }
-        self.marked_range = None;
-    }
-
-    pub fn left(&mut self) {
-        if self.selected_range.is_empty() {
-            self.move_to(self.previous_boundary(self.cursor_offset()));
-        } else {
-            self.move_to(self.selected_range.start);
-        }
-    }
-
-    pub fn right(&mut self) {
-        if self.selected_range.is_empty() {
-            self.move_to(self.next_boundary(self.selected_range.end));
-        } else {
-            self.move_to(self.selected_range.end);
-        }
-    }
-
-    pub fn select_left(&mut self) {
-        self.select_to(self.previous_boundary(self.cursor_offset()));
-    }
-
-    pub fn select_right(&mut self) {
-        self.select_to(self.next_boundary(self.cursor_offset()));
-    }
-
-    pub fn select_all(&mut self) {
-        self.selected_range = 0..self.content.len();
-        self.selection_reversed = false;
-        self.marked_range = None;
-    }
-
-    pub fn home(&mut self) {
-        self.move_to(0);
-    }
-
-    pub fn end(&mut self) {
-        self.move_to(self.content.len());
-    }
-
-    pub fn backspace(&mut self) -> bool {
-        if self.selected_range.is_empty() {
-            let prev = self.previous_boundary(self.cursor_offset());
-            if prev == self.cursor_offset() {
-                return false;
-            }
-            self.select_to(prev);
-        }
-        self.replace_text_in_range(None, "")
-    }
-
-    pub fn delete(&mut self) -> bool {
-        if self.selected_range.is_empty() {
-            let next = self.next_boundary(self.cursor_offset());
-            if next == self.cursor_offset() {
-                return false;
-            }
-            self.select_to(next);
-        }
-        self.replace_text_in_range(None, "")
-    }
-
-    /// Returns selected text for clipboard copy, or `None` when selection is
-    /// empty or the field holds sensitive/masked text.
-    pub fn copy_selection(&self) -> Option<String> {
-        if self.sensitive || self.masked || self.selected_range.is_empty() {
-            return None;
-        }
-        Some(self.content[self.selected_range.clone()].to_string())
-    }
-
-    /// Cuts the selection when not sensitive/masked, returning the removed text.
-    pub fn cut_selection(&mut self) -> Option<String> {
-        let copied = self.copy_selection()?;
-        self.replace_text_in_range(None, "");
-        Some(copied)
-    }
-
-    /// Inserts pasted clipboard text after single-line sanitization.
-    /// Sensitive/masked inputs strip line breaks; regular inputs turn them into spaces.
-    pub fn paste_text(&mut self, raw: &str) -> bool {
-        let sanitized = if self.sensitive || self.masked {
-            raw.replace(['\r', '\n'], "")
-        } else {
-            raw.replace("\r\n", " ").replace(['\r', '\n'], " ")
-        };
-        if sanitized.is_empty() {
-            return false;
-        }
-        self.replace_text_in_range(None, &sanitized)
-    }
-
-    pub fn unmark_text(&mut self) {
-        self.marked_range = None;
-    }
-
-    fn splice_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        raw_text: &str,
-    ) -> Option<(usize, String)> {
-        let range = range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .or_else(|| self.marked_range.clone())
-            .unwrap_or_else(|| self.selected_range.clone());
-
-        let clean: String = raw_text.chars().filter(|c| !c.is_control()).collect();
-        if clean.is_empty() && !raw_text.is_empty() {
-            return None;
-        }
-        if self.content.len().saturating_sub(range.len()) + clean.len() > self.max_len {
-            return None;
-        }
-
-        let mut next = String::with_capacity(self.content.len() - range.len() + clean.len());
-        next.push_str(&self.content[..range.start]);
-        next.push_str(&clean);
-        next.push_str(&self.content[range.end..]);
-        if self.sensitive || self.masked {
-            zeroize_string(&mut self.content);
-        }
-        self.content = next;
-        Some((range.start, clean))
-    }
-
-    pub fn replace_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-    ) -> bool {
-        let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
-            // If an IME commit was rejected (e.g. exceeded max_len) while composing,
-            // discard the uncommitted marked span rather than silently promoting it
-            // or leaving the field stuck in composition mode.
-            if let Some(marked) = self.marked_range.take() {
-                let mut next = String::with_capacity(self.content.len().saturating_sub(marked.len()));
-                next.push_str(&self.content[..marked.start]);
-                next.push_str(&self.content[marked.end..]);
-                if self.sensitive || self.masked {
-                    zeroize_string(&mut self.content);
-                }
-                self.content = next;
-                self.selected_range = marked.start..marked.start;
-                self.selection_reversed = false;
-                return true;
-            }
-            return false;
-        };
-        let cursor = start + clean.len();
-        self.selected_range = cursor..cursor;
-        self.selection_reversed = false;
-        self.marked_range = None;
-        true
-    }
-
-    pub fn replace_and_mark_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        new_selected_range_utf16: Option<Range<usize>>,
-    ) -> bool {
-        let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
-            return false;
-        };
-        if !clean.is_empty() {
-            self.marked_range = Some(start..start + clean.len());
-        } else {
-            self.marked_range = None;
-        }
-        self.selected_range = new_selected_range_utf16
-            .as_ref()
-            .map(|r| Self::range_from_utf16_in(&clean, r))
-            .map(|r| start + r.start..start + r.end)
-            .unwrap_or_else(|| start + clean.len()..start + clean.len());
-        self.selection_reversed = false;
-        true
-    }
-
-    pub fn offset_from_utf16(&self, offset: usize) -> usize {
-        Self::offset_from_utf16_in(&self.content, offset)
-    }
-
-    pub fn offset_to_utf16(&self, offset: usize) -> usize {
-        let mut utf16_offset = 0;
-        let mut utf8_count = 0;
-        for ch in self.content.chars() {
-            if utf8_count >= offset {
-                break;
-            }
-            utf8_count += ch.len_utf8();
-            utf16_offset += ch.len_utf16();
-        }
-        utf16_offset
-    }
-
-    pub fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
-    }
-
-    pub fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        let start = self.offset_from_utf16(range_utf16.start);
-        let end = self.offset_from_utf16(range_utf16.end).max(start);
-        start..end
-    }
-
-    fn offset_from_utf16_in(text: &str, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-        for ch in text.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += ch.len_utf16();
-            utf8_offset += ch.len_utf8();
-        }
-        utf8_offset
-    }
-
-    fn range_from_utf16_in(text: &str, range_utf16: &Range<usize>) -> Range<usize> {
-        let start = Self::offset_from_utf16_in(text, range_utf16.start);
-        let end = Self::offset_from_utf16_in(text, range_utf16.end).max(start);
-        start..end
-    }
-
-    fn clamp_char_boundary(&self, offset: usize) -> usize {
-        let mut idx = offset.min(self.content.len());
-        while idx > 0 && !self.content.is_char_boundary(idx) {
-            idx -= 1;
-        }
-        idx
-    }
-
-    fn previous_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(idx, _)| (idx < offset).then_some(idx))
-            .unwrap_or(0)
-    }
-
-    fn next_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .find_map(|(idx, _)| (idx > offset).then_some(idx))
-            .unwrap_or(self.content.len())
-    }
+/// Visual chrome mode for [`TextInput`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextInputStyle {
+    /// Standard 38px CrowbarOS form field (`rounded(8px)`, `surface` fill, `border_2` with
+    /// dashed focus ring, 13px label text).
+    #[default]
+    Field,
+    /// Borderless inline text input that inherits container chrome (used inside search bars,
+    /// header path prompts, inline rename bars, and the Shell launcher/picker).
+    Bare,
 }
 
 /// Single-line GPUI 0.2.2 text input supporting IME composition, clipboard
-/// paste, cursor/selection movement, and masked password entry.
+/// paste, cursor/selection movement, masked password entry, and Field/Bare chrome.
 pub struct TextInput {
     pub palette: UiPalette,
     focus_handle: FocusHandle,
-    state: TextInputState,
+    state: TextBuffer,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     scroll_x: Pixels,
     disabled: bool,
     monospace: bool,
+    style: TextInputStyle,
+    text_size_px: Option<f32>,
+    line_height_px: Option<f32>,
+    inner_height_px: Option<f32>,
+    inner_padding_px: Option<f32>,
+    emit_submit_cancel: bool,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
 
 impl TextInput {
-    pub fn new(
-        placeholder: impl Into<String>,
-        max_len: usize,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
         Self {
             palette: UiPalette::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
-            state: TextInputState::new(placeholder, max_len),
+            state: TextBuffer::new(placeholder, max_len),
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
             scroll_x: px(0.),
             disabled: false,
             monospace: false,
+            style: TextInputStyle::Field,
+            text_size_px: None,
+            line_height_px: None,
+            inner_height_px: None,
+            inner_padding_px: None,
+            emit_submit_cancel: true,
         }
     }
 
-    pub fn new_masked(
-        placeholder: impl Into<String>,
-        max_len: usize,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new_masked(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
         Self {
             palette: UiPalette::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
-            state: TextInputState::new_masked(placeholder, max_len),
+            state: TextBuffer::new_masked(placeholder, max_len),
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
             scroll_x: px(0.),
             disabled: false,
             monospace: true,
+            style: TextInputStyle::Field,
+            text_size_px: None,
+            line_height_px: None,
+            inner_height_px: None,
+            inner_padding_px: None,
+            emit_submit_cancel: true,
         }
+    }
+
+    pub fn with_style(mut self, style: TextInputStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn set_style(&mut self, style: TextInputStyle) {
+        self.style = style;
+    }
+
+    pub fn with_text_size(mut self, size_px: f32) -> Self {
+        self.text_size_px = Some(size_px);
+        self
+    }
+
+    pub fn with_line_height(mut self, height_px: f32) -> Self {
+        self.line_height_px = Some(height_px);
+        self
+    }
+
+    pub fn with_inner_height(mut self, height_px: f32) -> Self {
+        self.inner_height_px = Some(height_px);
+        self
+    }
+
+    pub fn with_inner_padding(mut self, pad_px: f32) -> Self {
+        self.inner_padding_px = Some(pad_px);
+        self
+    }
+
+    pub fn with_tab_stop(mut self, tab_stop: bool) -> Self {
+        self.focus_handle = self.focus_handle.tab_stop(tab_stop);
+        self
+    }
+
+    /// Control whether `enter`/`escape` are captured by this input as [`TextInputEvent::Submit`]
+    /// and [`TextInputEvent::Cancel`] (default `true`). Disable when a parent key context owns
+    /// `enter` and `escape` (e.g. a launcher or popup list).
+    pub fn with_submit_cancel_keys(mut self, enabled: bool) -> Self {
+        self.emit_submit_cancel = enabled;
+        self
     }
 
     pub fn set_palette(&mut self, palette: UiPalette) {
@@ -627,6 +198,12 @@ impl TextInput {
         self.last_bounds = None;
     }
 
+    pub fn set_placeholder(&mut self, placeholder: impl Into<String>, cx: &mut Context<Self>) {
+        self.state.set_placeholder(placeholder);
+        self.drop_cached_layout();
+        cx.notify();
+    }
+
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
         self.state.set_masked(masked);
         self.drop_cached_layout();
@@ -656,6 +233,14 @@ impl TextInput {
 
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.state.set_text(text);
+        self.drop_cached_layout();
+        self.scroll_x = px(0.);
+        cx.emit(TextInputEvent::Changed);
+        cx.notify();
+    }
+
+    pub fn set_text_selected(&mut self, text: impl Into<String>, select_range: Range<usize>, cx: &mut Context<Self>) {
+        self.state.set_text_selected(text, select_range);
         self.drop_cached_layout();
         self.scroll_x = px(0.);
         cx.emit(TextInputEvent::Changed);
@@ -791,8 +376,7 @@ impl TextInput {
         if self.state.is_empty() {
             return 0;
         }
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
+        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref()) else {
             return 0;
         };
         if position.y < bounds.top() {
@@ -834,15 +418,8 @@ impl EntityInputHandler for TextInput {
         })
     }
 
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
-        self.state
-            .marked_range()
-            .as_ref()
-            .map(|r| self.state.range_to_utf16(r))
+    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+        self.state.marked_range().as_ref().map(|r| self.state.range_to_utf16(r))
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1003,9 +580,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if !is_empty
-            && let Some(marked_range) = input.state.marked_display_range()
-        {
+        let runs = if !is_empty && let Some(marked_range) = input.state.marked_display_range() {
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -1033,9 +608,7 @@ impl Element for TextElement {
         };
 
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window
-            .text_system()
-            .shape_line(display_text, font_size, &runs, None);
+        let line = window.text_system().shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = if is_empty {
             px(0.)
@@ -1103,11 +676,7 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
-        window.handle_input(
-            &focus_handle,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
+        window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
         if let Some(selection) = prepaint.selection.take() {
             window.paint_quad(selection);
         }
@@ -1138,24 +707,47 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let focused = self.focus_handle.is_focused(window);
-        div()
-            .flex()
-            .flex_1()
-            .items_center()
-            .h(px(38.))
-            .px_3()
-            .rounded(px(8.))
-            .bg(rgb(p.surface))
-            .border_2()
-            .border_color(rgb(if focused { p.focus } else { p.line }))
-            .when(focused, |d| d.border_dashed())
-            .when(self.disabled, |d| d.opacity(0.6))
-            .key_context("CrowbarTextInput")
+        let key_ctx = if self.emit_submit_cancel {
+            "CrowbarTextInput CrowbarTextInputSubmit"
+        } else {
+            "CrowbarTextInput"
+        };
+
+        let mut root = div().flex().flex_1();
+        match self.style {
+            TextInputStyle::Field => {
+                root = root
+                    .items_center()
+                    .h(px(38.))
+                    .px_3()
+                    .rounded(px(8.))
+                    .bg(rgb(p.surface))
+                    .border_2()
+                    .border_color(rgb(if focused { p.focus } else { p.line }))
+                    .when(focused, |d| d.border_dashed())
+                    .text_size(px(self.text_size_px.unwrap_or(TEXT_LABEL)))
+                    .line_height(px(self.line_height_px.unwrap_or(20.)));
+            }
+            TextInputStyle::Bare => {
+                root = root
+                    .items_center()
+                    .when_some(self.text_size_px, |d, s| d.text_size(px(s)))
+                    .when_some(self.line_height_px, |d, h| d.line_height(px(h)));
+            }
+        }
+
+        let inner = div()
+            .w_full()
+            .when_some(self.inner_height_px, |d, h| d.h(px(h)))
+            .when_some(self.inner_padding_px, |d, pad| d.p(px(pad)))
+            .overflow_hidden()
+            .child(TextElement { input: cx.entity() });
+
+        root.when(self.disabled, |d| d.opacity(0.6))
+            .key_context(key_ctx)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .when(self.monospace, |d| d.font_family(FONT_MONO))
-            .text_size(px(TEXT_LABEL))
-            .line_height(px(20.))
             .text_color(rgb(p.text))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -1169,15 +761,15 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::submit))
-            .on_action(cx.listener(Self::cancel))
+            .when(self.emit_submit_cancel, |d| {
+                d.on_action(cx.listener(Self::submit))
+                    .on_action(cx.listener(Self::cancel))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .child(div().w_full().overflow_hidden().child(TextElement {
-                input: cx.entity(),
-            }))
+            .child(inner)
     }
 }
 
@@ -1202,164 +794,140 @@ pub fn bind_text_input_keys(cx: &mut App) {
         KeyBinding::new("ctrl-v", Paste, Some("CrowbarTextInput")),
         KeyBinding::new("ctrl-c", Copy, Some("CrowbarTextInput")),
         KeyBinding::new("ctrl-x", Cut, Some("CrowbarTextInput")),
-        KeyBinding::new("enter", Submit, Some("CrowbarTextInput")),
-        KeyBinding::new("escape", Cancel, Some("CrowbarTextInput")),
+        KeyBinding::new("enter", Submit, Some("CrowbarTextInputSubmit")),
+        KeyBinding::new("escape", Cancel, Some("CrowbarTextInputSubmit")),
     ]);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use std::{cell::RefCell, rc::Rc};
 
-    #[test]
-    fn masked_input_maps_display_offsets_across_multibyte_utf8() {
-        let mut input = TextInputState::new_masked("Passphrase", 63);
-        assert!(input.replace_text_in_range(None, "aé🙂z"));
-        assert_eq!(input.text(), "aé🙂z");
-        assert_eq!(input.display_text(), "••••");
+    actions!(text_input_test_parent, [ParentEnter, ParentEscape]);
 
-        // Each character maps to 3 bytes of '•' in display space.
-        assert_eq!(input.content_to_display_offset(0), 0);
-        assert_eq!(input.content_to_display_offset(1), 3); // after 'a'
-        assert_eq!(input.content_to_display_offset(3), 6); // after 'é' (2 bytes)
-        assert_eq!(input.content_to_display_offset(7), 9); // after '🙂' (4 bytes)
-        assert_eq!(input.content_to_display_offset(8), 12); // after 'z'
-
-        // Reverse mapping from display byte offsets returns exact content byte boundaries.
-        assert_eq!(input.display_to_content_offset(0), 0);
-        assert_eq!(input.display_to_content_offset(3), 1);
-        assert_eq!(input.display_to_content_offset(6), 3);
-        assert_eq!(input.display_to_content_offset(9), 7);
-        assert_eq!(input.display_to_content_offset(12), 8);
-
-        // Reveal switches to unmasked identity mapping without losing text.
-        input.set_masked(false);
-        assert_eq!(input.display_text(), "aé🙂z");
-        assert_eq!(input.content_to_display_offset(7), 7);
-        assert_eq!(input.display_to_content_offset(7), 7);
+    struct Host {
+        input: Entity<TextInput>,
+        parent_enters: Rc<RefCell<usize>>,
+        parent_escapes: Rc<RefCell<usize>>,
+        _sub: gpui::Subscription,
     }
 
-    #[test]
-    fn masked_input_supports_paste_selection_and_blocks_copy_while_masked() {
-        let mut input = TextInputState::new_masked("Type passphrase…", 63);
-        assert!(input.paste_text("hunter2\r\n"));
-        assert_eq!(input.text(), "hunter2");
-
-        input.select_all();
-        assert_eq!(input.copy_selection(), None, "copy must be suppressed while masked");
-        assert_eq!(input.cut_selection(), None, "cut must be suppressed while masked");
-
-        // Replacing selection via paste works even while masked.
-        assert!(input.paste_text("secret-pass"));
-        assert_eq!(input.text(), "secret-pass");
-
-        // Cursor navigation and deletion work cleanly.
-        input.home();
-        input.right();
-        input.select_right();
-        assert!(input.backspace());
-        assert_eq!(input.text(), "scret-pass");
-
-        // Revealing keeps copy/cut blocked on sensitive inputs, and keeps newline stripping on paste.
-        input.set_masked(false);
-        input.select_all();
-        assert_eq!(
-            input.copy_selection(),
-            None,
-            "sensitive input must still block copy while revealed"
-        );
-        assert_eq!(
-            input.cut_selection(),
-            None,
-            "sensitive input must still block cut while revealed"
-        );
-        assert!(input.paste_text("new\nkey"));
-        assert_eq!(input.text(), "newkey");
-
-        // Regular (non-sensitive) input allows copy/cut normally.
-        let mut plain = TextInputState::new("Search", 64);
-        assert!(plain.paste_text("hello\nworld"));
-        assert_eq!(plain.text(), "hello world");
-        plain.select_all();
-        assert_eq!(plain.copy_selection().as_deref(), Some("hello world"));
-        assert_eq!(plain.cut_selection().as_deref(), Some("hello world"));
-        assert!(plain.is_empty());
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let enters = self.parent_enters.clone();
+            let escapes = self.parent_escapes.clone();
+            div()
+                .key_context("TestParent")
+                .on_action(move |_: &ParentEnter, _, _| *enters.borrow_mut() += 1)
+                .on_action(move |_: &ParentEscape, _, _| *escapes.borrow_mut() += 1)
+                .child(self.input.clone())
+        }
     }
 
-    #[test]
-    fn enforces_max_len_and_ime_marked_composition() {
-        let mut input = TextInputState::new_masked("Passphrase", 8);
-        assert!(input.replace_and_mark_text_in_range(None, "abc", None));
-        assert!(input.is_composing());
-        assert_eq!(input.marked_display_range(), Some(0..9));
+    #[gpui::test]
+    fn text_input_emits_submit_and_cancel_and_honors_parent_key_delegation(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            bind_text_input_keys(cx);
+            cx.bind_keys([
+                KeyBinding::new("enter", ParentEnter, Some("TestParent")),
+                KeyBinding::new("escape", ParentEscape, Some("TestParent")),
+            ]);
+        });
 
-        // Commit IME composition replaces the marked range.
-        assert!(input.replace_text_in_range(None, "1234"));
-        assert!(!input.is_composing());
-        assert_eq!(input.text(), "1234");
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let parent_enters = Rc::new(RefCell::new(0usize));
+        let parent_escapes = Rc::new(RefCell::new(0usize));
 
-        // Exceeding max_len is rejected without mutating existing content.
-        assert!(!input.paste_text("56789"));
-        assert_eq!(input.text(), "1234");
+        let enters_ref = parent_enters.clone();
+        let escapes_ref = parent_escapes.clone();
+        let ev = events.clone();
+        let (view, cx): (Entity<Host>, &mut VisualTestContext) = cx.add_window_view(|_, cx| {
+            let input = cx.new(|cx| TextInput::new("Search…", 64, cx));
+            let _sub = cx.subscribe(&input, move |_, _, event: &TextInputEvent, _| {
+                ev.borrow_mut().push(*event);
+            });
+            Host {
+                input,
+                parent_enters: enters_ref,
+                parent_escapes: escapes_ref,
+                _sub,
+            }
+        });
 
-        // Exact max_len fits.
-        assert!(input.paste_text("5678"));
-        assert_eq!(input.text(), "12345678");
+        cx.update(|window, cx| {
+            let handle = view.read(cx).input.focus_handle(cx);
+            window.focus(&handle);
+        });
+        cx.run_until_parked();
 
-        // Rejected IME commit that exceeds max_len rolls back the uncommitted marked span
-        // and reports a change so the view repaints and clears composition mode.
-        let mut ime = TextInputState::new_masked("Passphrase", 6);
-        assert!(ime.replace_text_in_range(None, "abcd"));
-        assert!(ime.replace_and_mark_text_in_range(None, "ef", None));
-        assert!(ime.is_composing());
-        assert!(ime.replace_text_in_range(None, "efgh"));
+        // Standard Field mode captures enter/escape and emits Submit/Cancel.
+        cx.simulate_keystrokes("enter escape");
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), vec![TextInputEvent::Submit, TextInputEvent::Cancel]);
+        assert_eq!(*parent_enters.borrow(), 0);
+        assert_eq!(*parent_escapes.borrow(), 0);
+    }
+
+    #[gpui::test]
+    fn bare_text_input_without_submit_cancel_lets_parent_handle_enter_and_escape(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            bind_text_input_keys(cx);
+            cx.bind_keys([
+                KeyBinding::new("enter", ParentEnter, Some("TestParent")),
+                KeyBinding::new("escape", ParentEscape, Some("TestParent")),
+            ]);
+        });
+
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let parent_enters = Rc::new(RefCell::new(0usize));
+        let parent_escapes = Rc::new(RefCell::new(0usize));
+
+        let enters_ref = parent_enters.clone();
+        let escapes_ref = parent_escapes.clone();
+        let ev = events.clone();
+        let (view, cx): (Entity<Host>, &mut VisualTestContext) = cx.add_window_view(|_, cx| {
+            let input = cx.new(|cx| {
+                TextInput::new("Search…", 64, cx)
+                    .with_style(TextInputStyle::Bare)
+                    .with_submit_cancel_keys(false)
+            });
+            let _sub = cx.subscribe(&input, move |_, _, event: &TextInputEvent, _| {
+                ev.borrow_mut().push(*event);
+            });
+            Host {
+                input,
+                parent_enters: enters_ref,
+                parent_escapes: escapes_ref,
+                _sub,
+            }
+        });
+
+        cx.update(|window, cx| {
+            let input = view.read(cx).input.clone();
+            input.update(cx, |i, cx| {
+                i.set_placeholder("Filter…", cx);
+                i.set_text_selected("report.pdf", 0..6, cx);
+            });
+            let handle = input.focus_handle(cx);
+            window.focus(&handle);
+        });
+        cx.run_until_parked();
+
+        // Backspace deletes selected stem ("report"), leaving ".pdf".
+        cx.simulate_keystrokes("backspace enter escape");
+        cx.run_until_parked();
+
+        let text = cx.read(|cx| view.read(cx).input.read(cx).text().to_string());
+        assert_eq!(text, ".pdf");
+        assert_eq!(*parent_enters.borrow(), 1);
+        assert_eq!(*parent_escapes.borrow(), 1);
         assert!(
-            !ime.is_composing(),
-            "rejected IME commit must clear marked_range"
+            !events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, TextInputEvent::Submit | TextInputEvent::Cancel))
         );
-        assert_eq!(
-            ime.text(),
-            "abcd",
-            "rejected IME commit must roll back uncommitted preedit text"
-        );
-        assert_eq!(ime.selected_range(), 4..4);
-
-        // Explicit cursor/selection movement clears active marked_range.
-        assert!(ime.replace_and_mark_text_in_range(Some(2..4), "xy", None));
-        assert!(ime.is_composing());
-        ime.move_to(0);
-        assert!(!ime.is_composing());
-
-        let taken = input.take_text();
-        assert_eq!(taken, "12345678");
-        assert!(input.is_empty());
-    }
-
-    #[test]
-    fn filters_control_characters_and_preserves_selection_on_noop_input() {
-        let mut input = TextInputState::new_masked("Passphrase", 63);
-        assert!(!input.replace_text_in_range(None, "\x00\x1b\t\n"));
-        assert!(input.is_empty());
-
-        assert!(input.replace_text_in_range(None, "ab\tcd\x07"));
-        assert_eq!(input.text(), "abcd");
-
-        // Control-char-only input or newline-only paste must NOT delete an active selection.
-        input.select_all();
-        assert!(!input.replace_text_in_range(None, "\t\r\n\x1b"));
-        assert_eq!(input.text(), "abcd");
-        assert!(!input.paste_text("\r\n\n"));
-        assert_eq!(input.text(), "abcd");
-
-        input.end();
-        assert!(input.replace_and_mark_text_in_range(None, "e\nf", None));
-        assert_eq!(input.text(), "abcdef");
-
-        // set_text also filters control characters and Debug redacts sensitive content.
-        input.set_text("top\nsecret\x07");
-        assert_eq!(input.text(), "topsecret");
-        let dbg = format!("{input:?}");
-        assert!(!dbg.contains("topsecret"), "Debug must redact sensitive content: {dbg}");
-        assert!(dbg.contains("<redacted>"));
     }
 }

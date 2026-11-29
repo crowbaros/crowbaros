@@ -4,16 +4,15 @@
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::displays::{
-    DisplayError, DisplayMode, OutputDraft, OutputInfo, RelativeSide, SCALES, arrange_relative,
-    dedup_sorted_modes, format_refresh, format_scale, logical_size, project_diagram,
+    DisplayError, DisplayMode, OutputDraft, OutputInfo, RelativeSide, SCALES, arrange_relative, dedup_sorted_modes,
+    format_refresh, format_scale, logical_size, project_diagram,
 };
 use crate::fulcrum::FulcrumControl;
 use crate::pages::common::{message_card, page_header, tab_focus, unavailable_card};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::Palette;
 use crowbar_ui::{
-    FONT_MONO, TEXT_SECTION, TEXT_SELECTION_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip,
-    badge, card,
+    FONT_MONO, TEXT_SECTION, TEXT_SELECTION_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card,
 };
 use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
@@ -76,18 +75,10 @@ impl DisplaysState {
         if !self.async_state.begin_refresh() {
             return None;
         }
-        Some(
-            self.async_state
-                .value()
-                .and_then(DisplaysData::selected_name),
-        )
+        Some(self.async_state.value().and_then(DisplaysData::selected_name))
     }
 
-    pub fn finish_refresh(
-        &mut self,
-        result: Result<Vec<OutputInfo>, DisplayError>,
-        previous_name: Option<&str>,
-    ) {
+    pub fn finish_refresh(&mut self, result: Result<Vec<OutputInfo>, DisplayError>, previous_name: Option<&str>) {
         match result {
             Ok(outputs) => {
                 self.async_state
@@ -166,11 +157,7 @@ impl DisplaysState {
             return None;
         }
         let data = self.async_state.value()?;
-        Some((
-            data.outputs.clone(),
-            data.drafts.clone(),
-            data.selected_name(),
-        ))
+        Some((data.outputs.clone(), data.drafts.clone(), data.selected_name()))
     }
 
     pub fn finish_apply(
@@ -261,9 +248,7 @@ impl SettingsPage for DisplaysPage {
         };
         let fulcrum = Arc::clone(&self.fulcrum);
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { fulcrum.fetch_outputs() });
+        let task = cx.background_executor().spawn(async move { fulcrum.fetch_outputs() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -303,14 +288,9 @@ impl SettingsPage for DisplaysPage {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                match this
-                    .pages
-                    .displays
-                    .state
-                    .finish_apply(result, previous_name.as_deref())
-                {
+                match this.pages.displays.state.finish_apply(result, previous_name.as_deref()) {
                     Ok(applied) => {
-                        this.confirming_close = false;
+                        this.close_guard.keep_editing();
                         log::info!("STUDIO event=display-applied outputs={}", applied.join(","));
                     }
                     Err(msg) => {
@@ -411,13 +391,7 @@ impl SettingsPage for DisplaysPage {
         let rects = project_diagram(&data.drafts, stage_w, stage_h, 10.0);
 
         let mut stage = div().w(px(stage_w)).h(px(stage_h)).relative();
-        for (i, ((output, draft), rect)) in data
-            .outputs
-            .iter()
-            .zip(&data.drafts)
-            .zip(rects)
-            .enumerate()
-        {
+        for (i, ((output, draft), rect)) in data.outputs.iter().zip(&data.drafts).zip(rects).enumerate() {
             let is_selected = i == selected;
             let (lw, lh) = logical_size(draft.width, draft.height, draft.scale);
             let modified = !draft.matches_output(output);
@@ -531,36 +505,39 @@ impl SettingsPage for DisplaysPage {
                             .text_color(rgb(p.muted))
                             .child(format!("Place {selected_name} relative to {anchor_name}")),
                     )
-                    .child(div().flex().gap_2().children(
-                        RelativeSide::ALL.into_iter().enumerate().map(|(si, side)| {
-                            div()
-                                .id(("display-side", si))
-                                .h(px(30.))
-                                .px_3()
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(rgb(p.line))
-                                .bg(rgb(p.surface))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .when(in_flight, |d| d.opacity(0.45))
-                                .when(!in_flight, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
-                                .child(side.label())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this.pages.displays.state.arrange_selected(side) {
-                                        if this.confirming_close {
-                                            this.dismiss_close_confirmation(window, cx);
-                                        } else {
-                                            cx.notify();
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .children(RelativeSide::ALL.into_iter().enumerate().map(|(si, side)| {
+                                div()
+                                    .id(("display-side", si))
+                                    .h(px(30.))
+                                    .px_3()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(rgb(p.line))
+                                    .bg(rgb(p.surface))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text))
+                                    .when(in_flight, |d| d.opacity(0.45))
+                                    .when(!in_flight, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
+                                    .child(side.label())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.pages.displays.state.arrange_selected(side) {
+                                            if this.close_guard.confirming_close {
+                                                this.dismiss_close_confirmation(window, cx);
+                                            } else {
+                                                cx.notify();
+                                            }
                                         }
-                                    }
-                                }))
-                        }),
-                    )),
+                                    }))
+                            })),
+                    ),
             );
         }
 
@@ -606,11 +583,7 @@ impl SettingsPage for DisplaysPage {
                                         .child(identity_text),
                                 ),
                         )
-                        .child(badge(
-                            if modified { "Pending" } else { "Active" },
-                            p,
-                            modified,
-                        )),
+                        .child(badge(if modified { "Pending" } else { "Active" }, p, modified)),
                 )
                 .child(
                     div()
@@ -656,22 +629,24 @@ impl SettingsPage for DisplaysPage {
                         ),
                 )
                 .child(
-                    div().flex().flex_wrap().gap_2().children(
-                        SCALES.into_iter().enumerate().map(|(si, scale)| {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(SCALES.into_iter().enumerate().map(|(si, scale)| {
                             let is_active = current_scale == scale;
                             action_chip(("display-scale", si), format_scale(scale), p, is_active)
                                 .when(in_flight, |d| d.opacity(0.45))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.pages.displays.state.set_scale(selected, scale) {
-                                        if this.confirming_close {
+                                        if this.close_guard.confirming_close {
                                             this.dismiss_close_confirmation(window, cx);
                                         } else {
                                             cx.notify();
                                         }
                                     }
                                 }))
-                        }),
-                    ),
+                        })),
                 ),
         );
 
@@ -753,7 +728,7 @@ impl SettingsPage for DisplaysPage {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.pages.displays.state.set_mode(selected, mode) {
-                            if this.confirming_close {
+                            if this.close_guard.confirming_close {
                                 this.dismiss_close_confirmation(window, cx);
                             } else {
                                 cx.notify();
@@ -776,12 +751,9 @@ impl SettingsPage for DisplaysPage {
                 )
                 .child(mode_list),
         )
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(p.muted))
-                .child("Applied display settings take effect immediately and are remembered for this monitor across sessions."),
-        )
+        .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(
+            "Applied display settings take effect immediately and are remembered for this monitor across sessions.",
+        ))
     }
 }
 
@@ -803,11 +775,7 @@ mod tests {
             self.outputs.lock().unwrap().clone()
         }
 
-        fn apply_outputs(
-            &self,
-            live: &[OutputInfo],
-            drafts: &[OutputDraft],
-        ) -> Result<Vec<String>, DisplayError> {
+        fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, DisplayError> {
             if self.fail_apply {
                 return Err(DisplayError::Failed("mode rejected".into()));
             }

@@ -13,7 +13,6 @@ mod compositor;
 mod control_server;
 mod drawer;
 mod events;
-mod input;
 mod launcher;
 mod launcher_client;
 mod lock;
@@ -28,7 +27,6 @@ mod unlock;
 use futures::StreamExt;
 use gpui::{layer_shell::*, *};
 use std::{
-    borrow::Cow,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -38,9 +36,8 @@ use compositor::CompositorClient;
 use events::Event;
 use launcher_client::LauncherClient;
 use ui::{
-    ActivePopover, Assets, BAR_HEIGHT, ClockDisplay, Close, DOCK_HEIGHT, DOCK_LAYER_HEIGHT,
-    DOCK_WIDTH, Model, Next, NextMonth, Open, PrevMonth, Previous, SendMessage, Unlock,
-    close_active_popover, layer,
+    ActivePopover, Assets, BAR_HEIGHT, ClockDisplay, Close, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, DOCK_WIDTH, Model, Next,
+    NextMonth, Open, PrevMonth, Previous, SendMessage, Unlock, close_active_popover, layer,
 };
 use unlock::UnlockClient;
 
@@ -64,10 +61,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Wallpaper(wallpaper) => {
                 let image = wallpaper.map(appearance::CustomWallpaper::into_render_image);
-                log::info!(
-                    "SHELL wallpaper={}",
-                    if image.is_some() { "custom" } else { "builtin" }
-                );
+                log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
                 let old = model.update(cx, |m, _| std::mem::replace(&mut m.wallpaper, image));
                 if let Some(old) = old {
                     cx.drop_image(old, None);
@@ -91,11 +85,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     let _ = w.update(cx, |_, _, cx| cx.notify());
                 }
             }
-            Event::Osd {
-                kind,
-                percent,
-                muted,
-            } => quick_settings::show_osd(model, kind, percent, muted, cx),
+            Event::Osd { kind, percent, muted } => quick_settings::show_osd(model, kind, percent, muted, cx),
             Event::Quit => cx.quit(),
             Event::Snapshot(s) => {
                 if drawer::reconcile_drawer_window(model, cx) {
@@ -210,9 +200,7 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     if appearance_changed {
         sync_drawer_palette(model, cx);
     }
-    if timer_changed
-        && let Some(w) = calendar_handle
-    {
+    if timer_changed && let Some(w) = calendar_handle {
         let _ = w.update(cx, |_, _, cx| cx.notify());
     }
     refresh
@@ -287,15 +275,8 @@ fn main() -> anyhow::Result<()> {
     }
 
     Application::new().with_assets(Assets).run(move |cx| {
-        cx.text_system()
-            .add_fonts(vec![
-                Cow::Borrowed(include_bytes!("../fonts/Manrope-Regular.ttf")),
-                Cow::Borrowed(include_bytes!("../fonts/Manrope-SemiBold.ttf")),
-                Cow::Borrowed(include_bytes!("../fonts/Manrope-Bold.ttf")),
-                Cow::Borrowed(include_bytes!("../fonts/IBMPlexMono-Regular.ttf")),
-            ])
-            .expect("Bundled fonts");
-        input::bind(cx);
+        crowbar_ui::load_fonts(cx);
+        crowbar_ui::bind_text_input_keys(cx);
         composer::bind(cx);
         cx.bind_keys([
             KeyBinding::new("down", Next, Some("ClipboardPicker")),
@@ -365,11 +346,7 @@ fn main() -> anyhow::Result<()> {
                 Some(-1.),
                 KeyboardInteractivity::None,
             ),
-            |_, cx| {
-                cx.new(|_| chrome::Background {
-                    model: model.clone(),
-                })
-            },
+            |_, cx| cx.new(|_| chrome::Background { model: model.clone() }),
         )
         .expect("Wallpaper layer");
 
@@ -383,11 +360,7 @@ fn main() -> anyhow::Result<()> {
                 Some(BAR_HEIGHT),
                 KeyboardInteractivity::None,
             ),
-            |_, cx| {
-                cx.new(|_| chrome::Bar {
-                    model: model.clone(),
-                })
-            },
+            |_, cx| cx.new(|_| chrome::Bar { model: model.clone() }),
         )
         .expect("Bar layer");
 

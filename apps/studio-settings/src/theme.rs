@@ -2,7 +2,7 @@
 //! Studio Settings palette resolution and `crowbar-theme` store synchronization.
 
 use crate::settings::{Preferences, Theme, Wallpaper};
-use crowbar_theme::{ActiveTheme, Appearance, SCHEMA_VERSION, ThemeColors, ThemeStore, builtin};
+use crowbar_theme::{ActiveTheme, ThemeStore, builtin};
 pub use crowbar_ui::UiPalette as Palette;
 
 /// Map a Studio Settings [`Theme`] choice to its canonical built-in `crowbar-theme` ID.
@@ -44,26 +44,7 @@ pub fn fallback_active_theme(p: &Preferences) -> ActiveTheme {
         Theme::Light => builtin::nullkeel_light(),
         Theme::WarmPaper => builtin::warm_paper(),
     };
-    let colors = if p.studio {
-        ThemeColors::studio_neutral()
-    } else {
-        theme.colors
-    };
-    ActiveTheme {
-        schema_version: SCHEMA_VERSION,
-        theme_id: theme.id,
-        theme_name: theme.name,
-        appearance: match p.theme {
-            Theme::Dark => Appearance::Dark,
-            Theme::Light => Appearance::Light,
-            Theme::WarmPaper => Appearance::WarmPaper,
-        },
-        studio: p.studio,
-        background: Some(background_for_wallpaper(p.wallpaper).to_string()),
-        background_path: None,
-        colors,
-        generation: 0,
-    }
+    ActiveTheme::from_theme(theme, p.studio, Some(background_for_wallpaper(p.wallpaper).to_string()))
 }
 
 /// Choose the active window [`Palette`]: while the person is previewing an unsaved

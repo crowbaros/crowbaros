@@ -5,12 +5,7 @@
 use anyhow::{Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crowbar_theme::wallpaper::{self, Info};
-use std::{
-    fs::OpenOptions,
-    io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    time::Duration,
-};
+use std::{io::Read, os::unix::fs::MetadataExt, time::Duration};
 
 use crate::events::{Event, Sender};
 use crate::launcher_client::LauncherClient;
@@ -75,18 +70,16 @@ fn read_local_wallpaper(expected_revision: Option<&str>) -> Result<Option<(Info,
     // Development sessions use the same preference in their own account.
     let store = crowbar_theme::ThemeStore::for_user().map_err(anyhow::Error::msg)?;
     let path = store.config_dir().join(wallpaper::FILE_NAME);
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.uid() != unsafe { libc::geteuid() }
-    {
+    let (file, metadata) =
+        match crowbar_fs::open_regular_nofollow_nonblock(&path, Some(wallpaper::MAX_FILE_BYTES as u64)) {
+            Ok(opened) => opened,
+            Err(crowbar_fs::ReadError::NotFound(_)) => return Ok(None),
+            Err(crowbar_fs::ReadError::NotRegularFile | crowbar_fs::ReadError::TooLarge { .. }) => {
+                bail!("Invalid wallpaper file");
+            }
+            Err(e) => return Err(e.into()),
+        };
+    if metadata.nlink() != 1 || metadata.uid() != unsafe { libc::geteuid() } {
         bail!("Invalid wallpaper file");
     }
     let mut file = file.take(wallpaper::MAX_FILE_BYTES as u64 + 1);
@@ -208,14 +201,7 @@ mod tests {
         let (info, _) = fixture();
         let changed = wallpaper::encode(1, 1, [8; 16], &[0; 4]).unwrap();
         for encoded in [STANDARD.encode(changed), STANDARD.encode(b"not pixels")] {
-            assert!(
-                fetch(
-                    None,
-                    || Ok(Some(info.clone())),
-                    |_| Ok(encoded.clone()),
-                )
-                .is_err()
-            );
+            assert!(fetch(None, || Ok(Some(info.clone())), |_| Ok(encoded.clone()),).is_err());
         }
     }
 

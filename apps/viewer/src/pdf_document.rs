@@ -4,9 +4,8 @@
 //! its child, with limits on memory, CPU time, wall time, and output bytes.
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -46,36 +45,22 @@ pub struct SearchHit {
 /// MIME launchers may pass a PDF with no suffix. Sniff only a bounded header
 /// from a regular descriptor; a named pipe must never make opening a file wait.
 pub fn has_pdf_header(path: &Path) -> bool {
-    let Ok(mut file) = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) else {
+    let Ok(header) = crowbar_fs::read_regular_prefix(path, 1024) else {
         return false;
     };
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return false;
-    }
-    let mut header = [0; 1024];
-    let Ok(length) = file.read(&mut header) else {
-        return false;
-    };
-    header[..length].windows(5).any(|bytes| bytes == b"%PDF-")
+    header.windows(5).any(|bytes| bytes == b"%PDF-")
 }
 
 impl PdfDocument {
     pub fn open(path: &Path) -> Result<Self, String> {
-        // Check before open for ordinary special files, and again on the open
-        // descriptor to handle replacements between the two operations.
-        let metadata = fs::metadata(path).map_err(io_error)?;
-        if !metadata.is_file() || metadata.len() > MAX_PDF_BYTES {
-            return Err("Choose a regular PDF file up to 64 MiB.".into());
-        }
-        let input = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)
-            .map_err(io_error)?;
-        let metadata = input.metadata().map_err(io_error)?;
-        if !metadata.is_file() || metadata.len() > MAX_PDF_BYTES {
-            return Err("Choose a regular PDF file up to 64 MiB.".into());
-        }
+        let (input, _) = crowbar_fs::open_regular_nonblock(path, Some(MAX_PDF_BYTES)).map_err(|e| match e {
+            crowbar_fs::ReadError::NotRegularFile | crowbar_fs::ReadError::TooLarge { .. } => {
+                "Choose a regular PDF file up to 64 MiB.".into()
+            }
+            crowbar_fs::ReadError::NotFound(err)
+            | crowbar_fs::ReadError::PermissionDenied(err)
+            | crowbar_fs::ReadError::Io(err) => io_error(err),
+        })?;
         let mut snapshot = NamedTempFile::new().map_err(io_error)?;
         let copied = std::io::copy(&mut input.take(MAX_PDF_BYTES + 1), &mut snapshot).map_err(io_error)?;
         if copied > MAX_PDF_BYTES {
@@ -388,6 +373,7 @@ fn run_poppler(program: &str, args: &[OsString], output_limit: u64) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::io::Write;
 
     #[test]

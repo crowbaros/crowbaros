@@ -17,16 +17,14 @@ use crate::appearance::{Preferences, ThemeCatalog};
 use crate::compositor::CompositorClient;
 use crate::events::{Event, Sender};
 use crate::quick_settings::{
-    AudioQuickState, BluetoothQuickState, BrightnessState, QuickStatus, WifiQuickState,
-    clamp_brightness_percent, clamp_volume_percent, parse_audio, parse_bluetooth, parse_brightness,
-    parse_quick_status, parse_wifi,
+    AudioQuickState, BluetoothQuickState, BrightnessState, QuickStatus, WifiQuickState, clamp_brightness_percent,
+    clamp_volume_percent, parse_audio, parse_bluetooth, parse_brightness, parse_quick_status, parse_wifi,
 };
 
 /// Base's desktop entry that opens OpenCode's sign-in in foot.
 pub const AGENT_SIGN_IN_DESKTOP: &str = "/usr/share/applications/com.crowbaros.AgentSignIn.desktop";
 /// Base's desktop entry for Theme Studio.
-pub const THEME_STUDIO_DESKTOP: &str =
-    "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
+pub const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
 
 const DEFAULT_MAX_REPLY_BYTES: usize = 65537;
 const THEMES_MAX_REPLY_BYTES: usize = 512 * 1024;
@@ -47,9 +45,7 @@ impl LauncherClient {
 
     #[cfg(test)]
     pub fn with_socket(socket: PathBuf) -> Self {
-        Self {
-            socket: Some(socket),
-        }
+        Self { socket: Some(socket) }
     }
 
     pub fn is_configured(&self) -> bool {
@@ -90,14 +86,9 @@ impl LauncherClient {
             let prefs: Preferences = serde_json::from_value(reply["preferences"].clone()).ok()?;
             return (prefs.schema_version == 1).then_some(prefs);
         }
-        let home = std::env::var_os("HOME")?;
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| PathBuf::from(home).join(".config"));
-        let p: Preferences =
-            serde_json::from_slice(&std::fs::read(config.join("crowbaros/appearance.json")).ok()?)
-                .ok()?;
+        let path = crowbar_fs::crowbar_config_path("appearance.json").ok()?;
+        let bytes = crowbar_fs::read_regular_bounded(&path, 65_536).ok()?;
+        let p: Preferences = serde_json::from_slice(&bytes).ok()?;
         (p.schema_version == 1).then_some(p)
     }
 
@@ -111,10 +102,7 @@ impl LauncherClient {
     pub fn wallpaper_info(&self) -> Result<Option<crowbar_theme::wallpaper::Info>> {
         let reply = self.request(json!({ "op": "wallpaper_info" }))?;
         Ok(serde_json::from_value(
-            reply
-                .get("wallpaper")
-                .context("Missing wallpaper preference")?
-                .clone(),
+            reply.get("wallpaper").context("Missing wallpaper preference")?.clone(),
         )?)
     }
 
@@ -124,10 +112,7 @@ impl LauncherClient {
             json!({ "op": "wallpaper_data", "revision": revision }),
             crowbar_theme::wallpaper::MAX_DATA_REPLY_BYTES,
         )?;
-        Ok(reply["data"]
-            .as_str()
-            .context("Missing wallpaper pixels")?
-            .to_string())
+        Ok(reply["data"].as_str().context("Missing wallpaper pixels")?.to_string())
     }
 
     /// Applies an installed theme (and optional named background).
@@ -146,8 +131,7 @@ impl LauncherClient {
 
     /// Launches a `.desktop` entry synchronously through the launcher socket.
     pub fn launch_desktop_sync(&self, desktop: &str) -> Result<()> {
-        self.request(json!({ "op": "launch", "desktop": desktop }))
-            .map(drop)
+        self.request(json!({ "op": "launch", "desktop": desktop })).map(drop)
     }
 
     /// Reads a saved preference document (`"input"` or `"power"`).
@@ -247,10 +231,7 @@ impl LauncherClient {
                     return Ok(());
                 }
                 let mut child = launcher_command(&path)
-                    .current_dir(
-                        std::env::var_os("HOME")
-                            .context("HOME is required to launch applications")?,
-                    )
+                    .current_dir(std::env::var_os("HOME").context("HOME is required to launch applications")?)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -262,9 +243,7 @@ impl LauncherClient {
                         if s.success() {
                             return Ok(());
                         }
-                        bail!(
-                            "The application could not start. Try again or check its installation."
-                        )
+                        bail!("The application could not start. Try again or check its installation.")
                     }
                     if Instant::now() > deadline {
                         let _ = child.kill();
@@ -284,12 +263,7 @@ impl LauncherClient {
 
     /// Opens Base's sign-in desktop entry through the launcher service, as any app.
     pub fn launch_agent_sign_in(&self, compositor: CompositorClient, tx: Sender) {
-        self.launch_desktop_async(
-            PathBuf::from(AGENT_SIGN_IN_DESKTOP),
-            compositor,
-            tx,
-            Event::AgentLaunch,
-        );
+        self.launch_desktop_async(PathBuf::from(AGENT_SIGN_IN_DESKTOP), compositor, tx, Event::AgentLaunch);
     }
 }
 
@@ -335,14 +309,8 @@ mod tests {
             .filter(|(_, value)| value.is_none())
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
-        assert!(
-            removed.contains(&"CROWBAR_SHELL_CONTROL_FD".to_string()),
-            "{removed:?}"
-        );
-        assert!(
-            removed.contains(&"WAYLAND_SOCKET".to_string()),
-            "{removed:?}"
-        );
+        assert!(removed.contains(&"CROWBAR_SHELL_CONTROL_FD".to_string()), "{removed:?}");
+        assert!(removed.contains(&"WAYLAND_SOCKET".to_string()), "{removed:?}");
     }
 
     #[test]
@@ -365,26 +333,17 @@ mod tests {
 
         let peer = std::thread::spawn(move || {
             let expectations = [
-                (
-                    json!({"op":"apply_theme","id":"dark"}),
-                    json!({"ok":true}),
-                ),
+                (json!({"op":"apply_theme","id":"dark"}), json!({"ok":true})),
                 (
                     json!({"op":"apply_theme","id":"dark","background":"nightwatch.png"}),
                     json!({"ok":true}),
                 ),
-                (
-                    json!({"op":"cycle_background"}),
-                    json!({"ok":true}),
-                ),
+                (json!({"op":"cycle_background"}), json!({"ok":true})),
                 (
                     json!({"op":"set_volume","percent":100}),
                     json!({"ok":true,"audio":{"available":true,"volume":100,"muted":false,"sink_name":"Speakers","mic_available":false,"mic_muted":false}}),
                 ),
-                (
-                    json!({"op":"power","action":"suspend"}),
-                    json!({"ok":true}),
-                ),
+                (json!({"op":"power","action":"suspend"}), json!({"ok":true})),
             ];
             for (expected, reply) in expectations {
                 let (stream, _) = listener.accept().unwrap();
@@ -403,9 +362,7 @@ mod tests {
 
         let client = LauncherClient::with_socket(path);
         client.apply_theme("dark", None).unwrap();
-        client
-            .apply_theme("dark", Some("nightwatch.png"))
-            .unwrap();
+        client.apply_theme("dark", Some("nightwatch.png")).unwrap();
         client.cycle_background().unwrap();
         let audio = client.set_volume(140).unwrap();
         assert_eq!(audio.volume, 100);
@@ -473,10 +430,7 @@ mod tests {
 
         assert!(client.cycle_background().is_err());
         let err = client.power_action("reboot").unwrap_err();
-        assert!(
-            err.to_string().contains("Invalid launcher service response"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("Invalid launcher service response"), "{err}");
 
         peer.join().unwrap();
     }
@@ -502,10 +456,7 @@ mod tests {
         let bytes = crowbar_theme::wallpaper::encode(1, 1, [9; 16], &[1, 2, 3, 255]).unwrap();
         let (info, _) = crowbar_theme::wallpaper::decode(&bytes).unwrap();
         let expected_info = info.clone();
-        let expected_b64 = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            &bytes,
-        );
+        let expected_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
         let server_b64 = expected_b64.clone();
 
         let peer = std::thread::spawn(move || {

@@ -3,7 +3,7 @@
 //! and view/sort/inspector controls.
 
 use crate::{
-    FilesApp, FocusPath, GoBack, GoForward, PromptCancel, PromptSubmit,
+    FilesApp, FocusPath, GoBack, GoForward,
     assets::icon,
     fs_model,
     state::{Location, Overlay, PromptMode},
@@ -38,9 +38,6 @@ pub fn render_header(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> 
                 .bg(rgb(p.surface))
                 .border_1()
                 .border_color(rgb(p.focus))
-                .key_context("FilesPrompt")
-                .on_action(cx.listener(|this, _: &PromptSubmit, w, cx| this.submit_prompt(w, cx)))
-                .on_action(cx.listener(|this, _: &PromptCancel, w, cx| this.close_prompt(w, cx)))
                 .child(icon(prefix_icon, p.muted, 13.5))
                 .child(
                     div()

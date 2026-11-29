@@ -196,7 +196,7 @@ pub fn can_signal(process: &Process, person_uid: u32, own_pid: u32) -> bool {
         && process.state != "X"
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sort {
     Name,
     Pid,

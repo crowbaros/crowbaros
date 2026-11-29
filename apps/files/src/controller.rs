@@ -609,6 +609,10 @@ impl FilesController {
             home: home.clone(),
         };
 
+        let startup_error = saved
+            .persist_blocked
+            .then(|| "Saved preferences could not be loaded; existing file left unchanged.".to_string());
+
         let controller = Self {
             home,
             saved,
@@ -624,7 +628,7 @@ impl FilesController {
             prompt_pane: 0,
             overlay: None,
             status: None,
-            error: None,
+            error: startup_error,
             columns_cache: ColumnsCache::default(),
             image_probe: ImageProbeCache::default(),
             inspector_preview: TextPreviewCache::default(),
@@ -977,8 +981,16 @@ impl FilesController {
                 .map(|e| e.path.clone())
                 .or_else(|| self.pane().location.directory().map(Path::to_path_buf))
         })?;
-        let pinned = self.saved.toggle_pin(&dir);
+        let pinned = match self.saved.try_toggle_pin(&dir) {
+            Ok(pinned) => pinned,
+            Err(err) => {
+                self.status = None;
+                self.error = Some(err);
+                return None;
+            }
+        };
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("folder");
+        self.error = None;
         self.status = Some(if pinned {
             format!("Pinned “{name}”")
         } else {
@@ -2416,5 +2428,50 @@ mod tests {
         assert!(ctrl.apply_image_probe_result(reprobe.run()));
         let _ = ctrl.plan_image_release();
         assert!(!ctrl.grid_thumbnails[1].contains(&second));
+    }
+
+    #[test]
+    fn blocked_or_oversized_pin_state_surfaces_error_and_unpin_clears_stale_error() {
+        let dir = TempDir::new("pin-errors");
+
+        // Blocked startup state shows a startup error and refuses pin mutations immediately.
+        let blocked_state = SavedState {
+            persist_blocked: true,
+            ..Default::default()
+        };
+        let (mut blocked_ctrl, _, _) = FilesController::new(
+            dir.path().to_path_buf(),
+            blocked_state,
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        assert!(blocked_ctrl.error.is_some());
+        assert!(blocked_ctrl.toggle_pin_current(Some(dir.path().to_path_buf())).is_none());
+        assert!(blocked_ctrl.saved.pinned.is_empty());
+        assert!(blocked_ctrl.status.is_none());
+
+        // Pinning past the 256 KiB limit sets error; unpinning an existing pin clears it.
+        let mut full_state = SavedState::default();
+        for i in 0..3 {
+            full_state
+                .pinned
+                .push(PathBuf::from(format!("/home/crowbar/projects/pinned-folder-{i:05}")));
+        }
+        let first_pin = full_state.pinned[0].clone();
+        let (mut ctrl, _, _) = FilesController::new(
+            dir.path().to_path_buf(),
+            full_state,
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        assert!(ctrl.error.is_none());
+        let huge = PathBuf::from(format!("/home/crowbar/{}", "a".repeat(256 * 1024)));
+        assert!(ctrl.toggle_pin_current(Some(huge)).is_none());
+        assert!(ctrl.error.is_some());
+        assert!(ctrl.status.is_none());
+
+        assert!(ctrl.toggle_pin_current(Some(first_pin)).is_some());
+        assert!(ctrl.error.is_none(), "successful unpin must clear prior pin-limit error");
+        assert!(ctrl.status.as_deref().is_some_and(|s| s.starts_with("Unpinned")));
     }
 }

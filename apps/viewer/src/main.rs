@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
-use crowbar_ui::{FONT_MONO, FONT_UI, ThemeWatcher, UiPalette, load_fonts, spawn_theme_watcher};
+use crowbar_ui::{FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, watch_component_theme};
 use crowbaros_viewer::view_model;
 use crowbaros_viewer::{
     image_document::{self, LoadedImage, ViewState},
     pdf_document::{PdfDocument, SearchHit},
 };
 use gpui::{
-    Action, AnyElement, AnyWindowHandle, App, Application, Bounds, ClipboardItem, Context, Entity, FocusHandle, Image,
+    Action, AnyElement, AnyWindowHandle, Application, Bounds, ClipboardItem, Context, Entity, FocusHandle, Image,
     ImageFormat, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage,
     ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
-    actions, div, img, prelude::*, px, rgb, rgba, size, uniform_list,
+    actions, div, img, prelude::*, px, rgb, size, uniform_list,
 };
 use gpui_component::{
     Root,
@@ -116,14 +116,8 @@ struct Viewer {
 }
 impl Viewer {
     fn new(path: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let palette = ThemeWatcher::for_user()
-            .ok()
-            .map(|t| UiPalette::from_active(&t.current()))
-            .unwrap_or_default();
-        apply_theme(palette, cx);
-        spawn_theme_watcher(cx, |s, a, cx| {
-            s.palette = UiPalette::from_active(&a);
-            apply_theme(s.palette, cx);
+        let (_, palette) = watch_component_theme(cx, |s, _, palette, cx| {
+            s.palette = palette;
             cx.notify();
         });
         let mut s = Self {
@@ -743,17 +737,6 @@ impl Viewer {
         })
     }
 }
-fn apply_theme(p: UiPalette, cx: &mut App) {
-    use gpui_component::{Theme, ThemeMode};
-    Theme::change(if p.is_dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
-    let t = Theme::global_mut(cx);
-    t.font_family = FONT_UI.into();
-    t.background = rgb(p.canvas).into();
-    t.foreground = rgb(p.text).into();
-    t.border = rgb(p.line).into();
-    t.selection = rgba(p.selection_bg()).into();
-    t.caret = rgb(p.focus).into();
-}
 impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for image in self.retired.drain(..) {
@@ -1326,8 +1309,7 @@ fn main() {
     Application::new()
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx| {
-            gpui_component::init(cx);
-            load_fonts(cx);
+            bootstrap_component_app(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-o", Open, Some("Viewer")),
                 KeyBinding::new("ctrl-q", Quit, Some("Viewer")),
@@ -1356,12 +1338,6 @@ fn main() {
                 KeyBinding::new("enter", Confirm, Some("ViewerPrompt > Input")),
                 KeyBinding::new("escape", Dismiss, Some("Viewer")),
             ]);
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
             let bounds = Bounds::centered(None, size(px(1000.), px(720.)), cx);
             if let Err(e) = cx.open_window(
                 WindowOptions {

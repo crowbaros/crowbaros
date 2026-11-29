@@ -1,29 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! CrowbarOS Files typography and palette bindings backed by `crowbar-theme` and `crowbar-ui`.
 
-pub use crowbar_theme::{ActiveTheme, ThemeStore};
+pub use crowbar_theme::ActiveTheme;
 pub use crowbar_ui::{
     FONT_MONO, FONT_UI, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette as Palette,
 };
 
 /// Load the currently active theme from the person's [`ThemeStore`], falling back to Nullkeel Dark.
 pub fn load_active_theme() -> ActiveTheme {
-    ThemeStore::for_user()
-        .map(|store| store.load_active())
-        .unwrap_or_else(|_| {
-            let dark = crowbar_theme::builtin::nullkeel_dark();
-            ActiveTheme {
-                schema_version: crowbar_theme::SCHEMA_VERSION,
-                theme_id: dark.id,
-                theme_name: dark.name,
-                appearance: dark.appearance,
-                studio: false,
-                background: dark.backgrounds.first().cloned(),
-                background_path: None,
-                colors: dark.colors,
-                generation: 0,
-            }
-        })
+    crowbar_ui::load_user_active_theme()
 }
 
 #[cfg(test)]
