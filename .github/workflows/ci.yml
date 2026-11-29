@@ -109,7 +109,8 @@ jobs:
 
       - name: Lab scripts compile and pass their tests
         run: |
-          python3 -m py_compile base/*.py lab/void/*.py .github/workflows/*.py apps/shell/packaging/*.py
+          python3 -m py_compile base/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py apps/shell/packaging/*.py
+          sh -n base/checks/opencode_stub_check.sh
           python3 -m unittest discover -s base -p "test_*.py"
           python3 -m unittest discover -s lab/void -p "test_*.py"
           python3 -m unittest discover -s .github/workflows -p "test_*.py"
@@ -372,10 +373,9 @@ jobs:
       # The Void root takes about two and a half minutes to install, most of
       # it NVIDIA's DKMS build. Main saves the root it installed, keyed on
       # what decides the root and on the week, so a cached root is never more
-      # than a week behind Void. `root key` names what decides it: the code
-      # in void_base.py that installs, checks, and packs the root, what that
-      # code reads from config.json, and rootfs.sh, and nothing else in
-      # void_base.py, so a change to a boot check restores the same root.
+      # than a week behind Void. `root key` hashes `base/rootfs.py`, the
+      # `config.json` keys it reads, and `host/rootfs.sh`, and nothing else,
+      # so a change to a boot check or image script restores the same root.
       # Only that exact key is restored, never a root installed from
       # anything else. The digest is read on a line of its own, so a
       # `root key` that fails stops the job and names no root. void_base.py
