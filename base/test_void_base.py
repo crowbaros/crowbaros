@@ -1094,6 +1094,47 @@ class NvidiaCheck(unittest.TestCase):
         self.assertFalse(self.suspend(self.OPTIONS + 'options nvidia NVreg_TemporaryFilePath=/tmp\nbtrfs\n'))
 
 
+class LocaleCheck(unittest.TestCase):
+    GOOD = "conf en_US.UTF-8\nlang en_US.UTF-8\nhas C\nhas C.utf8\nhas en_US.utf8\nhas POSIX\n"
+
+    def setUp(self):
+        checks = {name: (command, ok) for name, command, ok, *_ in boot_checks.CHECKS}
+        self.command, self.passes = checks["the person's login has the locale Base sets"]
+
+    def test_the_image_generates_the_locale_that_locale_conf_sets(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('''LOCALE=$(sed -n 's/^LANG=//p' "$R/etc/locale.conf")''', script)
+        self.assertIn('sed -i "s/^#\\($LOCALE \\)/\\1/" "$R/etc/default/libc-locales"', script)
+        self.assertIn('chroot "$R" xbps-reconfigure -f glibc-locales', script)
+        self.assertLess(script.index('libc-locales"'), script.index('xbps-reconfigure -f glibc-locales'))
+        # Before the root is packed into the image.
+        self.assertLess(script.index('xbps-reconfigure -f glibc-locales'), script.index('mkfs.btrfs'))
+
+    def test_it_asks_a_login_as_the_person_and_reads_what_locale_warns(self):
+        self.assertIn('su - "$u"', self.command)
+        self.assertIn('locale 2>&1 >/dev/null', self.command)
+        self.assertIn('locale -a', self.command)
+
+    def test_the_generated_locale_with_no_warning_passes(self):
+        self.assertTrue(self.passes(self.GOOD))
+
+    def test_a_locale_glibc_lacks_fails(self):
+        self.assertFalse(self.passes(self.GOOD.replace("has en_US.utf8\n", "") +
+                                     "warn locale: Cannot set LC_CTYPE to default locale: No such file or directory\n"))
+        self.assertFalse(self.passes(self.GOOD.replace("has en_US.utf8\n", "")))
+        self.assertFalse(self.passes(self.GOOD + "warn locale: Cannot set LC_ALL to default locale\n"))
+
+    def test_a_login_without_the_systems_lang_fails(self):
+        self.assertFalse(self.passes(self.GOOD.replace("lang en_US.UTF-8", "lang ")))
+        self.assertFalse(self.passes(self.GOOD.replace("conf en_US.UTF-8", "conf ")))
+        self.assertFalse(self.passes(""))
+
+    def test_glibc_names_a_locale_by_its_charset_in_lowercase_without_dashes(self):
+        self.assertEqual(boot_checks.glibc_name("en_US.UTF-8"), "en_US.utf8")
+        self.assertEqual(boot_checks.glibc_name("de_DE.ISO-8859-15@euro"), "de_DE.iso885915@euro")
+        self.assertEqual(boot_checks.glibc_name("C"), "C")
+
+
 class AudioBluetoothAndMpv(unittest.TestCase):
     def test_pipewire_audio_ready_checks_pulse_socket_and_graph(self):
         good = (
