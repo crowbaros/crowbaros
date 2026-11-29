@@ -1,6 +1,6 @@
 # Base gives every app a session bus, a secret store, notifications, and a portal
 
-**Status:** proposed on November 29, 2026, by Jim Martin.
+**Status:** accepted on November 29, 2026, by Jim Martin. Proposed on November 29 by Jim Martin.
 
 Apps written for a Linux desktop expect four services that CrowbarOS does not have: a session bus, a store for secrets, a way to show a notification, and a portal that tells them how the desktop looks and opens a file picker for them. CrowbarOS's own apps do without. An app from xbps or from a vendor ([ADR 0040](0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)) does not, and it fails quietly.
 
