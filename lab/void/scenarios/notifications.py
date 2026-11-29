@@ -33,6 +33,17 @@ def logged(session, text):
     return session.shell_log().count(text)
 
 
+def logged_since(session, start, text):
+    """How often the shell logged `text` after the first `start` characters
+    of its log. IDs start again when the service does, and the log is kept
+    across a reboot, so a theme's pass reads only what it caused."""
+    return session.shell_log()[start:].count(text)
+
+
+def wait_logged_since(session, start, name, text, before=0, timeout=20):
+    session.wait(name, lambda: logged_since(session, start, text) > before, timeout=timeout)
+
+
 def cards_log(session):
     """The shell's lines about notifications and the lock, for a check's
     detail."""
@@ -65,13 +76,14 @@ def notification_cards(session, theme):
     records a short burst, and checks the lock drops and takes them down."""
     with session.backup_config(('crowbaros/appearance.json',), prefix='notify-check-'):
         use_theme(session, theme)
+        start = len(session.shell_log())
         time.sleep(1)
         before = session.region(f'notifications-{theme}-before', *CARDS)
 
         one = send(session, '-a', 'Files', 'Copy finished',
                    'Copied 3 files to Documents. The largest, <b>report.pdf</b>, took 2 seconds. '
                    '<a href="https://example.org">Open the folder</a>')
-        wait_logged(session, f'a card shows in {theme}', f'SHELL notification show id={one} app="Files"')
+        wait_logged_since(session, start, f'a card shows in {theme}', f'SHELL notification show id={one} app="Files"')
         time.sleep(0.5)
         session.check(f'a notification from notify-send is drawn at the top right in {theme}',
                       session.region(f'notifications-{theme}-one', *CARDS) != before)
@@ -79,9 +91,9 @@ def notification_cards(session, theme):
         two = send(session, '-a', 'Editor', '-u', 'critical', 'Unsaved changes',
                    'notes.md has changes that are not saved.')
         three = send(session, '-a', 'Monitor', '-u', 'low', 'Battery at 20%')
-        wait_logged(session, f'three cards show in {theme}', f'SHELL notification show id={three} app="Monitor"')
+        wait_logged_since(session, start, f'three cards show in {theme}', f'SHELL notification show id={three} app="Monitor"')
         session.check('a critical card stays until clicked',
-                      logged(session, f'SHELL notification show id={two} app="Editor" urgency=critical '
+                      logged_since(session, start, f'SHELL notification show id={two} app="Editor" urgency=critical '
                                       'stays=until-clicked') == 1, f'id {two!r}\n' + cards_log(session))
         time.sleep(0.5)
         session.capture(f'notifications-{theme}-three')
@@ -103,31 +115,31 @@ def notification_cards(session, theme):
         for _ in range(3):
             frame()
         four = send(session, '-a', 'Calculator', 'Copied 42', 'The result is on the clipboard.')
-        wait_logged(session, 'a fourth card shows', f'SHELL notification show id={four} app="Calculator"')
+        wait_logged_since(session, start, 'a fourth card shows', f'SHELL notification show id={four} app="Calculator"')
         for _ in range(4):
             frame()
         session.check('a fourth card pushes out the oldest that is not critical',
-                      logged(session, f'SHELL notification hide id={one} reason=pushed-out') == 1,
+                      logged_since(session, start, f'SHELL notification hide id={one} reason=pushed-out') == 1,
                       cards_log(session))
         # The pointer moves onto the card, as a person's does: one left
         # still where a new layer opened has not entered it.
         session.qmp.pointer(0.5, 0.5)
         session.click(*NEWEST)
-        wait_logged(session, 'a click dismisses a card', f'SHELL notification hide id={four} reason=dismissed')
+        wait_logged_since(session, start, 'a click dismisses a card', f'SHELL notification hide id={four} reason=dismissed')
         for _ in range(4):
             frame()
         encode_recording(frames, session.work / f'notifications-{theme}.mp4')
 
         # Locking takes every card down, and what comes while locked is
         # dropped and never drawn after.
-        locked = logged(session, 'SHELL lock open=true')
+        locked = logged_since(session, start, 'SHELL lock open=true')
         session.run('/usr/local/bin/crowbar-unlock lock')
-        wait_logged(session, 'the desktop locks', 'SHELL lock open=true', locked)
+        wait_logged_since(session, start, 'the desktop locks', 'SHELL lock open=true', locked)
         session.check('locking takes the cards down',
-                      logged(session, f'SHELL notification hide id={two} reason=locked') == 1,
+                      logged_since(session, start, f'SHELL notification hide id={two} reason=locked') == 1,
                       cards_log(session))
         while_locked = send(session, '-a', 'Files', 'While locked')
-        wait_logged(session, 'what comes while locked is dropped',
+        wait_logged_since(session, start, 'what comes while locked is dropped',
                     f'SHELL notification dropped id={while_locked} reason=locked')
         session.capture(f'notifications-{theme}-locked')
         session.unlock()
@@ -135,4 +147,4 @@ def notification_cards(session, theme):
         time.sleep(1)
         session.capture(f'notifications-{theme}-after-unlock')
         session.check('nothing sent while locked is drawn after',
-                      logged(session, f'SHELL notification show id={while_locked}') == 0)
+                      logged_since(session, start, f'SHELL notification show id={while_locked}') == 0)
