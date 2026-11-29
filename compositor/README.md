@@ -52,9 +52,11 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   new window opens inside the usable area of the output the pointer is on,
   offset from the last, opens above, and takes the keyboard, as on any
   desktop. A dialog takes it only if its parent has it.
-- **Windows maximize, go fullscreen, and snap to a half** of their output, at
-  a client's request or by Super+Up, Super+F, and Super+Left or Right, and go
-  back to where and as they floated (ADR 0020). A maximized or snapped window
+- **Windows maximize, go fullscreen, snap to a half, and close**: a window
+  maximizes, goes fullscreen, or snaps to a half of its output at a client's
+  request or by Super+Up, Super+F, and Super+Left or Right, and goes back to
+  where and as it floated (ADR 0020). Super+W asks the window with the
+  keyboard to close (`xdg_toplevel.close`). A maximized or snapped window
   fills the room the shell's layers leave and fits it again when it changes.
   A fullscreen window covers the bar and the dock, and nothing else the shell
   draws.

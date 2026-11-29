@@ -3,13 +3,18 @@
 
 use crate::common;
 
-use common::Compositor;
+use common::{Compositor, control::Control};
 use crowbar_compositor::{NEW_WINDOW_OFFSET, identity::Identity};
-use crowbar_probe::{Client, Toplevel};
+use crowbar_probe::{Client, KeyEvent, LayerRequest, Toplevel};
 use fulcrum_wire::{
     ObjectId,
     protocol::{
         wayland::{wl_output, wl_surface},
+        wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+            self,
+            anchor::{BOTTOM, LEFT, RIGHT, TOP},
+            keyboard_interactivity::EXCLUSIVE,
+        },
         xdg_shell::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
     },
 };
@@ -17,6 +22,34 @@ use fulcrum_wire::{
 const RED: u32 = 0xffff_0000;
 const BLUE: u32 = 0xff00_00ff;
 const GREEN: u32 = 0xff00_ff00;
+const KEY_SUPER: u32 = 125;
+const KEY_RIGHT_SUPER: u32 = 126;
+const KEY_SHIFT: u32 = 42;
+const KEY_CTRL: u32 = 29;
+const KEY_ALT: u32 = 56;
+const KEY_W: u32 = 17;
+
+fn chord(compositor: &Compositor, keys: &[u32]) {
+    for key in keys {
+        compositor.key(*key, true);
+    }
+    for key in keys.iter().rev() {
+        compositor.key(*key, false);
+    }
+}
+
+fn keys(client: &mut Client) -> Vec<u32> {
+    client.roundtrip().unwrap();
+    client
+        .take_keys()
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event {
+            KeyEvent::Key { key, .. } => Some(key),
+            _ => None,
+        })
+        .collect()
+}
 
 fn client(compositor: &Compositor) -> Client {
     compositor.app()
@@ -410,4 +443,191 @@ fn a_popup_below_another_cannot_be_destroyed_first() {
         popup(client, &parent, (0, 0, 10, 10), (20, 20));
         client.request(first, xdg_popup::Request::Destroy).unwrap();
     });
+}
+
+#[test]
+fn super_w_asks_only_the_focused_window_to_close() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+
+    let mut first = client(&compositor);
+    first.listen_to_keyboard().unwrap();
+    let one = first.open_toplevel("one", "test.one", (120, 80), RED).unwrap();
+
+    let mut second = client(&compositor);
+    second.listen_to_keyboard().unwrap();
+    let two = second.open_toplevel("two", "test.two", (120, 80), BLUE).unwrap();
+
+    first.roundtrip().unwrap();
+    second.roundtrip().unwrap();
+    first.take_keys().unwrap();
+    second.take_keys().unwrap();
+    // Drain the initial snapshot updates from opening the two windows.
+    let _ = control.ask(r#"{"op":"launching"}"#);
+
+    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    first.roundtrip().unwrap();
+    second.roundtrip().unwrap();
+
+    assert!(
+        second.take_event(two.toplevel, "close").is_some(),
+        "the focused window was not asked to close"
+    );
+    assert!(
+        first.take_event(one.toplevel, "close").is_none(),
+        "an unfocused window was asked to close"
+    );
+    assert!(
+        !keys(&mut second).contains(&KEY_W),
+        "the focused window heard W from Super+W"
+    );
+    assert_eq!(
+        control.ask(r#"{"op":"launching"}"#),
+        r#"{"reply":"ok"}"#,
+        "Super+W also sent a launcher event"
+    );
+    // Asking a window to close does not forcibly unmap it before the client responds.
+    assert_eq!(compositor.with(|state| state.window_rects().len()), 2);
+
+    // Once the client closes its window, no other window has focus, so Super+W does nothing.
+    second.request(two.toplevel, xdg_toplevel::Request::Destroy).unwrap();
+    second.request(two.xdg_surface, xdg_surface::Request::Destroy).unwrap();
+    second.request(two.surface, wl_surface::Request::Destroy).unwrap();
+    second.roundtrip().unwrap();
+    assert_eq!(compositor.with(|state| state.window_rects().len()), 1);
+
+    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    first.roundtrip().unwrap();
+    assert!(
+        first.take_event(one.toplevel, "close").is_none(),
+        "Super+W closed an unfocused window"
+    );
+
+    // Focusing the first window and using Right Super + W asks it to close too.
+    let (x, y) = NEW_WINDOW_OFFSET;
+    compositor.click(x + 10, y + 10);
+    chord(&compositor, &[KEY_RIGHT_SUPER, KEY_W]);
+    first.roundtrip().unwrap();
+    assert!(
+        first.take_event(one.toplevel, "close").is_some(),
+        "Right Super+W did not ask the focused window to close"
+    );
+}
+
+#[test]
+fn super_w_ignored_on_layer_focus_or_lock() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = client(&compositor);
+    app.listen_to_keyboard().unwrap();
+    let window = app.open_toplevel("app", "test.app", (120, 80), RED).unwrap();
+    app.roundtrip().unwrap();
+    app.take_keys().unwrap();
+
+    // While an exclusive layer (e.g. launcher) holds the keyboard, Super+W does not close
+    // the window underneath or the layer itself.
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+    let launcher = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-launcher",
+                layer: 3,
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                size: (200, 200),
+                exclusive_zone: 0,
+                keyboard: EXCLUSIVE,
+            },
+            GREEN,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    shell.take_keys().unwrap();
+
+    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    app.roundtrip().unwrap();
+    shell.roundtrip().unwrap();
+    assert!(
+        app.take_event(window.toplevel, "close").is_none(),
+        "Super+W closed a window behind an exclusive layer"
+    );
+    assert!(
+        shell.take_event(launcher.layer_surface, "closed").is_none(),
+        "Super+W closed a layer surface"
+    );
+    assert!(!keys(&mut shell).contains(&KEY_W), "the layer surface heard W");
+
+    // Closing the layer returns focus to the window.
+    shell
+        .request(launcher.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
+        .unwrap();
+    shell.request(launcher.surface, wl_surface::Request::Destroy).unwrap();
+    shell.roundtrip().unwrap();
+
+    // While locked, Super+W is withheld and does not close the window underneath.
+    assert_eq!(control.ask(r#"{"op":"lock"}"#), r#"{"event":"locked"}"#);
+    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+    let _lock = shell
+        .open_layer(
+            LayerRequest {
+                namespace: crowbar_compositor::lock::LOCK_NAMESPACE,
+                layer: 3,
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                size: (0, 0),
+                exclusive_zone: -1,
+                keyboard: EXCLUSIVE,
+            },
+            BLUE,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    shell.take_keys().unwrap();
+
+    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    app.roundtrip().unwrap();
+    shell.roundtrip().unwrap();
+    assert!(
+        app.take_event(window.toplevel, "close").is_none(),
+        "Super+W closed a window while locked"
+    );
+    assert!(!keys(&mut shell).contains(&KEY_W), "the lock screen heard W");
+
+    assert_eq!(control.ask(r#"{"op":"unlock"}"#), r#"{"event":"unlocked"}"#);
+    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(window.toplevel, "close").is_some(),
+        "Super+W did not close the focused window after unlock"
+    );
+}
+
+#[test]
+fn super_w_ignores_extra_modifiers() {
+    let compositor = Compositor::start();
+    let mut app = client(&compositor);
+    app.listen_to_keyboard().unwrap();
+    let window = app.open_toplevel("app", "test.app", (120, 80), RED).unwrap();
+    app.roundtrip().unwrap();
+    app.take_keys().unwrap();
+
+    for modifier in [KEY_SHIFT, KEY_CTRL, KEY_ALT] {
+        chord(&compositor, &[KEY_SUPER, modifier, KEY_W]);
+        app.roundtrip().unwrap();
+        assert!(
+            app.take_event(window.toplevel, "close").is_none(),
+            "Super+{modifier}+W asked the window to close"
+        );
+        assert!(
+            !keys(&mut app).contains(&KEY_W),
+            "Super+{modifier}+W leaked W to the client"
+        );
+    }
+
+    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(window.toplevel, "close").is_some(),
+        "plain Super+W did not ask the window to close"
+    );
 }

@@ -172,13 +172,7 @@ impl State {
     /// One of the compositor's keys asks the window with the keyboard to
     /// take a mode, or to leave it if it is in it already.
     pub(crate) fn toggle_mode(&mut self, mode: Mode) {
-        let Some(focus) = self.seat.keyboard_focus else {
-            return;
-        };
-        let Some(window) = self
-            .toplevel_of(self.root_of(focus))
-            .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
-        else {
+        let Some(window) = self.focused_window() else {
             return;
         };
         let next = if self.mode_of(window) == mode {
