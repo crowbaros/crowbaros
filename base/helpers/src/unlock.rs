@@ -11,9 +11,11 @@
 //! one is heard, one at a time.
 //!
 //! Once it has answered the shell, the password that matched unlocks the
-//! person's keyring, their secret store (ADR 0041), and is cleared. A keyring
-//! that stays locked is logged, and leaves the desktop unlocked. Locking the
-//! desktop leaves the keyring as it is.
+//! person's keyring, their secret store (ADR 0041), and is cleared. That runs
+//! on a thread of its own, one at a time, so a slow keyring never keeps the
+//! helper from answering the next unlock. A keyring that stays locked is
+//! logged, and leaves the desktop unlocked. Locking the desktop leaves the
+//! keyring as it is.
 //!
 //! `crowbar-unlock lock` asks the compositor to lock, as the suspend hook
 //! does. `crowbar-unlock hash PASSWORD` prints a hash for /etc/shadow, as the
@@ -25,6 +27,9 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 const SOCKET: &str = "/run/crowbar-unlock/socket";
@@ -43,10 +48,14 @@ pub trait Authority {
     fn tell_compositor(&mut self, op: &str) -> Result<(), String>;
     /// The wait after a wrong password, before the next is heard.
     fn pause(&mut self);
-    /// Unlocks the person's keyring with the password that unlocked the
-    /// desktop, or makes it with that password the first time.
-    fn unlock_keyring(&mut self, password: &Password) -> Result<(), String>;
+    /// What unlocks the person's keyring with the password that unlocked the
+    /// desktop, or makes it with that password the first time. It runs off
+    /// the serving loop.
+    fn keyring(&self) -> Keyring;
 }
+
+/// Unlocks the person's keyring with a password, on a thread of its own.
+pub type Keyring = Arc<dyn Fn(&Password) -> Result<(), String> + Send + Sync>;
 
 /// A password the shell sent, cleared from memory when dropped.
 pub struct Password(String);
@@ -136,18 +145,67 @@ pub fn answer(
 /// Unlocks the person's keyring with the password that matched, and logs
 /// whether it did, never the password. A keyring that stays locked, as one
 /// whose password is no longer the login's does, leaves the desktop as it is.
-pub fn unlock_keyring_and_log(authority: &mut impl Authority, password: Password) {
-    match authority.unlock_keyring(&password) {
+pub fn unlock_keyring_and_log(keyring: &Keyring, password: Password) {
+    match keyring(&password) {
         Ok(()) => println!("KEYRING unlocked"),
         Err(error) => println!("KEYRING stayed locked: {error}"),
     }
 }
 
-/// Answers one connection on the helper's socket, and logs whether it
-/// unlocked.
-pub fn serve_one(listener: &UnixListener, shell_uid: u32, authority: &mut impl Authority) {
+/// Unlocks the person's keyring off the serving loop, one unlock at a time.
+/// An unlock can take as long as its programs' timeouts, about 30 seconds
+/// when the bus or the daemon hangs, and the shell waits for its answer
+/// less than that, so the next unlock of the desktop must not wait for it.
+#[derive(Default)]
+pub struct KeyringOpener {
+    busy: Arc<AtomicBool>,
+}
+
+/// Marks the opener free again when its thread ends, even by a panic.
+struct Free(Arc<AtomicBool>);
+
+impl Drop for Free {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl KeyringOpener {
+    /// Starts unlocking the keyring with `password` on a thread of its own,
+    /// and returns that thread. While an unlock started before still runs,
+    /// this one is skipped and its password cleared at once: the one running
+    /// has the same person's password, and a second daemon started beside it
+    /// would only race it. The skip is logged.
+    pub fn open(&self, keyring: Keyring, password: Password) -> Option<JoinHandle<()>> {
+        if self.busy.swap(true, Ordering::AcqRel) {
+            println!("KEYRING skipped: an unlock before this one is still unlocking it");
+            return None;
+        }
+        let free = Free(Arc::clone(&self.busy));
+        let started = std::thread::Builder::new().name("keyring".into()).spawn(move || {
+            let _free = free;
+            unlock_keyring_and_log(&keyring, password);
+        });
+        match started {
+            Ok(thread) => Some(thread),
+            Err(error) => {
+                println!("KEYRING stayed locked: no thread to unlock it: {error}");
+                None
+            }
+        }
+    }
+}
+
+/// Answers one connection on the helper's socket, logs whether it unlocked,
+/// and returns the thread that unlocks the keyring, if one started.
+pub fn serve_one(
+    listener: &UnixListener,
+    shell_uid: u32,
+    authority: &mut impl Authority,
+    opener: &KeyringOpener,
+) -> Option<JoinHandle<()>> {
     let Ok((mut connection, _)) = listener.accept() else {
-        return;
+        return None;
     };
     let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
@@ -159,9 +217,7 @@ pub fn serve_one(listener: &UnixListener, shell_uid: u32, authority: &mut impl A
     let _ = connection.write_all(format!("{reply}\n").as_bytes());
     // The shell has its answer before the keyring is unlocked.
     drop(connection);
-    if let Some(password) = password {
-        unlock_keyring_and_log(authority, password);
-    }
+    password.and_then(|password| opener.open(authority.keyring(), password))
 }
 
 /// The system itself: /etc/shadow, the compositor's unlock socket, a real
@@ -179,17 +235,19 @@ impl Authority for System {
     fn pause(&mut self) {
         std::thread::sleep(WRONG_PAUSE);
     }
-    fn unlock_keyring(&mut self, password: &Password) -> Result<(), String> {
-        let person = sys::require(sys::account_by_uid(crate::PERSON_UID), "for the person")?;
-        let locale = app::system_locale(std::path::Path::new(app::LOCALE));
-        // As the person, in the environment the launcher gives apps and the
-        // session bus, so the daemon is as one the bus starts.
-        let as_person = |program: &str| {
-            let mut command = app::app_command(program, &person, &locale);
-            sys::run_as(&mut command, &person).map_err(|e| e.to_string())?;
-            Ok(command)
-        };
-        keyring::unlock(&as_person, password.as_str().as_bytes())
+    fn keyring(&self) -> Keyring {
+        Arc::new(|password: &Password| {
+            let person = sys::require(sys::account_by_uid(crate::PERSON_UID), "for the person")?;
+            let locale = app::system_locale(std::path::Path::new(app::LOCALE));
+            // As the person, in the environment the launcher gives apps and
+            // the session bus, so the daemon is as one the bus starts.
+            let as_person = |program: &str| {
+                let mut command = app::app_command(program, &person, &locale);
+                sys::run_as(&mut command, &person).map_err(|e| e.to_string())?;
+                Ok(command)
+            };
+            keyring::unlock(&as_person, password.as_str().as_bytes())
+        })
     }
 }
 
@@ -227,8 +285,9 @@ pub fn main(args: &[String]) -> Result<(), String> {
         [] => {
             let shell = sys::require(sys::account_by_name(SHELL), SHELL)?;
             let listener = sys::listen_as(Path::new(SOCKET), 0, shell.gid).map_err(|e| e.to_string())?;
+            let opener = KeyringOpener::default();
             loop {
-                serve_one(&listener, shell.uid, &mut System);
+                serve_one(&listener, shell.uid, &mut System, &opener);
             }
         }
         [op] if op == "lock" => tell_compositor(Path::new(COMPOSITOR), "lock"),
@@ -255,11 +314,14 @@ mod tests {
         told: Vec<String>,
         pauses: usize,
         sleep: std::time::Duration,
-        /// Each password the keyring was given.
-        keyring: Vec<String>,
+        /// Each password the keyring was given, from whichever thread.
+        opened: Arc<std::sync::Mutex<Vec<String>>>,
         /// What the keyring answers, and the compositor's refusal, if any.
         keyring_answer: Result<(), String>,
         compositor_refusal: Option<String>,
+        /// When set, each keyring unlock waits for a word on it first, as a
+        /// slow keyring would.
+        hold: Option<Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>>,
     }
 
     impl Fake {
@@ -269,10 +331,16 @@ mod tests {
                 told: vec![],
                 pauses: 0,
                 sleep: Default::default(),
-                keyring: vec![],
+                opened: Default::default(),
                 keyring_answer: Ok(()),
                 compositor_refusal: None,
+                hold: None,
             }
+        }
+
+        /// Each password the keyring was given, in order.
+        fn opened(&self) -> Vec<String> {
+            self.opened.lock().unwrap().clone()
         }
     }
 
@@ -288,9 +356,15 @@ mod tests {
             self.pauses += 1;
             std::thread::sleep(self.sleep);
         }
-        fn unlock_keyring(&mut self, password: &Password) -> Result<(), String> {
-            self.keyring.push(password.as_str().into());
-            self.keyring_answer.clone()
+        fn keyring(&self) -> Keyring {
+            let (opened, answer, hold) = (self.opened.clone(), self.keyring_answer.clone(), self.hold.clone());
+            Arc::new(move |password: &Password| {
+                if let Some(hold) = &hold {
+                    hold.lock().unwrap().recv().unwrap();
+                }
+                opened.lock().unwrap().push(password.as_str().into());
+                answer.clone()
+            })
         }
     }
 
@@ -300,7 +374,7 @@ mod tests {
         let line = format!("{}\n", json!({ "password": password }));
         let (reply, matched) = answer(SHELL_UID, SHELL_UID, &mut line.as_bytes(), fake);
         if let Some(matched) = matched {
-            unlock_keyring_and_log(fake, matched);
+            unlock_keyring_and_log(&fake.keyring(), matched);
         }
         reply
     }
@@ -311,9 +385,9 @@ mod tests {
         ask(&mut fake, "wrong");
         ask(&mut fake, "");
         ask(&mut fake, &"x".repeat(MAX_PASSWORD + 1));
-        assert!(fake.keyring.is_empty());
+        assert!(fake.opened().is_empty());
         assert_eq!(ask(&mut fake, "crowbar"), json!({"ok": true}));
-        assert_eq!(fake.keyring, ["crowbar"]);
+        assert_eq!(fake.opened(), ["crowbar"]);
         let line = b"{\"password\":\"crowbar\",\"account\":\"root\"}\n";
         assert!(
             answer(SHELL_UID, SHELL_UID, &mut line.as_slice(), &mut fake)
@@ -334,7 +408,7 @@ mod tests {
         fake.keyring_answer = Err("its password is not the login's".into());
         assert_eq!(ask(&mut fake, "crowbar"), json!({"ok": true}));
         assert_eq!(fake.told, ["unlock"]);
-        assert_eq!(fake.keyring, ["crowbar"]);
+        assert_eq!(fake.opened(), ["crowbar"]);
     }
 
     /// Before an unlock, nothing reads a secret: a desktop the compositor
@@ -344,43 +418,93 @@ mod tests {
         let mut fake = Fake::new("crowbar");
         fake.compositor_refusal = Some("not now".into());
         assert_eq!(ask(&mut fake, "crowbar"), json!({"ok": false, "error": "not now"}));
-        assert!(fake.keyring.is_empty());
+        assert!(fake.opened().is_empty());
     }
 
     /// Over the socket, the shell has its answer before the keyring is
     /// unlocked, so a slow keyring never holds the desktop locked.
     #[test]
     fn over_its_socket_the_shell_is_answered_before_the_keyring_is_unlocked() {
-        struct Slow(Fake, std::sync::mpsc::Receiver<()>);
-        impl Authority for Slow {
-            fn stored_hash(&self) -> Option<Vec<u8>> {
-                self.0.stored_hash()
-            }
-            fn tell_compositor(&mut self, op: &str) -> Result<(), String> {
-                self.0.tell_compositor(op)
-            }
-            fn pause(&mut self) {
-                self.0.pause()
-            }
-            fn unlock_keyring(&mut self, password: &Password) -> Result<(), String> {
-                // Waits until the shell has read its answer.
-                self.1.recv().unwrap();
-                self.0.unlock_keyring(password)
-            }
-        }
         let dir = crate::sys::tests::TempDir::new();
         let path = dir.0.join("socket");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let (answered, heard) = std::sync::mpsc::channel();
-        let mut slow = Slow(Fake::new("crowbar"), heard);
+        let mut fake = Fake::new("crowbar");
+        fake.hold = Some(Arc::new(std::sync::Mutex::new(heard)));
         let asker = std::thread::spawn(move || {
             let reply = ask_socket(&path, "crowbar");
+            // The keyring waits until the shell has read its answer.
             answered.send(()).unwrap();
             reply
         });
-        serve_one(&listener, crate::sys::uid(), &mut slow);
+        let opener = KeyringOpener::default();
+        let opening = serve_one(&listener, crate::sys::uid(), &mut fake, &opener);
         assert_eq!(asker.join().unwrap(), Some(json!({"ok": true})));
-        assert_eq!(slow.0.keyring, ["crowbar"]);
+        opening.unwrap().join().unwrap();
+        assert_eq!(fake.opened(), ["crowbar"]);
+    }
+
+    /// A keyring that takes its whole timeout, as a hung bus makes it, does
+    /// not keep the next unlock of the desktop from being answered at once,
+    /// and that unlock's keyring unlock is skipped while the first runs. Once
+    /// the first ends, the next is heard again.
+    #[test]
+    fn while_the_keyring_is_still_unlocking_the_next_unlock_is_answered() {
+        let dir = crate::sys::tests::TempDir::new();
+        let path = dir.0.join("socket");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (release, held) = std::sync::mpsc::channel();
+        let mut fake = Fake::new("crowbar");
+        fake.hold = Some(Arc::new(std::sync::Mutex::new(held)));
+        let opened = fake.opened.clone();
+        let asker = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let first = ask_socket(&path, "crowbar");
+                // The desktop locked again and the person typed it again,
+                // while the first keyring unlock still runs.
+                let second = ask_socket(&path, "crowbar");
+                let opened_by_then = opened.lock().unwrap().len();
+                // One for the first keyring unlock and one for the third
+                // below; a keyring unlock the second started would take
+                // that one, and not hang the test.
+                release.send(()).unwrap();
+                release.send(()).unwrap();
+                (first, second, opened_by_then)
+            })
+        };
+        let opener = KeyringOpener::default();
+        let first = serve_one(&listener, crate::sys::uid(), &mut fake, &opener);
+        let second = serve_one(&listener, crate::sys::uid(), &mut fake, &opener);
+        let (first_reply, second_reply, opened_by_then) = asker.join().unwrap();
+        assert_eq!(first_reply, Some(json!({"ok": true})));
+        assert_eq!(second_reply, Some(json!({"ok": true})));
+        assert_eq!(opened_by_then, 0);
+        assert!(second.is_none(), "a second keyring unlock started beside the first");
+        first.unwrap().join().unwrap();
+        assert_eq!(fake.opened(), ["crowbar"]);
+        // The first has ended, so the next unlock unlocks the keyring again.
+        let asker = std::thread::spawn(move || ask_socket(&path, "crowbar"));
+        let third = serve_one(&listener, crate::sys::uid(), &mut fake, &opener);
+        assert_eq!(asker.join().unwrap(), Some(json!({"ok": true})));
+        third.unwrap().join().unwrap();
+        assert_eq!(fake.opened(), ["crowbar", "crowbar"]);
+        assert_eq!(fake.told, ["unlock", "unlock", "unlock"]);
+    }
+
+    /// A keyring unlock that panics leaves the opener free for the next.
+    #[test]
+    fn a_keyring_unlock_that_panics_does_not_keep_the_next_from_running() {
+        let opener = KeyringOpener::default();
+        let panics: Keyring = Arc::new(|_: &Password| panic!("the keyring broke"));
+        assert!(opener.open(panics, Password("crowbar".into())).unwrap().join().is_err());
+        let fake = Fake::new("crowbar");
+        opener
+            .open(fake.keyring(), Password("crowbar".into()))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(fake.opened(), ["crowbar"]);
     }
 
     #[test]
@@ -484,6 +608,9 @@ mod tests {
     /// goes unread, and closing with it unread may reset the connection.
     fn ask_socket(path: &std::path::Path, password: &str) -> Option<serde_json::Value> {
         let mut stream = UnixStream::connect(path).unwrap();
+        // Longer than any helper here takes to answer, and shorter than a
+        // test run, so a helper that does not answer fails the test.
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         writeln!(stream, "{}", json!({ "password": password })).ok()?;
         let mut reply = String::new();
         stream.read_to_string(&mut reply).ok()?;
@@ -505,7 +632,7 @@ mod tests {
             })
             .collect();
         for _ in 0..3 {
-            serve_one(&listener, crate::sys::uid(), &mut fake);
+            serve_one(&listener, crate::sys::uid(), &mut fake, &KeyringOpener::default());
         }
         let mut waits: Vec<_> = askers.into_iter().map(|a| a.join().unwrap()).collect();
         waits.sort_by_key(|(_, wait)| *wait);
@@ -601,7 +728,7 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let mut fake = Fake::new("crowbar");
         let asker = std::thread::spawn(move || ask_socket(&path, "crowbar"));
-        serve_one(&listener, crate::sys::uid() + 1, &mut fake);
+        serve_one(&listener, crate::sys::uid() + 1, &mut fake, &KeyringOpener::default());
         if let Some(reply) = asker.join().unwrap() {
             assert_eq!(reply, json!({"ok": false, "error": "Only the shell may ask to unlock"}));
         }

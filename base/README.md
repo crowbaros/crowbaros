@@ -255,7 +255,10 @@ says. Nothing in the desktop runs as root to start an app.
   the unlock helper has answered the lock screen, it gives the password that
   matched to `gnome-keyring-daemon --replace --unlock`, run as the person in
   the apps' environment, on its standard input alone, and then clears its
-  own copy.
+  own copy. It does that on a thread of its own, one at a time, so a slow
+  keyring never keeps it from answering the next unlock; an unlock that
+  comes while the keyring is still being unlocked leaves it to the one
+  before.
   That daemon unlocks the login keyring, or makes it the first time, and
   takes the place of any the session bus started on demand. Before the first
   unlock, there is no keyring to read. Locking the desktop leaves the keyring
