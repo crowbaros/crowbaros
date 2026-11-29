@@ -15,7 +15,7 @@ use crate::{
     },
     chrome,
     composer::Composer,
-    compositor, input,
+    compositor,
     ui::{Model, close_active_popover, layer, layer_with_margin},
 };
 
@@ -393,8 +393,8 @@ pub struct AgentSurface {
     pub(crate) model: Entity<Model>,
     pub(crate) focus: FocusHandle,
     pub(crate) input: Entity<Composer>,
-    pub(crate) project_name_input: Entity<input::TextInput>,
-    pub(crate) project_folder_input: Entity<input::TextInput>,
+    pub(crate) project_name_input: Entity<crowbar_ui::TextInput>,
+    pub(crate) project_folder_input: Entity<crowbar_ui::TextInput>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) scroll_to_bottom: bool,
     pub(crate) output: String,
@@ -415,19 +415,34 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Self {
         let palette = model.read(cx).palette();
+        let ui_palette = palette.to_ui_palette();
         let input = cx.new(|cx| {
             let mut composer = Composer::new("Ask the Agent. / for commands", 16384, cx);
             composer.palette = palette;
             composer
         });
         let project_name_input = cx.new(|cx| {
-            let mut field = input::TextInput::with_placeholder("Project name", 128, cx);
-            field.palette = palette;
+            let mut field = crowbar_ui::TextInput::new("Project name", 128, cx)
+                .with_style(crowbar_ui::TextInputStyle::Bare)
+                .with_text_size(15.)
+                .with_line_height(22.)
+                .with_inner_height(30.)
+                .with_inner_padding(4.)
+                .with_tab_stop(false)
+                .with_submit_cancel_keys(false);
+            field.set_palette(ui_palette);
             field
         });
         let project_folder_input = cx.new(|cx| {
-            let mut field = input::TextInput::with_placeholder("~/Projects/<name>", 512, cx);
-            field.palette = palette;
+            let mut field = crowbar_ui::TextInput::new("~/Projects/<name>", 512, cx)
+                .with_style(crowbar_ui::TextInputStyle::Bare)
+                .with_text_size(15.)
+                .with_line_height(22.)
+                .with_inner_height(30.)
+                .with_inner_padding(4.)
+                .with_tab_stop(false)
+                .with_submit_cancel_keys(false);
+            field.set_palette(ui_palette);
             field
         });
         let focus = cx.focus_handle();
@@ -440,14 +455,14 @@ impl AgentSurface {
             this.apply_effects(effects, None, cx);
         });
         let project_name_sub = cx.observe(&project_name_input, |this, name_input, cx| {
-            let name = name_input.read(cx).query();
+            let name = name_input.read(cx).text().to_string();
             let effects = this.model.update(cx, |m, _| {
                 m.agent.handle_intent(AgentIntent::ProjectNameChanged(name))
             });
             this.apply_effects(effects, None, cx);
         });
         let project_folder_sub = cx.observe(&project_folder_input, |this, folder_input, cx| {
-            let folder = folder_input.read(cx).query();
+            let folder = folder_input.read(cx).text().to_string();
             let effects = this.model.update(cx, |m, _| {
                 m.agent
                     .handle_intent(AgentIntent::ProjectFolderChanged(folder))
@@ -496,11 +511,12 @@ impl AgentSurface {
     /// `Render::render` performs zero entity updates.
     pub fn sync_palette(&mut self, cx: &mut Context<Self>) {
         let p = self.model.read(cx).palette();
+        let ui_p = p.to_ui_palette();
         self.input.update(cx, |input, _| input.palette = p);
         self.project_name_input
-            .update(cx, |input, _| input.palette = p);
+            .update(cx, |input, _| input.set_palette(ui_p));
         self.project_folder_input
-            .update(cx, |input, _| input.palette = p);
+            .update(cx, |input, _| input.set_palette(ui_p));
         cx.notify();
     }
 
@@ -563,13 +579,13 @@ impl AgentSurface {
                 }
             }
             ViewEffect::SetProjectNameText(text) => {
-                if self.project_name_input.read(cx).query() != text {
+                if self.project_name_input.read(cx).text() != text {
                     self.project_name_input
                         .update(cx, |input, cx| input.set_text(text, cx));
                 }
             }
             ViewEffect::SetProjectFolderText(text) => {
-                if self.project_folder_input.read(cx).query() != text {
+                if self.project_folder_input.read(cx).text() != text {
                     self.project_folder_input
                         .update(cx, |input, cx| input.set_text(text, cx));
                 }

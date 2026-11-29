@@ -14,7 +14,7 @@ crowbar-calc = { path = "../../libs/crowbar-calc" }
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland"], optional = true }
 gpui-component = { version = "=0.5.1", optional = true }
 gpui-component-assets = { version = "=0.5.1", optional = true }
-crowbar-ui = { path = "../../libs/crowbar-ui", optional = true }
+crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], optional = true }
 
 [patch.crates-io]
 gpui = { path = "../shell/gpui-source" }

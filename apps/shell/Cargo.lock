@@ -1247,6 +1247,13 @@ name = "crowbar-calc"
 version = "0.1.0"
 
 [[package]]
+name = "crowbar-fs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "crowbar-ipc"
 version = "0.1.0"
 dependencies = [
@@ -1259,8 +1266,19 @@ dependencies = [
 name = "crowbar-theme"
 version = "0.1.0"
 dependencies = [
+ "crowbar-fs",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "crowbar-ui"
+version = "0.1.0"
+dependencies = [
+ "crowbar-theme",
+ "gpui",
+ "libc",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -1271,8 +1289,10 @@ dependencies = [
  "base64",
  "chrono",
  "crowbar-calc",
+ "crowbar-fs",
  "crowbar-ipc",
  "crowbar-theme",
+ "crowbar-ui",
  "env_logger",
  "futures",
  "gpui",
@@ -1281,7 +1301,6 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
- "unicode-segmentation",
 ]
 
 [[package]]

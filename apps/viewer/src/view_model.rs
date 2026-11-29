@@ -2,9 +2,8 @@
 //! Small state transitions shared by Viewer input and asynchronous page work.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::ops::Range;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 
 /// One bounded batch belongs to a document generation, never to whichever
@@ -213,92 +212,28 @@ pub fn next_search_match(current: Option<usize>, count: usize, backwards: bool) 
 /// stays literal. Native non-UTF-8 names and percent-encoded Unix bytes survive.
 /// Remote hosts, other URL schemes, URL queries/fragments, and NULs are refused.
 pub fn parse_open_path(value: &OsStr) -> Result<PathBuf, String> {
-    let bytes = value.as_bytes();
-    if bytes.is_empty() {
+    if value.is_empty() {
         return Err("Enter an image or PDF path.".into());
     }
-    if bytes.contains(&0) {
-        return Err("A file path cannot contain a NUL byte.".into());
-    }
-    let Some(colon) = bytes.iter().position(|byte| *byte == b':') else {
-        return Ok(PathBuf::from(value));
-    };
-    let scheme = &bytes[..colon];
-    let is_scheme = scheme.first().is_some_and(u8::is_ascii_alphabetic)
-        && scheme
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(byte));
-    if !is_scheme {
-        return Ok(PathBuf::from(value));
-    }
-    if !scheme.eq_ignore_ascii_case(b"file") {
-        // A colon can occur in a normal Unix filename. Interpret it as a URL
-        // only when its syntax is unmistakable or it is a common remote URL.
-        if bytes[colon + 1..].starts_with(b"//")
-            || scheme.eq_ignore_ascii_case(b"http")
-            || scheme.eq_ignore_ascii_case(b"https")
-        {
-            return Err("Viewer opens local files. Save this document first.".into());
+    crowbar_fs::parse_open_path(value).map_err(|err| match err {
+        crowbar_fs::FileUriError::RemoteScheme => {
+            "Viewer opens local files. Save this document first.".into()
         }
-        return Ok(PathBuf::from(value));
-    }
-    let mut path = &bytes[colon + 1..];
-    if let Some(rest) = path.strip_prefix(b"//") {
-        let slash = rest
-            .iter()
-            .position(|byte| *byte == b'/')
-            .ok_or_else(|| "A file URL needs an absolute path.".to_string())?;
-        let host = &rest[..slash];
-        if !host.is_empty() && !host.eq_ignore_ascii_case(b"localhost") {
-            return Err("Viewer opens file URLs on this machine only.".into());
+        crowbar_fs::FileUriError::RemoteHost => {
+            "Viewer opens file URLs on this machine only.".into()
         }
-        path = &rest[slash..];
-    }
-    if !path.starts_with(b"/") {
-        return Err("A file URL needs an absolute path.".into());
-    }
-    if path.contains(&b'?') || path.contains(&b'#') {
-        return Err("A file URL must not contain a query or fragment.".into());
-    }
-    let mut decoded = Vec::with_capacity(path.len());
-    let mut index = 0;
-    while index < path.len() {
-        let byte = if path[index] == b'%' {
-            let pair = path
-                .get(index + 1..index + 3)
-                .ok_or_else(|| "The file URL contains an incomplete escape.".to_string())?;
-            let high = hex_digit(pair[0]);
-            let low = hex_digit(pair[1]);
-            let (Some(high), Some(low)) = (high, low) else {
-                return Err("The file URL contains an invalid escape.".into());
-            };
-            index += 3;
-            high * 16 + low
-        } else {
-            let byte = path[index];
-            index += 1;
-            byte
-        };
-        if byte == 0 {
-            return Err("A file path cannot contain a NUL byte.".into());
+        crowbar_fs::FileUriError::InvalidFileUri => "A file URL needs a valid absolute path.".into(),
+        crowbar_fs::FileUriError::InvalidPercentEncoding => {
+            "The file URL contains an invalid escape.".into()
         }
-        decoded.push(byte);
-    }
-    Ok(PathBuf::from(OsString::from_vec(decoded)))
-}
-
-fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+        crowbar_fs::FileUriError::NullByte => "A file path cannot contain a NUL byte.".into(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStrExt;
 
     #[test]
     fn thumbnail_requests_follow_the_rail_without_loading_document_pages() {

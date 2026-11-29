@@ -4,7 +4,7 @@
 
 use super::{GRID_GAP, GRID_PADDING, GRID_TILE};
 use crate::{
-    FilesApp, PromptCancel, PromptSubmit,
+    FilesApp,
     assets::{elide_end, icon},
     fs_model::{self, Entry},
     state::{ClipboardOp, Location, PromptMode, ViewMode},
@@ -575,9 +575,6 @@ pub fn render_center_bars(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .key_context("FilesPrompt")
-                .on_action(cx.listener(|this, _: &PromptSubmit, w, cx| this.submit_prompt(w, cx)))
-                .on_action(cx.listener(|this, _: &PromptCancel, w, cx| this.close_prompt(w, cx)))
                 .child(
                     div()
                         .text_size(px(TEXT_LABEL))

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-use crowbar_ui::{FONT_MONO, FONT_UI, UiPalette};
-use gpui::{App, px, rgb, rgba};
+use crowbar_ui::{UiPalette, sync_component_theme};
+use gpui::{App, px, rgb};
+use gpui_component::Theme;
 use gpui_component::highlighter::{SyntaxColors, ThemeStyle};
-use gpui_component::{Theme, ThemeMode};
 use std::sync::Arc;
 
 // The component exposes its token style through the theme configuration format.
@@ -14,17 +14,9 @@ fn token(color: u32) -> Option<ThemeStyle> {
 }
 
 pub fn apply(p: UiPalette, cx: &mut App) {
-    Theme::change(if p.is_dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+    sync_component_theme(p, cx);
     let theme = Theme::global_mut(cx);
-    theme.font_family = FONT_UI.into();
-    theme.mono_font_family = FONT_MONO.into();
     theme.mono_font_size = px(14.);
-    theme.background = rgb(p.canvas).into();
-    theme.foreground = rgb(p.text).into();
-    theme.caret = rgb(p.focus).into();
-    theme.selection = rgba(p.selection_bg()).into();
-    theme.border = rgb(p.line).into();
-    theme.ring = rgb(p.focus).into();
     let style = &mut Arc::make_mut(&mut theme.highlight_theme).style;
     let accent = token(p.focus);
     let literal = token(p.success);

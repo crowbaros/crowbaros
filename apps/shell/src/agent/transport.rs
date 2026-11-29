@@ -93,14 +93,8 @@ pub(super) fn write_picks(path: Option<&Path>, model: Option<&str>, effort: Opti
     let Some(path) = path else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     let body = serde_json::json!({ "model": model, "effort": effort }).to_string();
-    if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let _ = crowbar_fs::write_private_atomic(path, body.as_bytes());
 }
 
 fn default_thread_state_path() -> Option<PathBuf> {
@@ -115,7 +109,8 @@ fn default_thread_state_path() -> Option<PathBuf> {
 
 pub(super) fn load_saved_thread(path: Option<&Path>) -> Option<String> {
     let path = path?;
-    let raw = std::fs::read_to_string(path).ok()?;
+    let bytes = crowbar_fs::read_regular_bounded(path, 4096).ok()?;
+    let raw = String::from_utf8(bytes).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         None
@@ -130,15 +125,7 @@ pub(super) fn save_active_thread(path: Option<&Path>, thread: Option<&str>) {
     };
     match thread {
         Some(tid) if !tid.trim().is_empty() => {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-            if std::fs::write(&tmp, format!("{tid}\n")).is_ok()
-                && std::fs::rename(&tmp, path).is_err()
-            {
-                let _ = std::fs::remove_file(&tmp);
-            }
+            let _ = crowbar_fs::write_private_atomic(path, format!("{tid}\n").as_bytes());
         }
         _ => {
             let _ = std::fs::remove_file(path);

@@ -2,11 +2,8 @@
 //! Default Applications management via `$XDG_CONFIG_HOME/mimeapps.list`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AppCategory {
@@ -189,43 +186,19 @@ impl MimeApps {
 }
 
 pub fn user_mimeapps_path() -> Result<PathBuf, String> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|p| PathBuf::from(p).is_absolute())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))
-        .ok_or("Cannot find your configuration directory.")?;
+    let base = crowbar_fs::xdg_config_dir()
+        .map_err(|_| "Cannot find your configuration directory.".to_string())?;
     Ok(base.join("mimeapps.list"))
 }
 
 pub fn save_mimeapps_atomic(path: &Path, mimeapps: &MimeApps) -> Result<(), String> {
-    let parent = path.parent().ok_or("Invalid mimeapps.list path.")?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(|e| format!("Could not create config directory: {e}"))?;
     let content = mimeapps.serialize();
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let tmp = parent.join(format!(".mimeapps.list.tmp.{}.{stamp}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o644)
-        .open(&tmp)
-        .map_err(|e| format!("Could not stage mimeapps.list: {e}"))?;
-    file.write_all(content.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("Could not write mimeapps.list: {e}")
-        })?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Could not save mimeapps.list: {e}")
-    })
+    crowbar_fs::write_atomic(
+        path,
+        content.as_bytes(),
+        crowbar_fs::WriteOptions::private().with_file_mode(0o644),
+    )
+    .map_err(|e| format!("Could not save mimeapps.list: {e}"))
 }
 
 struct DesktopInfo {

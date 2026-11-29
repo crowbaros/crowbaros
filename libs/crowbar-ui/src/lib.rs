@@ -1,19 +1,34 @@
 // SPDX-License-Identifier: MIT
 //! Shared CrowbarOS GPUI 0.2.2 UI library: typography, live theme following,
-//! and standard themed primitives matching `DESIGN.md`.
+//! text editing (`TextBuffer` / `TextInput`), `DraftGuard`, `FocusPool`,
+//! optional `gpui-component` theme synchronization, and standard primitives matching `DESIGN.md`.
 
 pub use crowbar_theme;
 
 pub mod components;
+pub mod draft;
+pub mod focus;
+pub mod text_buffer;
 pub mod text_input;
 pub mod theme;
 
 pub use components::{
-    ButtonVariant, action_chip, badge, button, card, divider, section_header, sidebar, status_footer, swatch_strip,
+    ButtonVariant, action_button, action_chip, badge, bind_activate, button, card, confirm_bar,
+    divider, is_activate_key, prompt_bar, section_header, sidebar, status_footer, swatch_strip,
     titlebar,
 };
-pub use text_input::{TextInput, TextInputEvent, TextInputState, bind_text_input_keys};
-pub use theme::{DEFAULT_WATCH_INTERVAL, ThemeWatcher, UiPalette, spawn_theme_watcher, spawn_theme_watcher_with};
+pub use draft::DraftGuard;
+pub use focus::FocusPool;
+pub use text_buffer::{OverflowPolicy, TextBuffer, TextBufferMode};
+pub use text_input::{
+    TextInput, TextInputEvent, TextInputState, TextInputStyle, bind_text_input_keys,
+};
+#[cfg(feature = "gpui-component")]
+pub use theme::{sync_component_theme, watch_component_theme};
+pub use theme::{
+    DEFAULT_WATCH_INTERVAL, ThemeWatcher, UiPalette, load_user_active_theme, load_user_palette,
+    spawn_theme_watcher, spawn_theme_watcher_with, watch_user_palette, watch_user_theme,
+};
 
 use std::borrow::Cow;
 
@@ -58,4 +73,28 @@ pub fn load_fonts(cx: &mut gpui::App) {
             Cow::Borrowed(include_bytes!("../fonts/IBMPlexMono-Regular.ttf")),
         ])
         .expect("bundled CrowbarOS fonts must load");
+}
+
+/// Quit the GPUI application automatically once its last window closes.
+pub fn quit_on_last_window(cx: &mut gpui::App) {
+    cx.on_window_closed(|cx| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+}
+
+/// Standard native CrowbarOS app bootstrap: loads bundled fonts and installs quit-on-last-window.
+pub fn bootstrap_app(cx: &mut gpui::App) {
+    load_fonts(cx);
+    quit_on_last_window(cx);
+}
+
+/// Standard `gpui-component` app bootstrap: initializes `gpui_component`, loads bundled fonts,
+/// and installs quit-on-last-window.
+#[cfg(feature = "gpui-component")]
+pub fn bootstrap_component_app(cx: &mut gpui::App) {
+    gpui_component::init(cx);
+    bootstrap_app(cx);
 }

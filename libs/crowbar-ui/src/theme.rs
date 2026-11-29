@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Live GPUI theme palette and filesystem change watcher backed by `crowbar-theme`.
+//! Live GPUI theme palette, filesystem change watcher backed by `crowbar-theme`,
+//! and optional `gpui-component` theme synchronization.
 
 use crowbar_theme::{ActiveTheme, Theme, ThemeColors, ThemeStore, contrast_ratio};
 use std::time::Duration;
@@ -98,6 +99,19 @@ impl Default for UiPalette {
     }
 }
 
+/// Load the person's active [`ActiveTheme`] from [`ThemeStore::for_user`], falling back to
+/// Nullkeel Dark when user theme storage is unavailable.
+pub fn load_user_active_theme() -> ActiveTheme {
+    ThemeStore::for_user()
+        .map(|store| store.load_active())
+        .unwrap_or_else(|_| ActiveTheme::fallback())
+}
+
+/// Load the person's active [`UiPalette`], falling back to Nullkeel Dark.
+pub fn load_user_palette() -> UiPalette {
+    UiPalette::from_active(&load_user_active_theme())
+}
+
 /// Lightweight change detector around [`ThemeStore`] using [`ThemeStore::active_fingerprint`].
 #[derive(Clone, Debug)]
 pub struct ThemeWatcher {
@@ -167,6 +181,81 @@ where
         return;
     };
     spawn_theme_watcher_with(watcher, DEFAULT_WATCH_INTERVAL, cx, on_change);
+}
+
+/// Load the initial user [`ActiveTheme`], snapshot its fingerprint, and spawn a live watcher
+/// that delivers subsequent theme updates to `on_change`.
+pub fn watch_user_theme<T, F>(cx: &mut gpui::Context<T>, on_change: F) -> ActiveTheme
+where
+    T: 'static,
+    F: FnMut(&mut T, ActiveTheme, &mut gpui::Context<T>) + 'static,
+{
+    match ThemeWatcher::for_user() {
+        Ok(watcher) => {
+            let initial = watcher.current();
+            spawn_theme_watcher_with(watcher, DEFAULT_WATCH_INTERVAL, cx, on_change);
+            initial
+        }
+        Err(_) => ActiveTheme::fallback(),
+    }
+}
+
+/// Load the initial user [`UiPalette`] and spawn a live watcher that delivers updated palettes.
+pub fn watch_user_palette<T, F>(cx: &mut gpui::Context<T>, mut on_change: F) -> UiPalette
+where
+    T: 'static,
+    F: FnMut(&mut T, UiPalette, &mut gpui::Context<T>) + 'static,
+{
+    let active = watch_user_theme(cx, move |entity, active, cx| {
+        on_change(entity, UiPalette::from_active(&active), cx);
+    });
+    UiPalette::from_active(&active)
+}
+
+/// Synchronize `gpui_component::Theme` with a CrowbarOS [`UiPalette`].
+#[cfg(feature = "gpui-component")]
+pub fn sync_component_theme(palette: UiPalette, cx: &mut gpui::App) {
+    use gpui::{rgb, rgba};
+    use gpui_component::{Theme, ThemeMode};
+
+    Theme::change(
+        if palette.is_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
+    let theme = Theme::global_mut(cx);
+    theme.font_family = crate::FONT_UI.into();
+    theme.mono_font_family = crate::FONT_MONO.into();
+    theme.colors.background = rgb(palette.canvas).into();
+    theme.colors.foreground = rgb(palette.text).into();
+    theme.colors.border = rgb(palette.line).into();
+    theme.colors.ring = rgb(palette.focus).into();
+    theme.colors.caret = rgb(palette.focus).into();
+    theme.colors.selection = rgba(palette.selection_bg()).into();
+    theme.colors.input = rgb(palette.surface).into();
+    theme.colors.muted_foreground = rgb(palette.muted).into();
+}
+
+/// Load the initial user [`ActiveTheme`], sync `gpui_component::Theme`, and spawn a live watcher
+/// that automatically re-syncs `gpui_component::Theme` before invoking `on_change`.
+#[cfg(feature = "gpui-component")]
+pub fn watch_component_theme<T, F>(cx: &mut gpui::Context<T>, mut on_change: F) -> (ActiveTheme, UiPalette)
+where
+    T: 'static,
+    F: FnMut(&mut T, ActiveTheme, UiPalette, &mut gpui::Context<T>) + 'static,
+{
+    let active = watch_user_theme(cx, move |entity, active, cx| {
+        let palette = UiPalette::from_active(&active);
+        sync_component_theme(palette, cx);
+        on_change(entity, active, palette, cx);
+    });
+    let palette = UiPalette::from_active(&active);
+    sync_component_theme(palette, cx);
+    (active, palette)
 }
 
 /// Spawn a GPUI theme watcher task with a custom [`ThemeWatcher`] and poll interval.
@@ -291,8 +380,6 @@ mod tests {
         assert_eq!(paper.surface, 0xeae3d7);
         assert_eq!(paper.focus, 0x526c6c);
 
-        // Even if ActiveTheme carries light colors, `studio = true` MUST override
-        // to ThemeColors::studio_neutral() and dark=true.
         let studio = UiPalette::from_active(&make_active(builtin::nullkeel_light(), true));
         let neutral = ThemeColors::studio_neutral();
         assert!(studio.is_dark);
@@ -323,23 +410,18 @@ mod tests {
         let fx = TempStore::new("watcher");
         let mut watcher = ThemeWatcher::new(fx.store.clone());
 
-        // Initially no theme file exists; poll reports no change.
         assert_eq!(watcher.last_fingerprint(), None);
         assert!(watcher.poll().is_none());
         assert_eq!(watcher.current().theme_id, "nullkeel-dark");
 
-        // Applying a theme creates current-theme.json and triggers poll().
         fx.store.apply_theme("tokyo-night", None, Some(false)).unwrap();
         let changed = watcher.poll().expect("watcher must detect initial theme write");
         assert_eq!(changed.theme_id, "tokyo-night");
         assert_eq!(changed.appearance, Appearance::Dark);
         assert!(!changed.studio);
         assert!(watcher.last_fingerprint().is_some());
-
-        // Polling again without disk writes returns None.
         assert!(watcher.poll().is_none());
 
-        // Switching to a different theme updates fingerprint and returns the new theme.
         std::thread::sleep(Duration::from_millis(10));
         fx.store.apply_theme("catppuccin-mocha", None, Some(false)).unwrap();
         let next = watcher.poll().expect("watcher must detect theme switch");
@@ -347,14 +429,12 @@ mod tests {
         assert_eq!(UiPalette::from_active(&next).canvas, 0x1e1e2e);
         assert!(watcher.poll().is_none());
 
-        // Enabling Studio Mode triggers a change and yields studio neutral palette.
         std::thread::sleep(Duration::from_millis(10));
         fx.store.apply_theme("catppuccin-mocha", None, Some(true)).unwrap();
         let studio = watcher.poll().expect("watcher must detect studio toggle");
         assert!(studio.studio);
         assert_eq!(UiPalette::from_active(&studio), UiPalette::studio_neutral());
 
-        // Removing current-theme.json + appearance.json triggers fallback change.
         fs::remove_file(fx.store.current_theme_path()).unwrap();
         fs::remove_file(fx.store.appearance_path()).unwrap();
         let fallback = watcher.poll().expect("watcher must detect theme file removal");
@@ -362,7 +442,6 @@ mod tests {
         assert_eq!(watcher.last_fingerprint(), None);
         assert!(watcher.poll().is_none());
 
-        // sync_fingerprint suppresses a change event for self-initiated writes.
         fx.store.apply_theme("nord", None, Some(false)).unwrap();
         watcher.sync_fingerprint();
         assert!(watcher.poll().is_none());
@@ -412,7 +491,6 @@ mod tests {
         assert_eq!(UiPalette::from_active(&light).canvas, 0xf4f7f9);
         assert!(watcher.poll().is_none());
 
-        // Even after current-theme.json exists, a newer appearance.json still triggers a refresh.
         fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
         let dark = watcher.poll().expect("watcher detects apply_theme");
         assert_eq!(dark.theme_id, "nullkeel-dark");
@@ -428,5 +506,29 @@ mod tests {
             .expect("watcher detects newer appearance.json over current-theme.json");
         assert_eq!(paper.theme_id, "warm-paper");
         assert_eq!(UiPalette::from_active(&paper).canvas, 0xf7f2e8);
+    }
+
+    #[cfg(feature = "gpui-component")]
+    #[gpui::test]
+    fn sync_component_theme_sets_all_palette_and_font_roles(cx: &mut gpui::TestAppContext) {
+        use gpui::{rgb, rgba};
+        use gpui_component::Theme;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let light = UiPalette::from_theme(&builtin::nullkeel_light());
+            sync_component_theme(light, cx);
+            let theme = Theme::global(cx);
+            assert_eq!(theme.font_family.as_ref(), crate::FONT_UI);
+            assert_eq!(theme.mono_font_family.as_ref(), crate::FONT_MONO);
+            assert_eq!(theme.colors.background, rgb(light.canvas).into());
+            assert_eq!(theme.colors.foreground, rgb(light.text).into());
+            assert_eq!(theme.colors.border, rgb(light.line).into());
+            assert_eq!(theme.colors.ring, rgb(light.focus).into());
+            assert_eq!(theme.colors.caret, rgb(light.focus).into());
+            assert_eq!(theme.colors.selection, rgba(light.selection_bg()).into());
+            assert_eq!(theme.colors.input, rgb(light.surface).into());
+            assert_eq!(theme.colors.muted_foreground, rgb(light.muted).into());
+        });
     }
 }

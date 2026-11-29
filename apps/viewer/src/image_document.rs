@@ -2,9 +2,8 @@
 //! Bounded, window-independent image loading and view state.
 
 use image::{ImageDecoder, ImageFormat, ImageReader};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub const MAX_PIXELS: u64 = 40_000_000;
@@ -31,19 +30,15 @@ pub struct LoadedImage {
 /// Open first and then inspect the descriptor, so replacing a regular path with
 /// a FIFO cannot block the worker, and a symlink to a device cannot be decoded.
 fn open_regular(path: &Path) -> Result<File, String> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|e| format!("Cannot open image: {e}"))?;
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    if !metadata.is_file() {
-        return Err("Viewer opens regular files only.".into());
-    }
-    if metadata.len() > MAX_FILE_BYTES {
-        return Err("This image exceeds the 64 MiB file limit.".into());
-    }
-    Ok(file)
+    crowbar_fs::open_regular_nonblock(path, Some(MAX_FILE_BYTES))
+        .map(|(file, _)| file)
+        .map_err(|e| match e {
+            crowbar_fs::ReadError::NotRegularFile => "Viewer opens regular files only.".into(),
+            crowbar_fs::ReadError::TooLarge { .. } => {
+                "This image exceeds the 64 MiB file limit.".into()
+            }
+            other => format!("Cannot open image: {other}"),
+        })
 }
 
 pub fn check_dimensions(width: u32, height: u32) -> Result<(), String> {

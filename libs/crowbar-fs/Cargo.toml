@@ -1,0 +1,10 @@
+[package]
+name = "crowbar-fs"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Shared CrowbarOS filesystem helpers: private atomic XDG config writes, bounded O_NONBLOCK regular-file reads, and file:// URI decoding"
+
+[dependencies]
+libc = "0.2"

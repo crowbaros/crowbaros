@@ -1253,9 +1253,17 @@ name = "crowbar-calc"
 version = "0.1.0"
 
 [[package]]
+name = "crowbar-fs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "crowbar-theme"
 version = "0.1.0"
 dependencies = [
+ "crowbar-fs",
  "serde",
  "serde_json",
 ]
@@ -1266,6 +1274,7 @@ version = "0.1.0"
 dependencies = [
  "crowbar-theme",
  "gpui",
+ "gpui-component",
  "libc",
  "unicode-segmentation",
 ]

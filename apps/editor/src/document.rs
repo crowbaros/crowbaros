@@ -1,26 +1,23 @@
 // SPDX-License-Identifier: MIT
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::Path;
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 pub fn read(path: &Path) -> io::Result<String> {
-    if !fs::metadata(path)?.is_file() {
-        return Err(io::Error::other("Choose a regular file"));
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > MAX_BYTES {
-        return Err(io::Error::other("Choose a regular file up to 32 MiB"));
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES || bytes.contains(&0) {
+    let bytes = crowbar_fs::read_regular_bounded(path, MAX_BYTES).map_err(|err| match err {
+        crowbar_fs::ReadError::NotRegularFile => io::Error::other("Choose a regular file"),
+        crowbar_fs::ReadError::TooLarge { .. } => {
+            io::Error::other("Choose a regular file up to 32 MiB")
+        }
+        crowbar_fs::ReadError::NotFound => io::Error::new(io::ErrorKind::NotFound, "File not found"),
+        crowbar_fs::ReadError::PermissionDenied => {
+            io::Error::new(io::ErrorKind::PermissionDenied, "Permission denied")
+        }
+        crowbar_fs::ReadError::Io(e) => e,
+    })?;
+    if bytes.contains(&0) {
         return Err(io::Error::other("Expected a text file up to 32 MiB"));
     }
     String::from_utf8(bytes).map_err(|_| io::Error::other("Expected UTF-8 text"))
@@ -83,6 +80,7 @@ pub fn next_match(text: &str, query: &str, cursor: usize) -> Option<std::ops::Ra
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     #[test]
     fn replacement_leaves_old_open_descriptor_intact() {

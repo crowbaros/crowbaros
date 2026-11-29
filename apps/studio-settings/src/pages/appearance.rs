@@ -402,7 +402,7 @@ impl AppearancePage {
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.pages.appearance.state.select_theme(theme) {
                     window.focus(&focus_click);
-                    this.confirming_close = false;
+                    this.close_guard.keep_editing();
                     this.pages.appearance.log_preview();
                     cx.notify();
                 }
@@ -491,7 +491,7 @@ impl AppearancePage {
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.pages.appearance.state.select_wallpaper(wallpaper) {
                     window.focus(&focus_click);
-                    this.confirming_close = false;
+                    this.close_guard.keep_editing();
                     this.pages.appearance.log_preview();
                     cx.notify();
                 }
@@ -565,7 +565,7 @@ impl AppearancePage {
                 };
                 if changed {
                     window.focus(&focus_click);
-                    this.confirming_close = false;
+                    this.close_guard.keep_editing();
                     this.pages.appearance.log_preview();
                     cx.notify();
                 }
@@ -643,7 +643,7 @@ impl SettingsPage for AppearancePage {
                     .state
                     .finish_save(draft, result, synced_theme)
                 {
-                    this.confirming_close = false;
+                    this.close_guard.keep_editing();
                 }
                 cx.notify();
             });

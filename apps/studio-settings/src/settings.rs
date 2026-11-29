@@ -2,11 +2,10 @@
 //! Versioned preferences and transactional persistence. No GPUI dependency here.
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,29 +98,20 @@ pub enum SaveOutcome {
 
 impl Store {
     pub fn for_user() -> Result<Self, String> {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|p| PathBuf::from(p).is_absolute())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))
-            .ok_or("Cannot find your configuration directory.")?;
-        Ok(Self {
-            path: base.join("crowbaros/appearance.json"),
-        })
+        let path = crowbar_fs::crowbar_config_path("appearance.json")
+            .map_err(|_| "Cannot find your configuration directory.".to_string())?;
+        Ok(Self { path })
     }
 
     pub fn load(&self) -> Result<Option<Preferences>, String> {
-        let file = match File::open(&self.path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        let bytes = match crowbar_fs::read_regular_bounded(&self.path, 65536) {
+            Ok(bytes) => bytes,
+            Err(crowbar_fs::ReadError::NotFound) => return Ok(None),
+            Err(crowbar_fs::ReadError::TooLarge { .. }) => {
+                return Err("Preferences exceed the 64 KiB limit; file left unchanged.".into());
+            }
             Err(e) => return Err(format!("Cannot read preferences: {e}")),
         };
-        let mut bytes = Vec::new();
-        file.take(65537)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > 65536 {
-            return Err("Preferences exceed the 64 KiB limit; file left unchanged.".into());
-        }
         let prefs: Preferences = serde_json::from_slice(&bytes)
             .map_err(|e| format!("Preferences are invalid; file left unchanged: {e}"))?;
         if prefs.schema_version != 1 {
@@ -160,9 +150,7 @@ impl Store {
             let path = self.path.with_file_name(crowbar_theme::wallpaper::FILE_NAME);
             match fs::remove_file(path) {
                 Ok(()) => {
-                    if let Some(parent) = self.path.parent()
-                        && let Err(error) = File::open(parent).and_then(|file| file.sync_all())
-                    {
+                    if let Err(error) = crowbar_fs::sync_parent_dir(&self.path) {
                         log::warn!("Wallpaper choice committed, but directory sync failed: {error}");
                     }
                 }
@@ -187,11 +175,7 @@ impl Store {
             return Err("Unsupported settings version.".into());
         }
         let parent = self.path.parent().ok_or("Invalid preference path.")?;
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(|e| self.write_error(e))?;
+        crowbar_fs::ensure_dir(parent, 0o700).map_err(|e| self.write_error(e))?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -207,23 +191,15 @@ impl Store {
                 "Preferences changed in another window. Use Reload saved, then make your changes again.".into(),
             );
         }
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
-        let temp = parent.join(format!(".appearance-{}-{stamp}.tmp", std::process::id()));
+        let (temp, mut file) =
+            crowbar_fs::create_private_temp(parent, "appearance", 0o600).map_err(|e| self.write_error(e))?;
         let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temp)
-                .map_err(|e| self.write_error(e))?;
             let bytes = serde_json::to_vec_pretty(draft).map_err(|e| e.to_string())?;
             file.write_all(&bytes)
                 .and_then(|_| file.write_all(b"\n"))
                 .and_then(|_| file.sync_all())
                 .map_err(|e| self.write_error(e))?;
+            drop(file);
             let previous = motion.reduced()?;
             if let Err(error) = motion.set_reduced(draft.reduced_motion) {
                 return match motion.set_reduced(previous) {
@@ -244,7 +220,7 @@ impl Store {
             }
             // The atomic rename is the commit point. A sync failure is logged,
             // never presented as an unsaved transaction that already committed.
-            if let Err(e) = File::open(parent).and_then(|f| f.sync_all()) {
+            if let Err(e) = crowbar_fs::sync_parent_dir(&self.path) {
                 log::warn!("Settings committed, but directory sync failed: {e}");
             }
             Ok(())
@@ -258,6 +234,7 @@ impl Store {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::time::{SystemTime, UNIX_EPOCH};
     struct Fake {
         reduced: Cell<bool>,
         fail: bool,

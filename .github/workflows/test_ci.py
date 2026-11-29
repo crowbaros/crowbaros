@@ -145,10 +145,11 @@ class Changes(unittest.TestCase):
         self.assertIn('name: Lever', text)
         self.assertIn('name: Theme library (libs/crowbar-theme)', text)
         self.assertIn('name: IPC library (libs/crowbar-ipc)', text)
+        self.assertIn('name: FS library (libs/crowbar-fs)', text)
         self.assertIn('libs/crowbar-ui', text)
         self.assertIn("if: needs.changes.outputs.lever == 'true'", text)
         self.assertIn('working-directory: lever', text)
-        self.assertIn('needs: [changes, check, theme, ipc, shell, helpers, lever, compositor, boot]', text)
+        self.assertIn('needs: [changes, check, theme, ipc, fs, shell, helpers, lever, compositor, boot]', text)
 
     def test_code_moved_into_docs_is_still_a_change_to_the_code(self):
         # Git names a moved file by where it went. Read that way, Base losing

@@ -3,7 +3,6 @@ mod assets;
 mod cache;
 mod controller;
 mod fs_model;
-mod input;
 mod launcher;
 mod state;
 mod theme;
@@ -15,13 +14,15 @@ use controller::{
     FilesController, OpenEntryAction, PaneLoadJob, PaneLoadResult, PromptSubmitAction, QuickPreviewJob,
     QuickPreviewResult, ReloadBatch, SidebarLoadJob,
 };
-use crowbar_ui::{load_fonts, spawn_theme_watcher};
+use crowbar_ui::{
+    TextInput, TextInputEvent, TextInputStyle, bind_text_input_keys, bootstrap_app, spawn_theme_watcher,
+};
 use fs_model::{Entry, SortField};
 use gpui::{
     App, Application, Bounds, Context, Entity, FocusHandle, Focusable, ImgResourceLoader, KeyBinding, Resource,
-    ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    ScrollHandle, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px,
+    rgb, size,
 };
-use input::TextInput;
 use launcher::SystemLauncher;
 use state::{Location, Overlay, PromptMode, SavedState, ViewMode};
 use std::{
@@ -70,8 +71,6 @@ actions!(
         Refresh,
         CancelOverlay,
         Quit,
-        PromptSubmit,
-        PromptCancel,
     ]
 );
 
@@ -81,6 +80,7 @@ pub(crate) struct FilesApp {
     pub(crate) controller: FilesController,
     pub(crate) pane_scrolls: Vec<ScrollHandle>,
     pub(crate) prompt_input: Entity<TextInput>,
+    _prompt_sub: Subscription,
     last_window_title: String,
     save_in_flight: bool,
     pending_save: Option<SavedState>,
@@ -108,10 +108,21 @@ impl FilesApp {
 
         let palette = Palette::from_active(&active_theme);
         let prompt_input = cx.new(|cx| {
-            let mut input = TextInput::with_placeholder("", 4096, cx);
+            let mut input = TextInput::new("", 4096, cx)
+                .with_style(TextInputStyle::Bare)
+                .with_tab_stop(false);
             input.palette = palette;
             input
         });
+        let _prompt_sub = cx.subscribe_in(
+            &prompt_input,
+            window,
+            |this, _, event: &TextInputEvent, window, cx| match event {
+                TextInputEvent::Submit => this.submit_prompt(window, cx),
+                TextInputEvent::Cancel => this.close_prompt(window, cx),
+                TextInputEvent::Changed => {}
+            },
+        );
 
         spawn_theme_watcher(cx, |this, active, cx| {
             let next_palette = Palette::from_active(&active);
@@ -126,6 +137,7 @@ impl FilesApp {
             controller,
             pane_scrolls: vec![ScrollHandle::new()],
             prompt_input,
+            _prompt_sub,
             last_window_title: "Files".into(),
             save_in_flight: false,
             pending_save: None,
@@ -615,7 +627,7 @@ impl FilesApp {
     }
 
     pub(crate) fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.prompt_input.read(cx).text();
+        let value = self.prompt_input.read(cx).text().to_string();
         let action = self.controller.submit_prompt(value);
         if self.controller.prompt.is_none() {
             window.focus(&self.focus);
@@ -1166,8 +1178,6 @@ fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
 /// way out.
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("enter", PromptSubmit, Some("FilesPrompt")),
-        KeyBinding::new("escape", PromptCancel, Some("FilesPrompt")),
         KeyBinding::new("up", MoveUp, Some("FilesBrowser")),
         KeyBinding::new("down", MoveDown, Some("FilesBrowser")),
         KeyBinding::new("left", MoveLeft, Some("FilesBrowser")),
@@ -1243,17 +1253,10 @@ fn main() {
     let saved = SavedState::load();
 
     Application::new().with_assets(Assets).run(move |cx: &mut App| {
-        load_fonts(cx);
+        bootstrap_app(cx);
 
-        input::bind_keys(cx);
+        bind_text_input_keys(cx);
         cx.bind_keys(key_bindings());
-
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
 
         let bounds = Bounds::centered(None, size(px(1160.), px(740.)), cx);
         cx.open_window(

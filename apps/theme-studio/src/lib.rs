@@ -50,13 +50,18 @@ mod tests {
     }
 }
 
+#[cfg(feature = "ui")]
+pub use crowbar_ui::DraftGuard as DraftState;
+
 /// A draft remains unsaved if it changes while persistence is in flight.
+#[cfg(not(feature = "ui"))]
 #[derive(Default)]
 pub struct DraftState {
     revision: u64,
     saved: u64,
     pub confirming_close: bool,
 }
+#[cfg(not(feature = "ui"))]
 impl DraftState {
     pub fn changed(&mut self) {
         self.revision = self.revision.saturating_add(1);

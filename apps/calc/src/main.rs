@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 use crowbar_calc::{Error, Value};
-use crowbar_ui::{ButtonVariant, FONT_MONO, FONT_UI, ThemeWatcher, UiPalette, button, load_fonts, spawn_theme_watcher};
+use crowbar_ui::{
+    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app,
+    watch_component_theme,
+};
 use crowbaros_calc::{Calculator, Page};
 use gpui::{
     App, Application, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Window,
     WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
-    Root, Theme, ThemeMode,
+    Root,
     input::{Input, InputEvent, InputState},
 };
 
@@ -17,7 +20,7 @@ actions!(
         Standard, Scientific, Programmer, Evaluate, CopyResult, Clear, Expression, Quit, Tab, BackTab
     ]
 );
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Control {
     Page(Page),
     Width(u8),
@@ -29,6 +32,17 @@ enum Control {
     Reuse(usize),
     Close,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FocusKey {
+    Page(Page),
+    Width(u8),
+    Keypad(usize, usize),
+    Clear,
+    Copy,
+    ClearHistory,
+    Reuse(usize),
+    Close,
+}
 struct Calc {
     calculator: Calculator,
     input: Entity<InputState>,
@@ -36,33 +50,14 @@ struct Calc {
     palette: UiPalette,
     message: String,
     focus: FocusHandle,
-    controls: Vec<FocusHandle>,
+    controls: FocusPool<FocusKey>,
     _input: Subscription,
-}
-fn appearance(p: UiPalette, cx: &mut App) {
-    Theme::change(if p.is_dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
-    let t = Theme::global_mut(cx);
-    t.font_family = FONT_UI.into();
-    t.mono_font_family = FONT_MONO.into();
-    t.background = rgb(p.canvas).into();
-    t.foreground = rgb(p.text).into();
-    t.border = rgb(p.line).into();
-    t.ring = rgb(p.focus).into();
-    t.caret = rgb(p.focus).into();
-    t.input = rgb(p.surface).into();
-    t.muted_foreground = rgb(p.muted).into();
 }
 impl Calc {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         w.set_window_title("Calculator");
-        let palette = ThemeWatcher::for_user()
-            .ok()
-            .map(|t| UiPalette::from_active(&t.current()))
-            .unwrap_or_default();
-        appearance(palette, cx);
-        spawn_theme_watcher(cx, |this, active, cx| {
-            this.palette = UiPalette::from_active(&active);
-            appearance(this.palette, cx);
+        let (_, palette) = watch_component_theme(cx, |this, _, palette, cx| {
+            this.palette = palette;
             cx.notify();
         });
         let input = cx.new(|cx| {
@@ -83,7 +78,7 @@ impl Calc {
             palette,
             message: String::new(),
             focus: cx.focus_handle(),
-            controls: (0..160).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+            controls: FocusPool::new(),
             _input: subscription,
         }
     }
@@ -152,20 +147,23 @@ impl Calc {
         cx.notify();
     }
     fn control(
-        &self,
-        index: usize,
+        &mut self,
+        id: impl Into<gpui::ElementId>,
+        key: FocusKey,
         label: impl Into<gpui::SharedString>,
         action: Control,
         enabled: bool,
         w: &Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let active = matches!(action,Control::Page(p) if p == self.calculator.page)
-            || matches!(action,Control::Width(n) if n == self.calculator.width)
+        let active = matches!(action, Control::Page(p) if p == self.calculator.page)
+            || matches!(action, Control::Width(n) if n == self.calculator.width)
             || matches!(action, Control::Evaluate);
-        button(
-            ("calc-control", index),
-            &self.controls[index],
+        let focus = self.controls.handle(key, cx);
+        let entity = cx.entity().downgrade();
+        action_button(
+            id,
+            &focus,
             label,
             self.palette,
             w,
@@ -175,16 +173,10 @@ impl Calc {
                 ButtonVariant::Secondary
             },
             enabled,
+            move |w, cx| {
+                let _ = entity.update(cx, |m, cx| m.execute(action, w, cx));
+            },
         )
-        .when(enabled, |d| {
-            d.on_click(cx.listener(move |m, _, w, cx| m.execute(action, w, cx)))
-                .on_key_down(cx.listener(move |m, event: &gpui::KeyDownEvent, w, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        m.execute(action, w, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-        })
     }
 }
 impl Focusable for Calc {
@@ -228,25 +220,30 @@ impl Render for Calc {
         }
         let mut keys = div().flex().flex_col().gap_2();
         for (row, group) in rows.iter().enumerate() {
-            keys = keys.child(div().flex().gap_2().children(group.iter().enumerate().map(|(col, &s)| {
+            let mut row_div = div().flex().gap_2();
+            for (col, &s) in group.iter().enumerate() {
                 let action = match s {
                     "=" => Control::Evaluate,
                     "Clear" => Control::Clear,
                     "Copy" => Control::Copy,
                     _ => Control::Insert(s),
                 };
-                self.control(
-                    12 + row * 6 + col,
-                    s.trim(),
-                    action,
-                    !matches!(action, Control::Evaluate | Control::Copy) || valid,
-                    w,
-                    cx,
-                )
-                .flex_1()
-                .min_w_0()
-                .px_1()
-            })));
+                row_div = row_div.child(
+                    self.control(
+                        ("calc-key", row * 6 + col),
+                        FocusKey::Keypad(row, col),
+                        s.trim(),
+                        action,
+                        !matches!(action, Control::Evaluate | Control::Copy) || valid,
+                        w,
+                        cx,
+                    )
+                    .flex_1()
+                    .min_w_0()
+                    .px_1(),
+                );
+            }
+            keys = keys.child(row_div);
         }
         let mut display = div()
             .flex()
@@ -270,17 +267,24 @@ impl Render for Calc {
                     .child(result),
             );
         if self.calculator.page == Page::Programmer {
-            display = display.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .children([8, 16, 32, 64].into_iter().enumerate().map(|(i, n)| {
-                        self.control(5 + i, format!("{n}-bit"), Control::Width(n), true, w, cx)
-                            .flex_1()
-                            .px_1()
-                            .h(px(32.))
-                    })),
-            );
+            let mut widths = div().flex().gap_2();
+            for n in [8, 16, 32, 64] {
+                widths = widths.child(
+                    self.control(
+                        ("calc-width", n as usize),
+                        FocusKey::Width(n),
+                        format!("{n}-bit"),
+                        Control::Width(n),
+                        true,
+                        w,
+                        cx,
+                    )
+                    .flex_1()
+                    .px_1()
+                    .h(px(32.)),
+                );
+            }
+            display = display.child(widths);
             let bases = self
                 .result
                 .as_ref()
@@ -305,6 +309,78 @@ impl Render for Calc {
                 }),
             ));
         }
+        let history_items: Vec<_> = self
+            .calculator
+            .history
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (i, e.expression.clone(), e.page, e.width, e.value.to_string()))
+            .collect();
+        let clear_history_btn = self
+            .control(
+                "calc-clear-history",
+                FocusKey::ClearHistory,
+                "Clear",
+                Control::ClearHistory,
+                !history_items.is_empty(),
+                w,
+                cx,
+            )
+            .h(px(30.));
+        let mut history_list = div()
+            .id("history")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(history_items.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .text_size(px(12.))
+                        .child("Press Enter to keep a calculation here. Select an entry to use it again."),
+                )
+            });
+        for (i, expr, page, width, val) in history_items {
+            history_list = history_list.child(
+                self.control(
+                    ("calc-history", i),
+                    FocusKey::Reuse(i),
+                    expr,
+                    Control::Reuse(i),
+                    true,
+                    w,
+                    cx,
+                )
+                .h_auto()
+                .p_3()
+                .flex_col()
+                .items_start()
+                .gap_1()
+                .font_family(FONT_MONO)
+                .text_ellipsis()
+                .child(
+                    div()
+                        .font_family(FONT_UI)
+                        .text_size(px(11.))
+                        .text_color(rgb(p.muted))
+                        .child(if page == Page::Programmer {
+                            format!("Programmer · {width}-bit")
+                        } else {
+                            page.label().into()
+                        }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .font_family(FONT_MONO)
+                        .text_ellipsis()
+                        .child(format!("= {val}")),
+                ),
+            );
+        }
         let history = div()
             .w(px(250.))
             .flex_shrink_0()
@@ -315,64 +391,49 @@ impl Render for Calc {
             .p_4()
             .gap_3()
             .child(
-                div().flex().justify_between().items_center().child("History").child(
-                    self.control(
-                        10,
-                        "Clear",
-                        Control::ClearHistory,
-                        !self.calculator.history.is_empty(),
-                        w,
-                        cx,
-                    )
-                    .h(px(30.)),
-                ),
-            )
-            .child(
                 div()
-                    .id("history")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .when(self.calculator.history.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_color(rgb(p.muted))
-                                .text_size(px(12.))
-                                .child("Press Enter to keep a calculation here. Select an entry to use it again."),
-                        )
-                    })
-                    .children(self.calculator.history.iter().enumerate().map(|(i, e)| {
-                        self.control(60 + i, e.expression.clone(), Control::Reuse(i), true, w, cx)
-                            .h_auto()
-                            .p_3()
-                            .flex_col()
-                            .items_start()
-                            .gap_1()
-                            .font_family(FONT_MONO)
-                            .text_ellipsis()
-                            .child(
-                                div()
-                                    .font_family(FONT_UI)
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.muted))
-                                    .child(if e.page == Page::Programmer {
-                                        format!("Programmer · {}-bit", e.width)
-                                    } else {
-                                        e.page.label().into()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .font_family(FONT_MONO)
-                                    .text_ellipsis()
-                                    .child(format!("= {}", e.value)),
-                            )
-                    })),
-            );
+                    .justify_between()
+                    .items_center()
+                    .child("History")
+                    .child(clear_history_btn),
+            )
+            .child(history_list);
+        let close_btn = self
+            .control("calc-close", FocusKey::Close, "Close", Control::Close, true, w, cx)
+            .h(px(30.));
+        let mut mode_bar = div()
+            .flex()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .border_b_1()
+            .border_color(rgb(p.line));
+        for (i, page) in [Page::Standard, Page::Scientific, Page::Programmer]
+            .into_iter()
+            .enumerate()
+        {
+            mode_bar = mode_bar.child(self.control(
+                ("calc-page", i),
+                FocusKey::Page(page),
+                page.label(),
+                Control::Page(page),
+                true,
+                w,
+                cx,
+            ));
+        }
+        let non_prog_actions = if self.calculator.page != Page::Programmer {
+            let clear_btn = self
+                .control("calc-clear", FocusKey::Clear, "Clear expression", Control::Clear, true, w, cx)
+                .flex_1();
+            let copy_btn = self
+                .control("calc-copy", FocusKey::Copy, "Copy result", Control::Copy, valid, w, cx)
+                .flex_1();
+            Some(div().flex().gap_2().mt_3().child(clear_btn).child(copy_btn))
+        } else {
+            None
+        };
         div()
             .key_context("Calculator")
             .track_focus(&self.focus)
@@ -394,26 +455,8 @@ impl Render for Calc {
             .on_action(cx.listener(|m, _: &Quit, w, cx| m.execute(Control::Close, w, cx)))
             .on_action(|_: &Tab, w, _| w.focus_next())
             .on_action(|_: &BackTab, w, _| w.focus_prev())
-            .child(crowbar_ui::titlebar(
-                "Calculator",
-                self.control(11, "Close", Control::Close, true, w, cx).h(px(30.)),
-                p,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .px_4()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(rgb(p.line))
-                    .children(
-                        [Page::Standard, Page::Scientific, Page::Programmer]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, page)| self.control(i, page.label(), Control::Page(page), true, w, cx)),
-                    ),
-            )
+            .child(crowbar_ui::titlebar("Calculator", close_btn, p))
+            .child(mode_bar)
             .child(
                 div()
                     .flex()
@@ -428,19 +471,7 @@ impl Render for Calc {
                             .overflow_y_scroll()
                             .child(display)
                             .child(keys)
-                            .when(self.calculator.page != Page::Programmer, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .gap_2()
-                                        .mt_3()
-                                        .child(
-                                            self.control(3, "Clear expression", Control::Clear, true, w, cx)
-                                                .flex_1(),
-                                        )
-                                        .child(self.control(4, "Copy result", Control::Copy, valid, w, cx).flex_1()),
-                                )
-                            })
+                            .children(non_prog_actions)
                             .child(div().mt_3().text_size(px(12.)).text_color(rgb(p.muted)).child(
                                 match self.calculator.page {
                                     Page::Standard => "Type freely · Enter keeps the result · Ctrl+C copies",
@@ -476,8 +507,7 @@ fn main() {
         return;
     }
     Application::new().with_assets(gpui_component_assets::Assets).run(|cx| {
-        gpui_component::init(cx);
-        load_fonts(cx);
+        bootstrap_component_app(cx);
         cx.bind_keys([
             KeyBinding::new("alt-1", Standard, Some("Calculator")),
             KeyBinding::new("alt-2", Scientific, Some("Calculator")),
@@ -490,12 +520,6 @@ fn main() {
             KeyBinding::new("tab", Tab, Some("Calculator")),
             KeyBinding::new("shift-tab", BackTab, Some("Calculator")),
         ]);
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
         let bounds = Bounds::centered(None, size(px(900.), px(760.)), cx);
         cx.open_window(
             WindowOptions {

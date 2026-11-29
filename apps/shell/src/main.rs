@@ -13,7 +13,6 @@ mod compositor;
 mod control_server;
 mod drawer;
 mod events;
-mod input;
 mod launcher;
 mod launcher_client;
 mod lock;
@@ -28,7 +27,6 @@ mod unlock;
 use futures::StreamExt;
 use gpui::{layer_shell::*, *};
 use std::{
-    borrow::Cow,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -287,15 +285,8 @@ fn main() -> anyhow::Result<()> {
     }
 
     Application::new().with_assets(Assets).run(move |cx| {
-        cx.text_system()
-            .add_fonts(vec![
-                Cow::Borrowed(include_bytes!("../fonts/Manrope-Regular.ttf")),
-                Cow::Borrowed(include_bytes!("../fonts/Manrope-SemiBold.ttf")),
-                Cow::Borrowed(include_bytes!("../fonts/Manrope-Bold.ttf")),
-                Cow::Borrowed(include_bytes!("../fonts/IBMPlexMono-Regular.ttf")),
-            ])
-            .expect("Bundled fonts");
-        input::bind(cx);
+        crowbar_ui::load_fonts(cx);
+        crowbar_ui::bind_text_input_keys(cx);
         composer::bind(cx);
         cx.bind_keys([
             KeyBinding::new("down", Next, Some("ClipboardPicker")),

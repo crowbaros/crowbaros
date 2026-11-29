@@ -13,16 +13,13 @@ use crate::{
 use std::{
     collections::{BTreeMap, HashSet},
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const MAX_JSON_BYTES: u64 = 256 * 1024;
 const SUPPORTED_IMAGE_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Manages built-in, system, and user themes plus live activation on disk.
 #[derive(Clone, Debug)]
@@ -65,11 +62,7 @@ impl ThemeStore {
     /// Create a store for the current person's account using `$XDG_CONFIG_HOME/crowbaros`
     /// (falling back to `$HOME/.config/crowbaros`) and `/usr/share/crowbaros/themes`.
     pub fn for_user() -> Result<Self, String> {
-        let xdg_config_dir = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|p| PathBuf::from(p).is_absolute())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .ok_or_else(|| "Cannot determine configuration directory (HOME/XDG_CONFIG_HOME unset).".to_string())?;
+        let xdg_config_dir = crowbar_fs::xdg_config_dir().map_err(|e| e.to_string())?;
         Ok(Self {
             config_dir: xdg_config_dir.join("crowbaros"),
             system_dir: PathBuf::from("/usr/share/crowbaros/themes"),
@@ -664,12 +657,7 @@ fn contained(path: &Path, root: &Path) -> bool {
 }
 
 fn refuse_symlink_ancestors(path: &Path) -> Result<(), String> {
-    for ancestor in path.ancestors() {
-        if fs::symlink_metadata(ancestor).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err("Theme folders must not be symbolic links.".into());
-        }
-    }
-    Ok(())
+    crowbar_fs::refuse_symlink_ancestors(path).map_err(|_| "Theme folders must not be symbolic links.".into())
 }
 
 fn check_shell_asset_dir(dir: &Path, filename: &str) -> Option<PathBuf> {
@@ -731,53 +719,21 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
 }
 
 fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let file = File::open(path).map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
-    let mut bytes = Vec::new();
-    file.take(max_bytes + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(format!(
-            "File '{}' exceeds the {} byte limit.",
-            path.display(),
-            max_bytes
-        ));
-    }
-    Ok(bytes)
+    crowbar_fs::read_regular_bounded(path, max_bytes).map_err(|e| match e {
+        crowbar_fs::ReadError::TooLarge { max_bytes } => {
+            format!("File '{}' exceeds the {} byte limit.", path.display(), max_bytes)
+        }
+        other => format!("Failed to read '{}': {other}", path.display()),
+    })
 }
 
 pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("Invalid path '{}'.", path.display()))?;
-    refuse_symlink_ancestors(parent)?;
-    fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory '{}': {e}", parent.display()))?;
-
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-    let temp_path = parent.join(format!(".{file_name}.{}.{stamp}.{seq}.tmp", std::process::id()));
-
-    let write_res = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-            .map_err(|e| format!("Failed to create temp file '{}': {e}", temp_path.display()))?;
-        file.write_all(data)
-            .and_then(|_| file.sync_all())
-            .map_err(|e| format!("Failed to write '{}': {e}", temp_path.display()))?;
-        fs::rename(&temp_path, path).map_err(|e| format!("Failed to commit '{}': {e}", path.display()))?;
-        Ok(())
-    })();
-
-    if write_res.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    write_res
+    crowbar_fs::write_atomic(
+        path,
+        data,
+        crowbar_fs::WriteOptions::private().with_refuse_symlink_ancestors(true),
+    )
+    .map_err(|e| format!("Failed to write '{}': {e}", path.display()))
 }
 
 fn write_theme_json(theme_dir: &Path, theme: &Theme) -> Result<(), String> {

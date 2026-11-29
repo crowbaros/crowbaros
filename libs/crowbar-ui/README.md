@@ -4,13 +4,16 @@ Shared GPUI 0.2.2 UI library for native CrowbarOS apps following `DESIGN.md`.
 
 ## What it provides
 
-- **Bundled typography** (`fonts/` + `load_fonts`): Static `Manrope` (Regular, SemiBold, Bold) and `IBM Plex Mono` (Regular) with OFL notices, plus `DESIGN.md` type scale constants (`FONT_UI`, `FONT_MONO`, `TEXT_TITLE`, `TEXT_SECTION`, `TEXT_BODY`, `TEXT_LABEL`, `TEXT_SUPPORTING`, `TEXT_TECHNICAL`, `TEXT_SELECTION_LABEL`).
-- **Live theming** (`src/theme.rs`): `UiPalette` (derived from `crowbar-theme` `ActiveTheme` with Studio Mode override, `on_danger`, `selection_bg`, and `signal_fg`) and `ThemeWatcher` / `spawn_theme_watcher` so open native apps update immediately when appearance changes without redrawing while idle.
-- **`DESIGN.md` primitives** (`src/components.rs`): `titlebar`, `sidebar`, `button` (`Primary`, `Secondary`, `Ghost`, `Danger` with dashed focus rings), `action_chip`, `card`, `section_header`, `badge`, `swatch_strip`, `divider`, and `status_footer`.
+- **Bundled typography & bootstrap** (`fonts/`, `load_fonts`, `quit_on_last_window`, `bootstrap_app`, and `bootstrap_component_app` under `gpui-component`): Static `Manrope` (Regular, SemiBold, Bold) and `IBM Plex Mono` (Regular) with OFL notices, plus `DESIGN.md` type scale constants (`FONT_UI`, `FONT_MONO`, `TEXT_TITLE`, `TEXT_SECTION`, `TEXT_BODY`, `TEXT_LABEL`, `TEXT_SUPPORTING`, `TEXT_TECHNICAL`, `TEXT_SELECTION_LABEL`).
+- **Live theming** (`src/theme.rs`): `UiPalette` (derived from `crowbar-theme` `ActiveTheme` with Studio Mode override, `on_danger`, `selection_bg`, and `signal_fg`), `ThemeWatcher`, `load_user_active_theme`, `load_user_palette`, `watch_user_theme`, `watch_user_palette`, `spawn_theme_watcher`, and (under the optional `gpui-component` feature) `sync_component_theme` and `watch_component_theme`.
+- **Shared text editing** (`src/text_buffer.rs`, `src/text_input.rs`): Pure-Rust `TextBuffer` (single-line and multiline UTF-16/grapheme/selection/IME/bounded-edit engine with optional masking and best-effort secret zeroization) and single-line GPUI `TextInput` (`TextInputStyle::Field` and `TextInputStyle::Bare`, configurable submit/cancel key ownership, `bind_text_input_keys`).
+- **Interaction state** (`src/draft.rs`, `src/focus.rs`): `DraftGuard` (unsaved-changes close-confirmation guard handling async saves) and `FocusPool<K>` (typed focus-handle allocation replacing fixed-size magic-indexed `Vec<FocusHandle>` arrays).
+- **`DESIGN.md` primitives** (`src/components.rs`): `titlebar`, `sidebar`, `button` (`Primary`, `Secondary`, `Ghost`, `Danger` with dashed focus rings), `action_button` & `bind_activate` (pointer + `Enter`/`Space` keyboard activation), `action_chip`, `card`, `section_header`, `badge`, `swatch_strip`, `divider`, `status_footer`, `confirm_bar`, and `prompt_bar`.
 
 ## Test
 
 ```sh
 python3 ../../apps/shell/packaging/prepare-gpui.py
 cargo test --locked
+cargo test --locked --all-features
 ```

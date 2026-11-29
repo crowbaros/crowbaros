@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Installed-application search and inline calculator launcher overlay.
 
+use crowbar_ui::{TextInput, TextInputStyle};
 use gpui::{layer_shell::*, prelude::*, *};
 
 use crate::{
     catalog::{self, AppEntry},
-    input,
     ui::{
         ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if,
         close_active_popover, icon, layer, palette_keycap,
@@ -14,7 +14,7 @@ use crate::{
 
 pub struct Launcher {
     model: Entity<Model>,
-    input: Entity<input::TextInput>,
+    input: Entity<TextInput>,
     apps: Vec<AppEntry>,
     query: String,
     selected: usize,
@@ -98,7 +98,8 @@ impl Render for Launcher {
         let selected = self.selected;
         let offset = (selected / 6) * 6;
         let busy = self.busy;
-        self.input.update(cx, |input, _| input.palette = p);
+        self.input
+            .update(cx, |input, _| input.set_palette(p.to_ui_palette()));
         div()
             .id("launcher-backdrop")
             .size_full()
@@ -454,11 +455,20 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
             KeyboardInteractivity::Exclusive,
         ),
         move |w, cx| {
-            let input = cx.new(input::TextInput::new);
+            let input = cx.new(|cx| {
+                TextInput::new("Search applications…", 1024, cx)
+                    .with_style(TextInputStyle::Bare)
+                    .with_text_size(15.)
+                    .with_line_height(22.)
+                    .with_inner_height(30.)
+                    .with_inner_padding(4.)
+                    .with_tab_stop(false)
+                    .with_submit_cancel_keys(false)
+            });
             w.focus(&input.focus_handle(cx));
             cx.new(|cx| {
                 let subscription = cx.observe(&input, |this: &mut Launcher, input, cx| {
-                    let query = input.read(cx).query();
+                    let query = input.read(cx).text().to_string();
                     if query != this.query {
                         this.query = query;
                         this.selected = 0;

@@ -149,6 +149,35 @@ pub struct ActiveTheme {
     pub generation: u64,
 }
 
+impl ActiveTheme {
+    /// Construct an in-memory [`ActiveTheme`] from a [`Theme`] bundle with optional Studio Mode
+    /// override and explicit background filename.
+    pub fn from_theme(theme: Theme, studio: bool, background: Option<String>) -> Self {
+        let colors = if studio {
+            ThemeColors::studio_neutral()
+        } else {
+            theme.colors
+        };
+        let background = background.or_else(|| theme.backgrounds.into_iter().next());
+        Self {
+            schema_version: SCHEMA_VERSION,
+            theme_id: theme.id,
+            theme_name: theme.name,
+            appearance: theme.appearance,
+            studio,
+            background,
+            background_path: None,
+            colors,
+            generation: 0,
+        }
+    }
+
+    /// Built-in Nullkeel Dark fallback used when user theme configuration is unavailable.
+    pub fn fallback() -> Self {
+        Self::from_theme(builtin::nullkeel_dark(), false, None)
+    }
+}
+
 /// Convert a human-readable theme name into a clean lowercase `[a-z0-9-]` slug.
 pub fn slugify(input: &str) -> String {
     let mut out = String::with_capacity(input.len());

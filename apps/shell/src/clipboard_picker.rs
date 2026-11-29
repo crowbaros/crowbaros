@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! The launcher's keyboard-first companions: volatile history and characters.
 
+use crowbar_ui::{TextInput, TextInputStyle};
 use gpui::{layer_shell::*, prelude::*, *};
 
 use crate::{
-    input, picker_history, symbols,
+    picker_history, symbols,
     ui::{
         ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if,
         close_active_popover, icon, layer, palette_keycap,
@@ -20,7 +21,7 @@ pub enum Kind {
 pub struct Picker {
     model: Entity<Model>,
     kind: Kind,
-    input: Entity<input::TextInput>,
+    input: Entity<TextInput>,
     clear_focus: FocusHandle,
     query: String,
     selected: usize,
@@ -143,7 +144,8 @@ impl Picker {
 impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
-        self.input.update(cx, |input, _| input.palette = p);
+        self.input
+            .update(cx, |input, _| input.set_palette(p.to_ui_palette()));
         let history = self.kind == Kind::History;
         let loading = self.history.pending.is_some();
         let status = self.history.status();
@@ -429,7 +431,7 @@ pub fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
         ),
         move |w, cx| {
             let input = cx.new(|cx| {
-                input::TextInput::with_placeholder(
+                TextInput::new(
                     if kind == Kind::History {
                         "Search copied text…"
                     } else {
@@ -438,11 +440,18 @@ pub fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
                     256,
                     cx,
                 )
+                .with_style(TextInputStyle::Bare)
+                .with_text_size(15.)
+                .with_line_height(22.)
+                .with_inner_height(30.)
+                .with_inner_padding(4.)
+                .with_tab_stop(false)
+                .with_submit_cancel_keys(false)
             });
             w.focus(&input.focus_handle(cx));
             cx.new(|cx| {
                 let subscription = cx.observe(&input, |this: &mut Picker, input, cx| {
-                    let query = input.read(cx).query();
+                    let query = input.read(cx).text().to_string();
                     if this.query != query {
                         this.query = query;
                         this.selected = 0;

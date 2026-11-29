@@ -7,8 +7,6 @@
 use crate::fs_model::{self, Entry, SortField, SortOrder};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
@@ -350,13 +348,11 @@ fn default_true() -> bool {
     true
 }
 
+const MAX_STATE_BYTES: u64 = 256 * 1024;
+
 impl SavedState {
     pub fn config_path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join("crowbaros/files.json"))
+        crowbar_fs::crowbar_config_path("files.json").ok()
     }
 
     pub fn load() -> Self {
@@ -367,7 +363,7 @@ impl SavedState {
                 ..Default::default()
             };
         };
-        let Ok(bytes) = fs::read(path) else {
+        let Ok(bytes) = crowbar_fs::read_regular_bounded(&path, MAX_STATE_BYTES) else {
             return Self {
                 schema_version: 1,
                 show_inspector: true,
@@ -389,31 +385,11 @@ impl SavedState {
     }
 
     pub(crate) fn save_to(&self, path: &Path) {
-        let Some(parent) = path.parent() else {
+        let Ok(mut json) = serde_json::to_vec_pretty(self) else {
             return;
         };
-        let _ = fs::create_dir_all(parent);
-        let Ok(json) = serde_json::to_vec_pretty(self) else {
-            return;
-        };
-        static TMP_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
-        if let Ok(mut f) = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-        {
-            use std::io::Write;
-            if f.write_all(&json).is_ok() {
-                if fs::rename(&tmp, path).is_err() {
-                    let _ = fs::remove_file(&tmp);
-                }
-            } else {
-                let _ = fs::remove_file(&tmp);
-            }
-        }
+        json.push(b'\n');
+        let _ = crowbar_fs::write_private_atomic(path, &json);
     }
 
     pub fn toggle_pin(&mut self, dir: &Path) -> bool {
@@ -430,6 +406,7 @@ impl SavedState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]

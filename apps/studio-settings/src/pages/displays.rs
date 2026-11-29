@@ -310,7 +310,7 @@ impl SettingsPage for DisplaysPage {
                     .finish_apply(result, previous_name.as_deref())
                 {
                     Ok(applied) => {
-                        this.confirming_close = false;
+                        this.close_guard.keep_editing();
                         log::info!("STUDIO event=display-applied outputs={}", applied.join(","));
                     }
                     Err(msg) => {
@@ -552,7 +552,7 @@ impl SettingsPage for DisplaysPage {
                                 .child(side.label())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.pages.displays.state.arrange_selected(side) {
-                                        if this.confirming_close {
+                                        if this.close_guard.confirming_close {
                                             this.dismiss_close_confirmation(window, cx);
                                         } else {
                                             cx.notify();
@@ -663,7 +663,7 @@ impl SettingsPage for DisplaysPage {
                                 .when(in_flight, |d| d.opacity(0.45))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.pages.displays.state.set_scale(selected, scale) {
-                                        if this.confirming_close {
+                                        if this.close_guard.confirming_close {
                                             this.dismiss_close_confirmation(window, cx);
                                         } else {
                                             cx.notify();
@@ -753,7 +753,7 @@ impl SettingsPage for DisplaysPage {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.pages.displays.state.set_mode(selected, mode) {
-                            if this.confirming_close {
+                            if this.close_guard.confirming_close {
                                 this.dismiss_close_confirmation(window, cx);
                             } else {
                                 cx.notify();

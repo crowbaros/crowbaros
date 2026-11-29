@@ -3,11 +3,7 @@
 
 use crate::fulcrum::FulcrumControl;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LOCK_TIMEOUTS: [(u32, &str); 6] = [
     (0, "Never"),
@@ -75,23 +71,21 @@ pub fn format_timeout(secs: u32) -> String {
     }
 }
 
+const MAX_CONFIG_BYTES: u64 = 64 * 1024;
+
 pub fn config_path() -> Result<PathBuf, String> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|p| PathBuf::from(p).is_absolute())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))
-        .ok_or("Cannot find your configuration directory.")?;
-    Ok(base.join("crowbaros/power.json"))
+    crowbar_fs::crowbar_config_path("power.json")
+        .map_err(|_| "Cannot find your configuration directory.".into())
 }
 
 pub fn load_from(path: &Path) -> Result<Option<PowerSettings>, String> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    let bytes = match crowbar_fs::read_regular_bounded(path, MAX_CONFIG_BYTES) {
+        Ok(b) => b,
+        Err(crowbar_fs::ReadError::NotFound) => return Ok(None),
         Err(e) => return Err(format!("Could not read power settings: {e}")),
     };
     let parsed: PowerSettings =
-        serde_json::from_str(&text).map_err(|e| format!("Invalid power settings: {e}"))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid power settings: {e}"))?;
     if parsed.schema_version != 1 {
         return Err(format!("Unsupported power schema {}", parsed.schema_version));
     }
@@ -99,36 +93,11 @@ pub fn load_from(path: &Path) -> Result<Option<PowerSettings>, String> {
 }
 
 pub fn save_to(path: &Path, settings: &PowerSettings) -> Result<(), String> {
-    let parent = path.parent().ok_or("Invalid power settings path.")?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(|e| format!("Could not create config directory: {e}"))?;
     let clean = settings.clone().clamped();
-    let json = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let tmp = parent.join(format!(".power.json.tmp.{}.{stamp}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| format!("Could not stage power settings: {e}"))?;
-    file.write_all(json.as_bytes())
-        .and_then(|()| file.write_all(b"\n"))
-        .and_then(|()| file.sync_all())
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("Could not write power settings: {e}")
-        })?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Could not save power settings: {e}")
-    })
+    let mut json = serde_json::to_vec_pretty(&clean).map_err(|e| e.to_string())?;
+    json.push(b'\n');
+    crowbar_fs::write_private_atomic(path, &json)
+        .map_err(|e| format!("Could not save power settings: {e}"))
 }
 
 pub fn load_live_or_saved_with(
@@ -198,6 +167,8 @@ pub fn apply_and_save_with(
 mod tests {
     use super::*;
     use crate::fulcrum::{MAX_BRIDGE_REPLY, SocketFulcrumControl};
+    use std::fs;
+    use std::io::Write;
 
     #[test]
     fn power_settings_roundtrip_and_timeout_formatting() {

@@ -2,6 +2,7 @@
 //! Quick Theme Switcher popover: typed LauncherClient actions coordinated
 //! through `ActivePopover` with explicit imports (no `use super::*`).
 
+use crowbar_ui::{FocusPool, bind_activate};
 use gpui::{layer_shell::*, prelude::*, *};
 
 use crate::launcher_client::{LauncherClient, THEME_STUDIO_DESKTOP};
@@ -13,6 +14,14 @@ use crate::ui::{
 enum SwitcherAction {
     ApplyTheme { id: String, background: Option<String> },
     CycleBackground,
+    CreateTheme,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum SwitcherControl {
+    Theme(String),
+    Background(String),
+    NextBackground,
     CreateTheme,
 }
 
@@ -41,7 +50,7 @@ pub struct ThemeSwitcher {
     focus: FocusHandle,
     busy: bool,
     error: Option<String>,
-    controls: Vec<FocusHandle>,
+    controls: FocusPool<SwitcherControl>,
 }
 
 impl ThemeSwitcher {
@@ -88,45 +97,37 @@ impl ThemeSwitcher {
     }
 
     fn button(
-        &self,
-        id: usize,
+        &mut self,
+        id: impl Into<ElementId>,
+        control: SwitcherControl,
         label: String,
         action: SwitcherAction,
         selected: bool,
         w: &Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.model.read(cx).palette();
-        let key_action = action.clone();
-        let focus = &self.controls[id];
-        div()
-            .id(("theme", id))
-            .track_focus(focus)
+        let focus = self.controls.handle(control, cx);
+        let focused = focus.is_focused(w);
+        let entity = cx.entity().downgrade();
+        let el = div()
+            .id(id)
+            .track_focus(&focus)
             .px(px(10.))
             .py(px(8.))
             .rounded(px(6.))
             .border_1()
-            .border_color(rgb(if focus.is_focused(w) || selected {
-                p.focus
-            } else {
-                p.line
-            }))
-            .when(focus.is_focused(w), |d| d.border_dashed())
+            .border_color(rgb(if focused || selected { p.focus } else { p.line }))
+            .when(focused, |d| d.border_dashed())
             .bg(rgb(if selected { p.surface } else { p.canvas }))
             .text_color(rgb(p.text))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(p.surface)))
             .child(label)
-            .when(!self.busy, |d| {
-                d.on_click(cx.listener(move |s, _, _, cx| s.run_action(action.clone(), cx)))
-                    .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
-                        if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                            s.run_action(key_action.clone(), cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-            })
-            .when(self.busy, |d| d.opacity(0.5))
+            .when(self.busy, |d| d.opacity(0.5));
+        bind_activate(el, !self.busy, move |_, cx| {
+            let _ = entity.update(cx, |s, cx| s.run_action(action.clone(), cx));
+        })
     }
 }
 
@@ -164,10 +165,11 @@ impl Render for ThemeSwitcher {
                 .flex()
                 .flex_col()
                 .gap(px(6.));
-            for (i, theme) in catalog.themes.iter().take(128).enumerate() {
+            for (i, theme) in catalog.themes.iter().enumerate() {
                 list = list.child(
                     self.button(
-                        i,
+                        ("theme", i),
+                        SwitcherControl::Theme(theme.id.clone()),
                         theme.name.clone(),
                         SwitcherAction::ApplyTheme {
                             id: theme.id.clone(),
@@ -208,9 +210,10 @@ impl Render for ThemeSwitcher {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.));
-                for (i, bg) in active.backgrounds.iter().take(128).enumerate() {
+                for (i, bg) in active.backgrounds.iter().enumerate() {
                     backgrounds = backgrounds.child(self.button(
-                        128 + i,
+                        ("bg", i),
+                        SwitcherControl::Background(bg.clone()),
                         bg.clone(),
                         SwitcherAction::ApplyTheme {
                             id: active.id.clone(),
@@ -226,7 +229,8 @@ impl Render for ThemeSwitcher {
                     .child(backgrounds);
                 if !active.backgrounds.is_empty() {
                     panel = panel.child(self.button(
-                        256,
+                        "next-background",
+                        SwitcherControl::NextBackground,
                         "Next background".into(),
                         SwitcherAction::CycleBackground,
                         false,
@@ -239,7 +243,8 @@ impl Render for ThemeSwitcher {
             panel = panel.child("Loading installed themes…");
         }
         panel = panel.child(self.button(
-            257,
+            "create-theme",
+            SwitcherControl::CreateTheme,
             "Create theme…".into(),
             SwitcherAction::CreateTheme,
             false,
@@ -296,12 +301,12 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
         move |w, cx| {
             let focus = cx.focus_handle();
             w.focus(&focus);
-            cx.new(|cx| ThemeSwitcher {
+            cx.new(|_| ThemeSwitcher {
                 model: shared,
                 focus,
                 busy: false,
                 error: None,
-                controls: (0..258).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+                controls: FocusPool::new(),
             })
         },
     ) {

@@ -16,14 +16,14 @@ mod system_info;
 mod theme;
 
 use crowbar_ui::{
-    FONT_UI, SIDEBAR_WIDTH, bind_text_input_keys, load_fonts, sidebar, spawn_theme_watcher,
-    status_footer, titlebar,
+    DraftGuard, FONT_UI, SIDEBAR_WIDTH, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
+    spawn_theme_watcher, status_footer, titlebar,
 };
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, KeyBinding, TitlebarOptions, Window,
     WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
-use pages::common::{page_button, tab_focus};
+use pages::common::{page_action_button, page_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages};
 use settings::Store;
 
@@ -44,7 +44,7 @@ pub struct Settings {
     save_focus: FocusHandle,
     pub page: PageId,
     pub pages: Pages,
-    pub confirming_close: bool,
+    pub close_guard: DraftGuard,
 }
 
 impl Settings {
@@ -75,7 +75,7 @@ impl Settings {
             save_focus: tab_focus(cx),
             page: PageId::Appearance,
             pages,
-            confirming_close: false,
+            close_guard: DraftGuard::default(),
         }
     }
 
@@ -94,7 +94,7 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.confirming_close = false;
+        self.close_guard.keep_editing();
         let target = if self.pages.active(self.page).footer_mode() == FooterMode::SaveUndo {
             &self.save_focus
         } else {
@@ -108,7 +108,7 @@ impl Settings {
         if self.pages.any_save_busy() {
             return;
         }
-        if self.pages.active_mut(self.page).save(cx) && self.confirming_close {
+        if self.pages.active_mut(self.page).save(cx) && self.close_guard.confirming_close {
             self.dismiss_close_confirmation(window, cx);
         }
     }
@@ -117,7 +117,7 @@ impl Settings {
         if self.pages.any_save_busy() {
             return;
         }
-        if self.pages.active_mut(self.page).undo(cx) && self.confirming_close {
+        if self.pages.active_mut(self.page).undo(cx) && self.close_guard.confirming_close {
             self.dismiss_close_confirmation(window, cx);
         }
     }
@@ -126,7 +126,7 @@ impl Settings {
         if self.pages.any_save_busy() {
             return;
         }
-        if self.pages.active_mut(self.page).refresh(cx) && self.confirming_close {
+        if self.pages.active_mut(self.page).refresh(cx) && self.close_guard.confirming_close {
             self.dismiss_close_confirmation(window, cx);
         }
     }
@@ -135,8 +135,10 @@ impl Settings {
         if self.pages.any_save_busy() {
             return;
         }
-        if self.pages.has_unsaved_edits() {
-            self.confirming_close = true;
+        if !self
+            .close_guard
+            .request_close_if(self.pages.has_unsaved_edits())
+        {
             window.focus(&self.keep_editing_focus);
             cx.notify();
         } else {
@@ -148,8 +150,10 @@ impl Settings {
         if self.pages.any_save_busy() {
             return false;
         }
-        if self.pages.has_unsaved_edits() {
-            self.confirming_close = true;
+        if !self
+            .close_guard
+            .request_close_if(self.pages.has_unsaved_edits())
+        {
             window.focus(&self.keep_editing_focus);
             cx.notify();
             false
@@ -178,20 +182,17 @@ impl Render for Settings {
 
         let mut nav = sidebar(SIDEBAR_WIDTH, p);
         for page_id in PageId::ALL {
-            nav = nav.child(
-                page_button(
-                    ("sidebar", page_id.index()),
-                    &self.sidebar_focus[page_id.index()],
-                    page_id.label(),
-                    p,
-                    window,
-                    self.page == page_id,
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    this.select_page(page_id, w, cx);
-                })),
-            );
+            nav = nav.child(page_action_button(
+                ("sidebar", page_id.index()),
+                &self.sidebar_focus[page_id.index()],
+                page_id.label(),
+                p,
+                window,
+                self.page == page_id,
+                true,
+                move |this, w, cx| this.select_page(page_id, w, cx),
+                cx,
+            ));
         }
         nav = nav.child(div().flex_1()).child(
             div()
@@ -200,17 +201,11 @@ impl Render for Settings {
                 .child("CrowbarOS"),
         );
 
-        let footer = status_footer(
-            if self.confirming_close {
-                "Discard unsaved changes?".into()
-            } else {
-                status
-            },
-            p,
-        )
-        .when(self.confirming_close, |d| {
-            d.child(
-                page_button(
+        let footer = if self.close_guard.confirming_close {
+            confirm_bar(
+                "Discard unsaved changes?",
+                p,
+                page_action_button(
                     "footer-keep-editing",
                     &self.keep_editing_focus,
                     "Keep editing",
@@ -218,13 +213,10 @@ impl Render for Settings {
                     window,
                     false,
                     true,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.dismiss_close_confirmation(window, cx);
-                })),
-            )
-            .child(
-                page_button(
+                    |this, window, cx| this.dismiss_close_confirmation(window, cx),
+                    cx,
+                ),
+                page_action_button(
                     "footer-discard-close",
                     &self.discard_close_focus,
                     "Discard & close",
@@ -232,54 +224,54 @@ impl Render for Settings {
                     window,
                     true,
                     !save_busy,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if !this.pages.any_save_busy() {
-                        cx.quit();
-                    }
-                })),
+                    |this, _, cx| {
+                        if !this.pages.any_save_busy() {
+                            cx.quit();
+                        }
+                    },
+                    cx,
+                ),
             )
-        })
-        .when(!self.confirming_close && footer_mode == FooterMode::Refresh, |d| {
-            d.child(
-                page_button(
-                    "footer-refresh",
-                    &self.footer_refresh_focus,
-                    "Refresh",
-                    p,
-                    window,
-                    false,
-                    can_refresh && !save_busy,
-                )
-                .on_click(cx.listener(|this, _, w, cx| this.reload(&Reload, w, cx))),
-            )
-        })
-        .when(!self.confirming_close && footer_mode == FooterMode::SaveUndo, |d| {
-            d.child(
-                page_button(
-                    "footer-undo",
-                    &self.undo_focus,
-                    "Undo",
-                    p,
-                    window,
-                    false,
-                    active_dirty && !save_busy,
-                )
-                .on_click(cx.listener(|this, _, w, cx| this.undo(&Undo, w, cx))),
-            )
-            .child(
-                page_button(
-                    "footer-save",
-                    &self.save_focus,
-                    primary_label,
-                    p,
-                    window,
-                    true,
-                    can_primary && !save_busy,
-                )
-                .on_click(cx.listener(|this, _, w, cx| this.save(&Save, w, cx))),
-            )
-        });
+        } else {
+            status_footer(status, p)
+                .when(footer_mode == FooterMode::Refresh, |d| {
+                    d.child(page_action_button(
+                        "footer-refresh",
+                        &self.footer_refresh_focus,
+                        "Refresh",
+                        p,
+                        window,
+                        false,
+                        can_refresh && !save_busy,
+                        |this, w, cx| this.reload(&Reload, w, cx),
+                        cx,
+                    ))
+                })
+                .when(footer_mode == FooterMode::SaveUndo, |d| {
+                    d.child(page_action_button(
+                        "footer-undo",
+                        &self.undo_focus,
+                        "Undo",
+                        p,
+                        window,
+                        false,
+                        active_dirty && !save_busy,
+                        |this, w, cx| this.undo(&Undo, w, cx),
+                        cx,
+                    ))
+                    .child(page_action_button(
+                        "footer-save",
+                        &self.save_focus,
+                        primary_label,
+                        p,
+                        window,
+                        true,
+                        can_primary && !save_busy,
+                        |this, w, cx| this.save(&Save, w, cx),
+                        cx,
+                    ))
+                })
+        };
 
         div()
             .id("studio-settings")
@@ -303,7 +295,7 @@ impl Render for Settings {
                 if this.pages.active_mut(this.page).cancel_escape(window, cx) {
                     return;
                 }
-                if this.confirming_close {
+                if this.close_guard.confirming_close {
                     this.dismiss_close_confirmation(window, cx);
                 }
             }))
@@ -315,9 +307,18 @@ impl Render for Settings {
             .font_family(FONT_UI)
             .child(titlebar(
                 "Studio Settings",
-                page_button("titlebar-close", &self.close_focus, "Close", p, window, false, !save_busy)
-                    .h(px(30.))
-                    .on_click(cx.listener(|this, _, w, cx| this.quit(&Quit, w, cx))),
+                page_action_button(
+                    "titlebar-close",
+                    &self.close_focus,
+                    "Close",
+                    p,
+                    window,
+                    false,
+                    !save_busy,
+                    |this, w, cx| this.quit(&Quit, w, cx),
+                    cx,
+                )
+                .h(px(30.)),
                 p,
             ))
             .child(
@@ -427,7 +428,7 @@ fn main() {
         std::process::exit(1)
     });
     Application::new().run(move |cx: &mut App| {
-        load_fonts(cx);
+        bootstrap_app(cx);
         bind_text_input_keys(cx);
         cx.bind_keys([
             KeyBinding::new("tab", Next, Some("StudioSettings")),
@@ -437,12 +438,6 @@ fn main() {
             KeyBinding::new("ctrl-q", Quit, Some("StudioSettings")),
             KeyBinding::new("escape", CancelClose, Some("StudioSettings")),
         ]);
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
         let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
         cx.open_window(
             WindowOptions {
