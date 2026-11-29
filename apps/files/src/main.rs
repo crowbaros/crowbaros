@@ -266,8 +266,12 @@ impl FilesApp {
         self.save_in_flight = true;
         self.run_bg(
             move || snapshot.save(),
-            |this, _, cx| {
+            |this, result, cx| {
                 this.save_in_flight = false;
+                if let Ok(Err(err)) = result {
+                    this.controller.error = Some(err);
+                    cx.notify();
+                }
                 this.drain_pending_save(cx);
             },
             cx,

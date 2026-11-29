@@ -20,9 +20,14 @@ pub enum ButtonVariant {
     Danger,
 }
 
-/// Whether `event` is an unmodified Enter or Space press that should activate a focused control.
+/// Whether `event` is a fresh, unmodified Enter or Space press that should activate a focused control.
+///
+/// Key-repeat events (`is_held == true`) are ignored so holding Enter/Space cannot fire a button
+/// repeatedly or activate a second button after focus moves.
 pub fn is_activate_key(event: &KeyDownEvent) -> bool {
-    !event.keystroke.modifiers.modified() && matches!(event.keystroke.key.as_str(), "enter" | "space")
+    !event.is_held
+        && !event.keystroke.modifiers.modified()
+        && matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 
 /// Attach pointer click and keyboard (`Enter`/`Space`) activation to any stateful GPUI element.
@@ -466,18 +471,31 @@ mod tests {
             "enter and space each fire once; ctrl/shift modified keys ignored"
         );
 
-        // Moving focus to another action_button on key-down must not activate the new button on key-up.
+        // Moving focus to another action_button on key-down must not activate the new button on
+        // key-repeat (is_held) or on key-up.
         cx.update(|window, cx| {
             let h = view.read(cx).shift_focus_handle.clone();
             window.focus(&h);
         });
         cx.run_until_parked();
-        press_and_release(cx, "enter");
+        let enter = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+        });
+        cx.run_until_parked();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: true,
+        });
+        cx.run_until_parked();
+        cx.simulate_event(KeyUpEvent { keystroke: enter });
+        cx.run_until_parked();
         assert_eq!(shift_focus_hits.get(), 1, "focused button fires once on key-down");
         assert_eq!(
             target_hits.get(),
             0,
-            "newly focused button must not be activated by the released Enter key-up"
+            "newly focused button must not be activated by held Enter repeat or Enter key-up"
         );
 
         cx.update(|window, cx| {

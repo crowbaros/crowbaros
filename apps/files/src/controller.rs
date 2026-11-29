@@ -609,6 +609,10 @@ impl FilesController {
             home: home.clone(),
         };
 
+        let startup_error = saved
+            .persist_blocked
+            .then(|| "Saved preferences could not be loaded; existing file left unchanged.".to_string());
+
         let controller = Self {
             home,
             saved,
@@ -624,7 +628,7 @@ impl FilesController {
             prompt_pane: 0,
             overlay: None,
             status: None,
-            error: None,
+            error: startup_error,
             columns_cache: ColumnsCache::default(),
             image_probe: ImageProbeCache::default(),
             inspector_preview: TextPreviewCache::default(),
@@ -977,7 +981,13 @@ impl FilesController {
                 .map(|e| e.path.clone())
                 .or_else(|| self.pane().location.directory().map(Path::to_path_buf))
         })?;
-        let pinned = self.saved.toggle_pin(&dir);
+        let pinned = match self.saved.try_toggle_pin(&dir) {
+            Ok(pinned) => pinned,
+            Err(err) => {
+                self.error = Some(err);
+                return None;
+            }
+        };
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("folder");
         self.status = Some(if pinned {
             format!("Pinned “{name}”")

@@ -358,7 +358,9 @@ impl TextBuffer {
     pub fn select_all(&mut self) {
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;
-        self.marked_range = None;
+        if self.mode == TextBufferMode::SingleLine {
+            self.marked_range = None;
+        }
     }
 
     pub fn home(&mut self) {
@@ -475,10 +477,13 @@ impl TextBuffer {
 
     pub fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, new_text: &str) -> bool {
         let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
-            // If an IME commit was rejected (e.g. exceeded max_len) while composing,
-            // discard the uncommitted marked span rather than silently promoting it
-            // or leaving the field stuck in composition mode.
-            if let Some(marked) = self.marked_range.take() {
+            // For Reject-policy single-line fields, discard an uncommitted marked span when
+            // an IME commit exceeds max_len rather than silently promoting it or leaving the
+            // field stuck in composition mode. Truncate-policy multiline buffers keep their
+            // existing text and marked range untouched when nothing fits.
+            if self.overflow == OverflowPolicy::Reject
+                && let Some(marked) = self.marked_range.take()
+            {
                 let mut next = String::with_capacity(self.content.len().saturating_sub(marked.len()));
                 next.push_str(&self.content[..marked.start]);
                 next.push_str(&self.content[marked.end..]);
@@ -758,8 +763,9 @@ mod tests {
         assert_eq!(bounded.text(), "abcd");
         assert_eq!(bounded.selected_range(), 3..4);
 
-        // Moving the caret during multiline IME composition preserves marked_range so a
-        // subsequent IME commit replaces the preedit rather than stranding it.
+        // Moving the caret or selecting all during multiline IME composition preserves
+        // marked_range so a subsequent IME commit replaces the preedit rather than stranding it
+        // or wiping the full selection.
         let mut ime = TextBuffer::new_multiline("Message", 64);
         ime.set_text("hi ");
         assert!(ime.replace_and_mark_text_in_range(None, "nihon", None));
@@ -768,9 +774,21 @@ mod tests {
         assert_eq!(ime.marked_range(), Some(3..8));
         ime.select_to(2);
         assert_eq!(ime.marked_range(), Some(3..8));
+        ime.select_all();
+        assert_eq!(ime.marked_range(), Some(3..8));
         assert!(ime.replace_text_in_range(None, "日本"));
         assert_eq!(ime.text(), "hi 日本");
         assert!(!ime.is_composing());
+
+        // When a multiline IME commit cannot fit even one character in a full buffer, keep
+        // the existing text and marked_range intact instead of deleting the preedit.
+        let mut full_ime = TextBuffer::new_multiline("Message", 4);
+        full_ime.set_text("abc");
+        assert!(full_ime.replace_and_mark_text_in_range(None, "d", None));
+        assert_eq!(full_ime.marked_range(), Some(3..4));
+        assert!(!full_ime.replace_text_in_range(None, "é"));
+        assert_eq!(full_ime.text(), "abcd");
+        assert_eq!(full_ime.marked_range(), Some(3..4));
     }
 
     #[test]

@@ -388,35 +388,45 @@ impl SavedState {
         }
     }
 
-    pub fn save(&self) {
+    pub fn save(&self) -> Result<(), String> {
         let Some(path) = Self::config_path() else {
-            return;
+            return Err("Cannot determine configuration directory for Files preferences.".into());
         };
-        self.save_to(&path);
+        self.save_to(&path)
     }
 
-    pub(crate) fn save_to(&self, path: &Path) {
+    pub(crate) fn save_to(&self, path: &Path) -> Result<(), String> {
         if self.persist_blocked {
-            return;
+            return Err("Saved preferences could not be loaded; existing file left unchanged.".into());
         }
-        let Ok(mut json) = serde_json::to_vec_pretty(self) else {
-            return;
-        };
+        let mut json = serde_json::to_vec_pretty(self)
+            .map_err(|e| format!("Could not serialize preferences: {e}"))?;
         json.push(b'\n');
         if json.len() as u64 > MAX_STATE_BYTES {
-            return;
+            return Err("Preferences exceed the 256 KiB limit; changes were not saved.".into());
         }
-        let _ = crowbar_fs::write_private_atomic(path, &json);
+        crowbar_fs::write_private_atomic(path, &json)
+            .map_err(|e| format!("Could not save preferences: {e}"))
     }
 
-    pub fn toggle_pin(&mut self, dir: &Path) -> bool {
+    pub fn try_toggle_pin(&mut self, dir: &Path) -> Result<bool, String> {
         if let Some(pos) = self.pinned.iter().position(|p| p == dir) {
             self.pinned.remove(pos);
-            false
-        } else {
-            self.pinned.push(dir.to_path_buf());
-            true
+            return Ok(false);
         }
+        self.pinned.push(dir.to_path_buf());
+        let fits = serde_json::to_vec_pretty(self)
+            .is_ok_and(|json| (json.len() as u64).saturating_add(1) <= MAX_STATE_BYTES);
+        if !fits {
+            self.pinned.pop();
+            return Err("Too many pinned folders to save preferences (256 KiB limit).".into());
+        }
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub fn toggle_pin(&mut self, dir: &Path) -> bool {
+        self.try_toggle_pin(dir).unwrap_or(false)
     }
 }
 
@@ -588,7 +598,7 @@ mod tests {
                             pinned: vec![PathBuf::from(format!("/home/crowbar/p-{i}-{step}"))],
                             ..Default::default()
                         };
-                        state.save_to(&cfg);
+                        let _ = state.save_to(&cfg);
                     }
                 })
             })
@@ -635,26 +645,37 @@ mod tests {
 
         // Loading falls back to defaults without allowing later saves to clobber the file.
         let mut loaded = SavedState::load_from(&cfg);
+        assert!(loaded.persist_blocked);
         assert!(loaded.pinned.is_empty());
         loaded.show_hidden = true;
-        loaded.save_to(&cfg);
+        assert!(
+            loaded.save_to(&cfg).is_err(),
+            "saving over a blocked oversized state must report an error"
+        );
         assert_eq!(
             fs::read(&cfg).unwrap(),
             legacy_json,
             "an oversized existing files.json must remain untouched on disk"
         );
 
-        // Fresh state exceeding MAX_STATE_BYTES must not write an unreloadable file either.
+        // Fresh state exceeding MAX_STATE_BYTES must refuse both save_to and try_toggle_pin.
         let cfg2 = root.join("files-bounded.json");
         let baseline = SavedState::defaults(false);
-        baseline.save_to(&cfg2);
+        baseline.save_to(&cfg2).unwrap();
         let before = fs::read(&cfg2).unwrap();
-        legacy.save_to(&cfg2);
+        assert!(legacy.save_to(&cfg2).is_err());
         assert_eq!(
             fs::read(&cfg2).unwrap(),
             before,
             "save_to must not write a state file larger than MAX_STATE_BYTES"
         );
+
+        let before_pins = legacy.pinned.len();
+        assert!(
+            legacy.try_toggle_pin(Path::new("/home/crowbar/one-too-many")).is_err(),
+            "adding a pin past MAX_STATE_BYTES must return an error"
+        );
+        assert_eq!(legacy.pinned.len(), before_pins, "failed pin addition must roll back");
 
         let _ = fs::remove_dir_all(&root);
     }
