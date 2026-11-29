@@ -10,12 +10,17 @@
 //! the compositor to unlock. A wrong password costs a pause before the next
 //! one is heard, one at a time.
 //!
+//! Once it has answered the shell, the password that matched unlocks the
+//! person's keyring, their secret store (ADR 0041), and is cleared. A keyring
+//! that stays locked is logged, and leaves the desktop unlocked. Locking the
+//! desktop leaves the keyring as it is.
+//!
 //! `crowbar-unlock lock` asks the compositor to lock, as the suspend hook
 //! does. `crowbar-unlock hash PASSWORD` prints a hash for /etc/shadow, as the
 //! image build sets the lab's password.
 
-use crate::{crypt, request, sys};
-use crowbar_ipc::frames;
+use crate::{crypt, keyring, launcher::app, request, sys};
+use crowbar_ipc::{frames, line::zeroize_bytes};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -38,6 +43,25 @@ pub trait Authority {
     fn tell_compositor(&mut self, op: &str) -> Result<(), String>;
     /// The wait after a wrong password, before the next is heard.
     fn pause(&mut self);
+    /// Unlocks the person's keyring with the password that unlocked the
+    /// desktop, or makes it with that password the first time.
+    fn unlock_keyring(&mut self, password: &Password) -> Result<(), String>;
+}
+
+/// A password the shell sent, cleared from memory when dropped.
+pub struct Password(String);
+
+impl Password {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for Password {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        zeroize_bytes(&mut bytes);
+    }
 }
 
 /// Whether the password matches the stored hash. A locked or empty field
@@ -62,27 +86,57 @@ pub fn shadow_hash(shadow: &[u8], account: &str) -> Option<Vec<u8>> {
     })
 }
 
-/// The reply to one connection from a peer with this user ID. Only the
-/// shell's is read.
-pub fn answer(peer: u32, shell_uid: u32, stream: &mut impl Read, authority: &mut impl Authority) -> Value {
-    let reply = (|| {
-        if peer != shell_uid {
-            return Err("Only the shell may ask to unlock".to_string());
-        }
-        let request = request::parse_object(&request::read_line(stream, request::MAX_REQUEST)?)?;
-        let password = match (request.len(), request.get("password")) {
-            (1, Some(Value::String(password))) => password,
-            _ => return Err("A request is the password, and nothing else".into()),
-        };
-        if password.chars().count() > MAX_PASSWORD || !password_matches(password, authority.stored_hash().as_deref()) {
-            authority.pause();
-            return Err("Wrong password".into());
-        }
-        authority.tell_compositor("unlock")
-    })();
-    match reply {
+/// The password in one request line, which is cleared once read.
+fn read_password(stream: &mut impl Read) -> Result<Password, String> {
+    let mut line = request::read_line(stream, request::MAX_REQUEST)?;
+    let parsed = request::parse_object(&line);
+    zeroize_bytes(&mut line);
+    let mut request = parsed?;
+    let password = match request.remove("password") {
+        Some(Value::String(password)) => Password(password),
+        _ => return Err("A request is the password, and nothing else".into()),
+    };
+    if !request.is_empty() {
+        return Err("A request is the password, and nothing else".into());
+    }
+    Ok(password)
+}
+
+/// The reply to one connection from a peer with this user ID, and the
+/// password, when it matched. Only the shell's is read.
+pub fn answer(
+    peer: u32,
+    shell_uid: u32,
+    stream: &mut impl Read,
+    authority: &mut impl Authority,
+) -> (Value, Option<Password>) {
+    if peer != shell_uid {
+        return (request::refusal("Only the shell may ask to unlock"), None);
+    }
+    let password = match read_password(stream) {
+        Ok(password) => password,
+        Err(error) => return (request::refusal(error), None),
+    };
+    if password.as_str().chars().count() > MAX_PASSWORD
+        || !password_matches(password.as_str(), authority.stored_hash().as_deref())
+    {
+        authority.pause();
+        return (request::refusal("Wrong password"), None);
+    }
+    let reply = match authority.tell_compositor("unlock") {
         Ok(()) => json!({"ok": true}),
         Err(error) => request::refusal(error),
+    };
+    (reply, Some(password))
+}
+
+/// Unlocks the person's keyring with the password that matched, and logs
+/// whether it did, never the password. A keyring that stays locked, as one
+/// whose password is no longer the login's does, leaves the desktop as it is.
+pub fn unlock_keyring(authority: &mut impl Authority, password: Password) {
+    match authority.unlock_keyring(&password) {
+        Ok(()) => println!("KEYRING unlocked"),
+        Err(error) => println!("KEYRING stayed locked: {error}"),
     }
 }
 
@@ -94,16 +148,21 @@ pub fn serve_one(listener: &UnixListener, shell_uid: u32, authority: &mut impl A
     };
     let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
-    let reply = match sys::peer_uid(&connection) {
+    let (reply, password) = match sys::peer_uid(&connection) {
         Ok(peer) => answer(peer, shell_uid, &mut connection, authority),
-        Err(error) => request::refusal(error),
+        Err(error) => (request::refusal(error), None),
     };
     println!("UNLOCK ok={}", reply["ok"]);
     let _ = connection.write_all(format!("{reply}\n").as_bytes());
+    // The shell has its answer before the keyring is unlocked.
+    drop(connection);
+    if let Some(password) = password {
+        unlock_keyring(authority, password);
+    }
 }
 
-/// The system itself: /etc/shadow, the compositor's unlock socket, and a
-/// real pause.
+/// The system itself: /etc/shadow, the compositor's unlock socket, a real
+/// pause, and the person's keyring.
 struct System;
 
 impl Authority for System {
@@ -116,6 +175,18 @@ impl Authority for System {
     }
     fn pause(&mut self) {
         std::thread::sleep(WRONG_PAUSE);
+    }
+    fn unlock_keyring(&mut self, password: &Password) -> Result<(), String> {
+        let person = sys::require(sys::account_by_uid(crate::PERSON_UID), "for the person")?;
+        let locale = app::system_locale(std::path::Path::new(app::LOCALE));
+        // As the person, in the environment the launcher gives apps and the
+        // session bus, so the daemon is as one the bus starts.
+        let as_person = |program: &str| {
+            let mut command = app::app_command(program, &person, &locale);
+            sys::run_as(&mut command, &person).map_err(|e| e.to_string())?;
+            Ok(command)
+        };
+        keyring::unlock(&as_person, password.as_str().as_bytes())
     }
 }
 
@@ -175,12 +246,17 @@ mod tests {
 
     const SHELL_UID: u32 = 1001;
 
-    /// Stands in for /etc/shadow, the compositor, and the pause.
+    /// Stands in for /etc/shadow, the compositor, the pause, and the keyring.
     struct Fake {
         stored: Option<Vec<u8>>,
         told: Vec<String>,
         pauses: usize,
         sleep: std::time::Duration,
+        /// Each password the keyring was given.
+        keyring: Vec<String>,
+        /// What the keyring answers, and the compositor's refusal, if any.
+        keyring_answer: Result<(), String>,
+        compositor_refusal: Option<String>,
     }
 
     impl Fake {
@@ -190,6 +266,9 @@ mod tests {
                 told: vec![],
                 pauses: 0,
                 sleep: Default::default(),
+                keyring: vec![],
+                keyring_answer: Ok(()),
+                compositor_refusal: None,
             }
         }
     }
@@ -200,17 +279,105 @@ mod tests {
         }
         fn tell_compositor(&mut self, op: &str) -> Result<(), String> {
             self.told.push(op.into());
-            Ok(())
+            self.compositor_refusal.clone().map_or(Ok(()), Err)
         }
         fn pause(&mut self) {
             self.pauses += 1;
             std::thread::sleep(self.sleep);
         }
+        fn unlock_keyring(&mut self, password: &Password) -> Result<(), String> {
+            self.keyring.push(password.as_str().into());
+            self.keyring_answer.clone()
+        }
     }
 
+    /// Asks with one password, as the shell does, and unlocks the keyring
+    /// after, as serve_one does.
     fn ask(fake: &mut Fake, password: &str) -> serde_json::Value {
         let line = format!("{}\n", json!({ "password": password }));
-        answer(SHELL_UID, SHELL_UID, &mut line.as_bytes(), fake)
+        let (reply, matched) = answer(SHELL_UID, SHELL_UID, &mut line.as_bytes(), fake);
+        if let Some(matched) = matched {
+            unlock_keyring(fake, matched);
+        }
+        reply
+    }
+
+    #[test]
+    fn the_password_reaches_the_keyring_only_when_it_matched() {
+        let mut fake = Fake::new("crowbar");
+        ask(&mut fake, "wrong");
+        ask(&mut fake, "");
+        ask(&mut fake, &"x".repeat(MAX_PASSWORD + 1));
+        assert!(fake.keyring.is_empty());
+        assert_eq!(ask(&mut fake, "crowbar"), json!({"ok": true}));
+        assert_eq!(fake.keyring, ["crowbar"]);
+        let line = b"{\"password\":\"crowbar\",\"account\":\"root\"}\n";
+        assert!(
+            answer(SHELL_UID, SHELL_UID, &mut line.as_slice(), &mut fake)
+                .1
+                .is_none()
+        );
+        let shells = b"{\"password\":\"crowbar\"}\n";
+        assert!(
+            answer(SHELL_UID + 1, SHELL_UID, &mut shells.as_slice(), &mut fake)
+                .1
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_keyring_that_stays_locked_leaves_the_desktop_unlocked() {
+        let mut fake = Fake::new("crowbar");
+        fake.keyring_answer = Err("its password is not the login's".into());
+        assert_eq!(ask(&mut fake, "crowbar"), json!({"ok": true}));
+        assert_eq!(fake.told, ["unlock"]);
+        assert_eq!(fake.keyring, ["crowbar"]);
+    }
+
+    /// The password was the person's, so the keyring is theirs to open even
+    /// when the compositor refuses.
+    #[test]
+    fn the_keyring_is_unlocked_when_the_password_matched_whatever_the_compositor_said() {
+        let mut fake = Fake::new("crowbar");
+        fake.compositor_refusal = Some("not now".into());
+        assert_eq!(ask(&mut fake, "crowbar"), json!({"ok": false, "error": "not now"}));
+        assert_eq!(fake.keyring, ["crowbar"]);
+    }
+
+    /// Over the socket, the shell has its answer before the keyring is
+    /// unlocked, so a slow keyring never holds the desktop locked.
+    #[test]
+    fn over_its_socket_the_shell_is_answered_before_the_keyring_is_unlocked() {
+        struct Slow(Fake, std::sync::mpsc::Receiver<()>);
+        impl Authority for Slow {
+            fn stored_hash(&self) -> Option<Vec<u8>> {
+                self.0.stored_hash()
+            }
+            fn tell_compositor(&mut self, op: &str) -> Result<(), String> {
+                self.0.tell_compositor(op)
+            }
+            fn pause(&mut self) {
+                self.0.pause()
+            }
+            fn unlock_keyring(&mut self, password: &Password) -> Result<(), String> {
+                // Waits until the shell has read its answer.
+                self.1.recv().unwrap();
+                self.0.unlock_keyring(password)
+            }
+        }
+        let dir = crate::sys::tests::TempDir::new();
+        let path = dir.0.join("socket");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (answered, heard) = std::sync::mpsc::channel();
+        let mut slow = Slow(Fake::new("crowbar"), heard);
+        let asker = std::thread::spawn(move || {
+            let reply = ask_socket(&path, "crowbar");
+            answered.send(()).unwrap();
+            reply
+        });
+        serve_one(&listener, crate::sys::uid(), &mut slow);
+        assert_eq!(asker.join().unwrap(), Some(json!({"ok": true})));
+        assert_eq!(slow.0.keyring, ["crowbar"]);
     }
 
     #[test]
@@ -271,7 +438,7 @@ mod tests {
             "[\"crowbar\"]\n",
             "{\"password\":\"crowbar\"}",
         ] {
-            let reply = answer(SHELL_UID, SHELL_UID, &mut line.as_bytes(), &mut fake);
+            let (reply, _) = answer(SHELL_UID, SHELL_UID, &mut line.as_bytes(), &mut fake);
             assert_eq!(reply["ok"], false, "{line}");
             assert_ne!(reply["error"], "Wrong password", "{line}");
         }
@@ -279,7 +446,7 @@ mod tests {
         assert_eq!(ask(&mut fake, &long), json!({"ok": false, "error": "Wrong password"}));
         let huge = format!("{}\n", json!({ "password": "x".repeat(request::MAX_REQUEST) }));
         assert_eq!(
-            answer(SHELL_UID, SHELL_UID, &mut huge.as_bytes(), &mut fake)["ok"],
+            answer(SHELL_UID, SHELL_UID, &mut huge.as_bytes(), &mut fake).0["ok"],
             false
         );
         assert!(fake.told.is_empty());
@@ -289,7 +456,7 @@ mod tests {
     fn only_the_shell_may_ask_to_unlock() {
         let mut fake = Fake::new("crowbar");
         for peer in [0, 1000, 1002, 1003] {
-            let reply = answer(
+            let (reply, _) = answer(
                 peer,
                 SHELL_UID,
                 &mut b"{\"password\":\"crowbar\"}\n".as_slice(),
