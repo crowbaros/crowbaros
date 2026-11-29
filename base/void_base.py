@@ -189,7 +189,10 @@ def check():
     to_login = boot()
     hashing.join()
     if "error" in hashed:
-        stop()
+        try:
+            stop()
+        except SystemExit as stop_error:
+            print(stop_error, file=sys.stderr)
         raise SystemExit(f"Could not hash {BASE_DISK}: {hashed['error']}")
     lines = [f"CrowbarOS base boot check, {stamp}, commit {head}",
              f"disk sha256 {hashed['sha256']}", f"login prompt after {to_login:.1f}s", ""]

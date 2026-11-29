@@ -254,14 +254,18 @@ class StubModelSession:
     def _cleanup(self):
         s = self.session
         # Retain the synthetic conversation and service diagnostics before
-        # restoring the guest's empty settings and state below.
+        # restoring the guest's empty settings and state below. Each step is
+        # best-effort so a diagnostic failure never skips teardown or masks
+        # an earlier setup/body exception.
         for name, path in [('agent-lever.log', f'{self.home}/.local/state/crowbaros/lever/lever.log'),
                            ('agent-model.jsonl', f'{self.tmp}/stub.jsonl')]:
-            result = s.guest.ssh(f'cat {path}', check=False)
-            (s.work / name).write_text(result.stdout)
-        s.guest.ssh("pkill -f '[s]tub-model.py'; pkill -f '[c]rowbar-probe copy'; pkill -f '[s]leep 45'; true",
-                    check=False)
-        s.guest.ssh(
+            try:
+                result = s.guest.ssh(f'cat {path}', check=False)
+                (s.work / name).write_text(result.stdout)
+            except Exception as error:
+                s.log(f'stub cleanup: could not save {name}: {error}')
+        for command in (
+            "pkill -f '[s]tub-model.py'; pkill -f '[c]rowbar-probe copy'; pkill -f '[s]leep 45'; true",
             f"sv stop /var/service/crowbar-lever >/dev/null 2>&1 || true; "
             f"pkill -x opencode 2>/dev/null || true; "
             f"rm -rf {self.home}/.config/opencode {self.home}/.local/share/opencode "
@@ -269,8 +273,11 @@ class StubModelSession:
             f"{self.home}/Projects/drawer-proj {self.home}/Code/tool-proj {self.tmp}; "
             f"rmdir {self.home}/Projects {self.home}/Code 2>/dev/null || true; "
             f"sv start /var/service/crowbar-lever >/dev/null 2>&1 || true",
-            check=False,
-        )
+        ):
+            try:
+                s.guest.ssh(command, check=False)
+            except Exception as error:
+                s.log(f'stub cleanup command failed: {error}')
 
     def __exit__(self, exc_type, exc, tb):
         self._cleanup()

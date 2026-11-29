@@ -84,7 +84,7 @@ def wait_for(predicate, running_fn, timeout, what, serial_log, interval=0.5):
 
 
 def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100, fallback_steps=50,
-               interval=0.2, sleep_fn=time.sleep):
+               interval=0.2, sleep_fn=None):
     """Gracefully power off a guest, falling back to `fallback_quit(pid)`.
 
     Returns `None` if no guest was running, `(pid, True)` once it has exited,
@@ -96,6 +96,8 @@ def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100,
     pidfile = Path(pidfile)
     if not running_fn():
         return None
+    if sleep_fn is None:
+        sleep_fn = time.sleep
     pid = int(pidfile.read_text().strip())
     try:
         if poweroff_fn() is not False:
@@ -104,6 +106,9 @@ def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100,
                     pidfile.unlink(missing_ok=True)
                     return (pid, True)
                 sleep_fn(interval)
+            if not running_fn():
+                pidfile.unlink(missing_ok=True)
+                return (pid, True)
     except (OSError, subprocess.TimeoutExpired):
         pass
     fallback_quit(pid)
@@ -112,4 +117,7 @@ def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100,
             pidfile.unlink(missing_ok=True)
             return (pid, True)
         sleep_fn(interval)
+    if not running_fn():
+        pidfile.unlink(missing_ok=True)
+        return (pid, True)
     return (pid, False)

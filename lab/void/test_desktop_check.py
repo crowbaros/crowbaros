@@ -441,8 +441,43 @@ class EvidenceAndStubSession(unittest.TestCase):
             self.assertTrue((Path(directory) / 'agent-lever.log').exists())
             self.assertTrue((Path(directory) / 'agent-model.jsonl').exists())
 
+    def test_stub_model_session_teardown_survives_diagnostic_failure(self):
+        commands = []
+
+        def responder(user, command):
+            commands.append(command)
+            if command.startswith('getent passwd'):
+                return 0, 'crowbar:x:1003:1003::/home/crowbar:/bin/bash\n', ''
+            if 'control.sock' in command:
+                return 0, json.dumps({'clients': [], 'active': {}}), ''
+            if 'cat /tmp/crowbar-drawer-check/clip.out' in command:
+                return 0, 'copied\n', ''
+            if 'lever.log' in command:
+                raise OSError('ssh timed out reading lever.log')
+            return 0, '', ''
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = desktop_session.DesktopSession(FakeGuest(directory, responder))
+            self.addCleanup(session.close)
+            real_wait = session.wait
+
+            def fast_wait(name, probe, timeout=40):
+                if name == 'stub Model port ready':
+                    raise TimeoutError('timed out waiting for stub Model port ready')
+                return real_wait(name, probe, timeout=timeout)
+
+            session.wait = fast_wait
+            # Original setup TimeoutError is preserved even though log collection raised OSError.
+            with self.assertRaises(TimeoutError):
+                with agent_threads.StubModelSession(session):
+                    self.fail('should not enter body when port wait fails')
+            joined = '\n'.join(commands)
+            self.assertIn("pkill -f '[s]tub-model.py'", joined)
+            self.assertIn('sv start /var/service/crowbar-lever', joined)
+            self.assertTrue((Path(directory) / 'agent-model.jsonl').exists())
+
     def test_backup_config_preserves_backup_when_restore_fails_and_cleans_up_on_success(self):
-        # Success path: restores and deletes the backup directory.
+        # Success path: stores backup under persistent ~/.cache, restores, and removes it.
         ok_commands = []
 
         def ok_responder(user, command):
@@ -450,17 +485,18 @@ class EvidenceAndStubSession(unittest.TestCase):
             if command.startswith('getent passwd'):
                 return 0, 'crowbar:x:1003:1003::/home/crowbar:/bin/bash\n', ''
             if 'tempfile.mkdtemp' in command:
-                return 0, '/tmp/crowbar-cfg-ok\n', ''
+                return 0, '/home/crowbar/.cache/crowbar-cfg-ok\n', ''
             return 0, '', ''
 
         with tempfile.TemporaryDirectory() as directory:
             session = desktop_session.DesktopSession(FakeGuest(directory, ok_responder))
             self.addCleanup(session.close)
             with session.backup_config(('crowbaros',)) as backup_dir:
-                self.assertEqual(backup_dir, '/tmp/crowbar-cfg-ok')
-            self.assertTrue(any('shutil.rmtree' in c and '/tmp/crowbar-cfg-ok' in c for c in ok_commands))
+                self.assertEqual(backup_dir, '/home/crowbar/.cache/crowbar-cfg-ok')
+            self.assertTrue(any('tempfile.mkdtemp' in c and '/home/crowbar/.cache' in c for c in ok_commands))
+            self.assertTrue(any('shutil.rmtree' in c and '/home/crowbar/.cache/crowbar-cfg-ok' in c for c in ok_commands))
 
-        # Restore failure path: keeps backup directory intact and logs its path.
+        # Restore failure path: keeps persistent backup directory intact and logs its path.
         fail_commands = []
 
         def fail_responder(user, command):
@@ -468,20 +504,44 @@ class EvidenceAndStubSession(unittest.TestCase):
             if command.startswith('getent passwd'):
                 return 0, 'crowbar:x:1003:1003::/home/crowbar:/bin/bash\n', ''
             if 'tempfile.mkdtemp' in command:
-                return 0, '/tmp/crowbar-cfg-keep\n', ''
-            if 'manifest.json' in command and 'json.loads' in command:
+                return 0, '/home/crowbar/.cache/crowbar-cfg-keep\n', ''
+            if 'if True:' in command and 'manifest.json' in command:
                 return 1, '', 'disk full during restore'
             return 0, '', ''
 
         with tempfile.TemporaryDirectory() as directory:
             session = desktop_session.DesktopSession(FakeGuest(directory, fail_responder))
             self.addCleanup(session.close)
+            entered = False
             with self.assertRaises(RuntimeError):
                 with session.backup_config(('crowbaros',)):
-                    pass
-            self.assertFalse(any("shutil.rmtree('/tmp/crowbar-cfg-keep'" in c for c in fail_commands))
+                    entered = True
+            self.assertTrue(entered)
+            self.assertFalse(any('ignore_errors=True' in c for c in fail_commands))
             log_text = (Path(directory) / 'desktop.log').read_text()
-            self.assertIn('/tmp/crowbar-cfg-keep', log_text)
+            self.assertIn('/home/crowbar/.cache/crowbar-cfg-keep', log_text)
+
+        # Initial backup failure path: removes empty temp directory and re-raises.
+        backup_fail_commands = []
+
+        def backup_fail_responder(user, command):
+            backup_fail_commands.append(command)
+            if command.startswith('getent passwd'):
+                return 0, 'crowbar:x:1003:1003::/home/crowbar:/bin/bash\n', ''
+            if 'tempfile.mkdtemp' in command:
+                return 0, '/home/crowbar/.cache/crowbar-cfg-abort\n', ''
+            if 'if False:' in command and 'manifest.json' in command:
+                return 1, '', 'permission denied during backup'
+            return 0, '', ''
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = desktop_session.DesktopSession(FakeGuest(directory, backup_fail_responder))
+            self.addCleanup(session.close)
+            with self.assertRaises(RuntimeError):
+                with session.backup_config(('crowbaros',)):
+                    self.fail('should not enter body when backup fails')
+            self.assertTrue(any('ignore_errors=True' in c and '/home/crowbar/.cache/crowbar-cfg-abort' in c
+                                for c in backup_fail_commands))
 
     def test_ask_framed_passes_user_and_strict_mode(self):
         seen = []

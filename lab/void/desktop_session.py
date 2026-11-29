@@ -245,8 +245,11 @@ class DesktopSession:
         restoration succeeds so a failed restore preserves recovery files.
         """
         person, home = self.person()
+        backup_root = f'{home}/.cache'
         directory = self.python(
-            f'import tempfile; print(tempfile.mkdtemp(prefix={prefix!r}))', person
+            f'import os, tempfile; os.makedirs({backup_root!r}, exist_ok=True); '
+            f'print(tempfile.mkdtemp(prefix={prefix!r}, dir={backup_root!r}))',
+            person,
         ).strip()
         try:
             self.python(config_backup_script(home, directory, rel_paths, restore=False), person)

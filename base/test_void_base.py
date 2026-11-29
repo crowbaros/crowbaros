@@ -1198,6 +1198,48 @@ class SharedVmHelpers(unittest.TestCase):
             # Pidfile stays in place while the process is still alive.
             self.assertTrue(pidfile.exists())
 
+    def test_stop_guest_rechecks_liveness_after_final_sleep(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Exits during the final sleep of the graceful loop -> no fallback called.
+            pidfile = Path(tmp) / 'qemu.pid'
+            pidfile.write_text('12345\n')
+            alive = [True]
+            fallback = []
+
+            def exit_during_sleep(_interval):
+                alive[0] = False
+
+            result = vm.stop_guest(
+                pidfile,
+                lambda: alive[0],
+                lambda: True,
+                lambda pid: fallback.append(pid),
+                grace_steps=1,
+                fallback_steps=1,
+                interval=0,
+                sleep_fn=exit_during_sleep,
+            )
+            self.assertEqual(result, (12345, True))
+            self.assertEqual(fallback, [])
+            self.assertFalse(pidfile.exists())
+
+            # Exits during the final sleep of the fallback loop -> reported as stopped.
+            pidfile.write_text('12345\n')
+            alive = [True]
+            result = vm.stop_guest(
+                pidfile,
+                lambda: alive[0],
+                lambda: False,
+                lambda pid: fallback.append(pid),
+                grace_steps=1,
+                fallback_steps=1,
+                interval=0,
+                sleep_fn=exit_during_sleep,
+            )
+            self.assertEqual(result, (12345, True))
+            self.assertEqual(fallback, [12345])
+            self.assertFalse(pidfile.exists())
+
     def test_void_base_stop_falls_back_to_sigterm_and_errors_if_guest_stays_alive(self):
         with tempfile.TemporaryDirectory() as tmp:
             pidfile = Path(tmp) / 'qemu.pid'
