@@ -364,6 +364,75 @@ def only_the_person_reaches_the_session_bus(out):
         only(lines, label) == "0" for label in ("root", "shell", "compositor"))
 
 
+# The portal (ADR 0041), on the person's session bus: the portal's own
+# Settings, which our backend serves, and its file chooser, which GTK's does.
+PORTAL = "--dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop"
+PORTAL_BACKEND = "/usr/local/bin/crowbar-portal"
+# The colour scheme the portal reports for each saved appearance: 1 is dark
+# and 2 is light, as the portal's Settings defines them.
+DARK, LIGHT = "1", "2"
+# In the guest, as the person: `scheme` asks the portal for the colour
+# scheme, the way an app does, and prints the number it answers; `save
+# THEME` saves an appearance the way Studio Settings does, written aside and
+# renamed into place; `introspect NAME` prints the interfaces NAME serves at
+# the portal's path; and `proc PROGRAM` the user ID of that program's process
+# and the program its parent runs.
+PORTAL_IN_GUEST = (
+    "scheme() { dbus-send --session --print-reply=literal --reply-timeout=30000 "
+    f"{PORTAL} org.freedesktop.portal.Settings.ReadOne "
+    "string:org.freedesktop.appearance string:color-scheme 2>&1 | awk '{print $NF}'; }; "
+    "d=$HOME/.config/crowbaros; f=$d/appearance.json; "
+    "save() { mkdir -p \"$d\" && (umask 077; printf '{\"schema_version\":1,\"theme\":\"%s\",'"
+    "'\"wallpaper\":\"signal-feather\",\"studio\":false,\"reduced_motion\":true}' \"$1\" > \"$d/.portal-check\") "
+    "&& mv \"$d/.portal-check\" \"$f\"; }; "
+    "introspect() { dbus-send --session --print-reply=literal --reply-timeout=30000 --dest=\"$1\" "
+    "/org/freedesktop/portal/desktop org.freedesktop.DBus.Introspectable.Introspect 2>&1 | "
+    "grep -o 'interface name=\"[^\"]*\"' | cut -d'\"' -f2 | tr '\\n' ' '; }; "
+    "proc() { p=$(pgrep -u \"$(id -u)\" -x -f \"$1\" | head -n 1); [ -n \"$p\" ] && "
+    "echo \"$(awk '/^Uid:/ {print $2}' \"/proc/$p/status\") "
+    "$(readlink \"/proc/$(awk '/^PPid:/ {print $2}' \"/proc/$p/status\")/exe\")\"; }; "
+)
+
+
+def changes(schemes):
+    """The colour schemes apps are told of as the scheme goes through
+    `schemes`: one for each that differs from the one before it."""
+    return [b for a, b in zip(schemes, schemes[1:]) if a != b]
+
+
+def portal_follows_the_appearance(out):
+    """Whether the portal answers the person with the colour scheme of what
+    they saved, dark and then light, comes back to what was saved before,
+    tells apps of each change once, and serves no settings but ours, so
+    GTK's backend, which would report GNOME's, is not asked; and whether our
+    backend runs as the person, started by their session bus, in the apps'
+    environment."""
+    lines = labelled(out)
+    initial, dark, light, restored = (only(lines, label) for label in ("initial", "dark", "light", "restored"))
+    had = only(lines, "had")
+    signals = (only(lines, "signals") or "").split()
+    namespaces = (only(lines, "namespaces") or "").split()
+    backend = (only(lines, "backend") or "").split()
+    return (initial in (DARK, LIGHT) and dark == DARK and light == LIGHT
+            and restored == initial and (had == "1" or initial == DARK)
+            and signals == changes([initial, dark, light, restored])
+            and namespaces == ["org.freedesktop.appearance"]
+            and backend == [str(image.PERSON_UID), "/usr/bin/dbus-daemon"]
+            and only(lines, "desktop") == "CrowbarOS")
+
+
+def portal_offers_a_file_chooser(out):
+    """Whether the portal offers apps its file chooser and its settings, and
+    GTK's backend, which opens the picker, answers on the person's bus as
+    the person."""
+    lines = labelled(out)
+    portal = (only(lines, "portal") or "").split()
+    gtk = (only(lines, "gtk") or "").split()
+    return ("org.freedesktop.portal.FileChooser" in portal and "org.freedesktop.portal.Settings" in portal
+            and "org.freedesktop.impl.portal.FileChooser" in gtk
+            and (only(lines, "gtk-process") or "").split() == [str(image.PERSON_UID), "/usr/bin/dbus-daemon"])
+
+
 # Retired Pi Durable Harness, Node.js, and `crowbar-agent` service artifacts
 # that Base's image must no longer carry (ADR 0036). `/usr/local/bin/crowbar-agent`
 # is back as Lever's Rust client.
@@ -679,6 +748,37 @@ CHECKS = [
      + "echo \"person $(ask \"$u\")\"; echo \"root $(ask root)\"; "
      "echo \"shell $(ask crowbar-shell)\"; echo \"compositor $(ask crowbar-compositor)\"",
      lambda out: only_the_person_reaches_the_session_bus(out)),
+    # The portal (ADR 0041), as the person over SSH, before the bus is
+    # killed. GTK's backend first, so it is running when the portal is
+    # asked for its settings, and would answer if the portals file let it.
+    ("the portal offers apps a file picker from GTK's backend, as the person",
+     PORTAL_IN_GUEST
+     + "echo \"gtk $(introspect org.freedesktop.impl.portal.desktop.gtk)\"; "
+     "echo \"portal $(introspect org.freedesktop.portal.Desktop)\"; "
+     "echo \"gtk-process $(proc /usr/libexec/xdg-desktop-portal-gtk)\"",
+     lambda out: portal_offers_a_file_chooser(out), "person"),
+    # What was saved before is put back, or removed if nothing was. Each
+    # wait is at most 10s; the backend looks at the file every 600 ms.
+    ("the portal reports the saved appearance, dark or light, and tells apps when it changes",
+     PORTAL_IN_GUEST
+     + "had=0; [ -e \"$f\" ] && had=1 && cp -p \"$f\" \"$d/.portal-saved\"; "
+     + wait_in_guest("i=$(scheme); [ \"$i\" = 1 ] || [ \"$i\" = 2 ]")
+     + "dbus-monitor --session \"type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'\" "
+     "> \"$d/.portal-signals\" 2>&1 & m=$!; sleep 1; "
+     "save dark; " + wait_in_guest("[ \"$(scheme)\" = 1 ]", 10) + "k=$(scheme); "
+     "save light; " + wait_in_guest("[ \"$(scheme)\" = 2 ]", 10) + "l=$(scheme); "
+     "if [ \"$had\" = 1 ]; then mv \"$d/.portal-saved\" \"$f\"; else rm -f \"$f\"; fi; "
+     + wait_in_guest("[ \"$(scheme)\" = \"$i\" ]", 10) + "r=$(scheme); sleep 1; kill \"$m\"; "
+     "echo \"had $had\"; echo \"initial $i\"; echo \"dark $k\"; echo \"light $l\"; echo \"restored $r\"; "
+     "echo \"signals $(grep -o 'variant *uint32 [0-9]*' \"$d/.portal-signals\" | awk '{print $NF}' | tr '\\n' ' ')\"; "
+     "rm -f \"$d/.portal-signals\"; "
+     f"echo \"namespaces $(dbus-send --session --print-reply {PORTAL} org.freedesktop.portal.Settings.ReadAll "
+     "array:string: | grep -o 'string \"org[^\"]*\"' | cut -d'\"' -f2 | sort -u | tr '\\n' ' ')\"; "
+     f"echo \"backend $(proc {PORTAL_BACKEND})\"; "
+     "echo \"desktop $(tr '\\0' '\\n' < "
+     "\"/proc/$(pgrep -u \"$(id -u)\" -x -f /usr/libexec/xdg-desktop-portal | head -n 1)/environ\" "
+     "| sed -n 's/^XDG_CURRENT_DESKTOP=//p')\"",
+     lambda out: portal_follows_the_appearance(out), "person"),
     ("the launcher starts the session bus again after a kill, and logs it",
      PERSON_IN_GUEST + BUS_IN_GUEST
      + "l=$(launcher); b=$(bus); kill -KILL \"$b\"; a=; "
