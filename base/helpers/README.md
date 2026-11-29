@@ -44,5 +44,8 @@ cargo test --locked
 ```
 
 The tests need no root, and serve real sockets in the system's temporary
-directory. Where the host has `dbus-daemon`, one test starts a real
-session bus there, kills it, and sees it started again.
+directory. One test starts a real session bus with the host's
+`dbus-daemon`, kills it, and sees it started again. It runs only with
+`CROWBAR_HOST_BUS_TESTS=1`, which CI sets, and otherwise prints that it
+skipped. Its bus has a configuration of its own that activates nothing, and
+its runtime directory is a temporary one.

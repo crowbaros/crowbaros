@@ -473,19 +473,53 @@ mod tests {
         assert!(logged.iter().all(|l| l.starts_with("The session bus could not start")));
     }
 
-    /// With Void's (or the host's) own daemon, where there is one: the bus
-    /// answers, and a killed one is replaced by one that answers.
+    /// With the machine's own daemon: the bus answers, and a killed one is
+    /// replaced by one that answers. It starts a real bus, so it runs only
+    /// where `CROWBAR_HOST_BUS_TESTS=1` asks for it, as CI does, and never on
+    /// a person's desktop by chance. Even then the bus is cut off from the
+    /// machine's: a configuration of its own that activates nothing, and a
+    /// runtime directory, home, and data in a temporary directory.
     #[test]
     fn the_real_daemon_answers_and_is_started_again_after_a_kill() {
-        if !Path::new(DAEMON).exists() || !Path::new("/usr/share/dbus-1/session.conf").exists() {
-            eprintln!("no {DAEMON} with a session configuration here; skipped");
+        if std::env::var_os("CROWBAR_HOST_BUS_TESTS").is_none_or(|v| v != "1") {
+            eprintln!("skipped: it starts this machine's {DAEMON}; CROWBAR_HOST_BUS_TESTS=1 runs it");
             return;
         }
+        assert!(
+            Path::new(DAEMON).exists(),
+            "CROWBAR_HOST_BUS_TESTS=1, but there is no {DAEMON}"
+        );
         let home = TempDir::new();
         let path = home.0.join("bus");
+        let config = home.0.join("bus.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<busconfig><type>session</type><listen>{}</listen><auth>EXTERNAL</auth>\
+                 <policy context=\"default\"><allow send_destination=\"*\"/><allow eavesdrop=\"true\"/>\
+                 <allow own=\"*\"/></policy></busconfig>",
+                address_at(&path)
+            ),
+        )
+        .unwrap();
         let mut alex = person(&home.0);
         alex.uid = sys::uid();
-        let mut start_bus = || daemon_command(&path, &alex, "C.UTF-8").spawn();
+        // As `daemon_command`, with the test's configuration for `--session`.
+        let mut start_bus = || {
+            let mut command = app::app_command(DAEMON, &alex, "C.UTF-8");
+            command
+                .arg(format!("--config-file={}", config.display()))
+                .args(["--nofork", "--nopidfile"])
+                .arg(format!("--address={}", address_at(&path)))
+                .env("XDG_RUNTIME_DIR", &home.0)
+                .env("XDG_DATA_HOME", home.0.join("data"))
+                .env("XDG_CONFIG_HOME", home.0.join("config"))
+                .env("DBUS_SESSION_BUS_ADDRESS", address_at(&path))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null());
+            sys::end_with_parent(&mut command);
+            command.spawn()
+        };
         let mut first = start(&mut start_bus, &path, QUICK).unwrap();
         let pid = first.id();
         first.kill().unwrap();

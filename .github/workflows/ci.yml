@@ -260,6 +260,10 @@ jobs:
           rustup default stable
 
       - name: Test
+        # One test starts the runner's own dbus-daemon, which it does only
+        # where asked: never on a person's desktop by chance.
+        env:
+          CROWBAR_HOST_BUS_TESTS: "1"
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
