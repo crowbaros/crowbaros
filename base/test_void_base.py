@@ -1008,6 +1008,11 @@ class RebootCheck(unittest.TestCase):
                                      '/usr/bin/reboot\n/usr/bin/poweroff\n'))
         self.assertFalse(self.person('crowbar netdev\n/usr/local/bin/reboot\n/usr/local/bin/poweroff\n'
                                      '/usr/bin/reboot\n/usr/bin/poweroff\n'))
+
+    def test_image_script_unsets_host_tmpdir_before_chroot_grub(self):
+        script = (Path(__file__).resolve().parent / 'host/image.sh').read_text()
+        self.assertIn('\nunset TMPDIR\n', script)
+        self.assertLess(script.index('\nunset TMPDIR\n'), script.index('chroot "$R" grub-mkstandalone'))
         self.assertFalse(self.person('crowbar netdev wheel\n/usr/local/bin/reboot\n/usr/local/bin/poweroff\n'))
 
 
