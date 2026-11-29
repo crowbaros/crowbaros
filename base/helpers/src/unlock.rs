@@ -459,24 +459,33 @@ mod tests {
         let opened = fake.opened.clone();
         let asker = {
             let path = path.clone();
+            let release = release.clone();
             std::thread::spawn(move || {
                 let first = ask_socket(&path, "crowbar");
                 // The desktop locked again and the person typed it again,
                 // while the first keyring unlock still runs.
                 let second = ask_socket(&path, "crowbar");
-                let opened_by_then = opened.lock().unwrap().len();
-                // One for the first keyring unlock and one for the third
-                // below; a keyring unlock the second started would take
-                // that one, and not hang the test.
-                release.send(()).unwrap();
-                release.send(()).unwrap();
-                (first, second, opened_by_then)
+                if second.is_none() {
+                    // Unanswered, as when the first keyring unlock holds
+                    // the helper: let it go, so the test fails, not hangs.
+                    let _ = release.send(());
+                    let _ = release.send(());
+                }
+                (first, second)
             })
         };
         let opener = KeyringOpener::default();
         let first = serve_one(&listener, crate::sys::uid(), &mut fake, &opener);
         let second = serve_one(&listener, crate::sys::uid(), &mut fake, &opener);
-        let (first_reply, second_reply, opened_by_then) = asker.join().unwrap();
+        // Both unlocks were answered while the first keyring unlock is held.
+        let opened_by_then = opened.lock().unwrap().len();
+        // The first keyring unlock is held until the second unlock has been
+        // served whole: the second's reply goes before it asks the opener.
+        // One release for the first and one for the third below; a keyring
+        // unlock the second started would take one, and not hang the test.
+        let _ = release.send(());
+        let _ = release.send(());
+        let (first_reply, second_reply) = asker.join().unwrap();
         assert_eq!(first_reply, Some(json!({"ok": true})));
         assert_eq!(second_reply, Some(json!({"ok": true})));
         assert_eq!(opened_by_then, 0);
