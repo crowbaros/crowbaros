@@ -873,8 +873,27 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
             "bash": { "*": "ask", "rm *": "deny" },
             "edit": { "*": "ask" },
             "crowbar_*": { "*": "ask" },
-            "crowbar_make_project": { "*": "ask" }
+            "crowbar_make_project": { "*": "ask" },
+            "subagent": {
+                "*": "ask",
+                "general": "deny",
+                "explore": "deny",
+                "crowbar-ask-first-general": "allow",
+                "crowbar-ask-first-explore": "allow"
+            }
         })
+    );
+    assert_eq!(
+        content["agent"]["crowbar-ask-first-general"]["permission"]["bash"],
+        json!({ "*": "ask", "rm *": "deny" })
+    );
+    assert_eq!(
+        content["agent"]["crowbar-ask-first-explore"]["permission"]["bash"],
+        json!({ "*": "ask", "rm *": "deny" })
+    );
+    assert_eq!(
+        content["agent"]["build"]["permission"]["subagent"]["crowbar-ask-first-*"],
+        json!("deny")
     );
     let order: Vec<&String> = permission["bash"].as_object().unwrap().keys().collect();
     assert_eq!(order, ["*", "rm *"], "the person's rule comes after Ask first's");

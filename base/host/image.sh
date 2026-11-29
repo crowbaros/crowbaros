@@ -20,6 +20,8 @@
 # the package cache PKGCACHE, and STUB_MODEL (if set) is installed for checks
 # and omitted from every person's image.
 set -eu
+# Do not leak a host-only TMPDIR into guest chroots (e.g. grub-mkstandalone).
+unset TMPDIR
 R="$WORK/staging"
 rm -rf "$R" "$WORK/esp.img" "$WORK/root.img"
 cp -a --reflink=auto "$ROOTFS" "$R"

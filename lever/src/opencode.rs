@@ -25,10 +25,16 @@ use std::time::{Duration, Instant};
 
 /// The OpenCode agent that is Lever's Ask first mode.
 pub const ASK_FIRST_AGENT: &str = "crowbar-ask-first";
+/// Subagents Lever adds to OpenCode so Ask first subagents ask before commands,
+/// edits, or Lever tools instead of inheriting OpenCode's unrestricted built-in
+/// `general` and `explore` subagents.
+pub const ASK_FIRST_GENERAL_SUBAGENT: &str = "crowbar-ask-first-general";
+pub const ASK_FIRST_EXPLORE_SUBAGENT: &str = "crowbar-ask-first-explore";
 
 /// What a rule does.
 const ASK: &str = "ask";
 const ALLOW: &str = "allow";
+const DENY: &str = "deny";
 
 /// The settings documents OpenCode reads for every directory, in its order,
 /// with the environment the harness is given (`env`, where a key is set
@@ -355,6 +361,78 @@ pub fn build_harness_env(
     (env_set, env_remove)
 }
 
+fn ask_first_primary_permission(person: &[Value]) -> Value {
+    let mut permission = ask_first_permission(person).as_object().cloned().unwrap_or_default();
+    let mut subagent = rules_for(person, "subagent").as_object().cloned().unwrap_or_default();
+    // Unless the person explicitly refused all subagents, route Ask first to
+    // Lever's Ask-first subagents instead of OpenCode's unrestricted built-in
+    // `general` and `explore` subagents.
+    let denies_all_subagents = subagent.get("*").and_then(Value::as_str) == Some(DENY)
+        && subagent
+            .iter()
+            .next_back()
+            .is_some_and(|(k, v)| k == "*" && v.as_str() == Some(DENY));
+    if !denies_all_subagents {
+        subagent.insert("general".to_string(), Value::from(DENY));
+        subagent.insert("explore".to_string(), Value::from(DENY));
+        subagent.insert(ASK_FIRST_GENERAL_SUBAGENT.to_string(), Value::from(ALLOW));
+        subagent.insert(ASK_FIRST_EXPLORE_SUBAGENT.to_string(), Value::from(ALLOW));
+    }
+    permission.insert("subagent".to_string(), Value::Object(subagent));
+    Value::Object(permission)
+}
+
+fn ask_first_general_subagent_permission(person: &[Value]) -> Value {
+    let mut permission = ask_first_permission(person).as_object().cloned().unwrap_or_default();
+    permission.insert("question".to_string(), Value::from(DENY));
+    permission.insert("subagent".to_string(), Value::from(DENY));
+    Value::Object(permission)
+}
+
+fn ask_first_explore_subagent_permission(person: &[Value]) -> Value {
+    let mut permission = Map::new();
+    permission.insert("*".to_string(), Value::from(DENY));
+    permission.insert("bash".to_string(), rules_for(person, "shell"));
+    permission.insert("grep".to_string(), Value::from(ALLOW));
+    permission.insert("glob".to_string(), Value::from(ALLOW));
+    permission.insert("webfetch".to_string(), Value::from(ALLOW));
+    permission.insert("websearch".to_string(), Value::from(ALLOW));
+    permission.insert(
+        "read".to_string(),
+        json!({
+            "*": "allow",
+            "*.env": "ask",
+            "*.env.*": "ask",
+            "*.env.example": "allow"
+        }),
+    );
+    permission.insert("external_directory".to_string(), Value::from(ALLOW));
+    permission.insert("subagent".to_string(), Value::from(DENY));
+    Value::Object(permission)
+}
+
+fn deny_ask_first_subagents(agents: &mut Map<String, Value>, name: &str) {
+    let mut agent = agents.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut permission = agent
+        .get("permission")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut subagent = match permission.get("subagent") {
+        Some(Value::Object(map)) => map.clone(),
+        Some(Value::String(effect)) => {
+            let mut map = Map::new();
+            map.insert("*".to_string(), Value::from(effect.as_str()));
+            map
+        }
+        _ => Map::new(),
+    };
+    subagent.insert(format!("{ASK_FIRST_AGENT}-*"), Value::from(DENY));
+    permission.insert("subagent".to_string(), Value::Object(subagent));
+    agent.insert("permission".to_string(), Value::Object(permission));
+    agents.insert(name.to_string(), Value::Object(agent));
+}
+
 /// Produces the `OPENCODE_CONFIG_CONTENT` JSON string: OpenCode's
 /// self-update switched off, and the Ask first agent, built from OpenCode's
 /// own permission settings, added and made the agent a session starts with.
@@ -375,9 +453,27 @@ pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> Stri
         json!({
             "mode": "primary",
             "description": "Asks before it runs a command or edits a file.",
-            "permission": ask_first_permission(person),
+            "permission": ask_first_primary_permission(person),
         }),
     );
+    agents.insert(
+        ASK_FIRST_GENERAL_SUBAGENT.to_string(),
+        json!({
+            "mode": "subagent",
+            "description": "General-purpose agent for researching complex questions and executing multi-step tasks.",
+            "permission": ask_first_general_subagent_permission(person),
+        }),
+    );
+    agents.insert(
+        ASK_FIRST_EXPLORE_SUBAGENT.to_string(),
+        json!({
+            "mode": "subagent",
+            "description": "Fast agent specialized for exploring codebases.",
+            "permission": ask_first_explore_subagent_permission(person),
+        }),
+    );
+    deny_ask_first_subagents(&mut agents, "build");
+    deny_ask_first_subagents(&mut agents, "plan");
     map.insert("agent".to_string(), Value::Object(agents));
     Value::Object(map).to_string()
 }

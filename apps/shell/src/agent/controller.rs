@@ -426,7 +426,10 @@ impl AgentController {
         );
 
         let prev_mark = self.state.mark;
+        let was_sign_in_launched = self.state.sign_in_launched;
         let changed = self.state.apply(event, self.drawer_up);
+        let sign_in_finished =
+            self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched && self.state.error.is_none();
         let needs_status_refresh =
             changed && (turn_ended || (is_sent && !self.state.harness_started));
         if needs_status_refresh && self.state.configured {
@@ -504,6 +507,11 @@ impl AgentController {
 
         if self.drawer_up {
             self.reconcile_ui(&mut effects);
+            if sign_in_finished
+                && !effects.iter().any(|e| matches!(e, AgentEffect::AgentKeyboard(true)))
+            {
+                effects.push(AgentEffect::AgentKeyboard(true));
+            }
         }
 
         if mark_changed {
@@ -802,6 +810,7 @@ impl AgentController {
             if !self.state.list_view {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
+            effects.push(AgentEffect::AgentKeyboard(true));
         } else if !self.was_choosing && needs_choice {
             self.was_choosing = true;
             effects.push(AgentEffect::Focus(FocusTarget::Surface));
