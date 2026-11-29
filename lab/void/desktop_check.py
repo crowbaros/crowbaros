@@ -21,7 +21,7 @@ if str(HERE) not in sys.path:
 
 import desktop_session  # noqa: E402
 import guest  # noqa: E402
-from scenarios import agent_surface, agent_threads, apps, fulcrum, shell  # noqa: E402
+from scenarios import agent_surface, agent_threads, apps, fulcrum, portal, shell  # noqa: E402
 
 void_base = guest.void_base
 
@@ -51,10 +51,26 @@ def run_suite(session, built):
     agent_threads.agent_drawer_thread(session)
 
 
+def run_portal(session, built):
+    """Unlock, and run the portal's scenario alone (`--only portal`)."""
+    session.qmp = session.guest.qmp()
+    session.ready()
+    session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
+    session.unlock()
+    session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
+    portal.portal(session)
+
+
+# What `--only` may run in place of the whole suite.
+ONLY = {'portal': run_portal}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     guest.add_arguments(parser)
+    parser.add_argument('--only', choices=sorted(ONLY),
+                        help="run one scenario after unlocking, in place of Base's boot checks and the rest")
     args = parser.parse_args()
     # What building and booting the image need, before the build spends its time.
     void_base.preflight(vm=True, build=True)
@@ -70,7 +86,7 @@ def main():
         built = guest.build_base(build_log, build=args.build)
         vm.start()
         vm.wait_ssh()
-        run_suite(session, built)
+        (ONLY[args.only] if args.only else run_suite)(session, built)
     except BaseException as error:
         # Whatever stopped the run, a person's Ctrl-C included: a run that
         # did not reach its end did not pass, and keeps its disk.

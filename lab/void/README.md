@@ -17,7 +17,7 @@ tag.
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
-| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `agent_surface.py`, and `agent_threads.py` (with `StubModelSession`) |
+| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), and `portal.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by both checks |
 | `stub_model.py` | Scripted OpenAI-compatible stub Model in Python, installed only in lab images |
 | `guest.py` | What both checks share (building on `base/vm.py`): isolated UEFI VM runs on a copy of Base's disk, QMP input/screendumps and their pixels, VNC monitor hotplug, framed Unix-socket requests (`ask_framed`), and SSH |
@@ -178,3 +178,13 @@ returns nonzero and retains `desktop.log`, `results.json`, the build log,
 service/kernel diagnostics, screenshots, and the failed disk in that run's
 directory. The desktop's accounts and services are described in
 [Base's README](../../base/README.md#the-desktops-accounts).
+
+`desktop_check.py --only portal` boots the same image, unlocks, and runs the
+portal's scenario alone, in place of Base's boot checks and the rest
+([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)).
+GTK 4's widget factory, from the lab-only `gtk4-demo` package, draws light
+with no bus to ask, then dark through the portal on a dark desktop, and turns
+light and dark again, with no restart, as Light and then Dark are saved in
+Studio Settings. A file picker asked for through the portal, as an app asks,
+opens, and returns the file typed into it. Captures of each are in the run's
+directory, as `portal-*.png`.

@@ -13,7 +13,7 @@ import desktop_check
 import desktop_session
 import evidence
 import guest
-from scenarios import agent_threads, apps, shell
+from scenarios import agent_threads, apps, portal, shell
 import test_guest
 
 base = guest.void_base
@@ -727,3 +727,32 @@ class DrawerReachedLeverAndTyping(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PortalScenario(unittest.TestCase):
+    """The portal's scenario: what it reads from captures and the portal."""
+
+    def test_luminance_tells_a_dark_window_from_a_light_one(self):
+        self.assertAlmostEqual(portal.luminance(bytes([255, 255, 255] * 4)), 1.0)
+        self.assertAlmostEqual(portal.luminance(bytes([0, 0, 0] * 4)), 0.0)
+        self.assertLess(portal.luminance(bytes([0x24, 0x24, 0x24] * 4)), 0.35)
+        self.assertGreater(portal.luminance(bytes([0xfa, 0xfa, 0xfa] * 4)), 0.5)
+        self.assertEqual(portal.luminance(b''), 0.0)
+
+    def test_the_portals_answer_is_read_from_gdbus_monitor(self):
+        monitor = (
+            "Monitoring signals from all objects owned by org.freedesktop.portal.Desktop\n"
+            "/org/freedesktop/portal/desktop/request/1_42/t: org.freedesktop.portal.Request.Response "
+            "(uint32 0, {'uris': <['file:///home/crowbar/portal-pick.txt']>, "
+            "'choices': <@a(ss) []>, 'current_filter': <('All Files', [(0, '*')])>})\n")
+        self.assertEqual(portal.response_uris(monitor), ('0', ['file:///home/crowbar/portal-pick.txt']))
+        cancelled = "/r: org.freedesktop.portal.Request.Response (uint32 1, @a{sv} {})\n"
+        self.assertEqual(portal.response_uris(cancelled), ('1', []))
+        self.assertIsNone(portal.response_uris("Monitoring signals\n"))
+
+    def test_only_portal_runs_the_portal_scenario_alone(self):
+        self.assertIs(desktop_check.ONLY['portal'], desktop_check.run_portal)
+
+    def test_the_lab_image_has_gtk4s_widget_factory(self):
+        self.assertIn('gtk4-demo', base.CFG['lab_packages'])
+        self.assertEqual(portal.FACTORY, '/usr/bin/gtk4-widget-factory')
