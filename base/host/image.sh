@@ -118,6 +118,13 @@ install -d -m 700 "$R/home/$PERSON/.ssh"
 { cat "$PUBKEY"; printf '%s' "$PERSON_SSH_KEYS"; } > "$R/home/$PERSON/.ssh/authorized_keys"
 chmod 600 "$R/home/$PERSON/.ssh/authorized_keys"
 chroot "$R" chown -R "$PERSON:$PERSON" "/home/$PERSON/.ssh"
+# A login as the person finds their runtime directory and the session bus
+# the launcher starts there: a login shell from profile.d, and a command over
+# SSH, which reads no profile, from sshd.
+install -D -m 644 "$DESKTOP/crowbar-session.sh" "$R/etc/profile.d/crowbar-session.sh"
+sed -i "s/@PERSON_UID@/$PERSON_UID/g" "$R/etc/profile.d/crowbar-session.sh"
+printf 'Match User %s\n    SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus\n' \
+  "$PERSON" "$PERSON_UID" "$PERSON_UID" > "$R/etc/ssh/sshd_config.d/20-crowbaros-person.conf"
 install -d "$R/usr/share/crowbaros-shell" "$R/usr/share/applications" "$R/usr/share/fonts/crowbaros" "$R/usr/share/icons/default"
 install -m 644 "$REPO_ROOT/apps/shell/assets/wallpaper.png" "$REPO_ROOT/apps/shell/assets/nightwatch.png" "$REPO_ROOT/apps/shell/assets/mark.png" "$REPO_ROOT/apps/shell/assets/quiet-signal.png" "$R/usr/share/crowbaros-shell/"
 install -m 644 "$REPO_ROOT/apps/studio-settings/packaging/com.crowbaros.StudioSettings.desktop" "$R/usr/share/applications/"

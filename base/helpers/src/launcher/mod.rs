@@ -10,10 +10,14 @@
 //! appearance, Input, and Power preferences and bounded wallpaper pixels from
 //! fixed filenames, and quick-control requests drive audio, Wi-Fi, Bluetooth,
 //! backlight, themes (ADR 0038), and power.
+//!
+//! Before it serves, it starts the person's session bus (ADR 0041), and it
+//! keeps it running.
 
 mod app;
 mod person_state;
 mod quick_controls;
+mod session_bus;
 
 use crate::request;
 use crate::sys::{self, Account};
@@ -237,11 +241,39 @@ pub fn main(args: &[String]) -> Result<(), String> {
     // peer's user ID is the check that counts.
     let listener = sys::listen_as(Path::new(SOCKET), 0, shell.gid).map_err(|e| e.to_string())?;
     sys::become_account(&person).map_err(|e| format!("The launcher could not become the person: {e}"))?;
+    start_session_bus(&person);
     let mut runner = SystemRunner;
     let backlight = Path::new(quick_controls::BACKLIGHT_ROOT);
     loop {
         serve_one(&listener, shell.uid, &person, backlight, &mut runner);
     }
+}
+
+/// Starts the person's session bus and waits until it answers, so the first
+/// app finds it, and keeps it running from a thread of its own. Without one,
+/// the launcher serves all the same, and the thread goes on trying.
+fn start_session_bus(person: &Account) {
+    let socket = session_bus::socket(person.uid);
+    let locale = app::system_locale(Path::new(app::LOCALE));
+    let person = person.clone();
+    let mut start = {
+        let socket = socket.clone();
+        move || session_bus::daemon_command(session_bus::DAEMON, &socket, &person, &locale).spawn()
+    };
+    let mut log = |line: &str| eprintln!("crowbar-launcher: {line}");
+    let first = session_bus::start(&mut start, &socket, session_bus::TIMING)
+        .inspect(|bus| {
+            log(&format!(
+                "The session bus answers at {}, as process {}",
+                socket.display(),
+                bus.id()
+            ))
+        })
+        .inspect_err(|error| log(error))
+        .ok();
+    std::thread::spawn(move || {
+        session_bus::keep_running(first, &mut start, &socket, session_bus::TIMING, &mut log, None)
+    });
 }
 
 #[cfg(test)]
@@ -496,6 +528,8 @@ mod tests {
                 .env
                 .contains(&("WAYLAND_DISPLAY".into(), Some("wayland-0".into())))
         );
+        let bus = format!("unix:path=/run/user/{}/bus", crate::sys::uid());
+        assert!(launched.env.contains(&("DBUS_SESSION_BUS_ADDRESS".into(), Some(bus))));
         assert_eq!(launched.cwd.as_deref(), Some(home.path()));
     }
 
@@ -840,6 +874,7 @@ mod tests {
             [&env["XDG_RUNTIME_DIR"], &env["WAYLAND_DISPLAY"]],
             ["/run/user/1003", "wayland-0"]
         );
+        assert_eq!(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/1003/bus");
         assert!(env["PATH"].starts_with("/home/alex/.local/bin:"));
         assert_eq!(env["LANG"], "en_GB.UTF-8");
         alex.shell = String::new();
@@ -868,6 +903,10 @@ mod tests {
         app.sort();
         assert_eq!(got, app);
         assert!(got.contains(&"CROWBAR_SESSION=crowbaros".to_string()));
+        assert!(got.contains(&format!(
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{}/bus",
+            alex.uid
+        )));
         assert_eq!(Path::new(run("/bin/pwd").trim_end()), home.0.canonicalize().unwrap());
     }
 

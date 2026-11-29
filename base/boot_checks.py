@@ -1,6 +1,7 @@
 """Boot verification checks run inside a booted Base image over SSH."""
 import json
 import re
+import shlex
 
 import image
 import rootfs
@@ -220,6 +221,7 @@ def lever_runs_as_the_person(out):
         and only(lines, "program") == LEVER_PROGRAM and only(lines, "cwd") == home \
         and env.get("HOME") == home and env.get("XDG_RUNTIME_DIR") == f"/run/user/{image.PERSON_UID}" \
         and env.get("WAYLAND_DISPLAY") == "wayland-0" and env.get("CROWBAR_SESSION") == "crowbaros" \
+        and env.get("DBUS_SESSION_BUS_ADDRESS") == f"unix:path=/run/user/{image.PERSON_UID}/bus" \
         and bool(env.get("PATH")) and bool(env.get("LANG")) \
         and state[0] == ["700", str(image.PERSON_UID), f"{home}/{LEVER_STATE}"] \
         and all(entry[:2] == ["600", str(image.PERSON_UID)] for entry in state[1:]) \
@@ -251,6 +253,95 @@ def desktop_services_stay_up(out):
             up[found[1]] = int(found[2])
     return all(up.get(service, 0) >= STAYED_UP for service in DESKTOP_SERVICES) \
         and f"shell {SHELL_PROGRAM}" in out.splitlines()
+
+
+# The person's session bus, which the launcher service starts and keeps
+# running (ADR 0041), and the program it runs as.
+BUS_SOCKET = f"/run/user/{image.PERSON_UID}/bus"
+BUS_ADDRESS = f"unix:path={BUS_SOCKET}"
+BUS_COMMAND = f"/usr/bin/dbus-daemon --session --nofork --nopidfile --address={BUS_ADDRESS}"
+LAUNCHER_PROGRAM = "/usr/local/bin/crowbar-helpers"
+LIST_NAMES = "--print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames"
+# In the guest: the bus's process, the launcher's, and `ask ACCOUNT`, which
+# asks the bus for its names as that account and prints how many times the
+# bus's own name is in the answer.
+BUS_IN_GUEST = (
+    f"bus() {{ pgrep -x -f '{BUS_COMMAND}'; }}; "
+    "launcher() { sv status /var/service/crowbar-launcher | "
+    "sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'; }; "
+    f"ask() {{ chpst -u \"$1\" dbus-send --bus={BUS_ADDRESS} {LIST_NAMES} 2>&1 "
+    "| grep -c '\"org.freedesktop.DBus\"'; }; "
+)
+
+
+def bus_report(prefix):
+    """A shell command list that prints, each line labelled with `prefix`,
+    the session bus's address and the runtime directory a shell has, and
+    how many times the bus's own name is in its answer to `ListNames`."""
+    return (f"echo \"{prefix}address $DBUS_SESSION_BUS_ADDRESS\"; "
+            f"echo \"{prefix}runtime $XDG_RUNTIME_DIR\"; "
+            f"echo \"{prefix}answer $(dbus-send --session {LIST_NAMES} 2>&1 "
+            "| grep -c '\"org.freedesktop.DBus\"')\"")
+
+
+def session_bus_answers(out):
+    """Whether the person's session bus answers the person at its socket in
+    their runtime directory, which is theirs alone, runs as them, was started
+    by the launcher, and has the apps' environment, so a service it starts on
+    demand has it too."""
+    lines = labelled(out)
+    env = dict(line.split("=", 1) for line in lines.get("env", []) if "=" in line)
+    uid = str(image.PERSON_UID)
+    return (only(lines, "answer") == "1"
+            and only(lines, "directory") == f"{uid} 700"
+            and only(lines, "socket") == f"{uid} socket"
+            and only(lines, "process") == " ".join([uid] * 4)
+            and only(lines, "parent") == LAUNCHER_PROGRAM
+            and env.get("DBUS_SESSION_BUS_ADDRESS") == BUS_ADDRESS
+            and env.get("XDG_RUNTIME_DIR") == f"/run/user/{uid}"
+            and env.get("WAYLAND_DISPLAY") == "wayland-0"
+            and env.get("XDG_CURRENT_DESKTOP") == "CrowbarOS"
+            and bool(env.get("LANG")) and bool(env.get("HOME")))
+
+
+def session_bus_restarted(out):
+    """Whether, after the bus is killed, the launcher, still the same
+    process, starts a new one that answers the person, and logs it."""
+    lines = labelled(out)
+    before, after = only(lines, "before"), only(lines, "after")
+    launcher = only(lines, "launcher-before")
+    return bool(before) and bool(after) and before != after and len(after.split()) == 1 \
+        and only(lines, "answer") == "1" and bool(launcher) \
+        and only(lines, "launcher-after") == launcher and only(lines, "logged") == "1"
+
+
+def logins_find_the_session_bus(out):
+    """Whether a login shell as the person (`su -l`) has the bus's address
+    and runtime directory and reaches the bus, and one as the shell's account
+    is given neither."""
+    lines = labelled(out)
+    return (only(lines, "login-address") == BUS_ADDRESS
+            and only(lines, "login-runtime") == f"/run/user/{image.PERSON_UID}"
+            and only(lines, "login-answer") == "1"
+            and only(lines, "shell-address") == ""
+            and only(lines, "shell-answer") == "0")
+
+
+def ssh_finds_the_session_bus(out):
+    """Whether a command over SSH as the person has the bus's address and
+    runtime directory and reaches the bus."""
+    lines = labelled(out)
+    return (only(lines, "address") == BUS_ADDRESS
+            and only(lines, "runtime") == f"/run/user/{image.PERSON_UID}"
+            and only(lines, "answer") == "1")
+
+
+def only_the_person_reaches_the_session_bus(out):
+    """Whether the person's bus answers them, and refuses root, the shell's
+    account, and the compositor's."""
+    lines = labelled(out)
+    return only(lines, "person") == "1" and all(
+        only(lines, label) == "0" for label in ("root", "shell", "other"))
 
 
 # Retired Pi Durable Harness, Node.js, and `crowbar-agent` service artifacts
@@ -504,6 +595,43 @@ CHECKS = [
      + f"[ -S /run/user/{image.PERSON_UID}/pulse/native ] && echo 'pulse-socket yes' || echo 'pulse-socket no'; "
      f"su -s /bin/sh \"$u\" -c 'XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} wpctl status'",
      lambda out: pipewire_audio_ready(out)),
+    # The person's session bus (ADR 0041), after PipeWire's check, as killing
+    # the bus below may disturb what is connected to it. Waits for the bus
+    # to answer the person, for at most 30s.
+    ("the launcher's session bus answers the person in their runtime directory",
+     PERSON_IN_GUEST + BUS_IN_GUEST
+     + wait_in_guest("p=$(bus); [ -n \"$p\" ] && [ \"$(ask \"$u\")\" = 1 ]")
+     + "echo \"answer $(ask \"$u\")\"; "
+     f"stat -c 'directory %u %a' /run/user/{image.PERSON_UID}; "
+     f"stat -c 'socket %u %F' {BUS_SOCKET}; "
+     "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$p/status\"; "
+     "echo \"parent $(readlink \"/proc/$(awk '/^PPid:/ {print $2}' \"/proc/$p/status\")/exe\")\"; "
+     "tr '\\0' '\\n' < \"/proc/$p/environ\" | sed 's/^/env /'",
+     lambda out: session_bus_answers(out)),
+    ("the launcher starts the session bus again after a kill, and logs it",
+     PERSON_IN_GUEST + BUS_IN_GUEST
+     + "l=$(launcher); b=$(bus); kill -KILL \"$b\"; a=; "
+     + wait_in_guest("a=$(bus); [ -n \"$a\" ] && [ \"$a\" != \"$b\" ] && [ \"$(ask \"$u\")\" = 1 ]")
+     + "echo \"before $b\"; echo \"after $a\"; echo \"answer $(ask \"$u\")\"; "
+     "echo \"launcher-before $l\"; echo \"launcher-after $(launcher)\"; "
+     "echo \"logged $(grep -c \"The session bus, process $b, exited\" /var/log/crowbar-launcher.log)\"",
+     lambda out: session_bus_restarted(out)),
+    # su -l starts a login shell with a clean environment, as a console
+    # login does, so what it finds comes from /etc/profile.d.
+    ("a login shell as the person finds the session bus, and the shell's account's does not",
+     PERSON_IN_GUEST
+     + f"su -l \"$u\" -c {shlex.quote(bus_report('login-'))}; "
+     f"su -l crowbar-shell -s /bin/sh -c {shlex.quote(bus_report('shell-'))}",
+     lambda out: logins_find_the_session_bus(out)),
+    # A command over SSH reads no profile: sshd gives the person these.
+    ("a command over SSH as the person finds the session bus",
+     bus_report(""),
+     lambda out: ssh_finds_the_session_bus(out), "person"),
+    ("only the person may connect to their session bus",
+     PERSON_IN_GUEST + BUS_IN_GUEST
+     + "echo \"person $(ask \"$u\")\"; echo \"root $(ask root)\"; "
+     "echo \"shell $(ask crowbar-shell)\"; echo \"other $(ask crowbar-compositor)\"",
+     lambda out: only_the_person_reaches_the_session_bus(out)),
     ("bluetoothd is supervised and reachable over system D-Bus",
      wait_in_guest("dbus-send --system --print-reply --dest=org.bluez / "
                    "org.freedesktop.DBus.ObjectManager.GetManagedObjects >/dev/null 2>&1")

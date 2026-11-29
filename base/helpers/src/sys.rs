@@ -159,6 +159,21 @@ pub fn new_session(command: &mut Command) {
     }
 }
 
+/// Has the command's process sent SIGTERM when the thread that starts it
+/// ends, as it does when the process ends.
+pub fn end_with_parent(command: &mut Command) {
+    // SAFETY: prctl is async-signal-safe, as pre_exec requires.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+}
+
 /// Sends init SIGINT, as the kernel does for Ctrl+Alt+Del on a console.
 pub fn ctrl_alt_del_to_init() {
     // SAFETY: a plain system call.
