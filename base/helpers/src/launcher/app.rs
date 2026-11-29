@@ -12,7 +12,7 @@ const APPS_LOG: &str = "/var/log/crowbar-apps.log";
 /// runtime directory.
 const WAYLAND_DISPLAY: &str = "wayland-0";
 /// Where Void keeps the system's `LANG`.
-pub(super) const LOCALE: &str = "/etc/locale.conf";
+pub(crate) const LOCALE: &str = "/etc/locale.conf";
 /// How long `gio launch` may take to start an app.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -76,7 +76,7 @@ pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> 
 
 /// A program as the launcher starts an app: with the person's environment
 /// and nothing of this process's, starting in the person's home.
-pub(super) fn app_command(program: &str, person: &Account, locale: &str) -> Command {
+pub(crate) fn app_command(program: &str, person: &Account, locale: &str) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()

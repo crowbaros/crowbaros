@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tarfile
@@ -1287,6 +1288,118 @@ class PortalChecks(unittest.TestCase):
         self.assertIn('crowbar-portal', image.PROGRAMS)
         self.assertIn('XDG_CURRENT_DESKTOP", "CrowbarOS"',
                       (rootfs.ROOT / 'base/helpers/src/launcher/app.rs').read_text())
+class KeyringChecks(unittest.TestCase):
+    """The person's keyring, which the unlock helper unlocks (ADR 0041)."""
+
+    NAMES = [
+        'before any unlock, the person has no keyring and an app reads no secret',
+        "the unlock helper makes the person's keyring with their password, and a stored secret reads back",
+        'a keyring daemon started again is locked until the unlock helper unlocks it, with no prompt',
+        "a login password that is not the keyring's unlocks the desktop, and the keyring stays locked",
+        "passwd gives the keyring the person's new password, and locking the desktop leaves it unlocked",
+        "the person's password is in no process's arguments and no log",
+    ]
+
+    def setUp(self):
+        self.checks = {name: (command, ok) for name, command, ok, *_ in boot_checks.CHECKS}
+
+    def ok(self, index):
+        return self.checks[self.NAMES[index]][1]
+
+    def assert_each_line_counts(self, ok, good, changes):
+        self.assertTrue(ok(good))
+        for before, after in changes:
+            self.assertFalse(ok(good.replace(before, after)), before)
+        self.assertFalse(ok(''))
+
+    def test_the_keyring_checks_run_in_order_after_the_bus_answers_and_before_its_kill(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        at = [names.index(name) for name in self.NAMES]
+        # Together and in order, though other checks may sit before or after
+        # them: `before` first, after the bus answers and before it is killed.
+        self.assertEqual(at, list(range(at[0], at[0] + len(self.NAMES))))
+        self.assertLess(names.index('only the person may connect to their session bus'), at[0])
+        self.assertLess(at[-1], names.index('the launcher starts the session bus again after a kill, and logs it'))
+        # Nothing before the first sends the unlock helper a password.
+        for name, command, *_ in boot_checks.CHECKS[:at[0]]:
+            self.assertNotIn('crowbar-unlock/socket', command, name)
+        for name, step in zip(self.NAMES, ('before', 'unlock', 'restart', 'differ', 'passwd', 'hidden')):
+            self.assertTrue(self.checks[name][0].endswith(f'\nstep_{step}\n'), name)
+            self.assertIn(f'step_{step}() {{', boot_checks.KEYRING_CHECK)
+
+    def test_before_an_unlock_there_is_no_keyring_and_no_secret(self):
+        self.assert_each_line_counts(self.ok(0), 'lookup 1\nsecret \nkeyrings 0\nunlocks 0\n', [
+            ('lookup 1', 'lookup 0'), ('secret ', f'secret {boot_checks.KEYRING_SECRET}'),
+            ('keyrings 0', 'keyrings 1'), ('unlocks 0', 'unlocks 1')])
+
+    def test_the_unlock_makes_the_keyring_and_a_secret_reads_back(self):
+        uid, name = image.PERSON_UID, image.LAB_ACCOUNT['name']
+        good = (f'password 0\nreply {{"ok":true}}\nkeyring KEYRING unlocked\nlocked false\nstore 0\n'
+                f'lookup {boot_checks.KEYRING_SECRET}\nfile {name} 600\ndaemon-uid {uid}\n'
+                f'daemon {boot_checks.KEYRING_DAEMON} \n')
+        self.assert_each_line_counts(self.ok(1), good, [
+            ('reply {"ok":true}', 'reply {"ok":false,"error":"Wrong password"}'),
+            ('KEYRING unlocked', "KEYRING stayed locked: its password is not the login's"),
+            ('locked false', 'locked true'), ('store 0', 'store 1'),
+            (f'lookup {boot_checks.KEYRING_SECRET}', 'lookup '), (f'file {name} 600', f'file {name} 644'),
+            (f'daemon-uid {uid}', 'daemon-uid 0'),
+            ('--components=secrets ', '--components=secrets crowbar ')])
+
+    def test_a_restarted_daemon_is_locked_until_the_helper_unlocks_it(self):
+        good = (f'restarted-locked true\nrestarted yes\nreply {{"ok":true}}\nkeyring KEYRING unlocked\n'
+                f'locked false\nlookup {boot_checks.KEYRING_SECRET}\nprompts 0\nactivations 2\n')
+        self.assert_each_line_counts(self.ok(2), good, [
+            ('restarted-locked true', 'restarted-locked false'), ('restarted yes\n', ''),
+            ('locked false', 'locked true'), (f'lookup {boot_checks.KEYRING_SECRET}', 'lookup '),
+            ('prompts 0', 'prompts 1')])
+
+    def test_the_password_is_in_no_arguments_and_no_log(self):
+        self.assert_each_line_counts(self.ok(5), 'length 24\narguments 0\nlogs 0\nfiles 1\n', [
+            ('arguments 0', 'arguments 1'), ('logs 0', 'logs 2'), ('files 1', 'files 0'),
+            ('length 24', 'length 0')])
+
+    def test_passwords_that_differ_unlock_the_desktop_and_leave_the_keyring_locked(self):
+        good = 'reply {"ok":true}\nkeyring KEYRING stayed locked: its password is not the login\'s\nlocked true\n'
+        self.assert_each_line_counts(self.ok(3), good, [
+            ('reply {"ok":true}', 'reply {"ok":false,"error":"Wrong password"}'),
+            ("KEYRING stayed locked: its password is not the login's", 'KEYRING unlocked'),
+            ('locked true', 'locked false')])
+
+    def test_passwd_rekeys_the_keyring_and_a_lock_leaves_it_unlocked(self):
+        good = (f'passwd 0\nrestarted-locked true\nreply {{"ok":true}}\nkeyring KEYRING unlocked\n'
+                f'lookup {boot_checks.KEYRING_SECRET}\nlock 0\nlocked-after-lock false\n')
+        self.assert_each_line_counts(self.ok(4), good, [
+            ('passwd 0', 'passwd 1'), ('KEYRING unlocked', "KEYRING stayed locked: its password is not the login's"),
+            (f'lookup {boot_checks.KEYRING_SECRET}', 'lookup '), ('locked-after-lock false', 'locked-after-lock true')])
+
+    def test_the_guest_script_hands_the_password_on_through_input_alone(self):
+        """Every use of a file that holds a password reads it into standard
+        input or a pipe, writes it, moves or removes the file, or names it to
+        `set_password`, which reads it so: none puts what it holds in a
+        command's arguments."""
+        script = boot_checks.KEYRING_CHECK_PATH.read_text()
+        uses = 0
+        for line in script.splitlines():
+            for use in re.finditer(r'"\$(CHECK_)?FILE[^"]*"', line):
+                before = line[:use.start()]
+                self.assertRegex(before, r'(<|>|\bcat|\bmv|\brm -f|\bset_password)( "[^"]*")* $', line)
+                uses += 1
+        self.assertGreater(uses, 10)
+        self.assertNotIn('$(cat', script)
+        self.assertIn("' < \"${1:-$FILE}\")", script)
+        self.assertIn(f'SECRET={boot_checks.KEYRING_SECRET}', script)
+        self.assertIn(f"LAB_PASSWORD={image.LAB_ACCOUNT['password']}", boot_checks.KEYRING_CHECK)
+
+    def test_a_keyring_word_is_printed_only_when_the_helper_logged_a_new_one(self):
+        script = boot_checks.KEYRING_CHECK_PATH.read_text()
+        self.assertIn('[ "$(grep -c \'^KEYRING \' "$LOG")" -gt "$n" ] && echo "keyring', script)
+
+    def test_the_image_has_the_keyring_and_passwd_changes_its_password(self):
+        self.assertTrue({'gnome-keyring', 'libsecret'} <= set(rootfs.CFG['packages']))
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('test -f "$R/usr/lib/security/pam_gnome_keyring.so"', script)
+        self.assertIn("printf 'password\\toptional\\tpam_gnome_keyring.so\\n' >> \"$R/etc/pam.d/passwd\"", script)
+
 
 class RebootCheck(unittest.TestCase):
     def setUp(self):

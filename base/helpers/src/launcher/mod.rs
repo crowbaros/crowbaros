@@ -14,7 +14,7 @@
 //! Before it serves, it starts the person's session bus (ADR 0041), and it
 //! keeps it running.
 
-mod app;
+pub(crate) mod app;
 mod person_state;
 mod quick_controls;
 mod session_bus;

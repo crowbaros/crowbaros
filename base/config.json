@@ -64,7 +64,9 @@
     "ripgrep",
     "git",
     "xdg-desktop-portal",
-    "xdg-desktop-portal-gtk"
+    "xdg-desktop-portal-gtk",
+    "gnome-keyring",
+    "libsecret"
   ],
   "lab_packages": ["python3", "wl-clipboard", "libadwaita-demo"],
   "build_packages": [

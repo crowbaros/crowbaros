@@ -114,8 +114,8 @@ pub fn listen_as(path: &Path, owner: u32, gid: u32) -> io::Result<UnixListener> 
     Ok(listener)
 }
 
-/// Drops root for this account and its groups, for good.
-pub fn become_account(account: &Account) -> io::Result<()> {
+/// The groups this account is in, its own first.
+fn groups_of(account: &Account) -> io::Result<Vec<libc::gid_t>> {
     let name = CString::new(account.name.as_str())?;
     let mut groups = vec![0 as libc::gid_t; 64];
     loop {
@@ -123,10 +123,15 @@ pub fn become_account(account: &Account) -> io::Result<()> {
         // SAFETY: `groups` holds `count` entries.
         if unsafe { libc::getgrouplist(name.as_ptr(), account.gid, groups.as_mut_ptr(), &mut count) } >= 0 {
             groups.truncate(count as usize);
-            break;
+            return Ok(groups);
         }
         groups.resize((count as usize).max(groups.len() * 2), 0);
     }
+}
+
+/// Takes this account's groups, group ID, and user ID, in that order, as
+/// root may. Async-signal-safe, so a child may call it before it runs.
+fn take_account(uid: libc::uid_t, gid: libc::gid_t, groups: &[libc::gid_t]) -> io::Result<()> {
     let check = |rc: libc::c_int| {
         if rc == 0 {
             Ok(())
@@ -137,9 +142,33 @@ pub fn become_account(account: &Account) -> io::Result<()> {
     // SAFETY: plain system calls on values we own.
     unsafe {
         check(libc::setgroups(groups.len(), groups.as_ptr()))?;
-        check(libc::setresgid(account.gid, account.gid, account.gid))?;
-        check(libc::setresuid(account.uid, account.uid, account.uid))?;
+        check(libc::setresgid(gid, gid, gid))?;
+        check(libc::setresuid(uid, uid, uid))
     }
+}
+
+/// Has the command run as this account, with its groups, while this process
+/// stays as it is.
+pub fn run_as(command: &mut Command, account: &Account) -> io::Result<()> {
+    let groups = groups_of(account)?;
+    let (uid, gid) = (account.uid, account.gid);
+    // SAFETY: take_account makes only system calls, as pre_exec requires.
+    unsafe {
+        command.pre_exec(move || take_account(uid, gid, &groups));
+    }
+    Ok(())
+}
+
+/// Drops root for this account and its groups, for good.
+pub fn become_account(account: &Account) -> io::Result<()> {
+    take_account(account.uid, account.gid, &groups_of(account)?)?;
+    let check = |rc: libc::c_int| {
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
     let (mut r, mut e, mut s) = (0, 0, 0);
     // SAFETY: three out-parameters of ours.
     check(unsafe { libc::getresuid(&mut r, &mut e, &mut s) })?;

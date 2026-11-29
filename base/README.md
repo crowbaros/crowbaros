@@ -177,8 +177,15 @@ login shell and a command over SSH as the person find the bus, and a login
 shell as the shell's account does not, that the portal offers the person
 GTK's file picker and no portal Base gives no backend, and answers them with
 the colour scheme of the appearance they saved, dark and then light, tells
-apps of each change once, and takes no settings from GTK's backend, that the
-image
+apps of each change once, and takes no settings from GTK's backend, that
+before any unlock the person has no keyring and an app reads no secret, that the unlock helper makes the
+keyring with the password sent as the shell sends it, that a secret stored
+through `libsecret` reads back, that a keyring daemon started again stays
+locked until the unlock helper unlocks it, with no prompt, that the password
+is in no process's arguments and no log, that a login password that is not
+the keyring's unlocks the desktop and leaves the keyring locked, that
+`passwd` gives the keyring the person's new password, that locking the
+desktop leaves the keyring unlocked, that the image
 holds no retired Harness, no Node.js, and no `crowbar-agent` service, and that
 the kernel logged nothing critical.
 
@@ -240,6 +247,25 @@ says. Nothing in the desktop runs as root to start an app.
   screen takes the person's password at once and sends it to the helper,
   which checks it against the account with UID 1003 in `/etc/shadow` and only
   then tells the compositor to unlock. zzz's suspend hook locks the desktop through the same helper.
+- The person's secret store is `gnome-keyring`, with `libsecret` and its
+  `secret-tool`
+  ([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)),
+  so an app keeps a sign-in without writing it in plain text. Its login
+  keyring takes the person's password, so they meet no second prompt. Once
+  the unlock helper has answered the lock screen, it gives the password that
+  matched to `gnome-keyring-daemon --replace --unlock`, run as the person in
+  the apps' environment, on its standard input alone, and then clears its
+  own copy. It does that on a thread of its own, one at a time, so a slow
+  keyring never keeps it from answering the next unlock; an unlock that
+  comes while the keyring is still being unlocked leaves it to the one
+  before.
+  That daemon unlocks the login keyring, or makes it the first time, and
+  takes the place of any the session bus started on demand. Before the first
+  unlock, there is no keyring to read. Locking the desktop leaves the keyring
+  unlocked, so a thread working unseen keeps its secrets. Base's `passwd`
+  takes `pam_gnome_keyring`, so a new password reaches the keyring too. If
+  the two passwords ever differ, the desktop still unlocks, and the helper
+  logs that the keyring stayed locked.
 
 Apps reach the compositor at one ordinary Wayland socket, in a directory only
 the compositor and the person's group may enter, and the compositor takes only
