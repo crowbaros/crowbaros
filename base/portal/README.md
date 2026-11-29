@@ -31,6 +31,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The tests need no root. Where the host has `dbus-daemon`, two of them serve
-the backend on a private bus of their own, with its own configuration and
-environment in the system's temporary directory, which starts nothing else.
+The tests need no root. Two of them serve the backend on a private
+`dbus-daemon` of their own, with its own configuration and environment in the
+system's temporary directory, which starts nothing else. They run only with
+`CROWBAR_HOST_BUS_TESTS=1`, as CI sets it, and otherwise print that they were
+skipped, so a test run on a person's desktop starts no bus there.
+
+```sh
+CROWBAR_HOST_BUS_TESTS=1 cargo test --locked
+```

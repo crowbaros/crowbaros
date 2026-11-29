@@ -116,6 +116,9 @@ mod tests {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     const DAEMON: &str = "/usr/bin/dbus-daemon";
+    /// Set to 1 where a test may start a bus of its own, as CI does. A
+    /// person's desktop runs these tests without it, and starts no bus.
+    const OPT_IN: &str = "CROWBAR_HOST_BUS_TESTS";
     /// Long enough for anything the tests wait for; a test that waits longer
     /// fails rather than hangs.
     const PATIENCE: Duration = Duration::from_secs(10);
@@ -126,11 +129,19 @@ mod tests {
     }
 
     impl Bus {
-        /// A private bus from the host's daemon, or None where there is none.
-        /// It is cut off from the host: its own configuration, which
-        /// activates nothing, and an environment of its own, all in a
-        /// temporary directory.
+        /// A private bus from the host's daemon, or None unless `OPT_IN` is
+        /// 1 and the host has one. It is cut off from the host: its own
+        /// configuration, which activates nothing, and an environment of
+        /// its own, all in a temporary directory.
         fn start() -> Option<Self> {
+            Self::start_if(std::env::var(OPT_IN).as_deref() == Ok("1"))
+        }
+
+        fn start_if(opted_in: bool) -> Option<Self> {
+            if !opted_in {
+                eprintln!("skipped: this test starts a dbus-daemon; set {OPT_IN}=1 to run it");
+                return None;
+            }
             if !Path::new(DAEMON).exists() {
                 eprintln!("no {DAEMON} here; skipped");
                 return None;
@@ -291,6 +302,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(serving.join().unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn no_bus_starts_unless_asked_for() {
+        assert!(Bus::start_if(false).is_none());
     }
 
     #[test]

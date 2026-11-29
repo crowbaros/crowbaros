@@ -272,6 +272,10 @@ jobs:
 
       - name: Test the portal's backend
         working-directory: base/portal
+        # Its bus tests start a dbus-daemon of their own, so they run only
+        # where asked, as here on GitHub's runner.
+        env:
+          CROWBAR_HOST_BUS_TESTS: "1"
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
