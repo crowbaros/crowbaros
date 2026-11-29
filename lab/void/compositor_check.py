@@ -21,6 +21,7 @@ import argparse
 import re
 import time
 
+import evidence
 import guest
 
 void_base = guest.void_base
@@ -91,14 +92,15 @@ class Evidence:
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         self.stamp = stamp
         self.path = vm.work / f"compositor-{stamp}.log"
-        self.stream = self.path.open("w")
-        self.results = []
+        self.evidence = evidence.EvidenceLog(self.path, separator=" - ")
+        self.stream = self.evidence.stream
+
+    @property
+    def results(self):
+        return self.evidence.results
 
     def log(self, text=""):
-        line = f"[{time.strftime('%H:%M:%S', time.gmtime())}] {text}"
-        print(line, flush=True)
-        self.stream.write(line + "\n")
-        self.stream.flush()
+        self.evidence.log(text)
 
     def run(self, command, check=True):
         self.log(f"guest$ {command}")
@@ -110,9 +112,16 @@ class Evidence:
         return result.stdout
 
     def check(self, name, ok, detail=""):
-        self.results.append((name, bool(ok)))
-        self.log(f"{'PASS' if ok else 'FAIL'}: {name}{' - ' + detail if detail else ''}")
-        return ok
+        return self.evidence.check(name, ok, detail)
+
+    def failed(self):
+        return self.evidence.failed()
+
+    def summary(self, not_evidence=False):
+        return self.evidence.summary(not_evidence=not_evidence)
+
+    def close(self):
+        self.evidence.close()
 
     def compositor_log(self):
         return self.vm.ssh("cat /tmp/compositor.log 2>/dev/null", check=False).stdout
@@ -201,15 +210,14 @@ def main():
                     ev.log(f"    {line}")
             vm.stop()
         ev.log()
-        failed = [name for name, ok in ev.results if not ok]
+        failed = ev.failed()
         if not args.build:
             ev.log(guest.NOT_EVIDENCE)
         if not failed and not vm.discard_disk():
             ev.log("The guest did not stop, so its disk is kept.")
-        mark = "" if args.build else " (NOT EVIDENCE)"
-        ev.log(f"RESULT{mark}: {len(ev.results) - len(failed)} passed, {len(failed)} failed")
+        ev.log(ev.summary(not_evidence=not args.build))
         ev.log(f"log: {ev.path}")
-        ev.stream.close()
+        ev.close()
     return 1 if failed else 0
 
 

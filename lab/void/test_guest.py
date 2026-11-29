@@ -259,6 +259,47 @@ class FulcrumClient(unittest.TestCase):
     def test_the_frame_a_check_knocks_with_states_the_version(self):
         self.assertEqual(guest.FULCRUM_VERSION_FRAME, self.VERSION)
 
+    def test_ask_framed_accepts_dict_requests_and_skips_reordered_events(self):
+        event = b'{"workspace":1,"event":"snapshot"}'
+        reply = b'{"reply":"status","version":"0.1.0"}'
+        frames = b''.join(struct.pack('>I', len(m)) + m for m in (event, reply))
+        req = {'op': 'models', 'refresh': True}
+        req_bytes = json.dumps(req).encode()
+        printed, heard = self.ask([(17, self.VERSION), (4 + len(req_bytes), frames)], req)
+        self.assertEqual(heard[1], struct.pack('>I', len(req_bytes)) + req_bytes)
+        self.assertEqual(json.loads(printed), {'reply': 'status', 'version': '0.1.0'})
+
+    def test_ask_framed_strict_reports_socket_and_handshake_errors_on_stderr(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        missing = str(Path(directory.name) / 'missing.sock')
+        command = guest.ask_framed(missing, {'op': 'status'}, strict=True).replace('python3', sys.executable, 1)
+        result = subprocess.run(command, shell=True, text=True, capture_output=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(missing, result.stderr)
+
+        path = str(Path(directory.name) / 'wrong-version.sock')
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(path)
+        listener.listen(1)
+
+        def peer():
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(17, socket.MSG_WAITALL)
+                connection.sendall(b'\x00\x00\x00\x0d{"version":2}')
+
+        served = threading.Thread(target=peer)
+        served.start()
+        try:
+            cmd = guest.ask_framed(path, {'op': 'status'}, strict=True).replace('python3', sys.executable, 1)
+            res = subprocess.run(cmd, shell=True, text=True, capture_output=True, timeout=20)
+        finally:
+            served.join()
+            listener.close()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('unexpected version handshake', res.stderr)
+
 
 class Screendumps(unittest.TestCase):
     """What a check reads of a screendump: its pixels."""

@@ -45,14 +45,12 @@ tablet, with no VGA card.
   inside the user namespace, so every file keeps its owner and group, and
   `root restore` unpacks one in place of the root there. The build checks a
   restored root as it checks any other. `root key` prints the digest CI keys
-  the archive on: the code in `void_base.py` that installs, checks, packs,
-  and unpacks the root, found by following what those functions name, each
-  value that code reads from `config.json` (the packages, the repository, and
-  the pinned xbps), and `host/rootfs.sh`. A change to anything else in
-  `void_base.py` leaves the key as it was. `void_base.py` holds only imports,
-  definitions, and assignments at its top level, and reads `CFG` only as
-  `CFG["key"]`, so that the key can follow it; `root key` refuses anything
-  else.
+  the archive on: `rootfs.py` (which installs, checks, packs, and unpacks the
+  root), the `config.json` keys in `ROOT_CONFIG_KEYS` (the packages, the
+  repository, and the pinned xbps), and `host/rootfs.sh`. Image assembly
+  (`image.py`), boot checks (`boot_checks.py`, `checks/opencode_stub_check.sh`),
+  shared VM helpers (`vm.py`), and the CLI (`void_base.py`) are separate
+  modules, so changes to them leave the root cache key unchanged.
 - `check` writes `.lab/base/boot-<time>.log`, with every check, what it ran, and
   the serial console from GRUB to power-off.
 

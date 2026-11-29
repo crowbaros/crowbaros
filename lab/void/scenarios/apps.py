@@ -1,0 +1,740 @@
+"""Default app scenarios: Editor, Monitor, Viewer, Calculator, Theme Studio,
+Studio Settings, Files, and Chromium defaults."""
+import base64
+import json
+import re
+import shlex
+import struct
+import time
+import zlib
+
+from desktop_session import encode_recording, like
+import guest
+from scenarios import shell as shell_scenarios
+
+
+def viewer_fixtures():
+    """Real images and a PDF longer than the visible thumbnail rail."""
+    width, height = 320, 200
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            rows.extend((42 + x // 2, 68 + y // 2, 130) if x < 210 else (221, 163, 74))
+
+    def chunk(kind, body):
+        return struct.pack('!I', len(body)) + kind + body + struct.pack('!I', zlib.crc32(kind + body))
+
+    png = (b'\x89PNG\r\n\x1a\n'
+           + chunk(b'IHDR', struct.pack('!2I5B', width, height, 8, 2, 0, 0, 0))
+           + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+    pages = 12
+    font = 3 + pages
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        (f'<< /Type /Pages /Kids [{" ".join(f"{n} 0 R" for n in range(3, font))}] '
+         f'/Count {pages} >>').encode(),
+    ]
+    for index in range(pages):
+        objects.append((f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 560] '
+                        f'/Resources << /Font << /F1 {font} 0 R >> >> '
+                        f'/Contents {font + 1 + index} 0 R >>').encode())
+    objects.append(b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+    for number in range(1, pages + 1):
+        title = 'A quiet place to read' if number == 1 else f'The next page - {number}'
+        stream = (f'0.15 0.25 0.38 rg 36 380 348 100 re f\n'
+                  f'0.95 0.97 0.98 rg BT /F1 20 Tf 52 430 Td ({title}) Tj ET\n'
+                  f'0.1 0.1 0.1 rg BT /F1 14 Tf 36 340 Td '
+                  f'(CrowbarOS Viewer - page {number}) Tj ET\n'
+                  f'BT /F1 14 Tf 36 300 Td (CrowbarOS makes room to read.) Tj ET\n').encode('ascii')
+        objects.append(f'<< /Length {len(stream)} >>\nstream\n'.encode() + stream + b'endstream')
+    pdf = bytearray(b'%PDF-1.4\n')
+    offsets = [0]
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(f'{number} 0 obj\n'.encode() + obj + b'\nendobj\n')
+    xref = len(pdf)
+    pdf.extend(f'xref\n0 {len(offsets)}\n0000000000 65535 f \n'.encode())
+    for offset in offsets[1:]:
+        pdf.extend(f'{offset:010} 00000 n \n'.encode())
+    pdf.extend(f'trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode())
+    # The second image has different dimensions, so sibling navigation cannot
+    # pass merely by keeping the first image on screen.
+    sibling = (b'\x89PNG\r\n\x1a\n'
+               + chunk(b'IHDR', struct.pack('!2I5B', 200, 320, 8, 2, 0, 0, 0))
+               + chunk(b'IDAT', zlib.compress((b'\0' + bytes((74, 163, 221)) * 200) * 320))
+               + chunk(b'IEND', b''))
+    return {'sample.png': png, 'sibling.png': sibling, 'sample.pdf': bytes(pdf)}
+
+
+def theme_studio_check(session, appearance):
+    """Theme bundles, bounded backgrounds, native switching, and the app."""
+    person, home = session.person()
+    prefix = f'chpst -u {person} env HOME={home} crowbaros-theme-studio '
+    with session.backup_config(('crowbaros', 'foot', 'gtk-3.0', 'gtk-4.0'), prefix='theme-studio-check-'):
+        session.capture(f'themes-{appearance}-before')
+        reply = session.ask_framed(
+            '/run/crowbar-trusted/unlock/compositor',
+            '{"op":"set_theme","focused":"#112233","unfocused":"#445566","background":"#778899"}',
+            timeout=5,
+            parse_json=False,
+        )
+        session.check('the unlock authority cannot change the desktop theme', '"reply":"error"' in reply)
+        themes = json.loads(session.run(prefix + '--list-themes'))
+        session.check('Theme Studio discovers seven built-in bundles',
+                      len(themes) == 7 and all(len(t['backgrounds']) >= 2 for t in themes))
+        for theme in ['nord', 'nullkeel-light', 'nullkeel-dark']:
+            offset = len(session.shell_log())
+            session.run(prefix + '--apply-theme ' + theme)
+            session.wait('shell applies ' + theme, lambda: ('SHELL theme=' + theme) in session.shell_log()[offset:])
+            current = json.loads(session.run(f'cat {home}/.config/crowbaros/current-theme.json'))
+            session.check('applying ' + theme + ' updates saved active colors', current['theme_id'] == theme)
+        session.run(f'chpst -u {person} env HOME={home} foot --check-config')
+        session.check('generated foot configuration passes foot --check-config', True)
+        first = '/usr/share/crowbaros-shell/wallpaper.png'
+        second = '/usr/share/crowbaros-shell/nightwatch.png'
+        session.run(prefix + f'--extract {first} "Lab Palette" {appearance} {second}')
+        session.run(prefix + '--apply-theme lab-palette')
+        first_state = json.loads(session.run(f'cat {home}/.config/crowbaros/current-theme.json'))
+        session.run(prefix + '--cycle-background')
+        next_state = json.loads(session.run(f'cat {home}/.config/crowbaros/current-theme.json'))
+        session.check('an extracted two-background theme cycles and keeps its palette',
+                      first_state['colors'] == next_state['colors']
+                      and first_state['background'] != next_state['background'])
+        session.wait('the shell receives extracted palette colors',
+                     lambda: 'SHELL theme=lab-palette' in session.shell_log())
+        time.sleep(2)
+        session.click(1208, 12)
+        session.wait('Quick Theme Switcher opens', lambda: 'SHELL theme-switcher open=true' in session.shell_log())
+        session.capture(f'themes-{appearance}-switcher')
+        session.key('shift', 'tab')
+        session.key('ret')
+        session.wait('Create theme opens Theme Studio as an ordinary app',
+                     lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.ThemeStudio')
+        time.sleep(1)
+        session.capture(f'themes-{appearance}-studio')
+        session.type(first)
+        session.click(380, 464)
+        time.sleep(1)
+        session.click(490, 412)
+        session.key('ctrl', 'a')
+        session.type(second)
+        session.click(515, 464)
+        time.sleep(1)
+        if appearance == 'light':
+            session.click(430, 520)
+        session.capture(f'themes-{appearance}-extracted')
+        session.key('ctrl', 'q')
+        session.capture(f'themes-{appearance}-close-protection')
+        session.check('closing an unsaved palette preserves its window',
+                      session.snapshot()['active'].get('class') == 'com.crowbaros.ThemeStudio')
+        session.key('esc')
+        # Missing-name recovery focuses the native input, then Save applies.
+        session.click(975, 888)
+        session.type('Native Palette')
+        session.click(975, 888)
+        session.wait(
+            'Theme Studio saves and applies a named palette',
+            lambda: session.python(
+                f'import json; from pathlib import Path; '
+                f'print(json.loads(Path({home!r}+"/.config/crowbaros/current-theme.json").read_text())["theme_id"])',
+                person,
+            ).strip() == 'native-palette',
+        )
+        saved = json.loads(session.run(prefix + '--list-themes'))
+        session.check('the native creation flow saves both backgrounds',
+                      any(t['id'] == 'native-palette' and len(t['backgrounds']) == 2 for t in saved))
+        session.capture(f'themes-{appearance}-saved')
+        session.key('ctrl', 'q')
+        session.wait('Theme Studio closes',
+                     lambda: not any(c['class'] == 'com.crowbaros.ThemeStudio' for c in session.snapshot()['clients']))
+        session.capture(f'themes-{appearance}-after')
+    time.sleep(2)
+
+
+def calculator_check(session, theme):
+    """Real keyboard expressions and inter-client copying, in both themes."""
+    session.capture(f'calc-{theme}-before')
+    logfile = f'/tmp/calc-{theme}.log'
+    app_class = 'com.crowbaros.Calc'
+    session.as_app('env CROWBAR_CALC_CHECK=1 crowbaros-calc', logfile)
+    session.wait('Calculator opens and takes keyboard focus',
+                 lambda: session.snapshot()['active'].get('class') == app_class)
+    for mode, expression, answer in [('Standard', '1280 * 1.25', '1600'),
+                                     ('Scientific', 'sqrt(81) + log(100)', '11'),
+                                     ('Programmer', '0xff XOR 0x0f', '240')]:
+        session.key('alt', str(['Standard', 'Scientific', 'Programmer'].index(mode) + 1))
+        session.key('ctrl', 'l')
+        session.key('ctrl', 'a')
+        session.type(expression)
+        session.key('ret')
+        session.wait(f'Calculator evaluates {mode} keyboard input in {theme}',
+                     lambda: f'CALC mode={mode} width=64 result={answer}' in session.run('cat ' + logfile))
+        session.capture(f'calc-{theme}-{mode.lower()}')
+        session.key('ctrl', 'c')
+        copied = session.clipboard('text/plain;charset=utf-8', app_class)
+        session.check(f'Calculator copies the {mode} answer in {theme}', copied == answer.encode())
+    # Pointer-only calculations exercise every mode's keypad and word widths.
+    for point in [(138, 340), (632, 630), (424, 534), (424, 726), (632, 726)]:
+        session.click(*point)
+    session.wait('Programmer pointer keys evaluate an 8-bit NOT',
+                 lambda: 'CALC mode=Programmer width=8 result=255' in session.run('cat ' + logfile))
+    session.capture(f'calc-{theme}-programmer-pointer')
+    for point in [(214, 151), (200, 688), (632, 348), (450, 490), (294, 444), (450, 640)]:
+        session.click(*point)
+    session.wait('Scientific pointer keys evaluate a square root',
+                 lambda: 'CALC mode=Scientific width=8 result=3' in session.run('cat ' + logfile))
+    for point in [(110, 151), (200, 592), (294, 490), (608, 540), (450, 490), (450, 540)]:
+        session.click(*point)
+    session.wait('Standard pointer keys evaluate an addition',
+                 lambda: 'CALC mode=Standard width=8 result=5' in session.run('cat ' + logfile))
+    kept = session.count('CALC mode=Standard width=8 result=5', logfile)
+    session.key('alt', '3')
+    session.click(800, 280)
+    session.key('ret')
+    session.wait('clicking history restores its expression and mode',
+                 lambda: session.count('CALC mode=Standard width=8 result=5', logfile) > kept)
+    session.capture(f'calc-{theme}-history')
+    session.key('alt', '1')
+    session.key('ctrl', 'l')
+    session.key('ctrl', 'a')
+    session.type('1/0')
+    session.capture(f'calc-{theme}-error')
+    session.key('ctrl', 'a')
+    session.type('(2+3)*4')
+    session.key('ret')
+    session.wait('Calculator recovers after an invalid expression',
+                 lambda: 'CALC mode=Standard width=8 result=20' in session.run('cat ' + logfile))
+    session.capture(f'calc-{theme}-after')
+    frames = session.work / f'calc-{theme}-typing-frames'
+    frames.mkdir()
+    session.key('ctrl', 'l')
+    session.key('ctrl', 'a')
+    for index, character in enumerate('1280*1.25'):
+        session.type(character)
+        session.capture(f'{frames.name}/frame-{index:03d}')
+    encode_recording(frames, session.work / f'calc-{theme}-typing.mp4')
+    for frame in frames.iterdir():
+        frame.unlink()
+    frames.rmdir()
+    for expression, answer in [('1280 * 1.25', '1600'), ('0xff + 16', '271')]:
+        opened = session.shell_log().count('SHELL launcher open=true')
+        session.key('meta_l')
+        session.wait('launcher opens for inline math',
+                     lambda: session.shell_log().count('SHELL launcher open=true') > opened)
+        session.type(expression)
+        session.capture(f'calc-{theme}-launcher-{answer}')
+        session.key('ret')
+        session.wait('copying launcher math returns focus to Calculator',
+                     lambda: session.snapshot()['active'].get('class') == app_class)
+        copied = session.clipboard('text/plain;charset=utf-8', app_class)
+        session.check(f'launcher copies {answer} in {theme}', copied == answer.encode())
+    session.key('ctrl', 'q')
+    session.wait('Calculator closes',
+                 lambda: not any(c['class'] == app_class for c in session.snapshot()['clients']))
+
+
+def monitor_check(session, theme):
+    """Exercise the real window as the person, using disposable child processes."""
+    person, _ = session.person()
+    session.run("logger -t monitor-check 'Monitor log visibility check'")
+    session.wait('socklog records the Monitor fixture',
+                 lambda: 'Monitor log visibility check' in session.run('tail -30 /var/log/socklog/everything/current'))
+    sample = json.loads(session.run(f"su -s /bin/sh {person} -c 'crowbaros-monitor --sample'"))
+    session.check(f'Monitor reads live metrics without root in {theme}',
+                  sample['memory']['total'] > 0 and 'cpu' in sample['cpu']
+                  and len(sample['processes']) > 0 and bool(sample['details']['storage']))
+    session.check('Monitor reads runit status without access to its controls',
+                  any(line.startswith('run: /var/service/crowbar-compositor:')
+                      for line in sample['details']['services']))
+    access = session.run(
+        f"su -s /bin/sh {person} -c 'test -r /run/crowbar-monitor/services && "
+        "test ! -w /run/crowbar-monitor/services && "
+        "test ! -w /var/service/crowbar-compositor/supervise/control && echo read-only'"
+    )
+    session.check('Monitor status grants read access without service control', access.strip() == 'read-only')
+    session.check('Monitor reads recent socklog lines as the person',
+                  'Monitor log visibility check' in sample['details']['logs'])
+    session.capture(f'monitor-{theme}-before')
+    logfile = f'/tmp/monitor-{theme}.log'
+    session.as_app('env CROWBAR_MONITOR_CHECK=1 crowbaros-monitor', logfile)
+    session.wait('Monitor opens and takes focus',
+                 lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Monitor')
+    log = lambda: session.run('cat ' + logfile)
+    session.wait('Monitor receives live CPU deltas and memory',
+                 lambda: 'MONITOR sample cpu=true memory=true' in log())
+    session.capture(f'monitor-{theme}-after')
+    # A short recording of real metric updates, kept with the run's captures.
+    frames = []
+    for frame in range(18):
+        name = f'monitor-{theme}-motion-{frame:02d}'
+        session.capture(name)
+        frames.append(session.work / f'{name}.png')
+        time.sleep(1 / 3)
+    encode_recording(
+        session.work,
+        session.work / f'monitor-{theme}-motion.mp4',
+        pattern=f'monitor-{theme}-motion-%02d.png',
+    )
+    for frame in frames:
+        frame.unlink()
+    session.key('alt', '2')
+    session.wait('Monitor opens Processes', lambda: 'MONITOR page=processes' in log())
+    session.capture(f'monitor-{theme}-processes')
+    for force in (False, True):
+        pidfile = f'/tmp/monitor-child-{theme}-{int(force)}.pid'
+        session.as_app('sh -c ' + shlex.quote(f'echo $$ > {pidfile}; exec sleep 120'),
+                       '/tmp/monitor-child.log')
+        pid = session.wait('Monitor test child starts',
+                           lambda: session.guest.ssh('cat ' + pidfile, check=False).stdout.strip())
+        alive = lambda: session.guest.ssh('kill -0 ' + pid, check=False).returncode == 0
+        try:
+            before = log().count('MONITOR sample')
+            session.wait('Monitor refreshes its process list', lambda: log().count('MONITOR sample') > before)
+            session.key('ctrl', 'f')
+            session.key('ctrl', 'a')
+            session.type(pid)
+            session.key('esc')
+            session.key('down')
+            if force:
+                session.key('ctrl', 'k')
+                session.wait('Force Quit asks for confirmation', lambda: 'confirmation=true' in log())
+                session.capture(f'monitor-{theme}-force-confirmation')
+                session.key('esc')
+                session.check('Cancel Force Quit leaves the child running', alive())
+                session.key('ctrl', 'k')
+                session.key('ctrl', 'ret')
+            else:
+                session.key('ctrl', 'e')
+            session.wait('Monitor ends its selected owned child', lambda: not alive())
+            session.check(f'Monitor {"force quits" if force else "terminates"} an owned process in {theme}', True)
+        finally:
+            session.guest.ssh('kill ' + pid, check=False)
+    session.key('ctrl', 'f')
+    session.key('ctrl', 'a')
+    session.type('1')
+    session.key('esc')
+    session.key('down')
+    session.capture(f'monitor-{theme}-system-process')
+    before = len(log())
+    session.key('ctrl', 'k')
+    session.wait('Monitor refuses Force Quit for a system process',
+                 lambda: 'MONITOR page=processes confirmation=false' in log()[before:])
+    session.check('System PID 1 remains running',
+                  session.guest.ssh('kill -0 1', check=False).returncode == 0)
+    session.key('alt', '3')
+    session.wait('Monitor opens Services & Storage', lambda: 'MONITOR page=services' in log())
+    session.wait('Monitor receives read-only system details', lambda: 'details=true' in log())
+    session.capture(f'monitor-{theme}-services')
+    session.key('ctrl', 'q')
+    session.wait('Monitor closes', lambda: not any(c['class'] == 'com.crowbaros.Monitor'
+                                                   for c in session.snapshot()['clients']))
+
+
+def editor_check(session, theme):
+    person, _ = session.person()
+    handler = session.run(f"su -s /bin/sh {person} -c 'xdg-mime query default text/plain'").strip()
+    session.check(f'Editor handles plain text in {theme}', handler == 'com.crowbaros.Editor.desktop', handler)
+    path = session.python("""
+import tempfile
+with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as note:
+    note.write('Notes from the desktop')
+    print(note.name)
+""", person).strip()
+    session.capture(f'editor-{theme}-before')
+    session.as_app('xdg-open ' + shlex.quote(path), '/tmp/editor-open.log')
+    session.wait('Editor opens the note and takes focus',
+                 lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Editor')
+    session.key('ctrl', 'a')
+    session.type('saved note')
+    session.key('ctrl', 's')
+    session.wait('Editor saves the edited note', lambda: session.run('cat ' + shlex.quote(path)) == 'saved note')
+    session.capture(f'editor-{theme}-after')
+    session.key('ctrl', 'w')
+    session.wait('Editor closes the saved note',
+                 lambda: not any(c['class'] == 'com.crowbaros.Editor' for c in session.snapshot()['clients']))
+    session.check(f'Editor opens, edits, saves and closes a file in {theme}', True)
+
+
+def _viewer_pan(session, theme):
+    session.key('meta_l', 'f')
+    session.key('ctrl', '0')
+    session.key('ctrl', 'equal')
+    session.key('ctrl', 'equal')
+    frames = session.work / f'viewer-image-{theme}-motion'
+    frames.mkdir()
+    session.qmp.pointer(640 / 1280, 480 / 960)
+    session.button(True)
+    try:
+        for frame in range(18):
+            step = max(0, min(frame - 2, 12))
+            session.qmp.pointer((640 - step * 24) / 1280, (480 - step * 12) / 960)
+            session.qmp.screendump(frames / f'frame-{frame:03d}.png', 0)
+    finally:
+        session.button(False)
+    _, _, before = guest.png_pixels(frames / 'frame-000.png')
+    _, _, after = guest.png_pixels(frames / 'frame-017.png')
+    session.check(f'Viewer pans the zoomed image in {theme}',
+                  before[480][640 * 3:641 * 3] != after[480][640 * 3:641 * 3])
+    encode_recording(frames, session.work / f'viewer-image-{theme}-motion.mp4')
+    session.key('ctrl', '0')
+    session.key('meta_l', 'f')
+
+
+def viewer_check(session, theme):
+    """Exercise Viewer for PNG and PDF MIME defaults, clipboard, wallpaper, and thumbnails."""
+    person, home = session.person()
+    with session.backup_config(('crowbaros/appearance.json', 'crowbaros/wallpaper.rgba'),
+                               prefix='viewer-check-') as directory:
+        for name, contents in viewer_fixtures().items():
+            path = directory + '/' + name
+            encoded = base64.b64encode(contents).decode('ascii')
+            session.python(f'import base64; from pathlib import Path; '
+                           f'Path({path!r}).write_bytes(base64.b64decode({encoded!r}))', person)
+        for mime in ('image/png', 'application/pdf'):
+            handler = session.run(f'su -s /bin/sh {person} -c '
+                                  + shlex.quote('xdg-mime query default ' + mime)).strip()
+            session.check(f'Viewer handles {mime} in {theme}', handler == 'com.crowbaros.Viewer.desktop', handler)
+        for tool in ('pdfinfo', 'pdftoppm', 'pdftotext'):
+            linked = session.run('ldd /usr/bin/' + tool)
+            session.check(tool + ' linked libraries resolve', '=> /' in linked and 'not found' not in linked)
+        for kind, filename in (('image', 'sample.png'), ('pdf', 'sample.pdf')):
+            path = directory + '/' + filename
+            info = json.loads(session.run(f'su -s /bin/sh {person} -c '
+                                          + shlex.quote('crowbaros-viewer --inspect ' + shlex.quote(path))))
+            session.check(f'Viewer reads the {kind} fixture as the person',
+                          info.get('kind') == kind and
+                          ((info.get('width'), info.get('height')) == (320, 200)
+                           if kind == 'image' else info.get('pages') == 12), info)
+            session.capture(f'viewer-{kind}-{theme}-before')
+            logfile = f'/tmp/viewer-{kind}-{theme}.log'
+            session.as_app('xdg-open ' + shlex.quote(path), logfile)
+            session.wait(f'Viewer opens the {kind} and takes focus',
+                         lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Viewer')
+            session.wait(f'Viewer renders the {kind}',
+                         lambda: f'VIEWER loaded kind={kind}' in session.run('cat ' + logfile))
+            session.key('ctrl', 'equal')
+            session.key('ctrl', '0')
+            if kind == 'image':
+                loaded = session.count('VIEWER loaded kind=image', logfile)
+                session.key('right')
+                session.wait('Viewer opens the next sibling image',
+                             lambda: session.snapshot()['active'].get('title') == 'sibling.png — Viewer'
+                             and session.count('VIEWER loaded kind=image', logfile) > loaded)
+                session.key('ctrl', 'c')
+                copied = session.wait('Viewer puts the sibling image on the clipboard',
+                                      lambda: session.clipboard('image/png'))
+                session.check(f'Viewer copies the sibling image pixels in {theme}',
+                              copied.startswith(b'\x89PNG\r\n\x1a\n')
+                              and struct.unpack('!2I', copied[16:24]) == (200, 320))
+                loaded = session.count('VIEWER loaded kind=image', logfile)
+                session.key('left')
+                session.wait('Viewer returns to the previous sibling image',
+                             lambda: session.snapshot()['active'].get('title') == 'sample.png — Viewer'
+                             and session.count('VIEWER loaded kind=image', logfile) > loaded)
+                session.key('ctrl', 'shift', 'w')
+                session.wait('Viewer saves the image as wallpaper',
+                             lambda: 'VIEWER wallpaper=saved' in session.run('cat ' + logfile))
+                session.wait('the shell displays Viewer wallpaper',
+                             lambda: 'SHELL wallpaper=custom' in session.shell_log())
+                _viewer_pan(session, theme)
+                session.key('ctrl', 'r')
+                session.key('ctrl', 'i')
+            else:
+                session.key('ctrl', 'g')
+                session.type('2')
+                session.key('ret')
+                session.wait('Viewer renders the requested PDF page',
+                             lambda: 'VIEWER page=2' in session.run('cat ' + logfile))
+                first_page = session.count('VIEWER page=1', logfile)
+                session.scroll(550, 450, direction='up')
+                session.wait('scrolling above page two follows the actual PDF row height',
+                             lambda: session.count('VIEWER page=1', logfile) > first_page)
+                session.check(f'Viewer follows continuous PDF scrolling in {theme}', True)
+                session.key('ctrl', 'f')
+                session.type('CrowbarOS')
+                session.key('ret')
+                session.wait('Viewer finds text in the PDF',
+                             lambda: 'VIEWER search matches=24' in session.run('cat ' + logfile))
+                session.key('esc')
+                session.key('f3')
+                session.wait('Viewer advances to the next occurrence on the same page',
+                             lambda: 'VIEWER search match=2 page=1 ' in session.run('cat ' + logfile))
+                before_previous = session.count('VIEWER search match=1 page=1 ', logfile)
+                session.key('shift', 'f3')
+                session.wait('Viewer returns to the preceding occurrence',
+                             lambda: session.count('VIEWER search match=1 page=1 ', logfile) > before_previous)
+                session.key('meta_l', 'f')
+
+                def text_panel_drawn():
+                    name = f'viewer-pdf-{theme}-selection'
+                    session.capture(name)
+                    width, height, rows = guest.png_pixels(session.work / f'{name}.png')
+                    ink = (216, 229, 236) if theme == 'dark' else (8, 13, 18)
+                    count = sum(all(abs(pixel[c] - ink[c]) < 30 for c in range(3))
+                                for y in range(220, min(400, height))
+                                for x in range(width - 300, width - 32)
+                                for pixel in [rows[y][x * 3:x * 3 + 3]])
+                    return count > 50
+
+                session.wait('Viewer draws selectable PDF text', text_panel_drawn)
+                session.check(f'Viewer draws selectable PDF text in {theme}', True)
+                session.key('ctrl', 't')
+                session.key('ctrl', 't')
+                session.key('ctrl', 'a')
+                session.key('ctrl', 'c')
+                copied = session.wait('Viewer puts selected PDF text on the clipboard',
+                                      lambda: session.clipboard('text/plain;charset=utf-8'))
+                session.check(f'Viewer copies selected PDF text in {theme}',
+                              b'CrowbarOS Viewer - page 1' in copied
+                              and b'CrowbarOS makes room to read.' in copied)
+                session.key('esc')
+                session.scroll(70, 460, direction='down', count=45, delay=0.04)
+                session.wait('Viewer renders a distant thumbnail without visiting its page',
+                             lambda: 'VIEWER thumbnail page=12' in session.run('cat ' + logfile))
+                session.capture(f'viewer-pdf-{theme}-thumbnails')
+                session.click(70, 860)
+                session.wait('the last thumbnail navigates to the last PDF page',
+                             lambda: 'VIEWER page=12' in session.run('cat ' + logfile))
+                session.check(f'Viewer browses and opens distant PDF thumbnails in {theme}', True)
+                session.key('meta_l', 'f')
+            time.sleep(0.3)
+            session.capture(f'viewer-{kind}-{theme}-after')
+            session.key('ctrl', 'q')
+            session.wait(f'Viewer closes the {kind}',
+                         lambda: not any(c['class'] == 'com.crowbaros.Viewer' for c in session.snapshot()['clients']))
+            session.check(f'Viewer opens and navigates the {kind} in {theme}', True)
+            if kind == 'image':
+                expected = (221, 163, 74)
+                session.wait('Viewer wallpaper reaches the desktop',
+                             lambda: like(session.pixel(f'viewer-wallpaper-{theme}', 1250, 480), expected))
+                session.run('sv restart crowbar-shell')
+                session.ready()
+                session.wait('Viewer wallpaper survives a shell restart',
+                             lambda: like(session.pixel(f'viewer-wallpaper-{theme}-restarted', 1250, 480), expected))
+                session.check(f'Viewer wallpaper persists after the app and shell close in {theme}', True)
+                session.as_app('xdg-open ' + shlex.quote(path), logfile + '-restore')
+                session.wait('Viewer opens to restore the built-in wallpaper',
+                             lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Viewer')
+                session.wait('Viewer finishes reopening the image',
+                             lambda: 'VIEWER loaded kind=image' in session.run('cat ' + logfile + '-restore'))
+                builtin = session.shell_log().count('SHELL wallpaper=builtin')
+                session.key('ctrl', 'alt', 'w')
+                session.wait('Viewer restores the built-in wallpaper',
+                             lambda: 'VIEWER wallpaper=restored' in session.run('cat ' + logfile + '-restore'))
+                session.wait('the shell restores its built-in wallpaper',
+                             lambda: session.shell_log().count('SHELL wallpaper=builtin') > builtin)
+                session.check(f'Viewer removes the wallpaper override in {theme}',
+                              session.python(
+                                  f'from pathlib import Path; '
+                                  f'print((Path({home!r}) / ".config/crowbaros/wallpaper.rgba").exists())',
+                                  person,
+                              ).strip() == 'False')
+                session.key('ctrl', 'q')
+                session.wait('Viewer closes after restoring wallpaper',
+                             lambda: not any(c['class'] == 'com.crowbaros.Viewer' for c in session.snapshot()['clients']))
+
+
+def run_theme_apps(session, theme):
+    """Run Editor, Monitor, Viewer, Calculator, Theme Studio, and Clipboard Picker in `theme`."""
+    editor_check(session, theme)
+    monitor_check(session, theme)
+    viewer_check(session, theme)
+    calculator_check(session, theme)
+    theme_studio_check(session, theme)
+    shell_scenarios.clipboard_picker_check(session, theme)
+
+
+def studio_settings_appearance_flow(session, terminal):
+    """Launch Studio Settings, verify workspaces/bar timing, preview/Save/Undo, and relaunch."""
+    settings_class = 'com.crowbaros.StudioSettings'
+    session.click(720, 935)
+    settings = session.wait('Settings launched',
+                            lambda: next((c for c in session.snapshot()['clients'] if c['class'] == settings_class), None))
+    session.check('Settings launch through the shell', bool(settings))
+    session.capture('02-settings-before')
+    session.click(680, 935)
+    session.wait('Terminal focus', lambda: session.snapshot()['active']['address'] == terminal['address'])
+    session.check('dock focuses an existing app without duplicating it',
+                  len([c for c in session.snapshot()['clients'] if c['class'] == 'foot']) == 1)
+    session.click(80, 12)
+    session.wait('workspace 2', lambda: session.snapshot()['workspace'] == 2)
+    session.check('workspace switch clears focus on hidden windows', not session.snapshot()['active']['address'])
+    session.click(60, 12)
+    session.wait('workspace 1', lambda: session.snapshot()['workspace'] == 1)
+    shell_scenarios.bar_follows_workspaces(session)
+    session.click(720, 935)
+    session.wait('Settings focus', lambda: session.snapshot()['active']['address'] == settings['address'])
+    # Settings initially focuses Dark. Tab, Space chooses Light, Ctrl+S saves.
+    session.key('tab')
+    session.key('spc')
+    session.wait('Light preview', lambda: 'event=preview theme=Light' in session.app_log())
+    session.check('preview has not written preferences', session.preferences() is None)
+    session.key('ctrl', 's')
+    saved = session.wait('Settings Save', lambda: session.preferences())
+    session.check('Save persists Light appearance', saved['theme'] == 'light')
+    session.wait('shell follows saved appearance',
+                 lambda: 'SHELL appearance theme=Light' in session.shell_log())
+    session.capture('03-settings-saved')
+    session.key('tab')
+    session.key('spc')
+    session.wait('Warm Paper preview', lambda: 'event=preview theme=WarmPaper' in session.app_log())
+    session.key('ctrl', 'z')
+    session.wait('Undo acknowledgement', lambda: 'STUDIO event=undo' in session.app_log())
+    session.check('Undo keeps saved preferences unchanged', session.preferences() == saved)
+    session.key('ctrl', 'q')
+    session.wait('Settings closes cleanly',
+                 lambda: not any(c['class'] == settings['class'] for c in session.snapshot()['clients']))
+    session.click(720, 935)
+    session.wait('Settings restores saved appearance', lambda: 'event=opened theme=Light' in session.app_log())
+    session.check('Settings relaunch restores saved appearance', session.preferences() == saved)
+    return settings, saved
+
+
+def studio_settings_pages_flow(session, settings, built):
+    """Exercise all Studio Settings pages in Light and Dark themes after reboot."""
+    log_offset = len(session.app_log())
+    session.click(720, 935)
+    session.wait('Settings restored Light after reboot',
+                 lambda: 'event=opened theme=Light' in session.app_log()[log_offset:])
+    session.wait('Settings after reboot',
+                 lambda: any(c['class'] == settings['class'] for c in session.snapshot()['clients']))
+    session.check('post-reboot session uses the same built binaries',
+                  session.run('sha256sum /usr/local/bin/crowbaros-studio-settings').startswith(
+                      built['crowbaros-studio-settings']))
+    session.capture('04-restored-after-reboot')
+    # Open the Displays page in Studio Settings (sidebar button 2 at x=136, y=204)
+    session.click(136, 204)
+    session.wait('Settings Displays page loads outputs',
+                 lambda: 'STUDIO event=displays-loaded count=' in session.app_log()[log_offset:])
+    session.check('Settings Displays page loads live outputs from Fulcrum',
+                  bool(re.search(r'STUDIO event=displays-loaded count=[1-9]', session.app_log()[log_offset:])))
+    session.capture('05-settings-displays-light')
+    person = session.person()[0]
+    session.click(136, 252)  # Network sidebar button
+    session.wait('Settings Network page loads', lambda: 'STUDIO event=network-loaded ' in session.app_log()[log_offset:])
+    net_log = session.app_log()[log_offset:]
+    session.check('Settings Network page loads Ethernet and calm Wi-Fi unavailable state',
+                  'STUDIO event=network-loaded ethernet=1 wifi=unavailable' in net_log
+                  and 'wifi-scan-failed' not in net_log)
+    session.capture('05a-settings-network-light')
+    session.click(136, 300)  # Sound sidebar button
+    session.wait('Settings Sound page loads PipeWire', lambda: 'STUDIO event=sound-loaded ' in session.app_log()[log_offset:])
+    session.check('Settings Sound page loads live PipeWire output',
+                  bool(re.search(r'STUDIO event=sound-loaded sinks=[1-9]', session.app_log()[log_offset:])))
+    sync_before = session.app_log()[log_offset:].count('STUDIO event=sound-synced ')
+    session.run(f"su -s /bin/sh {person} -c 'XDG_RUNTIME_DIR=/run/user/1003 wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.65'")
+    session.wait('Settings Sound syncs external PipeWire volume change',
+                 lambda: session.app_log()[log_offset:].count('STUDIO event=sound-synced ') > sync_before)
+    session.check('Settings Sound reflects live external PipeWire volume changes', True)
+    session.capture('05b-settings-sound-light')
+    update_before = session.app_log()[log_offset:].count('STUDIO event=sound-updated ')
+    session.click(289, 368)  # Output volume "-" step button (-5% -> 0.60)
+    session.wait('Settings Sound volume click updates PipeWire',
+                 lambda: session.app_log()[log_offset:].count('STUDIO event=sound-updated ') > update_before)
+    vol_after = session.run(f"su -s /bin/sh {person} -c 'XDG_RUNTIME_DIR=/run/user/1003 wpctl get-volume @DEFAULT_AUDIO_SINK@'").strip()
+    session.check('Settings Sound mutates live PipeWire volume from the UI',
+                  'Volume: 0.60' in vol_after, vol_after)
+    mute_before = session.app_log()[log_offset:].count('STUDIO event=sound-updated ')
+    session.click(948, 368)  # Output Mute toggle button
+    session.wait('Settings Sound mute click updates PipeWire',
+                 lambda: session.app_log()[log_offset:].count('STUDIO event=sound-updated ') > mute_before)
+    muted_after = session.run(f"su -s /bin/sh {person} -c 'XDG_RUNTIME_DIR=/run/user/1003 wpctl get-volume @DEFAULT_AUDIO_SINK@'").strip()
+    session.check('Settings Sound toggles live PipeWire mute from the UI',
+                  '[MUTED]' in muted_after, muted_after)
+    session.run(
+        f"su -s /bin/sh {person} -c 'XDG_RUNTIME_DIR=/run/user/1003 wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 && "
+        "XDG_RUNTIME_DIR=/run/user/1003 wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.00'"
+    )
+    session.click(136, 348)  # Bluetooth sidebar button
+    session.wait('Settings Bluetooth page loads', lambda: 'STUDIO event=bluetooth-loaded ' in session.app_log()[log_offset:])
+    session.check('Settings Bluetooth page shows calm unavailable state without adapter',
+                  'STUDIO event=bluetooth-loaded state=unavailable' in session.app_log()[log_offset:])
+    session.capture('05c-settings-bluetooth-light')
+    session.click(136, 396)  # Input sidebar button
+    session.wait('Settings Input page loads', lambda: 'STUDIO event=input-loaded ' in session.app_log()[log_offset:])
+    session.check('Settings Input page loads live configuration from Fulcrum',
+                  'STUDIO event=input-loaded live=true' in session.app_log()[log_offset:])
+    session.capture('05d-settings-input-light')
+    session.click(136, 444)  # Power sidebar button
+    session.wait('Settings Power page loads', lambda: 'STUDIO event=power-loaded ' in session.app_log()[log_offset:])
+    session.check('Settings Power page loads live idle timers from Fulcrum',
+                  'STUDIO event=power-loaded live=true' in session.app_log()[log_offset:])
+    session.capture('05e-settings-power-light')
+    session.click(136, 492)  # Default Apps sidebar button
+    session.wait('Settings Default Apps page loads', lambda: 'STUDIO event=defaults-loaded ' in session.app_log()[log_offset:])
+    session.check('Settings Default Apps page loads all six categories',
+                  'STUDIO event=defaults-loaded count=6' in session.app_log()[log_offset:])
+    session.capture('05f-settings-defaults-light')
+    session.click(136, 540)  # About / System sidebar button
+    session.wait('Settings About page loads system summary', lambda: 'STUDIO event=system-loaded ' in session.app_log()[log_offset:])
+    session.check('Settings About page reports live host summary',
+                  'STUDIO event=system-loaded hostname=' in session.app_log()[log_offset:])
+    session.capture('05g-settings-about-light')
+    # Preview Dark appearance, then capture all Settings pages in Dark theme
+    session.click(136, 156)
+    session.click(320, 350)
+    session.wait('Dark preview before Displays capture', lambda: 'event=preview theme=Dark' in session.app_log()[log_offset:])
+    for y, name in [
+        (204, '06-settings-displays-dark'),
+        (252, '06a-settings-network-dark'),
+        (300, '06b-settings-sound-dark'),
+        (348, '06c-settings-bluetooth-dark'),
+        (396, '06d-settings-input-dark'),
+        (444, '06e-settings-power-dark'),
+        (492, '06f-settings-defaults-dark'),
+        (540, '06g-settings-about-dark'),
+    ]:
+        session.click(136, y)
+        time.sleep(0.3)
+        session.capture(name)
+
+
+def files_and_browser_defaults(session):
+    """Verify Files and Chromium MIME defaults and native dock launches."""
+    person, person_home = session.person()
+    dir_handler = session.run(f"su -s /bin/sh {person} -c 'xdg-mime query default inode/directory'").strip()
+    session.check('Files is configured as the default directory handler',
+                  dir_handler == 'com.crowbaros.Files.desktop',
+                  f'inode/directory={dir_handler!r}')
+    with session.backup_config(('mimeapps.list',), prefix='mime-roundtrip-'):
+        mime_roundtrip = json.loads(session.python(f"""
+import json, os, pathlib, subprocess
+home = {person_home!r}
+cfg = pathlib.Path(home) / '.config/mimeapps.list'
+env = dict(os.environ, HOME=home)
+cfg.parent.mkdir(parents=True, exist_ok=True)
+cfg.write_text('[Default Applications]\\ntext/plain=foot.desktop\\n')
+after = subprocess.check_output(['xdg-mime', 'query', 'default', 'text/plain'], text=True, env=env).strip()
+print(json.dumps({{'after': after}}))
+""", person))
+    session.check('user mimeapps.list updates xdg-mime default queries immediately',
+                  mime_roundtrip['after'] == 'foot.desktop',
+                  str(mime_roundtrip))
+    session.click(600, 935)  # Files dock entry
+    files_app = session.wait(
+        'Files launched through the shell',
+        lambda: next((c for c in session.snapshot()['clients'] if c['class'] == 'com.crowbaros.Files'), None),
+        timeout=20,
+    )
+    session.check('Files launches natively on Fulcrum from the dock', bool(files_app))
+    session.wait('Files takes focus', lambda: session.snapshot()['active']['address'] == files_app['address'], timeout=15)
+    session.capture('06b-files')
+    session.run('pkill -x crowbaros-files; true')
+    session.wait('Files closes',
+                 lambda: not any(c['class'] == 'com.crowbaros.Files' for c in session.snapshot()['clients']))
+    default_browser = session.run(f"su -s /bin/sh {person} -c 'xdg-settings get default-web-browser'").strip()
+    https_handler = session.run(f"su -s /bin/sh {person} -c 'xdg-mime query default x-scheme-handler/https'").strip()
+    session.check('Chromium is configured as the default browser',
+                  default_browser == 'chromium.desktop' and https_handler == 'chromium.desktop',
+                  f'browser={default_browser!r} https={https_handler!r}')
+    session.click(640, 935)  # Chromium dock entry
+    browser = session.wait(
+        'Chromium launched through the shell',
+        lambda: next((c for c in session.snapshot()['clients'] if 'chromium' in c['class'].lower()), None),
+        timeout=30,
+    )
+    session.check('Chromium launches natively on Fulcrum from the dock', bool(browser))
+    session.wait('Chromium takes focus', lambda: session.snapshot()['active']['address'] == browser['address'], timeout=15)
+    time.sleep(1.5)
+    session.capture('07-chromium')

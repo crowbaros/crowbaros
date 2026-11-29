@@ -1,0 +1,123 @@
+"""Shared QEMU/UEFI and SSH guest lifecycle helpers for Base and the Void lab."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+import rootfs
+
+
+def pid_running(pidfile):
+    """Whether the QEMU process named by `pidfile` is still alive."""
+    try:
+        os.kill(int(Path(pidfile).read_text().strip()), 0)
+        return True
+    except (FileNotFoundError, ProcessLookupError, ValueError):
+        return False
+
+
+def qemu_command(name, disk, nvram, ssh_port, cfg=None):
+    """The VM an image boots in: UEFI firmware with its own variables, KVM, a
+    virtio disk and network with SSH forwarded, and for the desktop a virtio
+    GPU with two connectors (the second starts unplugged), a keyboard, and a
+    tablet. There is no VGA card: it would be a second DRM device, and the
+    primary one. Add the serial port, a control socket, and a display."""
+    cfg = rootfs.CFG if cfg is None else cfg
+    return [
+        "qemu-system-x86_64", "-name", name,
+        "-machine", "q35,accel=kvm", "-cpu", "host",
+        "-m", str(cfg["memory_mib"]), "-smp", str(cfg["vcpus"]),
+        "-drive", f"if=pflash,format=raw,readonly=on,file={cfg['firmware_code']}",
+        "-drive", f"if=pflash,format=raw,file={nvram}",
+        "-drive", f"file={disk},format=raw,if=virtio,cache=unsafe",
+        "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{ssh_port}-:22",
+        "-device", "virtio-net-pci,netdev=n0",
+        "-vga", "none", "-device", "virtio-gpu-pci,id=gpu0,max_outputs=2,xres=1280,yres=960",
+        "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
+    ]
+
+
+def prepare_disk(base_disk, disk, nvram, cfg=None, copy_fn=None):
+    """Copy `base_disk` to a grown sparse copy at `disk` and copy UEFI NVRAM."""
+    cfg = rootfs.CFG if cfg is None else cfg
+    disk = Path(disk)
+    if copy_fn is None:
+        subprocess.run(["cp", "--reflink=auto", "--sparse=always", base_disk, disk], check=True)
+    else:
+        copy_fn("cp", "--reflink=auto", "--sparse=always", base_disk, disk)
+    # Larger than the image, as a person's disk is, so the root grows on boot.
+    os.truncate(disk, max(disk.stat().st_size, cfg["disk_gib"] << 30))
+    shutil.copyfile(cfg["firmware_vars"], nvram)
+
+
+def ssh_args(key, ssh_port, known_hosts, user="root"):
+    """OpenSSH argv connecting to a local QEMU guest on `ssh_port`."""
+    return [
+        "ssh", "-i", str(key), "-p", str(ssh_port),
+        "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", f"UserKnownHostsFile={known_hosts}",
+        "-o", "GlobalKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+        f"{user}@127.0.0.1",
+    ]
+
+
+def ssh_run(key, ssh_port, known_hosts, command, user="root", timeout=60):
+    """Run one command in the guest over SSH and return CompletedProcess."""
+    return subprocess.run(
+        ssh_args(key, ssh_port, known_hosts, user) + [command],
+        text=True, capture_output=True, timeout=timeout,
+    )
+
+
+def wait_for(predicate, running_fn, timeout, what, serial_log, interval=0.5):
+    """Poll `predicate()` until true, raising RuntimeError if QEMU exits or times out."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        if not running_fn():
+            raise RuntimeError(f"QEMU exited while waiting for {what}; see {serial_log}")
+        time.sleep(interval)
+    raise RuntimeError(f"Timed out after {timeout}s waiting for {what}; see {serial_log}")
+
+
+def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100, fallback_steps=50,
+               interval=0.2, sleep_fn=None):
+    """Gracefully power off a guest, falling back to `fallback_quit(pid)`.
+
+    Returns `None` if no guest was running, `(pid, True)` once it has exited,
+    or `(pid, False)` if it is still alive after the fallback deadline. If
+    `poweroff_fn()` returns `False`, the graceful wait is skipped immediately.
+    Only unlinks `pidfile` once the process is actually gone so a runaway guest
+    is still recognized as running.
+    """
+    pidfile = Path(pidfile)
+    if not running_fn():
+        return None
+    if sleep_fn is None:
+        sleep_fn = time.sleep
+    pid = int(pidfile.read_text().strip())
+    try:
+        if poweroff_fn() is not False:
+            for _ in range(grace_steps):
+                if not running_fn():
+                    pidfile.unlink(missing_ok=True)
+                    return (pid, True)
+                sleep_fn(interval)
+            if not running_fn():
+                pidfile.unlink(missing_ok=True)
+                return (pid, True)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    fallback_quit(pid)
+    for _ in range(fallback_steps):
+        if not running_fn():
+            pidfile.unlink(missing_ok=True)
+            return (pid, True)
+        sleep_fn(interval)
+    if not running_fn():
+        pidfile.unlink(missing_ok=True)
+        return (pid, True)
+    return (pid, False)

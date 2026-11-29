@@ -1,0 +1,567 @@
+"""Boot verification checks run inside a booted Base image over SSH."""
+import json
+import re
+
+import image
+import rootfs
+
+
+def root_fills_disk(out):
+    """Whether the check's output shows the root partition reaching its
+    disk's end, past the image's size, and its Btrfs filling the partition, to
+    within the last part of a 4 KiB block that Btrfs leaves unused."""
+    try:
+        disk, start, size, filesystem = (int(value) for value in out.split())
+    except ValueError:
+        return False
+    image_sectors = (1 + rootfs.CFG["esp_mib"] + rootfs.CFG["root_gib"] * 1024 + 1) * 2048
+    return disk > image_sectors and disk - start - size <= 4096 and 0 <= size * 512 - filesystem < 4096
+
+
+def person_may_reboot(out):
+    """Whether the check's output shows the person in `wheel`, with `reboot`
+    and `poweroff` that ask sudo for Void's own, and sudo letting them run
+    both with no password: their groups, where each command is found, then
+    what sudo allows."""
+    lines = out.splitlines()
+    return len(lines) == 5 and "wheel" in lines[0].split() and lines[1:] == [
+        "/usr/local/bin/reboot", "/usr/local/bin/poweroff", "/usr/bin/reboot", "/usr/bin/poweroff"]
+
+
+def person_has_home(out):
+    """Whether the check's output shows the person's account with a home of
+    its own under /home and a login shell: `name:home:shell`, then the home's
+    owner and mode."""
+    lines = out.splitlines()
+    if len(lines) < 2 or len(account := lines[0].split(":")) != 3:
+        return False
+    name, home, shell = account
+    return home == f"/home/{name}" and shell in ("/bin/bash", "/bin/sh") \
+        and lines[1].split()[:1] == [name]
+
+
+def nvidia_saves_video_memory(out):
+    """Whether the check's output shows NVIDIA's module set to save all video
+    memory across suspend into /var/tmp, on the root's disk: `modprobe -c`'s
+    lines for the module, then the type of the file system under /var/tmp.
+    modprobe gives the module every line's options, and the last value of
+    each wins."""
+    lines = out.splitlines()
+    if not lines or lines[-1].strip() in ("", "tmpfs"):
+        return False
+    options = {}
+    for line in lines[:-1]:
+        if line.split()[:2] == ["options", "nvidia"]:
+            options.update(word.split("=", 1) for word in line.split()[2:] if "=" in word)
+    return all(options.get(key) == value
+               for key, value in (option.split("=", 1) for option in rootfs.CFG["nvidia_options"]))
+
+
+def compositor_restarted(out):
+    """Whether the check's output shows the compositor's service restarted
+    with one new compositor, which stayed: `sv restart`'s exit status, then
+    the compositor's account's processes before, after, and a moment later."""
+    lines = dict((line.split(" ", 1) + [""])[:2] for line in out.splitlines())
+    if not {"restart", "before", "after", "later"} <= lines.keys():
+        return False
+    after = lines["after"].split()
+    return lines["restart"] == "0" and len(after) == 1 \
+        and after[0] not in lines["before"].split() and lines["later"].split() == after
+
+
+# The desktop's services, and how many seconds each must have run. runit
+# starts a service that exits again a second later, so one that cannot start
+# shows as running for a moment, over and over.
+DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
+                    "crowbar-unlock", "crowbar-lever", "crowbar-pipewire", "crowbar-monitor-status")
+# One digit: the guest's own pattern for it, in CHECKS, counts on that.
+STAYED_UP = 3
+# The shell's service starts `crowbar-shell-connect`, which waits for the
+# compositor's sockets, for as long as 20 seconds each, and then becomes this
+# program. Until it has, the service is up and the shell is not.
+SHELL_PROGRAM = "/usr/local/bin/crowbaros-shell"
+# Lever, as the image holds it and its service, desktop/lever-run, runs it.
+LEVER_PROGRAM = "/usr/local/bin/crowbar-lever"
+LEVER_SURFACE_SOCKET = "/run/crowbar-lever/surface"
+LEVER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-lever/person"
+LEVER_STATE = ".local/state/crowbaros/lever"
+# Starting idle memory limit for Lever, in MiB (issue #371 / #373).
+LEVER_MEMORY_MIB = 50
+# `{"version":1}` and `{"op":"status"}` as frames, in hexadecimal: 4-byte
+# big-endian length prefix followed by UTF-8 JSON (lever/README.md).
+VERSION_FRAME = "0000000d7b2276657273696f6e223a317d"
+STATUS_FRAME = "0000000f7b226f70223a22737461747573227d"
+PROBE_TIMEOUT = 3
+# In the guest, `probe SOCKET ACCOUNT` connects as that account (or
+# `ACCOUNT:GROUP`), states version 1, and if accepted asks `status`. Prints
+# `ok <version_hex> <status_json>`, `refused` when closed with nothing sent,
+# or `error: <reason>`.
+LEVER_PROBE = (
+    "probe() { chpst -u \"$2\" python3 -c '\n"
+    "import socket, struct, sys\n"
+    "s = socket.socket(socket.AF_UNIX)\n"
+    f"s.settimeout({PROBE_TIMEOUT})\n"
+    "def recv_exact(n):\n"
+    "    buf = b\"\"\n"
+    "    while len(buf) < n and (more := s.recv(n - len(buf))):\n"
+    "        buf += more\n"
+    "    return buf\n"
+    "try:\n"
+    "    s.connect(sys.argv[1])\n"
+    "    vframe = bytes.fromhex(sys.argv[2])\n"
+    "    s.sendall(vframe)\n"
+    "    vreply = recv_exact(len(vframe))\n"
+    "    if not vreply:\n"
+    "        print(\"refused\")\n"
+    "        sys.exit(0)\n"
+    "    s.sendall(bytes.fromhex(sys.argv[3]))\n"
+    "    hdr = recv_exact(4)\n"
+    "    if len(hdr) < 4:\n"
+    "        print(\"short\")\n"
+    "        sys.exit(0)\n"
+    "    (length,) = struct.unpack(\">I\", hdr)\n"
+    "    body = recv_exact(length)\n"
+    "    print(\"ok\", vreply.hex(), body.decode())\n"
+    "except (ConnectionResetError, BrokenPipeError):\n"
+    "    print(\"refused\")\n"
+    "except OSError as error:\n"
+    "    print(\"error:\", error.strerror or error)\n"
+    f"' \"$1\" {VERSION_FRAME} {STATUS_FRAME} 2>&1; }}; "
+)
+# In the guest, the process Lever's service runs, or nothing.
+LEVER_PID = ("pid() { sv status /var/service/crowbar-lever | "
+             "sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'; }; ")
+# In the guest, the person's account name and home.
+PERSON_IN_GUEST = (f"u=$(getent passwd {image.PERSON_UID} | cut -d: -f1); "
+                   f"h=$(getent passwd {image.PERSON_UID} | cut -d: -f6); ")
+
+
+def wait_in_guest(condition, seconds=30):
+    """In the guest: tries `condition`, a shell command list, five times a
+    second until it holds or `seconds` have passed."""
+    return (f"t=$(($(date +%s) + {seconds})); until {condition}; do "
+            "[ \"$(date +%s)\" -ge \"$t\" ] && break; sleep 0.2; done; ")
+
+
+def labelled(out):
+    """A check's output by the word each line starts with: every `label rest`
+    line, as `{label: [rest, ...]}`."""
+    lines = {}
+    for line in out.splitlines():
+        label, _, rest = line.partition(" ")
+        lines.setdefault(label, []).append(rest)
+    return lines
+
+
+def only(lines, label):
+    """What the one line with this label says, or None when there is no such
+    line or more than one."""
+    return lines[label][0] if len(lines.get(label, [])) == 1 else None
+
+
+def lever_status_ok(answer):
+    """Whether `answer` from `LEVER_PROBE` shows version 1 echoed and a
+    `status` reply with Lever's version, OpenCode configured, free hosted
+    Models switched off, and no OpenCode started while idle."""
+    if not answer or not answer.startswith(f"ok {VERSION_FRAME} "):
+        return False
+    try:
+        status = json.loads(answer.split(" ", 2)[2])
+    except ValueError:
+        return False
+    return (isinstance(status, dict)
+            and status.get("reply") == "status"
+            and isinstance(status.get("version"), str) and bool(status["version"])
+            and status.get("harness_started") is False
+            and status.get("free_hosted_models") is False
+            and status.get("harnesses") == [{"id": "harness-1", "name": "OpenCode"}])
+
+
+def lever_answers_surface(out):
+    """Whether Lever answers version 1 and `status` to the shell's account on
+    its surface socket, refuses root, the person, and another account with the
+    shell's group, keeps others out of the directory, and owns the directory
+    and socket with the shell's group alone."""
+    lines = labelled(out)
+    shell = (only(lines, "shell-account") or "").split()
+    if len(shell) != 2:
+        return False
+    return lever_status_ok(only(lines, "shell")) and all(only(lines, label) == value for label, value in (
+        ("root", "refused"), ("person", "refused"), ("group", "refused"),
+        ("other", "error: Permission denied"),
+        ("directory", f"{image.PERSON_UID} {shell[1]} 2750"), ("socket", f"{image.PERSON_UID} {shell[1]} 660")))
+
+
+def lever_answers_person(out):
+    """Whether Lever answers version 1 and `status` to the person's account on
+    its person socket, refuses root by SO_PEERCRED, keeps the shell out of the
+    directory, and keeps the directory and socket private to the person."""
+    lines = labelled(out)
+    return lever_status_ok(only(lines, "person")) and all(only(lines, label) == value for label, value in (
+        ("root", "refused"), ("shell", "error: Permission denied"),
+        ("directory", f"{image.PERSON_UID} 700"), ("socket", f"{image.PERSON_UID} 600")))
+
+
+def lever_runs_as_the_person(out):
+    """Whether Lever's service stays up running `crowbar-lever` as the person
+    with their groups, in the launcher's app environment, starting in their
+    home, with its state directory (`700`) and files (`600`) theirs alone."""
+    lines = labelled(out)
+    up = re.match(r"run: /var/service/crowbar-lever: \(pid \d+\) (\d+)s", only(lines, "service") or "")
+    process, person = ((only(lines, label) or "").split() for label in ("process", "person"))
+    home = only(lines, "home")
+    env = dict(line.split("=", 1) for line in lines.get("env", []) if "=" in line)
+    state = [line.split(" ", 2) for line in lines.get("state", [])]
+    if not up or len(process) < 3 or not home or not state or any(len(entry) != 3 for entry in state):
+        return False
+    return int(up[1]) >= STAYED_UP \
+        and process[:2] == person[:2] and process[0] == str(image.PERSON_UID) \
+        and set(process[2:]) == set(person[2:]) \
+        and only(lines, "program") == LEVER_PROGRAM and only(lines, "cwd") == home \
+        and env.get("HOME") == home and env.get("XDG_RUNTIME_DIR") == f"/run/user/{image.PERSON_UID}" \
+        and env.get("WAYLAND_DISPLAY") == "wayland-0" and env.get("CROWBAR_SESSION") == "crowbaros" \
+        and bool(env.get("PATH")) and bool(env.get("LANG")) \
+        and state[0] == ["700", str(image.PERSON_UID), f"{home}/{LEVER_STATE}"] \
+        and all(entry[:2] == ["600", str(image.PERSON_UID)] for entry in state[1:]) \
+        and {"lever.log", "lever.sqlite"} <= {entry[2].rsplit("/", 1)[1] for entry in state[1:]}
+
+
+def lever_restarted(out):
+    """Whether runit starts Lever again after a kill, the new Lever answers the
+    shell's account, and `lever.log` records the restart."""
+    lines = labelled(out)
+    before, after = only(lines, "before"), only(lines, "after")
+    return bool(before) and bool(after) and before != after \
+        and lever_status_ok(only(lines, "shell")) and only(lines, "logged") == "1"
+
+
+def lever_is_small(out):
+    """Whether the idle Lever holds less than `LEVER_MEMORY_MIB` MiB of RSS."""
+    return out.strip().isdigit() and 0 < int(out) < LEVER_MEMORY_MIB * 1024
+
+
+def desktop_services_stay_up(out):
+    """Whether the check's output shows each of the desktop's services
+    running, and for at least STAYED_UP seconds, and the shell's service
+    running the shell: `sv status` of the services, then `shell` and the
+    program the shell's service runs."""
+    up = {}
+    for line in out.splitlines():
+        if found := re.match(r"run: /var/service/([^:]+): \(pid \d+\) (\d+)s", line):
+            up[found[1]] = int(found[2])
+    return all(up.get(service, 0) >= STAYED_UP for service in DESKTOP_SERVICES) \
+        and f"shell {SHELL_PROGRAM}" in out.splitlines()
+
+
+# Retired Pi Durable Harness, Node.js, and `crowbar-agent` service artifacts
+# that Base's image must no longer carry (ADR 0036). `/usr/local/bin/crowbar-agent`
+# is back as Lever's Rust client.
+RETIRED_AGENT_PATHS = (
+    "/usr/local/lib/crowbar-agent",
+    "/usr/share/licenses/crowbar-agent",
+    "/usr/bin/node",
+    "/usr/local/bin/node",
+    "/etc/sv/crowbar-agent",
+    "/var/service/crowbar-agent",
+    "/run/crowbar-agent",
+)
+RETIRED_AGENT_COMMANDS = ("node", "npm", "npx")
+
+
+def no_harness_or_node(out):
+    """Whether the check's output shows the image holds no retired Harness,
+    no Node.js, and no `crowbar-agent` service."""
+    return out.strip() == "clean"
+
+
+def pipewire_audio_ready(out):
+    """Whether PipeWire, WirePlumber, and pipewire-pulse are up as the person
+    and `wpctl status` reports a working audio graph."""
+    lines = out.splitlines()
+    return ("pulse-socket yes" in lines
+            and "PipeWire" in out
+            and "Audio" in out
+            and "WirePlumber" in out)
+
+
+def bluetooth_reachable(out):
+    """Whether `bluetoothd` is supervised by runit and answers `org.bluez`
+    over the system D-Bus (even with no physical Bluetooth adapter)."""
+    lines = out.splitlines()
+    return (any(line.startswith("run: /var/service/bluetoothd:") for line in lines)
+            and "dbus-exit 0" in lines
+            and "array [" in out)
+
+
+def mpv_defaults_ready(out):
+    """Whether `mpv --version` runs cleanly, its linked libraries resolve, and
+    `video/mp4` + `audio/mpeg` default to `mpv.desktop`."""
+    lines = labelled(out)
+    return (only(lines, "video") == "mpv.desktop"
+            and only(lines, "audio") == "mpv.desktop"
+            and bool(only(lines, "mpv")) and only(lines, "mpv").startswith("mpv ")
+            and only(lines, "conf") == "yes"
+            and "=> /" in out and "not found" not in out)
+
+
+def opencode_and_tools_installed(out):
+    """Whether OpenCode (at the pinned version), ripgrep, and git are on PATH."""
+    lines = labelled(out)
+    return (only(lines, "opencode-path") == "/usr/local/bin/opencode"
+            and rootfs.CFG["opencode_version"] in (only(lines, "opencode-version") or "")
+            and bool(only(lines, "rg-path"))
+            and bool(only(lines, "git-path")))
+
+
+def opencode_stub_turn_ok(out):
+    """Whether the OpenCode + stub Model boot check saw:
+    - no OpenCode running while Lever is idle before and after,
+    - a message refused before a Model is available,
+    - `crowbar-agent models` listing both stub Models,
+    - a message answered on the default stub Model,
+    - switching the thread's Model, and the thread, in Ask first, asking
+      before its shell command runs, with the exact command,
+    - the request answered once from another `crowbar-agent`, and the command
+      then run as the person,
+    - the person's OpenCode config file untouched by Lever."""
+    lines = labelled(out)
+    person = only(lines, "person") or ""
+    return (bool(person)
+            and only(lines, "idle-before") == "none"
+            and only(lines, "refused-rc") == "1"
+            and "No Model is available" in (only(lines, "refused-err") or "")
+            and only(lines, "models-rc") == "0"
+            and "stub/stub-1" in " ".join(lines.get("models-out", []))
+            and "stub/stub-2" in " ".join(lines.get("models-out", []))
+            and only(lines, "hello-rc") == "0"
+            and "Hello from stub-1!" in " ".join(lines.get("hello-out", []))
+            and only(lines, "set-model-rc") == "0"
+            and only(lines, "request-asked") == "[request] Run: id -un && id -u"
+            and only(lines, "answer-rc") == "0"
+            and only(lines, "cmd-rc") == "0"
+            and "Command ran on stub-2 as:" in " ".join(lines.get("cmd-out", []))
+            and person in " ".join(lines.get("cmd-out", []))
+            and str(image.PERSON_UID) in " ".join(lines.get("cmd-out", []))
+            and only(lines, "config-unchanged") == "yes"
+            and only(lines, "idle-after") == "none")
+
+
+OPENCODE_STUB_CHECK_PATH = rootfs.HERE / "checks/opencode_stub_check.sh"
+OPENCODE_STUB_CHECK = (
+    f"PERSON_UID={image.PERSON_UID}\n"
+    f"VERSION_FRAME={VERSION_FRAME}\n"
+    f"STATUS_FRAME={STATUS_FRAME}\n"
+    f"PROBE_TIMEOUT={PROBE_TIMEOUT}\n"
+    + OPENCODE_STUB_CHECK_PATH.read_text()
+)
+
+
+# What a booted base must show, as (name, guest command, test on its output).
+CHECKS = [
+    ("Void Linux", "cat /etc/os-release",
+     lambda out: 'ID="void"' in out or "ID=void" in out),
+    ("kernel matches the boot menu", "uname -r; grep -o 'kernel [^)]*' /boot/grub/grub.cfg",
+     lambda out: out.split()[0] in out.split("kernel", 1)[1]),
+    ("root is the labelled Btrfs", "findmnt -no SOURCE,FSTYPE,OPTIONS /",
+     lambda out: "btrfs" in out and "rw" in out),
+    ("booted with UEFI", "test -d /sys/firmware/efi && echo efi", lambda out: "efi" in out),
+    ("hostname", "hostname", lambda out: out.strip() == rootfs.CFG["hostname"]),
+    ("runit is PID 1", "cat /proc/1/comm", lambda out: out.strip() == "runit"),
+    ("services are up", "sv status /var/service/*",
+     lambda out: all(f"run: /var/service/{s}:" in out
+                     for s in ("sshd", "dhcpcd", "agetty-ttyS0", "dbus", "iwd",
+                               "bluetoothd", "crowbar-pipewire", "crowbar-ctrl-alt-del"))),
+    # The disk's size, the root partition's start and size, in 512-byte
+    # sectors, then the size of the root's Btrfs, in bytes.
+    ("the root fills a disk larger than the image",
+     "p=$(basename \"$(readlink -f \"$(findmnt -no SOURCE / | sed 's/\\[.*//')\")\"); "
+     "d=$(basename \"$(readlink -f /sys/class/block/$p/..)\"); "
+     "cat /sys/class/block/$d/size /sys/class/block/$p/start /sys/class/block/$p/size; "
+     "btrfs filesystem show --raw / | awk '/devid/ {print $4}'",
+     lambda out: root_fills_disk(out)),
+    ("the image loads both vendors' microcode early",
+     "lsinitrd /boot/initramfs-$(uname -r).img 2>/dev/null | grep -o 'kernel/x86/microcode/[A-Za-z]*.bin' | sort -u",
+     lambda out: set(rootfs.MICROCODE) <= set(out.split())),
+    ("the person may join Wi-Fi with iwctl",
+     f"su -s /bin/sh -c 'id -nG; iwctl device list' \"$(getent passwd {image.PERSON_UID} | cut -d: -f1)\"",
+     lambda out: "netdev" in out.splitlines()[0].split() if out else False),
+    # sshd -T names each setting in lowercase or, in newer releases, as written.
+    ("SSH takes keys and no passwords", "sshd -T | grep -iE '^(passwordauthentication|kbdinteractiveauthentication|pubkeyauthentication) '",
+     lambda out: {"passwordauthentication no", "kbdinteractiveauthentication no",
+                  "pubkeyauthentication yes"} <= set(out.lower().splitlines())),
+    # Its name, home, and shell, then who owns the home and its mode.
+    ("the person's account has a home and a login shell",
+     f"getent passwd {image.PERSON_UID} | cut -d: -f1,6,7; "
+     f"stat -c '%U %a' \"$(getent passwd {image.PERSON_UID} | cut -d: -f6)\"",
+     lambda out: person_has_home(out)),
+    # Logged in as the person, not as root: the build's key reaches their account too.
+    ("the person's account takes the build's key over SSH", "id -u",
+     lambda out: out.strip() == str(image.PERSON_UID), "person"),
+    # A service's message and a kernel message, each with a mark of its own,
+    # reach the system's log on the root.
+    ("the system's log keeps services' and the kernel's messages",
+     "m=crowbar-check-$$; logger -t crowbar-check \"$m-service\"; echo \"$m-kernel\" > /dev/kmsg; "
+     "for i in $(seq 50); do "
+     "grep -rqs \"$m-service\" /var/log/socklog && grep -qs \"$m-kernel\" /var/log/socklog/kernel/current && break; "
+     "sleep 0.2; done; "
+     "grep -rhs \"$m-\" /var/log/socklog | sed 's/.*crowbar-check-[0-9]*-//' | sort -u",
+     lambda out: {"service", "kernel"} <= set(out.split())),
+    # As the person: no password is asked for either, and sudo -n would fail if one were.
+    ("the person may reboot and power off from the terminal",
+     "id -nG; command -v reboot poweroff; sudo -n -l /usr/bin/reboot; sudo -n -l /usr/bin/poweroff",
+     lambda out: person_may_reboot(out), "person"),
+    # The compositor's account runs nothing but the compositor. Restarting
+    # its service leaves one compositor, a new one, which stays up; the
+    # desktop check finds it locked.
+    ("the compositor's service restarts",
+     "c=crowbar-compositor; b=$(pgrep -u $c | xargs); sv restart $c >/dev/null; echo \"restart $?\"; "
+     "for i in $(seq 50); do a=$(pgrep -u $c | xargs); [ -n \"$a\" ] && [ \"$a\" != \"$b\" ] && break; "
+     "sleep 0.2; done; sleep 2; echo \"before $b\"; echo \"after $a\"; echo \"later $(pgrep -u $c | xargs)\"",
+     lambda out: compositor_restarted(out)),
+    # After the restart above, which the shell must come back from. Waits
+    # until every service has run for STAYED_UP seconds and the shell's
+    # service runs the shell, for at most 30.
+    ("the desktop's services stay up",
+     "for i in $(seq 150); do "
+     f"o=$(sv status {' '.join('/var/service/' + s for s in DESKTOP_SERVICES)}); "
+     # The program of the process that line of `sv status` names, so the
+     # time it has run and what it runs are one process's.
+     "p=$(echo \"$o\" | sed -n 's|^run: /var/service/crowbar-shell: (pid \\([0-9]*\\)).*|\\1|p'); "
+     "e=$(readlink \"/proc/$p/exe\" 2>/dev/null); "
+     "echo \"$o\" | grep -Evq '^run: [^ ]+ \\(pid [0-9]+\\) "
+     f"([{STAYED_UP}-9]|[0-9]{{2,}})s' || [ \"$e\" != {SHELL_PROGRAM} ] || break; "
+     "sleep 0.2; done; echo \"$o\"; echo \"shell $e\"",
+     lambda out: desktop_services_stay_up(out)),
+    # The unlock helper and the compositor are two programs that speak one
+    # framing (ADR 0035), and the tests of each play the other: here they
+    # meet. This is the suspend hook's command, and the desktop is locked
+    # from boot, so it changes nothing.
+    ("the compositor answers the unlock helper's lock",
+     "/usr/local/bin/crowbar-unlock lock; echo \"exit $?\"",
+     lambda out: out.strip() == "exit 0"),
+    # Lever (ADR 0036) starts at boot, before anyone unlocks. Waits for its
+    # answer to the shell's account on the surface socket, for at most 30s.
+    # Each peer connects as itself so root cannot mask mode errors, and
+    # crowbar-compositor:crowbar-shell enters the directory by group to test
+    # SO_PEERCRED refusal.
+    ("Lever answers the shell's account on its surface socket, and no other",
+     LEVER_PROBE + PERSON_IN_GUEST
+     + wait_in_guest(f"s=$(probe {LEVER_SURFACE_SOCKET} crowbar-shell); "
+                     f"case \"$s\" in 'ok {VERSION_FRAME} '*) true;; *) false;; esac")
+     + f"echo \"shell $s\"; echo \"root $(probe {LEVER_SURFACE_SOCKET} root)\"; "
+     f"echo \"person $(probe {LEVER_SURFACE_SOCKET} \"$u\")\"; "
+     f"echo \"group $(probe {LEVER_SURFACE_SOCKET} crowbar-compositor:crowbar-shell)\"; "
+     f"echo \"other $(probe {LEVER_SURFACE_SOCKET} crowbar-compositor)\"; "
+     f"stat -c 'directory %u %g %a' {LEVER_SURFACE_SOCKET.rsplit('/', 1)[0]}; "
+     f"stat -c 'socket %u %g %a' {LEVER_SURFACE_SOCKET}; "
+     "echo \"shell-account $(id -u crowbar-shell) $(id -g crowbar-shell)\"",
+     lambda out: lever_answers_surface(out)),
+    ("Lever answers the person's account on its person socket, and no other",
+     LEVER_PROBE + PERSON_IN_GUEST
+     + f"echo \"person $(probe {LEVER_PERSON_SOCKET} \"$u\")\"; "
+     f"echo \"root $(probe {LEVER_PERSON_SOCKET} root)\"; "
+     f"echo \"shell $(probe {LEVER_PERSON_SOCKET} crowbar-shell)\"; "
+     f"stat -c 'directory %u %a' {LEVER_PERSON_SOCKET.rsplit('/', 1)[0]}; "
+     f"stat -c 'socket %u %a' {LEVER_PERSON_SOCKET}",
+     lambda out: lever_answers_person(out)),
+    # Waits until the service has run for STAYED_UP seconds, for at most 30s.
+    ("Lever runs as the person, in an app's environment, with its state theirs alone",
+     LEVER_PID + PERSON_IN_GUEST
+     + wait_in_guest("o=$(sv status /var/service/crowbar-lever); echo \"$o\" | "
+                     f"grep -Eq '^run: [^ ]+ \\(pid [0-9]+\\) ([{STAYED_UP}-9]|[0-9]{{2,}})s'")
+     + "p=$(pid); echo \"service $o\"; "
+     "awk '/^Uid:/{u=$2} /^Gid:/{g=$2} /^Groups:/{$1=\"\"; gr=$0} END{print \"process\", u, g, gr}' \"/proc/$p/status\"; "
+     "echo \"person $(id -u \"$u\") $(id -g \"$u\") $(id -G \"$u\")\"; "
+     "echo \"program $(readlink \"/proc/$p/exe\")\"; "
+     "echo \"cwd $(readlink \"/proc/$p/cwd\")\"; "
+     "echo \"home $h\"; "
+     "tr '\\0' '\\n' < \"/proc/$p/environ\" | sed 's/^/env /'; "
+     f"stat -c 'state %a %u %n' \"$h/{LEVER_STATE}\" \"$h/{LEVER_STATE}\"/*",
+     lambda out: lever_runs_as_the_person(out)),
+    ("Lever's service starts it again after a kill, and its log records the restart",
+     LEVER_PROBE + LEVER_PID + PERSON_IN_GUEST
+     + "b=$(pid); kill -KILL \"$b\"; s=; "
+     + wait_in_guest(f"a=$(pid); [ -n \"$a\" ] && [ \"$a\" != \"$b\" ] "
+                     f"&& s=$(probe {LEVER_SURFACE_SOCKET} crowbar-shell) "
+                     f"&& case \"$s\" in 'ok {VERSION_FRAME} '*) true;; *) false;; esac")
+     + "echo \"before $b\"; echo \"after $a\"; echo \"shell $s\"; "
+     "echo \"logged $(grep -c \"restart: the Lever before this one, process $b, ended without stopping\" "
+     f"\"$h/{LEVER_STATE}/lever.log\")\"",
+     lambda out: lever_restarted(out)),
+    ("the idle Lever holds less than 50 MiB of memory",
+     LEVER_PID + "awk '/^VmRSS:/ {print $2}' \"/proc/$(pid)/status\"",
+     lambda out: lever_is_small(out)),
+    ("crowbar-agent reaches Lever as the person",
+     PERSON_IN_GUEST
+     + "out=$(su -s /bin/sh \"$u\" -c '/usr/local/bin/crowbar-agent --list 2>&1'); rc=$?; "
+     "echo \"exit $rc\"; printf '%s\\n' \"$out\"",
+     lambda out: out.startswith("exit 0\n") and "No threads yet." in out),
+    ("PipeWire and WirePlumber serve a working audio graph for the person",
+     PERSON_IN_GUEST
+     + wait_in_guest(f"[ -S /run/user/{image.PERSON_UID}/pipewire-0 ] && [ -S /run/user/{image.PERSON_UID}/pulse/native ] "
+                     f"&& su -s /bin/sh \"$u\" -c 'XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} wpctl status' 2>/dev/null "
+                     "| grep -q WirePlumber")
+     + f"[ -S /run/user/{image.PERSON_UID}/pulse/native ] && echo 'pulse-socket yes' || echo 'pulse-socket no'; "
+     f"su -s /bin/sh \"$u\" -c 'XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} wpctl status'",
+     lambda out: pipewire_audio_ready(out)),
+    ("bluetoothd is supervised and reachable over system D-Bus",
+     wait_in_guest("dbus-send --system --print-reply --dest=org.bluez / "
+                   "org.freedesktop.DBus.ObjectManager.GetManagedObjects >/dev/null 2>&1")
+     + "sv status /var/service/bluetoothd; "
+     "out=$(dbus-send --system --print-reply --dest=org.bluez / "
+     "org.freedesktop.DBus.ObjectManager.GetManagedObjects 2>&1); rc=$?; "
+     "echo \"dbus-exit $rc\"; printf '%s\\n' \"$out\"",
+     lambda out: bluetooth_reachable(out)),
+    ("mpv runs cleanly as the person and handles video and audio MIME defaults",
+     PERSON_IN_GUEST
+     + "echo \"video $(su -s /bin/sh \"$u\" -c 'xdg-mime query default video/mp4')\"; "
+     "echo \"audio $(su -s /bin/sh \"$u\" -c 'xdg-mime query default audio/mpeg')\"; "
+     "echo \"mpv $(su -s /bin/sh \"$u\" -c 'mpv --version | head -n 1')\"; "
+     "test -f /etc/mpv/mpv.conf && echo 'conf yes' || echo 'conf no'; "
+     "ldd /usr/bin/mpv",
+     lambda out: mpv_defaults_ready(out)),
+    ("OpenCode, ripgrep, and git are on PATH",
+     "echo \"opencode-path $(command -v opencode)\"; "
+     "echo \"opencode-version $(opencode --version)\"; "
+     "echo \"rg-path $(command -v rg)\"; "
+     "echo \"git-path $(command -v git)\"",
+     lambda out: opencode_and_tools_installed(out)),
+    ("OpenCode answers through Lever against the stub Model, asks before a command, and runs it as the person once answered",
+     OPENCODE_STUB_CHECK,
+     lambda out: opencode_stub_turn_ok(out)),
+    # ADR 0036 retired the Pi Durable Harness and Node.js: fail if the image
+    # still carries any Harness files, Node.js, or the `crowbar-agent` service.
+    ("the image holds no Harness, no Node.js, and no crowbar-agent service",
+     f"for p in {' '.join(RETIRED_AGENT_PATHS)}; do "
+     "[ -e \"$p\" ] || [ -L \"$p\" ] && echo \"path $p\"; done; "
+     f"for c in {' '.join(RETIRED_AGENT_COMMANDS)}; do "
+     "found=$(command -v \"$c\" 2>/dev/null || true); [ -n \"$found\" ] && echo \"cmd $c $found\"; done; "
+     "pkgs=$(xbps-query -l) || exit 1; "
+     "printf '%s\\n' \"$pkgs\" | awk '$2 ~ /^nodejs([0-9]|-)/ {print \"pkg \" $2}'; "
+     "echo clean",
+     lambda out: no_harness_or_node(out)),
+    ("network has an address", "ip -4 -o addr show scope global",
+     lambda out: "inet " in out),
+    ("packages keep their groups", "stat -c '%G %n' /usr/bin/wall /var/db/dhcpcd",
+     lambda out: "tty /usr/bin/wall" in out and "_dhcpcd /var/db/dhcpcd" in out),
+    ("kernel command line carries NVIDIA's settings", "cat /proc/cmdline",
+     lambda out: set(rootfs.CFG["kernel_args"]) <= set(out.split())),
+    # The first line is where the module is, or nothing; the rest are the
+    # modules loaded. The VM has no NVIDIA card, so none of NVIDIA's loads.
+    ("NVIDIA's module is built, and not loaded without an NVIDIA card",
+     "modinfo -n nvidia; cut -d' ' -f1 /proc/modules",
+     lambda out: bool(out.split()) and re.search(r"/nvidia\.ko(\.\w+)?$", out.split()[0]) is not None
+     and not {name.replace("-", "_") for name in rootfs.NVIDIA_MODULES} & set(out.split()[1:])),
+    # Read from modprobe's configuration, as the VM's module never loads.
+    ("NVIDIA's module saves video memory to the disk across suspend",
+     "modprobe -c | grep '^options nvidia '; findmnt -no FSTYPE -T /var/tmp",
+     lambda out: nvidia_saves_video_memory(out)),
+    ("no failed kernel messages", "dmesg --level=emerg,alert,crit",
+     lambda out: out.strip() == ""),
+]
+
+
+def boot_checks():
+    """Each check a booted Base must pass, as `(name, user, command, ok)`."""
+    return [(name, image.LAB_ACCOUNT["name"] if as_person else "root", command, ok)
+            for name, command, ok, *as_person in CHECKS]
