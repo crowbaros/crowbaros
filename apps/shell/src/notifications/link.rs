@@ -168,16 +168,17 @@ fn connect(
     }
     let reading = stream.try_clone().ok()?;
     let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
-    let replaced = {
+    {
+        // The end of a connection is told while the lock is held, so it
+        // reaches the interface before anything a newer connection sends.
         let mut current = current.lock().ok()?;
         link.live.store(number, Ordering::Release);
-        current.replace((number, stream))
-    };
-    if let Some((_, old)) = replaced {
-        // The last service's cards go before this one's can come, and what
-        // it sent that is still on its way is not drawn.
-        let _ = old.shutdown(std::net::Shutdown::Both);
-        let _ = tx.send(Event::NotificationsEnded);
+        if let Some((_, old)) = current.replace((number, stream)) {
+            // The last service's cards go before this one's can come, and
+            // what it sent that is still on its way is not drawn.
+            let _ = old.shutdown(std::net::Shutdown::Both);
+            let _ = tx.send(Event::NotificationsEnded);
+        }
     }
     log::info!("SHELL notifications connected uid={peer}");
     Some((reading, number))
@@ -211,17 +212,14 @@ fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &L
         }
     }
     let _ = stream.shutdown(std::net::Shutdown::Both);
-    let ours = current.lock().ok().is_some_and(|mut c| match c.as_ref() {
-        Some((n, _)) if *n == number => {
-            c.take();
-            link.live.store(0, Ordering::Release);
-            true
-        }
-        _ => false,
-    });
     // A service that took this one's place keeps its cards: the shell took
-    // this one's down when it came.
-    if ours {
+    // this one's down when it came. The end is told while the lock is held,
+    // so a service that connects next sends nothing before it.
+    if let Ok(mut c) = current.lock()
+        && c.as_ref().is_some_and(|(n, _)| *n == number)
+    {
+        c.take();
+        link.live.store(0, Ordering::Release);
         log::info!("SHELL notifications connected=false");
         let _ = tx.send(Event::NotificationsEnded);
     }
