@@ -111,6 +111,7 @@ jobs:
         run: |
           python3 -m py_compile base/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py apps/shell/packaging/*.py
           sh -n base/checks/opencode_stub_check.sh
+          sh -n base/checks/keyring_check.sh
           python3 -m unittest discover -s base -p "test_*.py"
           python3 -m unittest discover -s lab/void -p "test_*.py"
           python3 -m unittest discover -s .github/workflows -p "test_*.py"

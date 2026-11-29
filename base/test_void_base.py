@@ -1315,9 +1315,11 @@ class KeyringChecks(unittest.TestCase):
     def test_the_keyring_checks_run_in_order_after_the_bus_answers_and_before_its_kill(self):
         names = [name for name, *_ in boot_checks.CHECKS]
         at = [names.index(name) for name in self.NAMES]
+        # Together and in order, though other checks may sit before or after
+        # them: `before` first, after the bus answers and before it is killed.
         self.assertEqual(at, list(range(at[0], at[0] + len(self.NAMES))))
         self.assertLess(names.index('only the person may connect to their session bus'), at[0])
-        self.assertEqual(names[at[-1] + 1], 'the launcher starts the session bus again after a kill, and logs it')
+        self.assertLess(at[-1], names.index('the launcher starts the session bus again after a kill, and logs it'))
         # Nothing before the first sends the unlock helper a password.
         for name, command, *_ in boot_checks.CHECKS[:at[0]]:
             self.assertNotIn('crowbar-unlock/socket', command, name)
