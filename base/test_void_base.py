@@ -1399,6 +1399,79 @@ class KeyringChecks(unittest.TestCase):
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('test -f "$R/usr/lib/security/pam_gnome_keyring.so"', script)
         self.assertIn("printf 'password\\toptional\\tpam_gnome_keyring.so\\n' >> \"$R/etc/pam.d/passwd\"", script)
+class NotificationChecks(unittest.TestCase):
+    """The person's notification service and the shell (ADR 0041)."""
+
+    NAME = "an app's notification reaches the shell through the person's notification service"
+    UID = image.PERSON_UID
+
+    def setUp(self):
+        checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
+        self.command, self.ok, as_person = checks[self.NAME]
+        self.as_person = bool(as_person)
+
+    def good(self):
+        uid = self.UID
+        return '\n'.join([
+            'names 2',
+            f'process {uid} {uid} {uid} {uid}',
+            'parent /usr/bin/dbus-daemon',
+            'shell-account 1001',
+            'person-group 1003',
+            'directory 1001 1003 2750',
+            'socket 1001 1003 660 socket',
+            'sent 4',
+            'dropped 1',
+            'connected 1',
+            'words 0',
+        ]) + '\n'
+
+    def test_a_notification_that_crossed_passes(self):
+        self.assertFalse(self.as_person)
+        self.assertTrue(self.ok(self.good()))
+
+    def test_each_part_of_the_crossing_is_needed(self):
+        good = self.good()
+        for before, after in (('names 2', 'names 0'),
+                              (f'process {self.UID} {self.UID} {self.UID} {self.UID}', 'process 0 0 0 0'),
+                              ('parent /usr/bin/dbus-daemon', 'parent /usr/local/bin/crowbar-helpers'),
+                              ('directory 1001 1003 2750', 'directory 1001 1003 2755'),
+                              ('directory 1001 1003 2750', 'directory 1001 1001 2750'),
+                              ('socket 1001 1003 660 socket', 'socket 1001 1003 666 socket'),
+                              ('socket 1001 1003 660 socket', 'socket 1001 1003 660 regular file'),
+                              ('sent 4', 'sent '),
+                              ('dropped 1', 'dropped 0'),
+                              ('connected 1', 'connected 0'),
+                              ('words 0', 'words 1'),
+                              ('person-group 1003\n', '')):
+            self.assertFalse(self.ok(good.replace(before, after)), before)
+        self.assertFalse(self.ok(''))
+
+    def test_the_check_sends_as_the_person_on_their_bus_and_looks_in_the_shells_log(self):
+        self.assertIn('chpst -u "$u" env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1003/bus notify-send -p',
+                      self.command)
+        self.assertIn('SHELL notification dropped id=$i reason=locked', self.command)
+        self.assertIn(boot_checks.SHELL_LOG, self.command)
+
+    def test_it_runs_while_the_bus_is_up_before_the_bus_is_killed(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        self.assertLess(names.index("the launcher's session bus answers the person in their runtime directory"),
+                        names.index(self.NAME))
+        self.assertLess(names.index(self.NAME),
+                        names.index('the launcher starts the session bus again after a kill, and logs it'))
+
+    def test_the_image_installs_the_service_and_gives_the_shell_its_socket(self):
+        self.assertEqual(image.PROGRAMS['crowbar-notify'], 'base/notify')
+        self.assertIn('base/notify', dict(image.PROJECTS))
+        self.assertIn('libnotify', rootfs.CFG['packages'])
+        service = (rootfs.HERE / 'desktop/org.freedesktop.Notifications.service').read_text()
+        self.assertIn('Name=org.freedesktop.Notifications\n', service)
+        self.assertIn('Exec=/usr/local/bin/crowbar-notify\n', service)
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('"$R/usr/share/dbus-1/services/org.freedesktop.Notifications.service"', script)
+        run = (rootfs.HERE / 'desktop/shell-run').read_text()
+        self.assertIn('install -d -o crowbar-shell -g "$PERSON_GID" -m 2750 /run/crowbar-notify', run)
+        self.assertIn('CROWBAR_NOTIFY_SOCKET=/run/crowbar-notify/socket CROWBAR_NOTIFY_UID=1003', run)
 
 
 class RebootCheck(unittest.TestCase):

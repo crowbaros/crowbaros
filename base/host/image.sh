@@ -100,6 +100,10 @@ install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 for helper in unlock launcher shell-connect ctrl-alt-del; do
   ln -sfn crowbar-helpers "$R/usr/local/bin/crowbar-$helper"
 done
+# The person's notification service, which their session bus starts on
+# first use (ADR 0041).
+install -D -m 644 "$DESKTOP/org.freedesktop.Notifications.service" \
+  "$R/usr/share/dbus-1/services/org.freedesktop.Notifications.service"
 install -D -m 755 "$DESKTOP/zzz-lock" "$R/etc/zzz.d/suspend/50-crowbar-lock"
 # The person is in `wheel`, so sudo takes their password. Rebooting and powering
 # off take none, as on a desktop with logind: `reboot` and `poweroff` in

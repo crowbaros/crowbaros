@@ -17,6 +17,7 @@ mod launcher;
 mod launcher_client;
 mod lock;
 mod markdown;
+mod notifications;
 mod picker_history;
 mod quick_settings;
 mod slash;
@@ -116,6 +117,8 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::Notification(message) => notifications::receive(model, message, cx),
+            Event::NotificationsEnded => notifications::connection_ended(model, cx),
             Event::Unlock(result) => {
                 if let Some(w) = model.read(cx).lock {
                     let _ = w.update(cx, |v, _, cx| v.answered(result, cx));
@@ -160,6 +163,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
         }
     }
+    notifications::follow_agent(model, cx);
     refresh
 }
 
@@ -203,6 +207,7 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     if timer_changed && let Some(w) = calendar_handle {
         let _ = w.update(cx, |_, _, cx| cx.notify());
     }
+    notifications::follow_agent(model, cx);
     refresh
 }
 
@@ -245,6 +250,7 @@ fn main() -> anyhow::Result<()> {
 
     let _lock = control_server::server(tx.clone(), compositor.clone(), agent_view.clone())?;
     control_server::start_display_bridge(compositor.clone(), launcher_client.clone());
+    let notify_link = notifications::start_from_env(tx.clone());
 
     let watcher = tx.clone();
     let watcher_compositor = compositor.clone();
@@ -318,6 +324,9 @@ fn main() -> anyhow::Result<()> {
             quick_status: quick_settings::QuickStatus::default(),
             osd_state: None,
             osd_seq: 0,
+            notifications: notifications::Cards::default(),
+            notify_window: None,
+            notify_link,
             timer: calendar::QuickTimer::default(),
             lock: None,
             agent_window: None,

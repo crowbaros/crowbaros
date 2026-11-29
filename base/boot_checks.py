@@ -524,6 +524,43 @@ def passwd_rekeys_the_keyring(out):
             and only(lines, "reply") == UNLOCKED and only(lines, "keyring") == "KEYRING unlocked"
             and only(lines, "lookup") == KEYRING_SECRET and only(lines, "lock") == "0"
             and only(lines, "locked-after-lock") == "false")
+# The person's notification service (ADR 0041), which their session bus
+# starts on first use, and where it reaches the shell.
+NOTIFY_PROGRAM = "/usr/local/bin/crowbar-notify"
+NOTIFY_DIRECTORY = "/run/crowbar-notify"
+SHELL_LOG = "/var/log/crowbar-shell.log"
+# In the guest: `send SUMMARY` sends a notification as the person, as an app
+# on their bus would, and prints its ID; `info` asks the service its name.
+NOTIFY_IN_GUEST = (
+    f"send() {{ chpst -u \"$u\" env DBUS_SESSION_BUS_ADDRESS={BUS_ADDRESS} "
+    "notify-send -p -a crowbar-check \"$1\" 'the body'; }; "
+    f"info() {{ chpst -u \"$u\" dbus-send --bus={BUS_ADDRESS} --print-reply "
+    "--dest=org.freedesktop.Notifications /org/freedesktop/Notifications "
+    "org.freedesktop.Notifications.GetServerInformation 2>&1; }; "
+)
+
+
+def notification_reaches_the_shell(out):
+    """Whether the notification service answers as CrowbarOS's, runs as the
+    person under their session bus, and passed a notification sent with
+    `notify-send` to the shell through a socket in a directory that is the
+    shell's and the person's group's alone, and the shell, locked, dropped
+    it and logged that without its words."""
+    lines = labelled(out)
+    uid = str(image.PERSON_UID)
+    shell = (only(lines, "shell-account") or "").split()
+    group = only(lines, "person-group")
+    sent = only(lines, "sent") or ""
+    return (only(lines, "names") == "2"
+            and only(lines, "process") == " ".join([uid] * 4)
+            and only(lines, "parent") == "/usr/bin/dbus-daemon"
+            and len(shell) == 1 and bool(group)
+            and only(lines, "directory") == f"{shell[0]} {group} 2750"
+            and only(lines, "socket") == f"{shell[0]} {group} 660 socket"
+            and sent.isdigit() and int(sent) > 0
+            and only(lines, "dropped") == "1"
+            and only(lines, "connected") not in (None, "0")
+            and only(lines, "words") == "0")
 
 
 # Retired Pi Durable Harness, Node.js, and `crowbar-agent` service artifacts
@@ -841,6 +878,28 @@ CHECKS = [
      + "echo \"person $(ask \"$u\")\"; echo \"root $(ask root)\"; "
      "echo \"shell $(ask crowbar-shell)\"; echo \"compositor $(ask crowbar-compositor)\"",
      lambda out: only_the_person_reaches_the_session_bus(out)),
+    # The desktop is locked from boot, so the shell drops what it is sent and
+    # logs that: the drop shows the notification crossed. The service starts
+    # on the first ask, and reaches the shell soon after, so this sends
+    # again, for at most 30s, until the shell logs one.
+    ("an app's notification reaches the shell through the person's notification service",
+     PERSON_IN_GUEST + NOTIFY_IN_GUEST
+     + "m=crowbar-check-$$; i=; "
+     + wait_in_guest(f"i=$(send \"$m\"); [ -n \"$i\" ] && "
+                     f"grep -q \"SHELL notification dropped id=$i reason=locked\" {SHELL_LOG}")
+     + "echo \"names $(info | grep -c 'string \"CrowbarOS\"')\"; "
+     f"p=$(pgrep -x -f {NOTIFY_PROGRAM}); "
+     "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$p/status\"; "
+     "echo \"parent $(readlink \"/proc/$(awk '/^PPid:/ {print $2}' \"/proc/$p/status\")/exe\")\"; "
+     "echo \"shell-account $(id -u crowbar-shell)\"; "
+     f"echo \"person-group $(getent passwd {image.PERSON_UID} | cut -d: -f4)\"; "
+     f"stat -c 'directory %u %g %a' {NOTIFY_DIRECTORY}; "
+     f"stat -c 'socket %u %g %a %F' {NOTIFY_DIRECTORY}/socket; "
+     "echo \"sent $i\"; "
+     f"echo \"dropped $(grep -c \"SHELL notification dropped id=$i reason=locked\" {SHELL_LOG})\"; "
+     f"echo \"connected $(grep -c 'SHELL notifications connected uid={image.PERSON_UID}' {SHELL_LOG})\"; "
+     f"echo \"words $(grep -c -e \"$m\" -e 'the body' {SHELL_LOG})\"",
+     lambda out: notification_reaches_the_shell(out)),
     # The portal (ADR 0041), as the person over SSH, before the bus is
     # killed. GTK's backend first, so it is running when the portal is
     # asked for its settings, and would answer if the portals file let it.

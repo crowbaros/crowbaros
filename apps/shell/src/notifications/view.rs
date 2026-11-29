@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: MIT
+//! How the cards are drawn: one layer at the top right, under the bar, that
+//! takes no keyboard, sized to the cards it holds so it covers nothing else.
+//! Plain text on the canvas with a one-pixel line, as the volume pill is,
+//! with no shadow, blur, or motion. It moves left of the Agent's surface
+//! while that is up, so it never covers it.
+
+use gpui::{layer_shell::*, prelude::*, *};
+
+use super::Card;
+use crate::ui::{BAR_HEIGHT, Model, layer_with_margin};
+use crowbar_ipc::notifications::{CloseReason, ToShell};
+
+/// The cards' width, and the gaps around and between them.
+pub const WIDTH: f32 = 320.;
+const EDGE: f32 = 12.;
+const GAP: f32 = 8.;
+
+/// A card's padding and border, and each line's height.
+const PAD_X: f32 = 14.;
+const PAD_Y: f32 = 12.;
+const BORDER: f32 = 1.;
+const APP_LINE: f32 = 15.;
+const SUMMARY_LINE: f32 = 18.;
+const BODY_LINE: f32 = 17.;
+const ROW_GAP: f32 = 4.;
+/// The most lines of a summary and of a body a card shows.
+const SUMMARY_LINES: usize = 2;
+const BODY_LINES: usize = 4;
+/// About how many characters fit on a line of the summary and of the body.
+/// A line that does not fit ends in an ellipsis.
+const SUMMARY_CHARS: usize = 40;
+const BODY_CHARS: usize = 46;
+
+/// How many lines `text` takes at about `per_line` characters a line, at
+/// most `max`: none for no text.
+pub fn lines(text: &str, per_line: usize, max: usize) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let wrapped: usize = text
+        .split('\n')
+        .map(|line| line.chars().count().div_ceil(per_line).max(1))
+        .sum();
+    wrapped.min(max)
+}
+
+/// The lines of a card's summary and body.
+fn card_lines(card: &Card) -> (usize, usize) {
+    (
+        lines(&card.summary, SUMMARY_CHARS, SUMMARY_LINES),
+        lines(&card.body, BODY_CHARS, BODY_LINES),
+    )
+}
+
+/// A card's height.
+pub fn card_height(card: &Card) -> f32 {
+    let (summary, body) = card_lines(card);
+    let mut height = 2. * (PAD_Y + BORDER) + APP_LINE;
+    if summary > 0 {
+        height += ROW_GAP + summary as f32 * SUMMARY_LINE;
+    }
+    if body > 0 {
+        height += ROW_GAP + body as f32 * BODY_LINE;
+    }
+    height
+}
+
+/// Where the layer is: its height and its distance from the right edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub height: f32,
+    pub right: f32,
+}
+
+/// Where cards sit, or `None` with none: under the bar, and left of the
+/// Agent's surface when it is `agent` wide.
+pub fn place(cards: &[Card], agent: Option<f32>) -> Option<Place> {
+    if cards.is_empty() {
+        return None;
+    }
+    let height = cards.iter().map(card_height).sum::<f32>() + GAP * (cards.len() - 1) as f32;
+    Some(Place {
+        height,
+        right: EDGE + agent.unwrap_or(0.),
+    })
+}
+
+pub struct CardsView {
+    model: Entity<Model>,
+}
+
+impl Render for CardsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let m = self.model.read(cx);
+        let p = m.palette();
+        let cards = m.notifications.shown().to_vec();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(GAP))
+            .font_family("Manrope")
+            .children(cards.into_iter().map(|card| {
+                let (summary_lines, body_lines) = card_lines(&card);
+                let id = card.id;
+                let model = self.model.clone();
+                div()
+                    .id(("notification", id as usize))
+                    .w_full()
+                    .h(px(card_height(&card)))
+                    .flex_none()
+                    .overflow_hidden()
+                    .px(px(PAD_X))
+                    .py(px(PAD_Y))
+                    .rounded(px(10.))
+                    .bg(rgb(p.canvas))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .flex()
+                    .flex_col()
+                    .gap(px(ROW_GAP))
+                    .on_click(move |_, _, cx| {
+                        let model = model.clone();
+                        cx.defer(move |cx| super::dismiss(&model, id, cx));
+                    })
+                    .child(
+                        div()
+                            .h(px(APP_LINE))
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(11.))
+                            .line_height(px(APP_LINE))
+                            .text_color(rgb(p.muted))
+                            .truncate()
+                            .child(card.app),
+                    )
+                    .when(summary_lines > 0, |d| {
+                        d.child(
+                            div()
+                                .h(px(summary_lines as f32 * SUMMARY_LINE))
+                                .text_size(px(13.))
+                                .line_height(px(SUMMARY_LINE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .line_clamp(summary_lines)
+                                .child(card.summary),
+                        )
+                    })
+                    .when(body_lines > 0, |d| {
+                        d.child(
+                            div()
+                                .h(px(body_lines as f32 * BODY_LINE))
+                                .text_size(px(12.))
+                                .line_height(px(BODY_LINE))
+                                .text_color(rgb(p.muted))
+                                .line_clamp(body_lines)
+                                .child(card.body),
+                        )
+                    })
+            }))
+    }
+}
+
+/// Whether the desktop may show a card now: connected, and not locked.
+fn may_show(model: &Entity<Model>, cx: &App) -> bool {
+    let snapshot = &model.read(cx).snapshot;
+    snapshot.connected && !snapshot.locked
+}
+
+fn answer(model: &Entity<Model>, id: u32, reason: CloseReason, cx: &App) {
+    if let Some(link) = &model.read(cx).notify_link {
+        link.closed(id, reason);
+    }
+}
+
+fn hidden(model: &Entity<Model>, id: u32, reason: CloseReason, why: &str, cx: &App) {
+    log::info!("SHELL notification hide id={id} reason={why}");
+    answer(model, id, reason, cx);
+}
+
+/// Takes one message from the notification service.
+pub fn receive(model: &Entity<Model>, message: ToShell, cx: &mut App) {
+    if let Some(link) = &model.read(cx).notify_link {
+        link.taken();
+    }
+    match message {
+        ToShell::Show {
+            id,
+            app,
+            summary,
+            body,
+            urgency,
+            timeout_ms,
+        } => {
+            if !may_show(model, cx) {
+                log::info!("SHELL notification dropped id={id} reason=locked");
+                answer(model, id, CloseReason::Undefined, cx);
+                return;
+            }
+            let shown = model.update(cx, |m, _| {
+                m.notifications.show(id, &app, &summary, &body, urgency, timeout_ms)
+            });
+            let card_app = model
+                .read(cx)
+                .notifications
+                .shown()
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.app.clone())
+                .unwrap_or_default();
+            log::info!(
+                "SHELL notification show id={id} app={card_app:?} urgency={} stays={}",
+                match urgency {
+                    crowbar_ipc::notifications::Urgency::Low => "low",
+                    crowbar_ipc::notifications::Urgency::Normal => "normal",
+                    crowbar_ipc::notifications::Urgency::Critical => "critical",
+                },
+                shown
+                    .timeout
+                    .map_or("until-clicked".to_string(), |t| format!("{}ms", t.as_millis()))
+            );
+            for out in shown.pushed_out {
+                hidden(model, out, CloseReason::Undefined, "pushed-out", cx);
+            }
+            if let Some(timeout) = shown.timeout {
+                let seq = shown.seq;
+                let expire = model.clone();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(timeout).await;
+                    let _ = cx.update(|cx| {
+                        if expire.update(cx, |m, _| m.notifications.expire(id, seq)) {
+                            hidden(&expire, id, CloseReason::Expired, "expired", cx);
+                            sync(&expire, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            sync(model, cx);
+        }
+        ToShell::Close { id } => {
+            if model.update(cx, |m, _| m.notifications.close(id)) {
+                hidden(model, id, CloseReason::Closed, "closed", cx);
+                sync(model, cx);
+            }
+        }
+    }
+}
+
+/// The person clicked a card.
+pub fn dismiss(model: &Entity<Model>, id: u32, cx: &mut App) {
+    if model.update(cx, |m, _| m.notifications.close(id)) {
+        hidden(model, id, CloseReason::Dismissed, "dismissed", cx);
+        sync(model, cx);
+    }
+}
+
+/// Takes every card down, as locking does.
+pub fn close_all(model: &Entity<Model>, why: &str, cx: &mut App) {
+    let ids = model.update(cx, |m, _| m.notifications.clear());
+    for id in ids {
+        hidden(model, id, CloseReason::Undefined, why, cx);
+    }
+    sync(model, cx);
+}
+
+/// The service went, or another took its place: its cards go, with no one
+/// to tell.
+pub fn connection_ended(model: &Entity<Model>, cx: &mut App) {
+    let ids = model.update(cx, |m, _| m.notifications.clear());
+    for id in ids {
+        log::info!("SHELL notification hide id={id} reason=service-gone");
+    }
+    sync(model, cx);
+}
+
+/// How wide the Agent's surface is while it is up.
+fn agent_width(model: &Entity<Model>, cx: &mut App) -> Option<f32> {
+    let window = model.read(cx).agent_window?;
+    window
+        .update(cx, |_, window, _| f32::from(window.viewport_size().width))
+        .ok()
+}
+
+/// Opens, moves, sizes, or closes the cards' layer to fit the cards, and
+/// draws them again.
+pub fn sync(model: &Entity<Model>, cx: &mut App) {
+    sync_with(model, true, cx);
+}
+
+/// Moves the cards' layer if the Agent's surface came up or went, and
+/// otherwise draws nothing.
+pub fn follow_agent(model: &Entity<Model>, cx: &mut App) {
+    if model.read(cx).notify_window.is_some() {
+        sync_with(model, false, cx);
+    }
+}
+
+fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
+    let agent = agent_width(model, cx);
+    let want = place(model.read(cx).notifications.shown(), agent);
+    let have = model.read(cx).notify_window.map(|(_, place)| place);
+    if want == have {
+        if redraw && let Some((w, _)) = model.read(cx).notify_window {
+            let _ = w.update(cx, |_, _, cx| cx.notify());
+        }
+        return;
+    }
+    if let Some((w, _)) = model.update(cx, |m, _| m.notify_window.take()) {
+        let _ = w.update(cx, |_, w, _| w.remove_window());
+    }
+    let Some(place) = want else {
+        return;
+    };
+    let view_model = model.clone();
+    match cx.open_window(
+        layer_with_margin(
+            "notifications",
+            Layer::Overlay,
+            Anchor::TOP | Anchor::RIGHT,
+            WIDTH,
+            place.height,
+            Some(-1.),
+            Some((px(BAR_HEIGHT + EDGE), px(place.right), px(0.), px(0.))),
+            KeyboardInteractivity::None,
+        ),
+        move |_, cx| cx.new(|_| CardsView { model: view_model }),
+    ) {
+        Ok(w) => model.update(cx, |m, _| m.notify_window = Some((w, place))),
+        Err(e) => log::error!("Opening the notifications layer: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: GPUI's prelude brings its own `test` attribute.
+    use super::{Card, EDGE, GAP, card_height, lines, place};
+    use crowbar_ipc::notifications::Urgency;
+
+    fn card(summary: &str, body: &str) -> Card {
+        Card {
+            id: 1,
+            app: "app".into(),
+            summary: summary.into(),
+            body: body.into(),
+            urgency: Urgency::Normal,
+            timeout: None,
+            seq: 1,
+        }
+    }
+
+    #[test]
+    fn text_takes_lines_up_to_its_bound() {
+        assert_eq!(lines("", 40, 4), 0);
+        assert_eq!(lines("short", 40, 4), 1);
+        assert_eq!(lines(&"x".repeat(41), 40, 4), 2);
+        assert_eq!(lines("a\nb\n\nc", 40, 4), 4);
+        assert_eq!(lines(&"x".repeat(10_000), 40, 4), 4);
+    }
+
+    #[test]
+    fn a_card_is_as_tall_as_its_text_and_no_taller_than_its_bound() {
+        let only_app = card_height(&card("", ""));
+        let summary = card_height(&card("Build done", ""));
+        let both = card_height(&card("Build done", "All tests passed"));
+        let longest = card_height(&card(&"s".repeat(500), &"b".repeat(5000)));
+        assert!(only_app < summary && summary < both && both < longest);
+        assert_eq!(longest, card_height(&card(&"s".repeat(90), &"b\n".repeat(50))));
+        assert!(longest < 160.);
+    }
+
+    #[test]
+    fn cards_sit_under_the_bar_and_left_of_the_agents_surface() {
+        assert_eq!(place(&[], None), None);
+        let cards = [card("a", ""), card("b", "c")];
+        let alone = place(&cards, None).unwrap();
+        assert_eq!(alone.right, EDGE);
+        assert_eq!(alone.height, card_height(&cards[0]) + card_height(&cards[1]) + GAP);
+        assert_eq!(place(&cards, Some(400.)).unwrap().right, EDGE + 400.);
+    }
+}
