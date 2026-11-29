@@ -1,0 +1,446 @@
+//! Quick controls served to the shell: PipeWire audio (`wpctl`), Wi-Fi (`iwd`),
+//! Bluetooth (`bluez`), display backlight (`/sys/class/backlight`), and power
+//! actions (`sudo -n`). Every subprocess call goes through `CommandRunner` and
+//! every backlight read/write goes through `backlight_root`.
+
+use super::CommandRunner;
+use super::app::person_tool;
+use crate::sys::Account;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub(super) const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PowerAction {
+    Suspend,
+    Reboot,
+    Poweroff,
+}
+
+impl PowerAction {
+    fn target(self) -> &'static str {
+        match self {
+            PowerAction::Suspend => "/usr/bin/zzz",
+            PowerAction::Reboot => "/usr/bin/reboot",
+            PowerAction::Poweroff => "/usr/bin/poweroff",
+        }
+    }
+}
+
+pub(super) fn parse_wpctl_volume(raw: &str) -> Option<(u32, bool)> {
+    let rest = raw.trim().strip_prefix("Volume:")?.trim();
+    let muted = rest.contains("[MUTED]");
+    let num: f32 = rest.split_whitespace().next()?.parse().ok()?;
+    if !num.is_finite() || num < 0.0 {
+        return None;
+    }
+    Some(((num * 100.0).round().clamp(0.0, 150.0) as u32, muted))
+}
+
+pub(super) fn parse_default_sink_name(status: &str) -> Option<String> {
+    let mut in_audio = false;
+    let mut in_sinks = false;
+    for line in status.lines() {
+        let plain = line.trim();
+        if plain == "Audio" {
+            in_audio = true;
+            continue;
+        }
+        if plain == "Video" || plain == "Settings" {
+            break;
+        }
+        if !in_audio {
+            continue;
+        }
+        let stripped = line
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '├' | '└' | '─' | '|' | '-' | '`'));
+        if stripped.starts_with("Sinks:") {
+            in_sinks = true;
+            continue;
+        }
+        if stripped.starts_with("Sources:")
+            || stripped.starts_with("Devices:")
+            || stripped.starts_with("Filters:")
+            || stripped.starts_with("Streams:")
+        {
+            in_sinks = false;
+            continue;
+        }
+        if in_sinks
+            && let Some(after_star) = stripped.strip_prefix('*')
+            && let Some((_, after_id)) = after_star.trim_start().split_once('.')
+            && let Some((name_part, _)) = after_id.trim().rsplit_once("[vol:")
+        {
+            let name = name_part.trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn query_audio(person: &Account, runner: &mut dyn CommandRunner) -> Value {
+    let mut sink_cmd = person_tool("/usr/bin/wpctl", person);
+    sink_cmd.args(["get-volume", "@DEFAULT_AUDIO_SINK@"]);
+    let Ok(out) = runner.output(&mut sink_cmd) else {
+        return json!({"available": false});
+    };
+    if !out.success {
+        return json!({"available": false});
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let Some((volume, muted)) = parse_wpctl_volume(&stdout) else {
+        return json!({"available": false});
+    };
+    let mut status_cmd = person_tool("/usr/bin/wpctl", person);
+    status_cmd.arg("status");
+    let sink_name = runner
+        .output(&mut status_cmd)
+        .ok()
+        .filter(|o| o.success)
+        .and_then(|o| parse_default_sink_name(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_else(|| "Audio Output".into());
+    let mut mic_cmd = person_tool("/usr/bin/wpctl", person);
+    mic_cmd.args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"]);
+    let (mic_available, mic_muted) = runner
+        .output(&mut mic_cmd)
+        .ok()
+        .filter(|o| o.success)
+        .and_then(|o| parse_wpctl_volume(&String::from_utf8_lossy(&o.stdout)))
+        .map(|(_, m)| (true, m))
+        .unwrap_or((false, false));
+    json!({
+        "available": true,
+        "volume": volume,
+        "muted": muted,
+        "sink_name": sink_name,
+        "mic_available": mic_available,
+        "mic_muted": mic_muted,
+    })
+}
+
+pub(super) fn set_volume(person: &Account, percent: u64, runner: &mut dyn CommandRunner) -> Result<Value, String> {
+    let clamped = percent.min(100);
+    let formatted = format!("{:.2}", clamped as f32 / 100.0);
+    let mut cmd = person_tool("/usr/bin/wpctl", person);
+    cmd.args(["set-volume", "@DEFAULT_AUDIO_SINK@", &formatted]);
+    let out = runner.output(&mut cmd)?;
+    if !out.success {
+        return Err("Could not set volume".into());
+    }
+    Ok(json!({"ok": true, "audio": query_audio(person, runner)}))
+}
+
+pub(super) fn step_volume(person: &Account, delta: i64, runner: &mut dyn CommandRunner) -> Result<Value, String> {
+    let clamped_delta = delta.clamp(-25, 25);
+    let current = query_audio(person, runner)["volume"].as_u64().unwrap_or(50) as i64;
+    let next = (current + clamped_delta).clamp(0, 100);
+    let formatted = format!("{:.2}", next as f32 / 100.0);
+    let mut cmd = person_tool("/usr/bin/wpctl", person);
+    cmd.args(["set-volume", "@DEFAULT_AUDIO_SINK@", &formatted]);
+    let out = runner.output(&mut cmd)?;
+    if !out.success {
+        return Err("Could not adjust volume".into());
+    }
+    Ok(json!({"ok": true, "audio": query_audio(person, runner)}))
+}
+
+pub(super) fn toggle_mute(person: &Account, runner: &mut dyn CommandRunner) -> Result<Value, String> {
+    let mut cmd = person_tool("/usr/bin/wpctl", person);
+    cmd.args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+    let out = runner.output(&mut cmd)?;
+    if !out.success {
+        return Err("Could not toggle mute".into());
+    }
+    Ok(json!({"ok": true, "audio": query_audio(person, runner)}))
+}
+
+pub(super) fn toggle_mic_mute(person: &Account, runner: &mut dyn CommandRunner) -> Result<Value, String> {
+    let mut cmd = person_tool("/usr/bin/wpctl", person);
+    cmd.args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]);
+    let out = runner.output(&mut cmd)?;
+    if !out.success {
+        return Err("Could not toggle microphone mute".into());
+    }
+    Ok(json!({"ok": true, "audio": query_audio(person, runner)}))
+}
+
+fn parse_dbus_objects_for_iface(raw: &str, target_iface: &str) -> Vec<(String, String)> {
+    // Extracts (object_path, block_text) pairs for entries containing `target_iface`
+    // from `dbus-send --print-reply ... GetManagedObjects`.
+    let mut results = Vec::new();
+    let mut current_path: Option<String> = None;
+    let mut current_block = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("object path \"")
+            && let Some(path) = rest.strip_suffix('"')
+        {
+            if let Some(prev) = current_path.take()
+                && current_block.contains(target_iface)
+            {
+                results.push((prev, std::mem::take(&mut current_block)));
+            } else {
+                current_block.clear();
+            }
+            current_path = Some(path.to_string());
+        } else if current_path.is_some() {
+            current_block.push_str(trimmed);
+            current_block.push('\n');
+        }
+    }
+    if let Some(prev) = current_path
+        && current_block.contains(target_iface)
+    {
+        results.push((prev, current_block));
+    }
+    results
+}
+
+fn extract_dbus_bool(block: &str, key: &str) -> Option<bool> {
+    let needle = format!("string \"{key}\"");
+    let mut lines = block.lines();
+    while let Some(line) = lines.next() {
+        if line.contains(&needle)
+            && let Some(val_line) = lines.next()
+        {
+            if val_line.contains("boolean true") {
+                return Some(true);
+            }
+            if val_line.contains("boolean false") {
+                return Some(false);
+            }
+        }
+    }
+    None
+}
+
+fn extract_dbus_string(block: &str, key: &str) -> Option<String> {
+    let needle = format!("string \"{key}\"");
+    let mut lines = block.lines();
+    while let Some(line) = lines.next() {
+        if line.contains(&needle)
+            && let Some(val_line) = lines.next()
+            && let Some(start) = val_line.find("string \"")
+        {
+            let rest = &val_line[start + 8..];
+            if let Some(end) = rest.rfind('"') {
+                return Some(rest[..end].to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn query_wifi(person: &Account, runner: &mut dyn CommandRunner) -> Value {
+    let mut cmd = person_tool("/usr/bin/dbus-send", person);
+    cmd.args([
+        "--system",
+        "--print-reply",
+        "--dest=net.connman.iwd",
+        "/",
+        "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+    ]);
+    let Ok(out) = runner.output(&mut cmd) else {
+        return json!({"available": false});
+    };
+    if !out.success {
+        return json!({"available": false});
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let devices = parse_dbus_objects_for_iface(&text, "net.connman.iwd.Device");
+    let Some((dev_path, dev_block)) = devices.into_iter().next() else {
+        return json!({"available": false});
+    };
+    let powered = extract_dbus_bool(&dev_block, "Powered").unwrap_or(true);
+    let connected_ssid = parse_dbus_objects_for_iface(&text, "net.connman.iwd.Network")
+        .into_iter()
+        .find(|(_, block)| extract_dbus_bool(block, "Connected") == Some(true))
+        .and_then(|(_, block)| extract_dbus_string(&block, "Name"));
+    json!({
+        "available": true,
+        "powered": powered,
+        "ssid": connected_ssid,
+        "device_path": dev_path,
+    })
+}
+
+pub(super) fn query_bluetooth(person: &Account, runner: &mut dyn CommandRunner) -> Value {
+    let mut cmd = person_tool("/usr/bin/dbus-send", person);
+    cmd.args([
+        "--system",
+        "--print-reply",
+        "--dest=org.bluez",
+        "/",
+        "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+    ]);
+    let Ok(out) = runner.output(&mut cmd) else {
+        return json!({"available": false});
+    };
+    if !out.success {
+        return json!({"available": false});
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let adapters = parse_dbus_objects_for_iface(&text, "org.bluez.Adapter1");
+    let Some((adapter_path, block)) = adapters.into_iter().next() else {
+        return json!({"available": false});
+    };
+    let powered = extract_dbus_bool(&block, "Powered").unwrap_or(false);
+    json!({
+        "available": true,
+        "powered": powered,
+        "adapter_path": adapter_path,
+    })
+}
+
+fn set_dbus_bool_property(
+    person: &Account,
+    runner: &mut dyn CommandRunner,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    prop: &str,
+    value: bool,
+) -> Result<(), String> {
+    if !path.starts_with('/')
+        || path.contains("..")
+        || !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_'))
+    {
+        return Err("Invalid D-Bus object path".into());
+    }
+    let mut cmd = person_tool("/usr/bin/dbus-send", person);
+    cmd.args([
+        "--system",
+        "--print-reply",
+        &format!("--dest={dest}"),
+        path,
+        "org.freedesktop.DBus.Properties.Set",
+        &format!("string:{iface}"),
+        &format!("string:{prop}"),
+        &format!("variant:boolean:{value}"),
+    ]);
+    let out = runner.output(&mut cmd)?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub(super) fn set_wifi_power(person: &Account, powered: bool, runner: &mut dyn CommandRunner) -> Result<Value, String> {
+    let wifi = query_wifi(person, runner);
+    let path = wifi["device_path"].as_str().ok_or("No Wi-Fi adapter detected")?;
+    set_dbus_bool_property(
+        person,
+        runner,
+        "net.connman.iwd",
+        path,
+        "net.connman.iwd.Device",
+        "Powered",
+        powered,
+    )?;
+    Ok(json!({"ok": true, "wifi": query_wifi(person, runner)}))
+}
+
+pub(super) fn set_bluetooth_power(
+    person: &Account,
+    powered: bool,
+    runner: &mut dyn CommandRunner,
+) -> Result<Value, String> {
+    let bt = query_bluetooth(person, runner);
+    let path = bt["adapter_path"].as_str().ok_or("No Bluetooth adapter detected")?;
+    set_dbus_bool_property(
+        person,
+        runner,
+        "org.bluez",
+        path,
+        "org.bluez.Adapter1",
+        "Powered",
+        powered,
+    )?;
+    Ok(json!({"ok": true, "bluetooth": query_bluetooth(person, runner)}))
+}
+
+fn read_backlight_dir(base: &Path) -> Option<(PathBuf, u32, u32)> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(base)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("brightness").is_file() && p.join("max_brightness").is_file())
+        .collect();
+    entries.sort();
+    let dir = entries.into_iter().next()?;
+    let cur: u32 = std::fs::read_to_string(dir.join("brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let max: u32 = std::fs::read_to_string(dir.join("max_brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    if max == 0 {
+        return None;
+    }
+    Some((dir, cur.min(max), max))
+}
+
+pub(super) fn query_brightness_in(base: &Path) -> Value {
+    let Some((dir, cur, max)) = read_backlight_dir(base) else {
+        return json!({"available": false});
+    };
+    let percent = ((cur as f64 / max as f64) * 100.0).round().clamp(0.0, 100.0) as u32;
+    let device = dir.file_name().and_then(|n| n.to_str()).unwrap_or("backlight");
+    json!({
+        "available": true,
+        "percent": percent,
+        "device": device,
+    })
+}
+
+pub(super) fn set_brightness_in(base: &Path, percent: u32) -> Result<Value, String> {
+    let Some((dir, _, max)) = read_backlight_dir(base) else {
+        return Err("No backlight device available".into());
+    };
+    let clamped = percent.clamp(5, 100);
+    let raw = (((clamped as f64 / 100.0) * max as f64).round() as u32).clamp(1, max);
+    std::fs::write(dir.join("brightness"), format!("{raw}\n"))
+        .map_err(|e| format!("Could not adjust display brightness: {e}"))?;
+    Ok(query_brightness_in(base))
+}
+
+pub(super) fn step_brightness_in(base: &Path, delta: i64) -> Result<Value, String> {
+    let current = query_brightness_in(base)["percent"]
+        .as_u64()
+        .ok_or("No backlight device available")? as i64;
+    let next = (current + delta.clamp(-25, 25)).clamp(5, 100) as u32;
+    set_brightness_in(base, next)
+}
+
+pub(super) fn quick_status(person: &Account, backlight_root: &Path, runner: &mut dyn CommandRunner) -> Value {
+    json!({
+        "ok": true,
+        "audio": query_audio(person, runner),
+        "wifi": query_wifi(person, runner),
+        "bluetooth": query_bluetooth(person, runner),
+        "brightness": query_brightness_in(backlight_root),
+    })
+}
+
+pub(super) fn run_power(
+    person: &Account,
+    action: PowerAction,
+    runner: &mut dyn CommandRunner,
+) -> Result<Value, String> {
+    let mut command = person_tool("/usr/bin/sudo", person);
+    command.args(["-n", action.target()]);
+    runner.launch(&mut command)?;
+    Ok(json!({"ok": true}))
+}

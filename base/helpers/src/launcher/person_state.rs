@@ -1,0 +1,145 @@
+//! Person-owned state served to the shell: fixed preference files, bounded
+//! wallpaper transfer, and ADR 0038 theme catalog operations.
+
+use crate::sys::{self, Account};
+use base64::Engine;
+use crowbar_theme::wallpaper;
+use serde_json::{Value, json};
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+const MAX_PREFERENCES: usize = 64 << 10;
+
+/// The person's saved appearance, ~/.config/crowbaros/appearance.json, or
+/// None when there is none. No symbolic link is followed on the way, and the
+/// file must be a regular one, the person's alone, of at most 64 KiB.
+pub fn appearance(home: &Path, uid: u32) -> Result<Option<Value>, String> {
+    preferences(home, uid, "appearance.json")
+}
+
+/// Reads one fixed preference filename with the same bounds and ownership
+/// checks as appearance. Callers choose the filename, never a request.
+pub(super) fn preferences(home: &Path, uid: u32, filename: &str) -> Result<Option<Value>, String> {
+    let Some(file) = person_file(home, uid, filename)? else {
+        return Ok(None);
+    };
+    let mut data = Vec::new();
+    file.take(MAX_PREFERENCES as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > MAX_PREFERENCES {
+        return Err("Preferences exceed 64 KiB".into());
+    }
+    serde_json::from_slice(&data).map(Some).map_err(|e| e.to_string())
+}
+
+/// Opens a fixed file through directory descriptors, following no symlinks.
+/// A request never chooses this filename. O_NONBLOCK lets us reject a FIFO
+/// without waiting for its writer.
+fn person_file(home: &Path, uid: u32, filename: &str) -> Result<Option<File>, String> {
+    let found = (|| -> io::Result<File> {
+        let home = home.to_str().ok_or_else(|| io::Error::other("The home is not UTF-8"))?;
+        let mut directory = sys::open_at(libc::AT_FDCWD, home, libc::O_RDONLY | libc::O_DIRECTORY)?;
+        for name in [".config", "crowbaros"] {
+            directory = sys::open_at(directory.as_raw_fd(), name, libc::O_RDONLY | libc::O_DIRECTORY)?;
+        }
+        let file = sys::open_at(directory.as_raw_fd(), filename, libc::O_RDONLY | libc::O_NONBLOCK)?;
+        Ok(File::from(file))
+    })();
+    let file = match found {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        found => found.map_err(|e| e.to_string())?,
+    };
+    let info = file.metadata().map_err(|e| e.to_string())?;
+    if !info.file_type().is_file() || info.uid() != uid || info.nlink() != 1 {
+        return Err("The saved file must be a regular file owned only by the person".into());
+    }
+    Ok(Some(file))
+}
+
+fn wallpaper_header(file: &mut File) -> Result<(wallpaper::Info, [u8; wallpaper::HEADER_LEN]), String> {
+    let length = file.metadata().map_err(|e| e.to_string())?.len();
+    if length > wallpaper::MAX_FILE_BYTES as u64 {
+        return Err("Wallpaper exceeds its pixel limit".into());
+    }
+    let mut header = [0; wallpaper::HEADER_LEN];
+    file.read_exact(&mut header).map_err(|e| e.to_string())?;
+    Ok((wallpaper::read_header(&header, length)?, header))
+}
+
+/// Reads only the bounded header, so polling never copies an unchanged image.
+pub(super) fn wallpaper_info(home: &Path, uid: u32) -> Result<Option<wallpaper::Info>, String> {
+    let Some(mut file) = person_file(home, uid, wallpaper::FILE_NAME)? else {
+        return Ok(None);
+    };
+    wallpaper_header(&mut file).map(|(info, _)| Some(info))
+}
+
+/// Reads the pixels only for the revision the shell observed. An atomic
+/// replacement between the two requests asks the shell to poll again.
+pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Value, String> {
+    if !wallpaper::valid_revision(revision) {
+        return Err("Wallpaper revision must be 32 lowercase hexadecimal characters".into());
+    }
+    let mut file = person_file(home, uid, wallpaper::FILE_NAME)?.ok_or("No custom wallpaper is saved")?;
+    let (info, header) = wallpaper_header(&mut file)?;
+    if info.revision != revision {
+        return Err("Wallpaper changed; read its revision again".into());
+    }
+    let mut bytes = header.to_vec();
+    file.take((wallpaper::MAX_FILE_BYTES - wallpaper::HEADER_LEN) as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    // Also checks the actual payload length if the file changed during reading.
+    wallpaper::decode(&bytes)?;
+    Ok(json!({
+        "ok": true,
+        "wallpaper": info,
+        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+    }))
+}
+
+fn theme_store(person: &Account) -> crowbar_theme::ThemeStore {
+    crowbar_theme::ThemeStore::new(
+        person.dir.join(".config/crowbaros"),
+        PathBuf::from("/usr/share/crowbaros/themes"),
+    )
+}
+
+/// Lists the person's active theme and theme catalog with filesystem paths stripped
+/// (ADR 0038).
+pub(super) fn list_themes(person: &Account) -> Value {
+    let store = theme_store(person);
+    let mut active = store.load_active();
+    active.background_path = None;
+    let themes: Vec<_> = store
+        .list_themes()
+        .into_iter()
+        .take(128)
+        .map(|mut theme| {
+            theme.root_dir = None;
+            theme
+        })
+        .collect();
+    json!({"ok": true, "active": active, "themes": themes})
+}
+
+/// Applies a theme by validated slug and optional validated background filename
+/// (ADR 0038).
+pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) -> Result<Value, String> {
+    crowbar_theme::validate_slug(id)?;
+    if let Some(bg) = background {
+        crowbar_theme::validate_filename(bg)?;
+    }
+    crowbar_theme::images::apply(&theme_store(person), id, background)?;
+    Ok(json!({"ok": true}))
+}
+
+/// Cycles the active theme's background image.
+pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
+    crowbar_theme::images::cycle(&theme_store(person))?;
+    Ok(json!({"ok": true}))
+}

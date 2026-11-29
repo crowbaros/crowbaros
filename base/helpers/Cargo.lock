@@ -74,6 +74,7 @@ dependencies = [
  "crowbar-ipc",
  "crowbar-theme",
  "libc",
+ "serde",
  "serde_json",
 ]
 
