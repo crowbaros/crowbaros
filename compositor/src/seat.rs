@@ -47,6 +47,7 @@ const MODIFIERS: [u32; 8] = [125, 126, 42, 54, 29, 97, 56, 100];
 /// The keys 1 and 9 of the top row.
 const KEY_1: u32 = 2;
 const KEY_9: u32 = 10;
+const KEY_W: u32 = 17;
 const KEY_F: u32 = 33;
 const KEY_L: u32 = 38;
 const KEY_SPACE: u32 = 57;
@@ -553,12 +554,28 @@ impl State {
         }
     }
 
+    /// The window that has the keyboard, directly or through a subsurface
+    /// or popup.
+    pub(crate) fn focused_window(&self) -> Option<SurfaceId> {
+        let focus = self.seat.keyboard_focus?;
+        self.toplevel_of(self.root_of(focus))
+            .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
+    }
+
+    /// Asks the focused window, if any, to close via `xdg_toplevel.close`.
+    fn close_focused_window(&mut self) {
+        if let Some(window) = self.focused_window() {
+            self.close_toplevel(window);
+        }
+    }
+
     /// A chord with Super: one of the compositor's keys.
     ///
     /// | Chord | What it does |
     /// | --- | --- |
     /// | Super+1 to Super+9 | Shows that workspace |
     /// | Super+Shift+1 to Super+Shift+9 | Moves the window with the keyboard there |
+    /// | Super+W, with or without another modifier | Asks the window with the keyboard to close |
     /// | Super+Up | Maximizes the window with the keyboard, or restores it |
     /// | Super+F | Makes it fullscreen, or restores it |
     /// | Super+Left, Super+Right | Snaps it to that half, or restores it |
@@ -576,6 +593,7 @@ impl State {
         match key {
             KEY_L => return self.lock("key"),
             KEY_SPACE => return self.summon(),
+            KEY_W => return self.close_focused_window(),
             47 => return self.control_event("clipboard"),  // Super+V
             52 => return self.control_event("characters"), // Super+.
             KEY_UP => return self.toggle_mode(Mode::Maximized),
@@ -593,14 +611,8 @@ impl State {
             self.show_workspace(workspace);
             return;
         }
-        if let Some(focus) = self.seat.keyboard_focus {
-            let root = self.root_of(focus);
-            let window = self
-                .toplevel_of(root)
-                .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel));
-            if let Some(window) = window {
-                self.move_to_workspace(window, workspace);
-            }
+        if let Some(window) = self.focused_window() {
+            self.move_to_workspace(window, workspace);
         }
     }
 

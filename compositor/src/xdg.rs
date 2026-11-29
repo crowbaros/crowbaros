@@ -749,6 +749,21 @@ impl State {
         }
     }
 
+    /// Asks a toplevel to close via `xdg_toplevel.close`.
+    pub(crate) fn close_toplevel(&mut self, surface: SurfaceId) {
+        let Some(xdg) = self.xdg.get(&surface) else {
+            return;
+        };
+        let XdgRole::Toplevel { object } = xdg.role else {
+            return;
+        };
+        let client_id = xdg.client;
+        crate::log::debug!("window close requested surface={surface}");
+        if let Some(client) = self.clients.get_mut(&client_id) {
+            client.send(object, xdg_toplevel::Event::Close);
+        }
+    }
+
     /// What each window is, bottom to top: for the tests, and for the shell
     /// once it can ask.
     pub fn window_requests(&self) -> Vec<ToplevelRequests> {

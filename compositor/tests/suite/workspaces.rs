@@ -16,15 +16,6 @@ const RED: u32 = 0xffc0_2020;
 /// Inside the first window, which opens at 48,48.
 const INSIDE: (i32, i32) = (60, 60);
 
-fn chord(compositor: &Compositor, keys: &[u32]) {
-    for key in keys {
-        compositor.key(*key, true);
-    }
-    for key in keys.iter().rev() {
-        compositor.key(*key, false);
-    }
-}
-
 fn workspace(n: u32) -> u32 {
     KEY_1 + n - 1
 }
@@ -44,7 +35,7 @@ fn a_window_on_a_workspace_not_showing_is_nowhere_until_it_shows_again() {
     let (mut client, window) = window(&compositor);
     assert_eq!(compositor.screen(0).pixel(INSIDE.0, INSIDE.1), Some(RED));
 
-    chord(&compositor, &[KEY_SUPER, workspace(2)]);
+    compositor.chord(&[KEY_SUPER, workspace(2)]);
     client.roundtrip().unwrap();
 
     assert_eq!(compositor.with(|state| state.workspace()), 2);
@@ -55,7 +46,7 @@ fn a_window_on_a_workspace_not_showing_is_nowhere_until_it_shows_again() {
         "the client was not told its window left the output"
     );
 
-    chord(&compositor, &[KEY_SUPER, workspace(1)]);
+    compositor.chord(&[KEY_SUPER, workspace(1)]);
     client.roundtrip().unwrap();
 
     assert_eq!(compositor.screen(0).pixel(INSIDE.0, INSIDE.1), Some(RED));
@@ -69,7 +60,7 @@ fn a_chord_with_super_never_reaches_a_client() {
     compositor.click(INSIDE.0, INSIDE.1);
     client.take_keys().unwrap();
 
-    chord(&compositor, &[KEY_SUPER, KEY_X]);
+    compositor.chord(&[KEY_SUPER, KEY_X]);
 
     let keys: Vec<(u32, bool)> = client
         .take_keys()
@@ -90,7 +81,7 @@ fn hiding_a_window_takes_the_keyboard_from_it() {
     compositor.click(INSIDE.0, INSIDE.1);
     client.take_keys().unwrap();
 
-    chord(&compositor, &[KEY_SUPER, workspace(3)]);
+    compositor.chord(&[KEY_SUPER, workspace(3)]);
 
     assert!(
         client.take_keys().unwrap().contains(&KeyEvent::Leave),
@@ -104,7 +95,7 @@ fn super_shift_moves_the_window_with_the_keyboard_to_another_workspace() {
     let (mut client, _window) = window(&compositor);
     compositor.click(INSIDE.0, INSIDE.1);
 
-    chord(&compositor, &[KEY_SUPER, KEY_SHIFT, workspace(4)]);
+    compositor.chord(&[KEY_SUPER, KEY_SHIFT, workspace(4)]);
     client.roundtrip().unwrap();
 
     assert_eq!(
@@ -113,17 +104,17 @@ fn super_shift_moves_the_window_with_the_keyboard_to_another_workspace() {
         "the workspace showing stays"
     );
     assert!(compositor.with(|state| state.window_rects()).is_empty());
-    chord(&compositor, &[KEY_SUPER, workspace(4)]);
+    compositor.chord(&[KEY_SUPER, workspace(4)]);
     assert_eq!(compositor.with(|state| state.window_rects()).len(), 1);
 }
 
 #[test]
 fn a_new_window_opens_on_the_workspace_showing() {
     let compositor = Compositor::start();
-    chord(&compositor, &[KEY_SUPER, workspace(5)]);
+    compositor.chord(&[KEY_SUPER, workspace(5)]);
     let (_client, _window) = window(&compositor);
 
     assert_eq!(compositor.with(|state| state.window_rects()).len(), 1);
-    chord(&compositor, &[KEY_SUPER, workspace(1)]);
+    compositor.chord(&[KEY_SUPER, workspace(1)]);
     assert!(compositor.with(|state| state.window_rects()).is_empty());
 }
