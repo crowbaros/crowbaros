@@ -270,6 +270,9 @@ pub fn close_all(model: &Entity<Model>, cx: &mut App) {
 /// The service went, or another took its place: its cards go, with no one
 /// to tell.
 pub fn connection_ended(model: &Entity<Model>, cx: &mut App) {
+    if let Some(link) = &model.read(cx).notify_link {
+        link.end_taken();
+    }
     let ids = model.update(cx, |m, _| m.notifications.clear());
     for id in ids {
         log::info!("SHELL notification hide id={id} reason=service-gone");

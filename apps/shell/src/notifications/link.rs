@@ -18,7 +18,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -85,6 +85,9 @@ pub struct Link {
     pending: Arc<AtomicUsize>,
     /// The number of the connected service, or 0 with none.
     live: Arc<AtomicU64>,
+    /// Whether an end waits for the interface. One end takes every card
+    /// down, so a peer that connects again and again queues one at most.
+    ending: Arc<AtomicBool>,
 }
 
 impl Link {
@@ -99,6 +102,18 @@ impl Link {
     /// connected now. One that took its place has the screen.
     pub fn is_live(&self, number: u64) -> bool {
         number != 0 && self.live.load(Ordering::Acquire) == number
+    }
+
+    /// The interface took the end that waited.
+    pub fn end_taken(&self) {
+        self.ending.store(false, Ordering::Release);
+    }
+
+    /// Tells the interface a connection ended, unless an end already waits.
+    fn end(&self, tx: &Sender) {
+        if !self.ending.swap(true, Ordering::AcqRel) {
+            let _ = tx.send(Event::NotificationsEnded);
+        }
     }
 
     /// The interface took one notification.
@@ -145,6 +160,7 @@ pub fn start(path: &Path, person: Option<u32>, tx: Sender) -> std::io::Result<Li
         budget: Arc::new(Mutex::new(ShowBudget::new(Instant::now()))),
         pending,
         live: Arc::new(AtomicU64::new(0)),
+        ending: Arc::new(AtomicBool::new(false)),
     };
     {
         let current = current.clone();
@@ -221,7 +237,7 @@ fn connect(
             // The last service's cards go before this one's can come, and
             // what it sent that is still on its way is not drawn.
             let _ = old.shutdown(std::net::Shutdown::Both);
-            let _ = tx.send(Event::NotificationsEnded);
+            link.end(tx);
         }
     }
     log::info!("SHELL notifications connected uid={peer}");
@@ -272,7 +288,7 @@ fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &L
         c.take();
         link.live.store(0, Ordering::Release);
         log::info!("SHELL notifications connected=false");
-        let _ = tx.send(Event::NotificationsEnded);
+        link.end(tx);
     }
 }
 
@@ -489,6 +505,30 @@ mod tests {
         again.write_frame(&show(7)).unwrap();
         let ToService::Closed { id, .. } = again.read_frame().unwrap();
         assert_eq!(id, 7);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_peer_that_connects_again_and_again_queues_one_end_at_most() {
+        let path = temp_sock("ends");
+        let (tx, mut rx) = events::channel();
+        let _link = start(&path, None, tx).unwrap();
+        // The interface takes nothing while a peer connects ten times.
+        for _ in 0..10 {
+            drop(connect(&path));
+        }
+        let mut last = connect(&path);
+        last.write_frame(&show(1)).unwrap();
+        // Every end comes before the last connection's card.
+        let mut ends = 0;
+        loop {
+            match next(&mut rx) {
+                Event::NotificationsEnded => ends += 1,
+                Event::Notification(..) => break,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(ends, 1);
         let _ = fs::remove_file(&path);
     }
 
