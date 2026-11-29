@@ -29,6 +29,29 @@ pub fn uid() -> u32 {
 /// kernel recorded it when the connection was made.
 pub use crowbar_ipc::peer_uid;
 
+/// The process ID at the other end of a Unix socket, as the kernel recorded
+/// it: for a connection to a listening socket, the process that began to
+/// listen.
+pub fn peer_pid(socket: &impl AsRawFd) -> io::Result<u32> {
+    // SAFETY: an all-zero ucred is valid; getsockopt fills it in.
+    let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the buffer and its size describe `credentials`.
+    let result = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut credentials as *mut libc::ucred).cast(),
+            &mut size,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(credentials.pid as u32)
+}
+
 /// Looks an account up with `getpwnam_r` or `getpwuid_r`, given as `call`.
 fn lookup(
     call: impl Fn(*mut libc::passwd, *mut c_char, usize, *mut *mut libc::passwd) -> libc::c_int,
@@ -152,6 +175,27 @@ pub fn new_session(command: &mut Command) {
         command.pre_exec(|| {
             if libc::setsid() < 0 {
                 Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+}
+
+/// Has the command's process sent SIGTERM when the thread that starts it
+/// ends, as it does when the process ends. If this process has ended before
+/// the command runs, the command does not run.
+pub fn end_with_parent(command: &mut Command) {
+    // SAFETY: a plain system call, before the fork.
+    let parent = unsafe { libc::getpid() };
+    // SAFETY: prctl and getppid are async-signal-safe, as pre_exec requires.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) < 0 {
+                Err(io::Error::last_os_error())
+            } else if libc::getppid() != parent {
+                // Not io::Error::other, which allocates.
+                Err(io::Error::from_raw_os_error(libc::ESRCH))
             } else {
                 Ok(())
             }

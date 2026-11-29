@@ -1,6 +1,7 @@
 //! App launch helpers: desktop entry validation, app environment, `as-app`,
 //! and process launching in a new session.
 
+use super::session_bus;
 use crate::sys::{self, Account};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -37,7 +38,8 @@ pub fn system_locale(path: &Path) -> String {
         .unwrap_or_else(|| "C.UTF-8".into())
 }
 
-/// What a login gives the person, and what the desktop adds.
+/// What a login gives the person, and what the desktop adds, with the
+/// session bus the launcher keeps for them.
 pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> {
     let home = person.dir.display();
     let shell = if person.shell.is_empty() {
@@ -56,6 +58,7 @@ pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> 
         ),
         ("LANG", locale.into()),
         ("XDG_RUNTIME_DIR", format!("/run/user/{}", person.uid)),
+        ("DBUS_SESSION_BUS_ADDRESS", session_bus::address(person.uid)),
         ("XDG_CURRENT_DESKTOP", "CrowbarOS".into()),
         ("XDG_SESSION_TYPE", "wayland".into()),
         ("WAYLAND_DISPLAY", WAYLAND_DISPLAY.into()),
@@ -73,7 +76,7 @@ pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> 
 
 /// A program as the launcher starts an app: with the person's environment
 /// and nothing of this process's, starting in the person's home.
-fn app_command(program: &str, person: &Account, locale: &str) -> Command {
+pub(super) fn app_command(program: &str, person: &Account, locale: &str) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()

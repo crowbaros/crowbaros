@@ -169,7 +169,12 @@ that `org.bluez` answers on system D-Bus, that `mpv` links cleanly and handles d
 `lock`, that Lever answers version 1 and `status` on its surface and person
 sockets for the shell and the person alone, runs as the person in the
 launcher's app environment with its state theirs alone, restarts after a kill
-with a restart entry in its log, and stays under 50 MiB idle, that the image
+with a restart entry in its log, and stays under 50 MiB idle, that the
+person's session bus answers them at `/run/user/1003/bus` as the launcher
+started it, in the apps' environment, comes back from the same launcher after
+a kill, and refuses root, the shell's account, and the compositor's, that a
+login shell and a command over SSH as the person find the bus, and a login
+shell as the shell's account does not, that the image
 holds no retired Harness, no Node.js, and no `crowbar-agent` service, and that
 the kernel logged nothing critical.
 
@@ -206,6 +211,16 @@ says. Nothing in the desktop runs as root to start an app.
   takes requests from the shell's UID alone. Apps get what a login gives the
   person: their home, `~/.local/bin` on `PATH`, and the system's locale. They
   may gain privileges, so `sudo` and `su` work from the terminal.
+- Before it serves, the launcher starts the person's session bus
+  ([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)),
+  `dbus-daemon --session`, as the person, at `/run/user/1003/bus`, and starts
+  it again whenever it exits or stops answering there. Every app it starts, and Lever, gets
+  `DBUS_SESSION_BUS_ADDRESS` for it. The bus runs in the apps' environment, so
+  a service it starts on demand has it too. Only the person may connect: the
+  runtime directory is theirs alone, and the bus takes their UID alone. A login
+  shell as the person gets the address from `/etc/profile.d/crowbar-session.sh`,
+  and a command over SSH as the person from sshd, so a console and SSH reach the
+  same bus. PipeWire waits briefly for the bus and gets its address too.
 - The person's account is in `wheel`, so `sudo` takes their password.
   `reboot` and `poweroff` take none, as on a desktop with logind: the ones in
   `/usr/local/bin` run Void's own through sudo, which lets the person run

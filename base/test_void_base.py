@@ -973,6 +973,7 @@ class LeverChecks(unittest.TestCase):
             f'env XDG_RUNTIME_DIR=/run/user/{uid}',
             'env WAYLAND_DISPLAY=wayland-0',
             'env CROWBAR_SESSION=crowbaros',
+            f'env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus',
             'env PATH=/home/crowbar/.local/bin:/usr/local/bin:/usr/bin:/bin',
             'env LANG=C.UTF-8',
             f'state 700 {uid} {state}',
@@ -984,6 +985,8 @@ class LeverChecks(unittest.TestCase):
         self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('state 600', 'state 644', 1)))
         self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('lever.sqlite', 'other.db')))
         self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('env CROWBAR_SESSION=crowbaros\n', '')))
+        self.assertFalse(boot_checks.lever_runs_as_the_person(
+            good.replace(f'env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus\n', '')))
 
     def test_lever_restarted_and_memory_checks(self):
         good = f'before 400\nafter 512\nshell {self.OK_STATUS}\nlogged 1\n'
@@ -993,6 +996,139 @@ class LeverChecks(unittest.TestCase):
         self.assertTrue(boot_checks.lever_is_small('4096\n'))
         self.assertFalse(boot_checks.lever_is_small(f'{50 * 1024}\n'))
         self.assertFalse(boot_checks.lever_is_small('0\n'))
+
+
+class SessionBusChecks(unittest.TestCase):
+    """The person's session bus, which the launcher starts (ADR 0041)."""
+
+    UID = image.PERSON_UID
+    ADDRESS = f'unix:path=/run/user/{image.PERSON_UID}/bus'
+
+    def setUp(self):
+        self.checks = {name: (command, ok, as_person)
+                       for name, command, ok, *as_person in boot_checks.CHECKS}
+
+    def check(self, name):
+        command, ok, as_person = self.checks[name]
+        return command, ok, bool(as_person)
+
+    def test_the_address_is_the_standard_place_in_the_persons_runtime_directory(self):
+        self.assertEqual(boot_checks.BUS_ADDRESS, self.ADDRESS)
+        self.assertIn(f'--address={self.ADDRESS}', boot_checks.BUS_COMMAND)
+
+    def test_the_bus_answers_the_person_as_the_launcher_started_it(self):
+        _, ok, as_person = self.check("the launcher's session bus answers the person in their runtime directory")
+        self.assertFalse(as_person)
+        uid = self.UID
+        good = '\n'.join([
+            'answer 1',
+            'ready 1',
+            f'directory {uid} 700',
+            f'socket {uid} socket',
+            f'process {uid} {uid} {uid} {uid}',
+            f'parent {boot_checks.LAUNCHER_PROGRAM}',
+            'env HOME=/home/crowbar',
+            'env LANG=C.UTF-8',
+            f'env XDG_RUNTIME_DIR=/run/user/{uid}',
+            'env WAYLAND_DISPLAY=wayland-0',
+            'env XDG_CURRENT_DESKTOP=CrowbarOS',
+            f'env DBUS_SESSION_BUS_ADDRESS={self.ADDRESS}',
+        ]) + '\n'
+        self.assertTrue(ok(good))
+        for before, after in (('answer 1', 'answer 0'),
+                              ('ready 1', 'ready 0'),
+                              ('ready 1\n', ''),
+                              (f'directory {uid} 700', f'directory {uid} 755'),
+                              (f'socket {uid} socket', 'socket 0 socket'),
+                              (f'process {uid} {uid} {uid} {uid}', f'process 0 0 0 0'),
+                              (f'parent {boot_checks.LAUNCHER_PROGRAM}', 'parent /usr/bin/runsv'),
+                              ('env XDG_CURRENT_DESKTOP=CrowbarOS\n', ''),
+                              ('env WAYLAND_DISPLAY=wayland-0\n', ''),
+                              (f'env DBUS_SESSION_BUS_ADDRESS={self.ADDRESS}\n', '')):
+            self.assertFalse(ok(good.replace(before, after)), before)
+        self.assertFalse(ok(''))
+
+    def test_a_killed_bus_comes_back_from_the_same_launcher_and_is_logged(self):
+        _, ok, _ = self.check('the launcher starts the session bus again after a kill, and logs it')
+        good = 'before 700\nafter 812\nanswer 1\nlauncher-before 650\nlauncher-after 650\nlogged 1\n'
+        self.assertTrue(ok(good))
+        for before, after in (('after 812', 'after 700'), ('after 812', 'after '),
+                              ('after 812', 'after 812 813'), ('answer 1', 'answer 0'),
+                              ('launcher-after 650', 'launcher-after 900'), ('logged 1', 'logged 0')):
+            self.assertFalse(ok(good.replace(before, after)), before)
+
+    def test_a_login_shell_as_the_person_finds_the_bus_and_the_shells_does_not(self):
+        command, ok, as_person = self.check(
+            "a login shell as the person finds the session bus, and the shell's account's does not")
+        self.assertFalse(as_person)
+        self.assertIn('su -l "$u"', command)
+        self.assertIn('su -l crowbar-shell', command)
+        good = (f'login-address {self.ADDRESS}\nlogin-runtime /run/user/{self.UID}\nlogin-answer 1\n'
+                'shell-address \nshell-runtime \nshell-answer 0\n')
+        self.assertTrue(ok(good))
+        self.assertFalse(ok(good.replace('login-answer 1', 'login-answer 0')))
+        self.assertFalse(ok(good.replace(f'login-address {self.ADDRESS}', 'login-address ')))
+        self.assertFalse(ok(good.replace('shell-address ', f'shell-address {self.ADDRESS}')))
+        self.assertFalse(ok(good.replace('shell-runtime ', 'shell-runtime /run/user/1002')))
+
+    def test_a_command_over_ssh_as_the_person_finds_the_bus(self):
+        command, ok, as_person = self.check('a command over SSH as the person finds the session bus')
+        self.assertTrue(as_person)
+        self.assertIn('dbus-send --session', command)
+        good = f'address {self.ADDRESS}\nruntime /run/user/{self.UID}\nanswer 1\n'
+        self.assertTrue(ok(good))
+        self.assertFalse(ok(good.replace('answer 1', 'answer 0')))
+        self.assertFalse(ok(good.replace(f'address {self.ADDRESS}', 'address ')))
+        self.assertFalse(ok(good.replace(f'runtime /run/user/{self.UID}', 'runtime ')))
+
+    def test_only_the_person_reaches_the_bus(self):
+        _, ok, _ = self.check('only the person may connect to their session bus')
+        good = 'person 1\nroot 0\nshell 0\ncompositor 0\n'
+        self.assertTrue(ok(good))
+        for label in ('root', 'shell', 'compositor'):
+            self.assertFalse(ok(good.replace(f'{label} 0', f'{label} 1')), label)
+        self.assertFalse(ok(good.replace('person 1', 'person 0')))
+
+    def test_the_bus_checks_come_after_what_may_use_it_and_the_kill_comes_last(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        bus = [i for i, name in enumerate(names) if 'session bus' in name]
+        self.assertEqual(len(bus), 5)
+        for before in ('PipeWire and WirePlumber serve a working audio graph for the person',
+                       'mpv runs cleanly as the person and handles video and audio MIME defaults',
+                       "Lever runs as the person, in an app's environment, with its state theirs alone"):
+            self.assertLess(names.index(before), bus[0], before)
+        self.assertEqual(names[bus[-1]], 'the launcher starts the session bus again after a kill, and logs it')
+        self.assertIn('The session bus, process $b, ', self.checks[names[bus[-1]]][0])
+
+    def test_the_image_gives_logins_and_pipewire_the_bus(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('install -D -m 644 "$DESKTOP/crowbar-session.sh" "$R/etc/profile.d/crowbar-session.sh"', script)
+        self.assertIn('s/@PERSON_UID@/$PERSON_UID/g', script)
+        self.assertIn('Match User %s', script)
+        self.assertIn('SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus',
+                      script)
+        pipewire = (rootfs.HERE / 'desktop/pipewire-run').read_text()
+        self.assertIn('DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS"', pipewire)
+
+    def login(self, uid, **env):
+        """What a login shell gets from the profile script, with the person's
+        user ID set to `uid`."""
+        text = (rootfs.HERE / 'desktop/crowbar-session.sh').read_text().replace('@PERSON_UID@', str(uid))
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / 'crowbar-session.sh'
+            script.write_text(text)
+            out = subprocess.run(
+                ['env', '-i', 'PATH=/usr/bin:/bin', *(f'{k}={v}' for k, v in env.items()), 'sh', '-c',
+                 f'. {script}; echo "$XDG_RUNTIME_DIR"; echo "$DBUS_SESSION_BUS_ADDRESS"'],
+                text=True, capture_output=True, check=True).stdout
+        return out.splitlines()
+
+    def test_the_profile_script_gives_the_person_alone_their_runtime_directory_and_bus(self):
+        me = os.getuid()
+        self.assertEqual(self.login(me), [f'/run/user/{me}', f'unix:path=/run/user/{me}/bus'])
+        self.assertEqual(self.login(me + 1), ['', ''])
+        self.assertEqual(self.login(me, DBUS_SESSION_BUS_ADDRESS='unix:path=/tmp/mine'),
+                         [f'/run/user/{me}', 'unix:path=/tmp/mine'])
 
 
 class RebootCheck(unittest.TestCase):
