@@ -410,6 +410,9 @@ impl SavedState {
     }
 
     pub fn try_toggle_pin(&mut self, dir: &Path) -> Result<bool, String> {
+        if self.persist_blocked {
+            return Err("Saved preferences could not be loaded; existing file left unchanged.".into());
+        }
         if let Some(pos) = self.pinned.iter().position(|p| p == dir) {
             self.pinned.remove(pos);
             return Ok(false);

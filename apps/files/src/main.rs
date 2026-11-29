@@ -734,8 +734,8 @@ impl FilesApp {
     pub(crate) fn toggle_pin_current(&mut self, target_dir: Option<PathBuf>, cx: &mut Context<Self>) {
         if let Some(snapshot) = self.controller.toggle_pin_current(target_dir) {
             self.enqueue_save(snapshot, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(crate) fn paste_into_active(&mut self, cx: &mut Context<Self>) {

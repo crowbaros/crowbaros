@@ -372,7 +372,7 @@ impl TextBuffer {
     }
 
     pub fn backspace(&mut self) -> bool {
-        if self.selected_range.is_empty() {
+        if self.selected_range.is_empty() && self.marked_range.is_none() {
             let prev = self.previous_boundary(self.cursor_offset());
             if prev == self.cursor_offset() {
                 return false;
@@ -383,7 +383,7 @@ impl TextBuffer {
     }
 
     pub fn delete(&mut self) -> bool {
-        if self.selected_range.is_empty() {
+        if self.selected_range.is_empty() && self.marked_range.is_none() {
             let next = self.next_boundary(self.cursor_offset());
             if next == self.cursor_offset() {
                 return false;
@@ -789,6 +789,20 @@ mod tests {
         assert!(!full_ime.replace_text_in_range(None, "é"));
         assert_eq!(full_ime.text(), "abcd");
         assert_eq!(full_ime.marked_range(), Some(3..4));
+
+        // Backspace at start or Delete at end clears an active marked span.
+        let mut del_ime = TextBuffer::new_multiline("Message", 64);
+        del_ime.set_text("hi ");
+        assert!(del_ime.replace_and_mark_text_in_range(None, "pre", None));
+        assert!(del_ime.delete());
+        assert_eq!(del_ime.text(), "hi ");
+        assert!(!del_ime.is_composing());
+
+        assert!(del_ime.replace_and_mark_text_in_range(None, "pre", None));
+        del_ime.move_to(0);
+        assert!(del_ime.backspace());
+        assert_eq!(del_ime.text(), "hi ");
+        assert!(!del_ime.is_composing());
     }
 
     #[test]
