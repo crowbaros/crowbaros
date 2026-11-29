@@ -1,0 +1,127 @@
+"""Notifications (ADR 0041): `notify-send` as the person, drawn by the shell
+as plain-text cards at the top right, in a theme; a click dismisses one,
+locking takes them down, and what comes while locked is dropped."""
+import json
+import shlex
+import time
+
+from desktop_session import encode_recording
+import guest
+
+void_base = guest.void_base
+
+# The cards' layer: 320 pixels wide, 12 from the right edge and 12 under the
+# 24-pixel bar, on a 1280-pixel display.
+CARDS = (948, 36, 320, 120)
+# A point on the newest card.
+NEWEST = (1100, 52)
+
+
+def bus():
+    return f'unix:path=/run/user/{void_base.PERSON_UID}/bus'
+
+
+def send(session, *args):
+    """Sends a notification as the person, as an app on their bus would, and
+    returns its ID."""
+    person, _ = session.person()
+    words = ' '.join(shlex.quote(a) for a in args)
+    return session.run(f'chpst -u {person} env DBUS_SESSION_BUS_ADDRESS={bus()} notify-send -p {words}').strip()
+
+
+def logged(session, text):
+    return session.shell_log().count(text)
+
+
+def wait_logged(session, name, text, before=0, timeout=20):
+    session.wait(name, lambda: logged(session, text) > before, timeout=timeout)
+
+
+def use_theme(session, theme):
+    """Saves `theme` as the person's appearance and waits for the shell to
+    follow it."""
+    person, home = session.person()
+    label = theme.capitalize()
+    if (session.preferences() or {}).get('theme', 'dark') == theme:
+        return
+    before = logged(session, f'SHELL appearance theme={label}')
+    prefs = json.dumps({'schema_version': 1, 'theme': theme, 'studio': False, 'reduced_motion': False})
+    session.python('import os; from pathlib import Path; '
+                   f'd = Path({home + "/.config/crowbaros"!r}); d.mkdir(parents=True, exist_ok=True); '
+                   f'p = d / "appearance.json.tmp"; p.write_text({prefs!r}); '
+                   'os.replace(p, d / "appearance.json")', person)
+    wait_logged(session, f'the shell follows the {label} appearance', f'SHELL appearance theme={label}', before)
+
+
+def notification_cards(session, theme):
+    """Shows cards in `theme`, captures them, dismisses one with a click,
+    records a short burst, and checks the lock drops and takes them down."""
+    with session.backup_config(('crowbaros/appearance.json',), prefix='notify-check-'):
+        use_theme(session, theme)
+        time.sleep(1)
+        before = session.region(f'notifications-{theme}-before', *CARDS)
+
+        one = send(session, '-a', 'Files', 'Copy finished',
+                   'Copied 3 files to Documents. The largest, <b>report.pdf</b>, took 2 seconds. '
+                   '<a href="https://example.org">Open the folder</a>')
+        wait_logged(session, f'a card shows in {theme}', f'SHELL notification show id={one} app="Files"')
+        time.sleep(0.5)
+        session.check(f'a notification from notify-send is drawn at the top right in {theme}',
+                      session.region(f'notifications-{theme}-one', *CARDS) != before)
+
+        two = send(session, '-a', 'Editor', '-u', 'critical', 'Unsaved changes',
+                   'notes.md has changes that are not saved.')
+        three = send(session, '-a', 'Monitor', '-u', 'low', 'Battery at 20%')
+        wait_logged(session, f'three cards show in {theme}', f'SHELL notification show id={three} app="Monitor"')
+        session.check('a critical card stays until clicked',
+                      logged(session, f'SHELL notification show id={two} app="Editor" urgency=critical '
+                                      'stays=until-clicked') == 1)
+        time.sleep(0.5)
+        session.capture(f'notifications-{theme}-three')
+        log = session.shell_log()
+        session.check("the shell's log never holds a card's words",
+                      'Copy finished' not in log and 'report.pdf' not in log and 'notes.md' not in log)
+
+        # The recording: a fourth card pushes out the oldest that is not
+        # critical, and a click dismisses the newest.
+        frames = session.work / f'notifications-{theme}-frames'
+        frames.mkdir(exist_ok=True)
+        n = 0
+
+        def frame():
+            nonlocal n
+            session.qmp.screendump(frames / f'frame-{n:03d}.png')
+            n += 1
+
+        for _ in range(3):
+            frame()
+        four = send(session, '-a', 'Calculator', 'Copied 42', 'The result is on the clipboard.')
+        wait_logged(session, 'a fourth card shows', f'SHELL notification show id={four} app="Calculator"')
+        for _ in range(4):
+            frame()
+        session.check('a fourth card pushes out the oldest that is not critical',
+                      logged(session, f'SHELL notification hide id={one} reason=pushed-out') == 1)
+        session.click(*NEWEST)
+        wait_logged(session, 'a click dismisses a card', f'SHELL notification hide id={four} reason=dismissed')
+        for _ in range(4):
+            frame()
+        session.check('a click dismisses the card under the pointer', True)
+        encode_recording(frames, session.work / f'notifications-{theme}.mp4')
+
+        # Locking takes every card down, and what comes while locked is
+        # dropped and never drawn after.
+        locked = logged(session, 'SHELL lock open=true')
+        session.run('/usr/local/bin/crowbar-unlock lock')
+        wait_logged(session, 'the desktop locks', 'SHELL lock open=true', locked)
+        session.check('locking takes the cards down',
+                      logged(session, f'SHELL notification hide id={two} reason=locked') == 1)
+        while_locked = send(session, '-a', 'Files', 'While locked')
+        wait_logged(session, 'what comes while locked is dropped',
+                    f'SHELL notification dropped id={while_locked} reason=locked')
+        session.capture(f'notifications-{theme}-locked')
+        session.unlock()
+        session.wait('the password unlocks', lambda: not session.snapshot().get('locked'))
+        time.sleep(1)
+        session.capture(f'notifications-{theme}-after-unlock')
+        session.check('nothing sent while locked is drawn after',
+                      logged(session, f'SHELL notification show id={while_locked}') == 0)

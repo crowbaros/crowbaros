@@ -17,7 +17,7 @@ tag.
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
-| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), and `portal.py` |
+| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), and `portal.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by both checks |
 | `stub_model.py` | Scripted OpenAI-compatible stub Model in Python, installed only in lab images |
 | `guest.py` | What both checks share (building on `base/vm.py`): isolated UEFI VM runs on a copy of Base's disk, QMP input/screendumps and their pixels, VNC monitor hotplug, framed Unix-socket requests (`ask_framed`), and SSH |
