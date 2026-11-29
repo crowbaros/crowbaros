@@ -231,8 +231,12 @@ ACP today:
   - **Ask first** (`ask-first`) is Lever's own. Lever adds to
     `OPENCODE_CONFIG_CONTENT` a primary OpenCode agent, `crowbar-ask-first`,
     whose permission settings ask before a command (`bash`), an edit
-    (`edit`), or a Lever tool call (`crowbar_*`), and makes it OpenCode's
-    `default_agent`. OpenCode puts an
+    (`edit`), or a Lever tool call (`crowbar_*`), makes it OpenCode's
+    `default_agent`, and routes its subagents to matching Ask-first subagents
+    (`crowbar-ask-first-general` and `crowbar-ask-first-explore`, hidden from
+    `build` and `plan`) so a subagent in Ask first asks before commands, edits,
+    or Lever tools rather than inheriting OpenCode's unrestricted built-in
+    `general` and `explore` subagents. OpenCode puts an
     agent's own rules after every rule in the person's settings, and the last
     that matches wins, so Ask first carries the person's own rules for `bash`
     and `edit`, and those for an action pattern that matches them (`*`,

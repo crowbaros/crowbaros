@@ -154,7 +154,11 @@ pub(super) fn request_detail(
                 .as_deref()
                 .filter(|t| *t == mcp::TOOL_MAKE_PROJECT || t.ends_with(&format!("_{}", mcp::TOOL_MAKE_PROJECT)))
                 .and_then(|_| input.and_then(|v| mcp::format_make_project_detail(v, home)));
-            (mcp_detail.or_else(|| tool_detail(content, None, input)), None)
+            let code_detail = field("code").map(|c| truncate_detail_lines(c.trim_end()));
+            (
+                mcp_detail.or(code_detail).or_else(|| tool_detail(content, None, input)),
+                None,
+            )
         }
     }
 }
@@ -404,12 +408,24 @@ pub(super) fn tool_detail(
         .or_else(|| raw_input.and_then(value_to_detail))
 }
 
+fn truncate_detail_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= MAX_DETAIL_LINES {
+        return text.to_string();
+    }
+    let keep = MAX_DETAIL_LINES.saturating_sub(1);
+    let mut out: Vec<String> = lines[..keep].iter().map(|l| (*l).to_string()).collect();
+    out.push(format!("… {} more lines", lines.len() - keep));
+    out.join("\n")
+}
+
 pub(super) fn value_to_detail(val: &Value) -> Option<String> {
     match val {
         Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Object(map) => ["command", "path"]
+        Value::Object(map) => ["command", "path", "code"]
             .iter()
             .find_map(|field| map.get(*field).and_then(Value::as_str))
+            .map(str::trim_end)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         _ => None,

@@ -69,33 +69,76 @@ fn an_act_with_no_text_says_what_its_output_or_else_its_input_names() {
 
 #[test]
 fn opencode_config_content_disables_self_update_adds_ask_first_and_preserves_other_keys() {
-    let ask_first = json!({
-        "mode": "primary",
-        "description": "Asks before it runs a command or edits a file.",
-        "permission": {
-            "bash": { "*": "ask" },
-            "edit": { "*": "ask" },
-            "crowbar_*": { "*": "ask" },
-            "crowbar_make_project": { "*": "ask" }
-        },
-    });
+    let default_cfg: Value = serde_json::from_str(&opencode_config_content(None, &[])).unwrap();
+    assert_eq!(default_cfg["update"], json!("disable"));
+    assert_eq!(default_cfg["default_agent"], json!(ASK_FIRST_AGENT));
+    assert_eq!(default_cfg["agent"][ASK_FIRST_AGENT]["mode"], json!("primary"));
     assert_eq!(
-        serde_json::from_str::<Value>(&opencode_config_content(None, &[])).unwrap(),
-        json!({ "update": "disable", "default_agent": ASK_FIRST_AGENT, "agent": { ASK_FIRST_AGENT: ask_first } })
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["bash"],
+        json!({ "*": "ask" })
     );
     assert_eq!(
-        serde_json::from_str::<Value>(&opencode_config_content(
-            Some(r#"{"model":"stub/stub-1","update":"auto","agent":{"mine":{"mode":"primary"}}}"#),
-            &[]
-        ))
-        .unwrap(),
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["edit"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_*"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_make_project"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["subagent"],
         json!({
-            "model": "stub/stub-1",
-            "update": "disable",
-            "default_agent": ASK_FIRST_AGENT,
-            "agent": { "mine": { "mode": "primary" }, ASK_FIRST_AGENT: ask_first },
+            "*": "ask",
+            "general": "deny",
+            "explore": "deny",
+            "crowbar-ask-first-general": "allow",
+            "crowbar-ask-first-explore": "allow"
         })
     );
+    assert_eq!(
+        default_cfg["agent"]["crowbar-ask-first-general"]["mode"],
+        json!("subagent")
+    );
+    assert_eq!(
+        default_cfg["agent"]["crowbar-ask-first-general"]["permission"]["bash"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"]["crowbar-ask-first-general"]["permission"]["edit"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"]["crowbar-ask-first-explore"]["mode"],
+        json!("subagent")
+    );
+    assert_eq!(
+        default_cfg["agent"]["crowbar-ask-first-explore"]["permission"]["bash"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"]["build"]["permission"]["subagent"]["crowbar-ask-first-*"],
+        json!("deny")
+    );
+    assert_eq!(
+        default_cfg["agent"]["plan"]["permission"]["subagent"]["crowbar-ask-first-*"],
+        json!("deny")
+    );
+
+    let merged: Value = serde_json::from_str(&opencode_config_content(
+        Some(r#"{"model":"stub/stub-1","update":"auto","agent":{"mine":{"mode":"primary"}}}"#),
+        &[],
+    ))
+    .unwrap();
+    assert_eq!(merged["model"], json!("stub/stub-1"));
+    assert_eq!(merged["update"], json!("disable"));
+    assert_eq!(merged["default_agent"], json!(ASK_FIRST_AGENT));
+    assert_eq!(merged["agent"]["mine"], json!({ "mode": "primary" }));
+    assert_eq!(merged["agent"][ASK_FIRST_AGENT]["mode"], json!("primary"));
+
     assert_eq!(
         serde_json::from_str::<Value>(&opencode_config_content(Some("not-json"), &[])).unwrap()["update"],
         json!("disable")
@@ -526,6 +569,22 @@ fn a_request_shows_the_exact_command_or_the_file_and_the_change() {
     assert_eq!(
         request_detail(Some(ToolKind::Edit), &deletion, home),
         (Some("-remove me".to_string()), Some("/w/old.txt".to_string()))
+    );
+    // OpenCode 2.4.1's code-mode `execute` wrapper passes the JS snippet in `rawInput.code`.
+    let execute_code: ToolCallUpdateFields = serde_json::from_value(json!({
+        "kind": "other",
+        "title": "execute",
+        "rawInput": {
+            "code": "return await tools.crowbar.make_project({name:\"demo\",place:\"~/Projects\"})\n"
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        request_detail(Some(ToolKind::Other), &execute_code, home),
+        (
+            Some("return await tools.crowbar.make_project({name:\"demo\",place:\"~/Projects\"})".to_string()),
+            None
+        )
     );
 }
 
