@@ -27,29 +27,29 @@ ROOT = LAB.parents[1]
 if str(ROOT / "base") not in sys.path:
     sys.path.insert(0, str(ROOT / "base"))
 
+import vm as base_vm  # noqa: E402
 import void_base  # noqa: E402
 
-# A client of one of Fulcrum's own channels, for inside the guest: the shell's
-# control channel or the unlock authority's socket. Each message is a frame, a
-# length in four bytes with the most significant first and then JSON, and each
-# end's first frame states the version (compositor/README.md, "The control
-# channel"). It sends one request and prints its reply, passing over the
-# events the shell is sent unasked. It prints nothing when the compositor
-# closes the connection or states another version.
-FULCRUM_CLIENT = """
-import socket, struct, sys
+# A client for CrowbarOS's 4-byte length-prefixed JSON channels (Fulcrum's
+# control, agent, and unlock sockets; Lever's surface and person sockets).
+# Each end states `{"version":1}` first, then the client sends one request
+# frame and prints the first non-event reply frame. Prints nothing when the
+# peer closes the connection or states another version.
+FRAMED_CLIENT = """
+import json, socket, struct, sys
 def send(message):
     s.sendall(struct.pack(">I", len(message)) + message)
 def read():
     length = f.read(4)
     if len(length) < 4:
         raise EOFError
-    message = f.read(struct.unpack(">I", length)[0])
-    if len(message) < struct.unpack(">I", length)[0]:
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
         raise EOFError
     return message
 s = socket.socket(socket.AF_UNIX)
-s.settimeout(5)
+s.settimeout(float(sys.argv[3]))
 try:
     s.connect(sys.argv[1])
     f = s.makefile("rb")
@@ -57,20 +57,38 @@ try:
     if read() != b'{"version":1}':
         raise EOFError
     send(sys.argv[2].encode())
-    while (message := read()).startswith(b'{"event":'):
-        pass
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
     print(message.decode(errors="replace"))
 except (OSError, EOFError):
     pass
 """
+# Backwards-compatible name for the framed client script.
+FULCRUM_CLIENT = FRAMED_CLIENT
 # The frame that states the version, for a check that only knocks.
 FULCRUM_VERSION_FRAME = b'\x00\x00\x00\x0d{"version":1}'
 
 
-def ask_fulcrum(path, request):
-    """The guest command that sends `request` to Fulcrum's socket at `path`
-    and prints the reply, or nothing if Fulcrum gives none."""
-    return f"python3 -c {shlex.quote(FULCRUM_CLIENT)} {shlex.quote(path)} {shlex.quote(request)}"
+def ask_framed(path, request, timeout=5):
+    """The guest command that sends `request` (str or dict) over a 4-byte
+    framed CrowbarOS Unix socket at `path` and prints the reply, or nothing
+    if the peer closes or rejects the version handshake."""
+    payload = request if isinstance(request, str) else json.dumps(request)
+    return (
+        f"python3 -c {shlex.quote(FRAMED_CLIENT)} "
+        f"{shlex.quote(str(path))} {shlex.quote(payload)} {shlex.quote(str(timeout))}"
+    )
+
+
+def ask_fulcrum(path, request, timeout=5):
+    """The guest command that sends `request` to Fulcrum's socket at `path`."""
+    return ask_framed(path, request, timeout=timeout)
 
 
 class Qmp:
@@ -265,24 +283,14 @@ class Guest:
         return vm
 
     def running(self):
-        try:
-            os.kill(int(self.pidfile.read_text().strip()), 0)
-            return True
-        except (FileNotFoundError, ProcessLookupError, ValueError):
-            return False
+        return base_vm.pid_running(self.pidfile)
 
     def start(self):
         """Boot this run's own grown copy of Base's image through UEFI."""
         self.sockets.mkdir(mode=0o700, exist_ok=True)
         for path in (self.qmp_sock, self.pidfile, self.known_hosts, *self.vnc):
             path.unlink(missing_ok=True)
-        subprocess.run(
-            ["cp", "--reflink=auto", "--sparse=always", void_base.BASE_DISK, self.disk],
-            check=True,
-        )
-        # Larger than the image, as a person's disk is, so the root grows on boot.
-        os.truncate(self.disk, max(self.disk.stat().st_size, void_base.CFG["disk_gib"] << 30))
-        shutil.copyfile(void_base.CFG["firmware_vars"], self.nvram)
+        base_vm.prepare_disk(void_base.BASE_DISK, self.disk, self.nvram, void_base.CFG)
         try:
             self._boot()
         except BaseException:
@@ -302,14 +310,7 @@ class Guest:
         )
 
     def ssh_args(self, user="root"):
-        return [
-            "ssh", "-i", str(self.key), "-p", str(self.ssh_port),
-            "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-            "-o", "StrictHostKeyChecking=accept-new",
-            "-o", f"UserKnownHostsFile={self.known_hosts}",
-            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-            f"{user}@127.0.0.1",
-        ]
+        return base_vm.ssh_args(self.key, self.ssh_port, self.known_hosts, user)
 
     def ssh(self, command, check=True, timeout=120, user="root", input=None):
         result = subprocess.run(
@@ -323,17 +324,13 @@ class Guest:
         return result
 
     def wait_ssh(self, timeout=180):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if not self.running():
-                raise RuntimeError(f"QEMU exited while waiting for SSH; see {self.serial_log}")
+        def ready():
             try:
-                if self.ssh("true", check=False, timeout=15).returncode == 0:
-                    return
+                return self.ssh("true", check=False, timeout=15).returncode == 0
             except subprocess.TimeoutExpired:
-                pass
-            time.sleep(2)
-        raise RuntimeError(f"the guest did not come up on SSH; see {self.serial_log}")
+                return False
+
+        base_vm.wait_for(ready, self.running, timeout, "SSH", self.serial_log, interval=2)
 
     def qmp(self):
         return Qmp(self.qmp_sock)
@@ -383,35 +380,26 @@ class Guest:
         return True
 
     def _stop(self):
-        if not self.running():
-            return
-        pid = int(self.pidfile.read_text().strip())
-        # Let the guest flush its filesystem before QEMU exits. The fallback
-        # also handles a guest that did not boot far enough to bring up SSH.
-        try:
-            self.ssh("nohup sh -c 'sleep 1; poweroff' >/dev/null 2>&1 &", check=False, timeout=8)
-            for _ in range(150):
-                if not self.running():
-                    self.pidfile.unlink(missing_ok=True)
-                    return
-                time.sleep(0.2)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        try:
-            qmp = self.qmp()
+        def fallback_quit(pid):
             try:
-                qmp.command("quit")
-            finally:
-                qmp.close()
-        except (OSError, RuntimeError, ValueError):
-            try:
-                os.kill(pid, 15)
-            except ProcessLookupError:
-                pass
-        for _ in range(50):
-            if not self.running():
-                # Only a guest that is gone loses its PID file: one that
-                # outlives all of this is still known to be running.
-                self.pidfile.unlink(missing_ok=True)
-                break
-            time.sleep(0.2)
+                qmp = self.qmp()
+                try:
+                    qmp.command("quit")
+                finally:
+                    qmp.close()
+            except (OSError, RuntimeError, ValueError):
+                try:
+                    os.kill(pid, 15)
+                except ProcessLookupError:
+                    pass
+
+        base_vm.stop_guest(
+            self.pidfile,
+            self.running,
+            lambda: self.ssh("nohup sh -c 'sleep 1; poweroff' >/dev/null 2>&1 &", check=False, timeout=8),
+            fallback_quit,
+            grace_steps=150,
+            fallback_steps=50,
+            interval=0.2,
+            sleep_fn=time.sleep,
+        )

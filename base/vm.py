@@ -83,7 +83,8 @@ def wait_for(predicate, running_fn, timeout, what, serial_log, interval=0.5):
     raise RuntimeError(f"Timed out after {timeout}s waiting for {what}; see {serial_log}")
 
 
-def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100, fallback_steps=50, interval=0.2):
+def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100, fallback_steps=50,
+               interval=0.2, sleep_fn=time.sleep):
     """Gracefully power off a guest, falling back to `fallback_quit(pid)`.
 
     Only unlinks `pidfile` once the process is actually gone so a runaway guest
@@ -99,7 +100,7 @@ def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100,
             if not running_fn():
                 pidfile.unlink(missing_ok=True)
                 return pid
-            time.sleep(interval)
+            sleep_fn(interval)
     except (OSError, subprocess.TimeoutExpired):
         pass
     fallback_quit(pid)
@@ -107,5 +108,5 @@ def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100,
         if not running_fn():
             pidfile.unlink(missing_ok=True)
             return pid
-        time.sleep(interval)
+        sleep_fn(interval)
     return pid

@@ -259,6 +259,16 @@ class FulcrumClient(unittest.TestCase):
     def test_the_frame_a_check_knocks_with_states_the_version(self):
         self.assertEqual(guest.FULCRUM_VERSION_FRAME, self.VERSION)
 
+    def test_ask_framed_accepts_dict_requests_and_skips_reordered_events(self):
+        event = b'{"workspace":1,"event":"snapshot"}'
+        reply = b'{"reply":"status","version":"0.1.0"}'
+        frames = b''.join(struct.pack('>I', len(m)) + m for m in (event, reply))
+        req = {'op': 'models', 'refresh': True}
+        req_bytes = json.dumps(req).encode()
+        printed, heard = self.ask([(17, self.VERSION), (4 + len(req_bytes), frames)], req)
+        self.assertEqual(heard[1], struct.pack('>I', len(req_bytes)) + req_bytes)
+        self.assertEqual(json.loads(printed), {'reply': 'status', 'version': '0.1.0'})
+
 
 class Screendumps(unittest.TestCase):
     """What a check reads of a screendump: its pixels."""
