@@ -735,16 +735,16 @@ class PortalScenario(unittest.TestCase):
         self.assertGreater(portal.luminance(bytes([0xfa, 0xfa, 0xfa] * 4)), 0.5)
         self.assertEqual(portal.luminance(b''), 0.0)
 
-    def test_the_portals_answer_is_read_from_gdbus_monitor(self):
+    def test_the_portals_answer_is_read_as_the_asking_app_prints_it(self):
         monitor = (
-            "Monitoring signals from all objects owned by org.freedesktop.portal.Desktop\n"
+            "(objectpath '/org/freedesktop/portal/desktop/request/1_42/t',)\n"
             "/org/freedesktop/portal/desktop/request/1_42/t: org.freedesktop.portal.Request.Response "
             "(uint32 0, {'uris': <['file:///home/crowbar/portal-pick.txt']>, "
             "'choices': <@a(ss) []>, 'current_filter': <('All Files', [(0, '*')])>})\n")
         self.assertEqual(portal.response_uris(monitor), ('0', ['file:///home/crowbar/portal-pick.txt']))
         cancelled = "/r: org.freedesktop.portal.Request.Response (uint32 1, @a{sv} {})\n"
         self.assertEqual(portal.response_uris(cancelled), ('1', []))
-        self.assertIsNone(portal.response_uris("Monitoring signals\n"))
+        self.assertIsNone(portal.response_uris("(objectpath '/r',)\n"))
 
     def test_only_portal_runs_the_portal_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['portal'], desktop_check.run_portal)
