@@ -142,10 +142,9 @@ mod tests {
                 eprintln!("skipped: this test starts a dbus-daemon; set {OPT_IN}=1 to run it");
                 return None;
             }
-            if !Path::new(DAEMON).exists() {
-                eprintln!("no {DAEMON} here; skipped");
-                return None;
-            }
+            // Asked for, a bus test that cannot start its bus fails, so it
+            // never passes without running.
+            assert!(Path::new(DAEMON).exists(), "{OPT_IN}=1, and there is no {DAEMON} here");
             let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
             let dir = std::env::temp_dir().join(format!("crowbar-portal-bus-{}-{unique}", std::process::id()));
             std::fs::create_dir_all(dir.join("crowbaros")).unwrap();
