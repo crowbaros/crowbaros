@@ -1103,7 +1103,7 @@ class LocaleCheck(unittest.TestCase):
 
     def test_the_image_generates_the_locale_that_locale_conf_sets(self):
         script = (rootfs.HERE / 'host/image.sh').read_text()
-        self.assertIn('''LOCALE=$(sed -n 's/^LANG=//p' "$R/etc/locale.conf")''', script)
+        self.assertIn('''LOCALE=$(sed -n 's/^LANG=//p' "$R/etc/locale.conf" | tr -d '"')''', script)
         self.assertIn('sed -i "s/^#\\($LOCALE \\)/\\1/" "$R/etc/default/libc-locales"', script)
         self.assertIn('chroot "$R" xbps-reconfigure -f glibc-locales', script)
         self.assertLess(script.index('libc-locales"'), script.index('xbps-reconfigure -f glibc-locales'))

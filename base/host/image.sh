@@ -145,7 +145,7 @@ chroot "$R" fc-cache -f
 # each locale in /etc/default/libc-locales commented out, so glibc has only
 # C.UTF-8 and apps warn that LANG is not supported. Uncomment that one and
 # have glibc-locales generate it, as it does again whenever it is updated.
-LOCALE=$(sed -n 's/^LANG=//p' "$R/etc/locale.conf")
+LOCALE=$(sed -n 's/^LANG=//p' "$R/etc/locale.conf" | tr -d '"')
 [ -n "$LOCALE" ] || { echo "/etc/locale.conf sets no LANG" >&2; exit 1; }
 sed -i "s/^#\($LOCALE \)/\1/" "$R/etc/default/libc-locales"
 grep -q "^$LOCALE " "$R/etc/default/libc-locales" || { echo "glibc-locales lists no $LOCALE" >&2; exit 1; }

@@ -42,9 +42,8 @@ def person_has_home(out):
 
 def glibc_name(locale):
     """A locale's name as `locale -a` lists it: en_US.UTF-8 is en_US.utf8."""
-    name, dot, rest = locale.partition(".")
-    charset, at, modifier = rest.partition("@")
-    return name + dot + charset.lower().replace("-", "") + at + modifier
+    name, dot, charset = locale.partition(".")
+    return name + dot + charset.lower().replace("-", "")
 
 
 def person_has_the_locale(out):
@@ -428,11 +427,12 @@ CHECKS = [
     ("the person may reboot and power off from the terminal",
      "id -nG; command -v reboot poweroff; sudo -n -l /usr/bin/reboot; sudo -n -l /usr/bin/poweroff",
      lambda out: person_may_reboot(out), "person"),
-    # A login as the person reads LANG from /etc/locale.conf, as the launcher
-    # gives it to every app; `locale` warns on stderr of a locale glibc lacks.
+    # A login as the person reads LANG from /etc/locale.conf, the file the
+    # launcher reads it from for every app; `locale` warns on stderr of a
+    # locale glibc lacks.
     ("the person's login has the locale Base sets",
      PERSON_IN_GUEST
-     + "echo \"conf $(sed -n 's/^LANG=//p' /etc/locale.conf)\"; "
+     + "echo \"conf $(sed -n 's/^LANG=//p' /etc/locale.conf | tr -d '\"')\"; "
      "su - \"$u\" -c 'echo \"lang $LANG\"; locale 2>&1 >/dev/null | sed \"s/^/warn /\"; "
      "locale -a | sed \"s/^/has /\"'",
      lambda out: person_has_the_locale(out)),
