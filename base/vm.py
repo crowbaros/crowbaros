@@ -63,11 +63,11 @@ def ssh_args(key, ssh_port, known_hosts, user="root"):
     ]
 
 
-def ssh_run(key, ssh_port, known_hosts, command, user="root", timeout=60, input=None):
+def ssh_run(key, ssh_port, known_hosts, command, user="root", timeout=60):
     """Run one command in the guest over SSH and return CompletedProcess."""
     return subprocess.run(
         ssh_args(key, ssh_port, known_hosts, user) + [command],
-        input=input, text=True, capture_output=True, timeout=timeout,
+        text=True, capture_output=True, timeout=timeout,
     )
 
 

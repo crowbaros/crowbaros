@@ -101,11 +101,11 @@ def drawer_reached_lever_idle(view):
     )
 
 
-def encode_recording(frames, destination):
+def encode_recording(frames, destination, pattern='frame-%03d.png'):
     """Turn ordered QMP captures into a short, portable motion recording."""
     subprocess.run(
         ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
-         '-framerate', '3', '-i', str(frames / 'frame-%03d.png'),
+         '-framerate', '3', '-i', str(frames / pattern),
          '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
          str(destination)],
         check=True,
@@ -200,6 +200,15 @@ class DesktopSession:
     def check(self, name, condition, detail=''):
         return self.evidence.check(name, condition, detail, fatal=True)
 
+    def failed(self):
+        return self.evidence.failed()
+
+    def summary(self, not_evidence=False):
+        return self.evidence.summary(not_evidence=not_evidence)
+
+    def write_results(self, path):
+        self.evidence.write_json(path)
+
     def run(self, command, timeout=20):
         self.log('guest$ ' + command)
         result = self.guest.ssh(command, check=False, timeout=timeout)
@@ -212,10 +221,15 @@ class DesktopSession:
         prefix = f'chpst -u {user}:{user} ' if user else ''
         return self.run(prefix + 'python3 -c ' + shlex.quote(code))
 
-    def ask_framed(self, path, request, user=None, timeout=10, parse_json=True):
+    def ask_framed(self, path, request, user=None, timeout=10, parse_json=True, strict=None):
         """Send one 4-byte length-prefixed JSON request to a CrowbarOS Unix socket."""
+        if strict is None:
+            strict = parse_json
         prefix = f'chpst -u {user}:{user} ' if user else ''
-        out = self.run(prefix + guest.ask_framed(path, request, timeout=timeout), timeout=max(timeout + 10, 20))
+        out = self.run(
+            prefix + guest.ask_framed(path, request, timeout=timeout, strict=strict),
+            timeout=max(timeout + 10, 20),
+        )
         return json.loads(out) if parse_json else out
 
     @contextmanager
@@ -256,23 +270,21 @@ class DesktopSession:
             pass
         raise TimeoutError(name)
 
-    def snapshot(self):
+    def _shell_control(self, command, limit):
         code = ("import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); "
                 "s.connect('/run/user/1001/crowbaros-shell/control.sock'); "
-                "s.sendall(b'snapshot'); print(s.makefile('rb').read(65537).decode())")
+                f"s.sendall({command!r}); print(s.makefile('rb').read({limit}).decode())")
         result = self.guest.ssh('chpst -u crowbar-shell:crowbar-shell python3 -c ' + shlex.quote(code),
                                 check=False, timeout=6)
         return json.loads(result.stdout)
 
+    def snapshot(self):
+        return self._shell_control(b'snapshot', 65537)
+
     def agent_view(self):
         """The shell's view of the Agent drawer and mark, read from the
         shell's own control socket as `crowbar-shell`."""
-        code = ("import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); "
-                "s.connect('/run/user/1001/crowbaros-shell/control.sock'); "
-                "s.sendall(b'agent'); print(s.makefile('rb').read(1048577).decode())")
-        result = self.guest.ssh('chpst -u crowbar-shell:crowbar-shell python3 -c ' + shlex.quote(code),
-                                check=False, timeout=6)
-        return json.loads(result.stdout)
+        return self._shell_control(b'agent', 1048577)
 
     def ready(self):
         return self.wait('shell ready', lambda: self.snapshot().get('connected'))
@@ -410,9 +422,12 @@ print(base64.b64encode(result.stdout).decode('ascii'))
 
     def clipboard_history(self):
         """Read Fulcrum's clipboard history over the shell's control channel."""
-        command = 'chpst -u crowbar-shell:crowbar-shell ' + guest.ask_framed(
-            '/run/crowbar-trusted/compositor/control', '{"op":"clipboard_history"}')
-        return json.loads(self.guest.ssh(command).stdout)['items']
+        return self.ask_framed(
+            '/run/crowbar-trusted/compositor/control',
+            '{"op":"clipboard_history"}',
+            user='crowbar-shell',
+            timeout=5,
+        )['items']
 
     def probe_window(self, command, app_id, out):
         """Opens one of the probe's maximized windows as an app. A new window

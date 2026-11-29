@@ -32,7 +32,7 @@ def run_suite(session, built):
     session.ready()
     shell.boot_lock_and_base_checks(session, built)
     apps.run_theme_apps(session, 'dark')
-    terminal = shell.launcher_popovers_and_locks(session)
+    shell.launcher_popovers_and_locks(session)
     terminal = fulcrum.compositor_restart(session)
     settings, saved = apps.studio_settings_appearance_flow(session, terminal)
     fulcrum.identities(session)
@@ -85,13 +85,13 @@ def main():
             session.diagnostics()
             vm.stop()
         results_name = 'results.json' if args.build else 'results-not-evidence.json'
-        session.evidence.write_json(vm.work / results_name)
-        failed = len(session.evidence.failed())
+        session.write_results(vm.work / results_name)
+        failed = len(session.failed())
         if not args.build:
             session.log(guest.NOT_EVIDENCE)
         if not failed and not vm.discard_disk():
             session.log('The guest did not stop, so its disk is kept.')
-        session.log(session.evidence.summary(not_evidence=not args.build))
+        session.log(session.summary(not_evidence=not args.build))
         session.log(f'{"Evidence" if args.build else "Not evidence"}: {vm.work}')
         session.close()
     return int(failed != 0)

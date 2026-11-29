@@ -123,30 +123,32 @@ pub(super) fn query_audio(person: &Account, runner: &mut dyn CommandRunner) -> V
     })
 }
 
-pub(super) fn set_volume(person: &Account, percent: u64, runner: &mut dyn CommandRunner) -> Result<Value, String> {
+fn write_sink_volume(
+    person: &Account,
+    percent: u64,
+    error_message: &str,
+    runner: &mut dyn CommandRunner,
+) -> Result<Value, String> {
     let clamped = percent.min(100);
     let formatted = format!("{:.2}", clamped as f32 / 100.0);
     let mut cmd = person_tool("/usr/bin/wpctl", person);
     cmd.args(["set-volume", "@DEFAULT_AUDIO_SINK@", &formatted]);
     let out = runner.output(&mut cmd)?;
     if !out.success {
-        return Err("Could not set volume".into());
+        return Err(error_message.into());
     }
     Ok(json!({"ok": true, "audio": query_audio(person, runner)}))
+}
+
+pub(super) fn set_volume(person: &Account, percent: u64, runner: &mut dyn CommandRunner) -> Result<Value, String> {
+    write_sink_volume(person, percent, "Could not set volume", runner)
 }
 
 pub(super) fn step_volume(person: &Account, delta: i64, runner: &mut dyn CommandRunner) -> Result<Value, String> {
     let clamped_delta = delta.clamp(-25, 25);
     let current = query_audio(person, runner)["volume"].as_u64().unwrap_or(50) as i64;
-    let next = (current + clamped_delta).clamp(0, 100);
-    let formatted = format!("{:.2}", next as f32 / 100.0);
-    let mut cmd = person_tool("/usr/bin/wpctl", person);
-    cmd.args(["set-volume", "@DEFAULT_AUDIO_SINK@", &formatted]);
-    let out = runner.output(&mut cmd)?;
-    if !out.success {
-        return Err("Could not adjust volume".into());
-    }
-    Ok(json!({"ok": true, "audio": query_audio(person, runner)}))
+    let next = (current + clamped_delta).clamp(0, 100) as u64;
+    write_sink_volume(person, next, "Could not adjust volume", runner)
 }
 
 pub(super) fn toggle_mute(person: &Account, runner: &mut dyn CommandRunner) -> Result<Value, String> {

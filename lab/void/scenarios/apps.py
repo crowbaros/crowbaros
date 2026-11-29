@@ -5,7 +5,6 @@ import json
 import re
 import shlex
 import struct
-import subprocess
 import time
 import zlib
 
@@ -272,10 +271,11 @@ def monitor_check(session, theme):
         session.capture(name)
         frames.append(session.work / f'{name}.png')
         time.sleep(1 / 3)
-    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-framerate', '3',
-                    '-i', str(session.work / f'monitor-{theme}-motion-%02d.png'),
-                    '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
-                    str(session.work / f'monitor-{theme}-motion.mp4')], check=True)
+    encode_recording(
+        session.work,
+        session.work / f'monitor-{theme}-motion.mp4',
+        pattern=f'monitor-{theme}-motion-%02d.png',
+    )
     for frame in frames:
         frame.unlink()
     session.key('alt', '2')

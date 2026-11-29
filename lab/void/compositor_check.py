@@ -114,6 +114,15 @@ class Evidence:
     def check(self, name, ok, detail=""):
         return self.evidence.check(name, ok, detail)
 
+    def failed(self):
+        return self.evidence.failed()
+
+    def summary(self, not_evidence=False):
+        return self.evidence.summary(not_evidence=not_evidence)
+
+    def close(self):
+        self.evidence.close()
+
     def compositor_log(self):
         return self.vm.ssh("cat /tmp/compositor.log 2>/dev/null", check=False).stdout
 
@@ -201,14 +210,14 @@ def main():
                     ev.log(f"    {line}")
             vm.stop()
         ev.log()
-        failed = ev.evidence.failed()
+        failed = ev.failed()
         if not args.build:
             ev.log(guest.NOT_EVIDENCE)
         if not failed and not vm.discard_disk():
             ev.log("The guest did not stop, so its disk is kept.")
-        ev.log(ev.evidence.summary(not_evidence=not args.build))
+        ev.log(ev.summary(not_evidence=not args.build))
         ev.log(f"log: {ev.path}")
-        ev.evidence.close()
+        ev.close()
     return 1 if failed else 0
 
 

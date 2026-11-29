@@ -33,20 +33,22 @@ import void_base  # noqa: E402
 # A client for CrowbarOS's 4-byte length-prefixed JSON channels (Fulcrum's
 # control, agent, and unlock sockets; Lever's surface and person sockets).
 # Each end states `{"version":1}` first, then the client sends one request
-# frame and prints the first non-event reply frame. Prints nothing when the
-# peer closes the connection or states another version.
+# frame and prints the first non-event reply frame. When `strict` (`sys.argv[4]`)
+# is `"1"`, socket and handshake failures write to stderr and exit non-zero;
+# otherwise they print nothing (for refusal probes).
 FRAMED_CLIENT = """
 import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
 def send(message):
     s.sendall(struct.pack(">I", len(message)) + message)
 def read():
     length = f.read(4)
     if len(length) < 4:
-        raise EOFError
+        raise EOFError("peer closed before frame length")
     size = struct.unpack(">I", length)[0]
     message = f.read(size)
     if len(message) < size:
-        raise EOFError
+        raise EOFError("peer closed mid-frame")
     return message
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(float(sys.argv[3]))
@@ -54,8 +56,9 @@ try:
     s.connect(sys.argv[1])
     f = s.makefile("rb")
     send(b'{"version":1}')
-    if read() != b'{"version":1}':
-        raise EOFError
+    hello = read()
+    if hello != b'{"version":1}':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
     send(sys.argv[2].encode())
     while True:
         message = read()
@@ -66,23 +69,27 @@ try:
         if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
             break
     print(message.decode(errors="replace"))
-except (OSError, EOFError):
-    pass
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
 """
-# Backwards-compatible name for the framed client script.
-FULCRUM_CLIENT = FRAMED_CLIENT
 # The frame that states the version, for a check that only knocks.
 FULCRUM_VERSION_FRAME = b'\x00\x00\x00\x0d{"version":1}'
 
 
-def ask_framed(path, request, timeout=5):
+def ask_framed(path, request, timeout=5, strict=False):
     """The guest command that sends `request` (str or dict) over a 4-byte
-    framed CrowbarOS Unix socket at `path` and prints the reply, or nothing
-    if the peer closes or rejects the version handshake."""
+    framed CrowbarOS Unix socket at `path` and prints the reply.
+
+    With `strict=False` (default), peer close or handshake rejection prints
+    nothing and exits 0 (used by refusal probes). With `strict=True`, errors
+    are printed to stderr and the guest command exits non-zero."""
     payload = request if isinstance(request, str) else json.dumps(request)
     return (
         f"python3 -c {shlex.quote(FRAMED_CLIENT)} "
-        f"{shlex.quote(str(path))} {shlex.quote(payload)} {shlex.quote(str(timeout))}"
+        f"{shlex.quote(str(path))} {shlex.quote(payload)} {shlex.quote(str(timeout))} "
+        f"{'1' if strict else '0'}"
     )
 
 
