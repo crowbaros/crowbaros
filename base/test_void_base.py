@@ -1069,6 +1069,7 @@ class SessionBusChecks(unittest.TestCase):
         self.assertFalse(ok(good.replace('login-answer 1', 'login-answer 0')))
         self.assertFalse(ok(good.replace(f'login-address {self.ADDRESS}', 'login-address ')))
         self.assertFalse(ok(good.replace('shell-address ', f'shell-address {self.ADDRESS}')))
+        self.assertFalse(ok(good.replace('shell-runtime ', 'shell-runtime /run/user/1002')))
 
     def test_a_command_over_ssh_as_the_person_finds_the_bus(self):
         command, ok, as_person = self.check('a command over SSH as the person finds the session bus')

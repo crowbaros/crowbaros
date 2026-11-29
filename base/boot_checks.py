@@ -320,12 +320,13 @@ def session_bus_restarted(out):
 def logins_find_the_session_bus(out):
     """Whether a login shell as the person (`su -l`) has the bus's address
     and runtime directory and reaches the bus, and one as the shell's account
-    is given neither."""
+    is given neither, and does not reach it."""
     lines = labelled(out)
     return (only(lines, "login-address") == BUS_ADDRESS
             and only(lines, "login-runtime") == f"/run/user/{image.PERSON_UID}"
             and only(lines, "login-answer") == "1"
             and only(lines, "shell-address") == ""
+            and only(lines, "shell-runtime") == ""
             and only(lines, "shell-answer") == "0")
 
 
