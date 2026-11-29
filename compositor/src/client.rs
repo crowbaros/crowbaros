@@ -77,6 +77,12 @@ pub(crate) enum ObjectKind {
     IdleInhibitor(crate::idle_inhibit::InhibitorId),
     CursorShapeManager,
     CursorShapeDevice,
+    Exporter,
+    Importer,
+    /// A `zxdg_exported_v2`, for its export.
+    Exported(crate::xdg_foreign::ExportId),
+    /// A `zxdg_imported_v2`, for its import.
+    Imported(crate::xdg_foreign::ImportId),
     Presentation,
     PresentationFeedback,
     ExplicitSync,

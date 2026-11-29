@@ -1,0 +1,844 @@
+//! xdg-foreign: a window one client exports and another imports becomes the
+//! parent of the importer's dialog. The dialog opens over it and stays above
+//! it. A handle that names nothing does nothing, and ends no client.
+
+use crate::common;
+
+use common::Compositor;
+use crowbar_compositor::geometry::Rect;
+use crowbar_probe::{Client, Toplevel};
+use fulcrum_wire::{
+    Arg, ObjectId,
+    protocol::{
+        wayland::wl_surface,
+        xdg_foreign_unstable_v2::{zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2},
+        xdg_shell::{xdg_surface, xdg_toplevel},
+    },
+};
+
+/// Exports a window and returns its exported object and handle.
+fn export(client: &mut Client, window: &Toplevel) -> (u32, String) {
+    let exporter = client.bind(zxdg_exporter_v2::NAME, 1).unwrap();
+    let exported = client.new_id(zxdg_exported_v2::NAME);
+    client
+        .request(
+            exporter,
+            zxdg_exporter_v2::Request::ExportToplevel {
+                id: exported,
+                surface: ObjectId(window.surface),
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    let event = client
+        .take_event(exported.0, "handle")
+        .expect("an export is sent its handle");
+    let [Arg::String(Some(handle))] = event.args.as_slice() else {
+        panic!("a handle is one string: {event:?}");
+    };
+    (exported.0, handle.clone())
+}
+
+/// Imports a handle and returns the imported object.
+fn import(client: &mut Client, handle: &str) -> u32 {
+    let importer = client.bind(zxdg_importer_v2::NAME, 1).unwrap();
+    let imported = client.new_id(zxdg_imported_v2::NAME);
+    client
+        .request(
+            importer,
+            zxdg_importer_v2::Request::ImportToplevel {
+                id: imported,
+                handle: handle.into(),
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    imported.0
+}
+
+/// Opens a window that names an imported window its parent before it maps.
+fn open_dialog(client: &mut Client, imported: u32, title: &str, size: (i32, i32)) -> Toplevel {
+    client
+        .open_toplevel_then(title, "test.dialog", size, 0xff00_8000, |client, window| {
+            client.request(
+                imported,
+                zxdg_imported_v2::Request::SetParentOf {
+                    surface: ObjectId(window.surface),
+                },
+            )
+        })
+        .unwrap()
+}
+
+/// Each window's title and rectangle, bottom to top.
+fn stack(compositor: &Compositor) -> Vec<(String, Rect)> {
+    compositor.with(|state| {
+        state
+            .window_requests()
+            .into_iter()
+            .map(|requests| requests.title)
+            .zip(state.window_rects())
+            .collect()
+    })
+}
+
+fn titles(compositor: &Compositor) -> Vec<String> {
+    stack(compositor).into_iter().map(|(title, _)| title).collect()
+}
+
+fn rect_of(compositor: &Compositor, title: &str) -> Rect {
+    stack(compositor)
+        .into_iter()
+        .find(|(found, _)| found == title)
+        .unwrap_or_else(|| panic!("no window {title}"))
+        .1
+}
+
+fn has_parent(compositor: &Compositor, title: &'static str) -> bool {
+    compositor.with(move |state| {
+        state
+            .window_requests()
+            .into_iter()
+            .find(|requests| requests.title == title)
+            .is_some_and(|requests| requests.parent.is_some())
+    })
+}
+
+fn centre(rect: Rect) -> (i32, i32) {
+    (rect.x + rect.width / 2, rect.y + rect.height / 2)
+}
+
+/// Whether a client is still served: a roundtrip answers, and nothing has
+/// ended it.
+fn served(client: &mut Client) -> bool {
+    client.roundtrip().is_ok() && client.error.is_none()
+}
+
+#[test]
+fn another_clients_dialog_opens_over_the_window_it_belongs_to_and_stays_above_it() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    assert_eq!(handle.len(), 32, "a handle is 128 random bits: {handle}");
+
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    assert!(portal.take_event(imported, "destroyed").is_none());
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+
+    assert!(has_parent(&compositor, "picker"));
+    assert_eq!(titles(&compositor), ["editor", "picker"]);
+    let (editor_rect, picker_rect) = (rect_of(&compositor, "editor"), rect_of(&compositor, "picker"));
+    assert_eq!(
+        centre(picker_rect),
+        centre(editor_rect),
+        "the dialog is not over its parent"
+    );
+
+    // Another window opens above both. Raising the editor brings its dialog
+    // up with it.
+    let mut other = compositor.app();
+    other
+        .open_toplevel("other", "test.other", (100, 50), 0xff00_0080)
+        .unwrap();
+    assert_eq!(titles(&compositor), ["editor", "picker", "other"]);
+    let corner = (
+        editor_rect.x + editor_rect.width - 10,
+        editor_rect.y + editor_rect.height - 10,
+    );
+    compositor.click(corner.0, corner.1);
+    assert_eq!(titles(&compositor), ["other", "editor", "picker"]);
+
+    // Raising the dialog itself leaves its parent where it is.
+    compositor.click(centre(picker_rect).0, centre(picker_rect).1);
+    assert_eq!(titles(&compositor), ["other", "editor", "picker"]);
+    for client in [&mut app, &mut portal, &mut other] {
+        assert!(served(client));
+    }
+}
+
+#[test]
+fn a_dialog_over_a_window_near_the_edge_stays_inside_the_output() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let small = app
+        .open_toplevel("small", "test.small", (100, 80), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &small);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    open_dialog(&mut portal, imported, "picker", (500, 400));
+
+    // The frame, drawn outside the window, stays on the output too.
+    let picker = rect_of(&compositor, "picker");
+    let frame = crowbar_compositor::FRAME_WIDTH;
+    assert!(
+        picker.x >= frame && picker.y >= frame,
+        "the dialog left the output: {picker:?}"
+    );
+    let (width, height) = common::OUTPUT_SIZE;
+    assert!(picker.x + picker.width + frame <= width && picker.y + picker.height + frame <= height);
+}
+
+#[test]
+fn a_dialog_whose_parent_is_set_in_its_own_client_opens_over_it_and_stays_above_it() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let main = app.open_toplevel("main", "test.main", (600, 400), 0xff80_0000).unwrap();
+    app.open_toplevel_then("dialog", "test.main", (200, 100), 0xff00_8000, |client, window| {
+        client.request(
+            window.toplevel,
+            xdg_toplevel::Request::SetParent {
+                parent: Some(ObjectId(main.toplevel)),
+            },
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        centre(rect_of(&compositor, "dialog")),
+        centre(rect_of(&compositor, "main"))
+    );
+
+    let mut other = compositor.app();
+    other
+        .open_toplevel("other", "test.other", (100, 50), 0xff00_0080)
+        .unwrap();
+    let main_rect = rect_of(&compositor, "main");
+    compositor.click(main_rect.x + main_rect.width - 10, main_rect.y + main_rect.height - 10);
+    assert_eq!(titles(&compositor), ["other", "main", "dialog"]);
+}
+
+#[test]
+fn a_parent_set_after_both_windows_map_lifts_the_dialog_above_it() {
+    let compositor = Compositor::start();
+    let mut portal = compositor.app();
+    let picker = portal
+        .open_toplevel("picker", "test.dialog", (300, 200), 0xff00_8000)
+        .unwrap();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    assert_eq!(titles(&compositor), ["picker", "editor"]);
+
+    let (_, handle) = export(&mut app, &editor);
+    let imported = import(&mut portal, &handle);
+    portal
+        .request(
+            imported,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(picker.surface),
+            },
+        )
+        .unwrap();
+    portal.roundtrip().unwrap();
+
+    assert!(has_parent(&compositor, "picker"));
+    assert_eq!(titles(&compositor), ["editor", "picker"]);
+}
+
+#[test]
+fn an_unknown_handle_names_nothing_and_ends_no_client() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+
+    let mut portal = compositor.app();
+    let guessed: String = handle.chars().rev().collect();
+    for unknown in ["", "not-a-handle", guessed.as_str()] {
+        let imported = import(&mut portal, unknown);
+        assert!(
+            portal.take_event(imported, "destroyed").is_some(),
+            "an import of {unknown:?} was not told it names nothing"
+        );
+    }
+    let imported = import(&mut portal, "not-a-handle");
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+
+    assert!(!has_parent(&compositor, "picker"));
+    assert!(served(&mut portal));
+    assert!(served(&mut app));
+}
+
+#[test]
+fn a_handle_whose_export_is_destroyed_names_nothing_and_its_dialog_lets_go() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (exported, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+    assert!(has_parent(&compositor, "picker"));
+
+    app.request(exported, zxdg_exported_v2::Request::Destroy).unwrap();
+    app.roundtrip().unwrap();
+    portal.roundtrip().unwrap();
+
+    assert!(portal.take_event(imported, "destroyed").is_some());
+    assert!(!has_parent(&compositor, "picker"), "the parent outlived its export");
+    // The handle is stale: a new import of it names nothing.
+    let stale = import(&mut portal, &handle);
+    assert!(portal.take_event(stale, "destroyed").is_some());
+    // Using the import that was destroyed does nothing either.
+    let late = portal
+        .open_toplevel("late", "test.dialog", (100, 50), 0xff00_8000)
+        .unwrap();
+    portal
+        .request(
+            imported,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(late.surface),
+            },
+        )
+        .unwrap();
+    assert!(served(&mut portal));
+    assert!(!has_parent(&compositor, "late"));
+    assert!(served(&mut app));
+    assert_eq!(compositor.with(|state| state.foreign_counts()), (0, 2, 0));
+}
+
+#[test]
+fn a_handle_whose_window_is_destroyed_names_nothing_and_its_dialog_lets_go() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+    // The editor is told it lost the keyboard to the dialog. The probe
+    // answers each configure as it reads it, so it reads this one before
+    // it destroys the window.
+    app.roundtrip().unwrap();
+
+    app.request(editor.toplevel, xdg_toplevel::Request::Destroy).unwrap();
+    app.request(editor.xdg_surface, xdg_surface::Request::Destroy).unwrap();
+    app.request(editor.surface, wl_surface::Request::Destroy).unwrap();
+    app.roundtrip().unwrap();
+    portal.roundtrip().unwrap();
+
+    assert!(portal.take_event(imported, "destroyed").is_some());
+    assert!(!has_parent(&compositor, "picker"));
+    assert_eq!(titles(&compositor), ["picker"]);
+    let stale = import(&mut portal, &handle);
+    assert!(portal.take_event(stale, "destroyed").is_some());
+    assert!(served(&mut portal));
+    assert!(served(&mut app));
+}
+
+#[test]
+fn a_client_that_goes_takes_its_exports_and_imports_with_it() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+
+    drop(app);
+    portal
+        .wait_until(|portal| {
+            portal
+                .events
+                .iter()
+                .any(|event| event.object == imported && event.name == "destroyed")
+        })
+        .unwrap();
+    assert!(!has_parent(&compositor, "picker"));
+    assert!(served(&mut portal));
+
+    drop(portal);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while compositor.client_count() > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(compositor.with(|state| state.foreign_counts()), (0, 0, 0));
+}
+
+#[test]
+fn two_clients_cannot_make_their_windows_each_others_parent() {
+    let compositor = Compositor::start();
+    let mut first = compositor.app();
+    let one = first.open_toplevel("one", "test.one", (300, 200), 0xff80_0000).unwrap();
+    let mut second = compositor.app();
+    let two = second
+        .open_toplevel("two", "test.two", (300, 200), 0xff00_8000)
+        .unwrap();
+    let (_, handle_one) = export(&mut first, &one);
+    let (_, handle_two) = export(&mut second, &two);
+
+    let imported_two = import(&mut first, &handle_two);
+    first
+        .request(
+            imported_two,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(one.surface),
+            },
+        )
+        .unwrap();
+    let imported_one = import(&mut second, &handle_one);
+    second
+        .request(
+            imported_one,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(two.surface),
+            },
+        )
+        .unwrap();
+
+    assert!(served(&mut first));
+    assert!(served(&mut second));
+    assert!(has_parent(&compositor, "one"));
+    assert!(
+        !has_parent(&compositor, "two"),
+        "the two windows are each other's parent"
+    );
+}
+
+#[test]
+fn only_a_toplevel_may_be_exported_or_given_a_parent() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let bare = app.create_surface().unwrap();
+    let exporter = app.bind(zxdg_exporter_v2::NAME, 1).unwrap();
+    let exported = app.new_id(zxdg_exported_v2::NAME);
+    app.request(
+        exporter,
+        zxdg_exporter_v2::Request::ExportToplevel {
+            id: exported,
+            surface: ObjectId(bare),
+        },
+    )
+    .unwrap();
+    assert!(app.roundtrip().is_err());
+    assert_eq!(
+        app.error.clone().unwrap().code,
+        zxdg_exporter_v2::error::INVALID_SURFACE
+    );
+
+    let mut owner = compositor.app();
+    let editor = owner
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut owner, &editor);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    let bare = portal.create_surface().unwrap();
+    portal
+        .request(
+            imported,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(bare),
+            },
+        )
+        .unwrap();
+    assert!(portal.roundtrip().is_err());
+    assert_eq!(
+        portal.error.clone().unwrap().code,
+        zxdg_imported_v2::error::INVALID_SURFACE
+    );
+    assert!(served(&mut owner), "the exporter paid for the importer's mistake");
+}
+
+#[test]
+fn an_import_destroyed_takes_back_the_parent_it_gave() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+    assert!(has_parent(&compositor, "picker"));
+
+    portal.request(imported, zxdg_imported_v2::Request::Destroy).unwrap();
+    assert!(served(&mut portal));
+    assert!(!has_parent(&compositor, "picker"));
+    assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 0, 0));
+    assert!(served(&mut app));
+}
+
+#[test]
+fn a_window_unmapped_stays_exported() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    app.show(editor.surface, None).unwrap();
+    app.roundtrip().unwrap();
+    assert!(titles(&compositor).is_empty());
+
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    assert!(portal.take_event(imported, "destroyed").is_none());
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+    assert!(has_parent(&compositor, "picker"));
+}
+
+#[test]
+fn a_client_may_import_its_own_window_but_not_make_it_its_own_parent() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let imported = import(&mut app, &handle);
+    app.request(
+        imported,
+        zxdg_imported_v2::Request::SetParentOf {
+            surface: ObjectId(editor.surface),
+        },
+    )
+    .unwrap();
+    assert!(served(&mut app));
+    assert!(!has_parent(&compositor, "editor"));
+
+    open_dialog(&mut app, imported, "dialog", (200, 100));
+    assert!(has_parent(&compositor, "dialog"));
+}
+
+/// A client that makes and destroys dialogs under one import leaves the
+/// compositor holding nothing for them.
+#[test]
+fn an_import_keeps_nothing_of_a_dialog_that_is_gone() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    for _ in 0..3 {
+        let dialog = open_dialog(&mut portal, imported, "picker", (300, 200));
+        portal.request(dialog.toplevel, xdg_toplevel::Request::Destroy).unwrap();
+        portal
+            .request(dialog.xdg_surface, xdg_surface::Request::Destroy)
+            .unwrap();
+        portal.request(dialog.surface, wl_surface::Request::Destroy).unwrap();
+        portal.roundtrip().unwrap();
+    }
+    assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 1, 0));
+}
+
+/// A loop that runs through another client's window is that client's doing
+/// too: `xdg_toplevel.set_parent` leaves the parent unset and ends no one.
+#[test]
+fn a_loop_through_another_clients_window_ends_no_client() {
+    let compositor = Compositor::start();
+    let mut first = compositor.app();
+    let x = first.open_toplevel("x", "test.first", (300, 200), 0xff80_0000).unwrap();
+    let mut second = compositor.app();
+    let w = second
+        .open_toplevel("w", "test.second", (300, 200), 0xff00_8000)
+        .unwrap();
+    let v = second
+        .open_toplevel("v", "test.second", (300, 200), 0xff00_0080)
+        .unwrap();
+    // x is w's child, and v is x's child.
+    let (_, handle_w) = export(&mut second, &w);
+    let imported_w = import(&mut first, &handle_w);
+    first
+        .request(
+            imported_w,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(x.surface),
+            },
+        )
+        .unwrap();
+    let (_, handle_x) = export(&mut first, &x);
+    let imported_x = import(&mut second, &handle_x);
+    second
+        .request(
+            imported_x,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(v.surface),
+            },
+        )
+        .unwrap();
+    assert!(served(&mut first));
+
+    // w's own client makes v its parent: v, x, w would loop.
+    second
+        .request(
+            w.toplevel,
+            xdg_toplevel::Request::SetParent {
+                parent: Some(ObjectId(v.toplevel)),
+            },
+        )
+        .unwrap();
+    assert!(served(&mut second), "{:?}", second.error);
+    assert!(!has_parent(&compositor, "w"));
+    assert!(served(&mut first));
+}
+
+/// A window's parent, as its requests name it.
+fn parent_of(compositor: &Compositor, title: &'static str) -> Option<u64> {
+    compositor.with(move |state| {
+        state
+            .window_requests()
+            .into_iter()
+            .find(|requests| requests.title == title)
+            .unwrap_or_else(|| panic!("no window {title}"))
+            .parent
+    })
+}
+
+/// Maps a window again after a null buffer unmapped it: an empty commit,
+/// the configure, then a buffer.
+fn map_again(client: &mut Client, window: &Toplevel, size: (i32, i32)) {
+    client.request(window.surface, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+    client.redraw(window, size, 0xff80_0000).unwrap();
+}
+
+/// The person moved to another workspace while the portal started: its
+/// picker opens on the workspace of the window it belongs to.
+#[test]
+fn a_dialog_opens_on_its_parents_workspace_whichever_is_showing() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+
+    compositor.with(|state| state.show_workspace(2));
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+    assert!(has_parent(&compositor, "picker"));
+    assert!(
+        compositor.with(|state| state.window_rects()).is_empty(),
+        "the dialog opened on the workspace showing, away from its parent"
+    );
+
+    compositor.with(|state| state.show_workspace(1));
+    assert_eq!(titles(&compositor), ["editor", "picker"]);
+    assert_eq!(
+        centre(rect_of(&compositor, "picker")),
+        centre(rect_of(&compositor, "editor"))
+    );
+}
+
+/// xdg-shell: when a parent unmaps, its children take its own parent, or
+/// none, and mapping it again does not bring them back.
+#[test]
+fn a_window_that_unmaps_passes_its_dialogs_to_its_own_parent_and_does_not_take_them_back() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let grand = app
+        .open_toplevel("grand", "test.main", (600, 400), 0xff80_0000)
+        .unwrap();
+    let set_parent = |parent: Toplevel| {
+        move |client: &mut Client, window: &Toplevel| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetParent {
+                    parent: Some(ObjectId(parent.toplevel)),
+                },
+            )
+        }
+    };
+    let main = app
+        .open_toplevel_then("main", "test.main", (400, 300), 0xff00_8000, set_parent(grand))
+        .unwrap();
+    app.open_toplevel_then("dialog", "test.main", (200, 100), 0xff00_0080, set_parent(main))
+        .unwrap();
+    let grand_id = parent_of(&compositor, "main");
+    assert!(grand_id.is_some());
+    assert_ne!(parent_of(&compositor, "dialog"), grand_id);
+
+    app.show(main.surface, None).unwrap();
+    app.roundtrip().unwrap();
+    assert_eq!(parent_of(&compositor, "dialog"), grand_id);
+
+    map_again(&mut app, &main, (400, 300));
+    assert_eq!(parent_of(&compositor, "dialog"), grand_id);
+    assert_eq!(titles(&compositor), ["grand", "dialog", "main"]);
+    assert!(served(&mut app));
+}
+
+/// The same for a parent another client exported: the import no longer
+/// holds the dialog's parent once the window it names unmaps.
+#[test]
+fn an_exported_window_that_unmaps_lets_go_of_its_dialog_for_good() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+    app.roundtrip().unwrap();
+
+    app.show(editor.surface, None).unwrap();
+    app.roundtrip().unwrap();
+    assert!(!has_parent(&compositor, "picker"));
+    assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 1, 0));
+
+    map_again(&mut app, &editor, (600, 400));
+    assert!(!has_parent(&compositor, "picker"));
+    assert_eq!(titles(&compositor), ["picker", "editor"]);
+    assert!(served(&mut portal));
+}
+
+/// A dialog given a parent by one import, let go, then given it by a
+/// second: destroying the second takes the parent back, whatever the first
+/// once gave.
+#[test]
+fn an_import_destroyed_takes_back_the_parent_it_gave_even_if_an_earlier_import_once_gave_it() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let first = import(&mut portal, &handle);
+    let picker = open_dialog(&mut portal, first, "picker", (300, 200));
+    portal
+        .request(picker.toplevel, xdg_toplevel::Request::SetParent { parent: None })
+        .unwrap();
+    portal.roundtrip().unwrap();
+    assert!(!has_parent(&compositor, "picker"));
+
+    let second = import(&mut portal, &handle);
+    portal
+        .request(
+            second,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(picker.surface),
+            },
+        )
+        .unwrap();
+    portal.roundtrip().unwrap();
+    assert!(has_parent(&compositor, "picker"));
+
+    portal.request(second, zxdg_imported_v2::Request::Destroy).unwrap();
+    assert!(served(&mut portal));
+    assert!(
+        !has_parent(&compositor, "picker"),
+        "a stale import still held the parent"
+    );
+    assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 1, 0));
+}
+
+/// Two imports of the same window that both gave a dialog its parent: it
+/// keeps that parent until the last of them goes.
+#[test]
+fn a_parent_two_imports_gave_lasts_until_both_are_destroyed() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let first = import(&mut portal, &handle);
+    let picker = open_dialog(&mut portal, first, "picker", (300, 200));
+    let second = import(&mut portal, &handle);
+    portal
+        .request(
+            second,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(picker.surface),
+            },
+        )
+        .unwrap();
+    portal.request(first, zxdg_imported_v2::Request::Destroy).unwrap();
+    assert!(served(&mut portal));
+    assert!(has_parent(&compositor, "picker"));
+    portal.request(second, zxdg_imported_v2::Request::Destroy).unwrap();
+    assert!(served(&mut portal));
+    assert!(!has_parent(&compositor, "picker"));
+}
+
+/// A client that imports its own window, parents a dialog through the
+/// import, then sets the same parent with `xdg_toplevel.set_parent`: the
+/// newer, direct parent outlives the import.
+#[test]
+fn a_parent_set_directly_after_an_import_gave_it_outlives_the_import() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let imported = import(&mut app, &handle);
+    let dialog = open_dialog(&mut app, imported, "dialog", (200, 100));
+    app.request(
+        dialog.toplevel,
+        xdg_toplevel::Request::SetParent {
+            parent: Some(ObjectId(editor.toplevel)),
+        },
+    )
+    .unwrap();
+    app.request(imported, zxdg_imported_v2::Request::Destroy).unwrap();
+    assert!(served(&mut app));
+    assert!(
+        has_parent(&compositor, "dialog"),
+        "the import took a parent it no longer held"
+    );
+    assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 0, 0));
+}
+
+/// A loop made of one client's windows alone is that client's mistake,
+/// even where another client's window sits above them in the chain.
+#[test]
+fn a_loop_of_ones_own_windows_under_another_clients_window_is_invalid_parent() {
+    let compositor = Compositor::start();
+    let mut owner = compositor.app();
+    let other = owner
+        .open_toplevel("other", "test.other", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut owner, &other);
+    let mut app = compositor.app();
+    let imported = import(&mut app, &handle);
+    // s is the other client's window's child, and p is s's.
+    let s = open_dialog(&mut app, imported, "s", (300, 200));
+    let p = app
+        .open_toplevel_then("p", "test.dialog", (200, 100), 0xff00_0080, |client, window| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetParent {
+                    parent: Some(ObjectId(s.toplevel)),
+                },
+            )
+        })
+        .unwrap();
+    assert!(served(&mut app));
+
+    // p, s would loop, and both are this client's.
+    app.request(
+        s.toplevel,
+        xdg_toplevel::Request::SetParent {
+            parent: Some(ObjectId(p.toplevel)),
+        },
+    )
+    .unwrap();
+    assert!(app.roundtrip().is_err(), "the loop was let pass");
+    assert_eq!(app.error.clone().unwrap().code, xdg_toplevel::error::INVALID_PARENT);
+    assert!(served(&mut owner));
+}

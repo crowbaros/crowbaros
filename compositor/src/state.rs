@@ -25,6 +25,7 @@ use fulcrum_wire::{
             wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
         },
         wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1},
+        xdg_foreign_unstable_v2::{zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2},
         xdg_shell::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
     },
 };
@@ -108,6 +109,8 @@ pub struct State {
     pub(crate) primary: crate::primary_selection::PrimarySelections,
     pub(crate) lock: crate::lock::Lock,
     pub(crate) idle_inhibitors: crate::idle_inhibit::IdleInhibitors,
+    /// Windows exported to other clients, and their imports.
+    pub(crate) foreign: crate::xdg_foreign::Foreign,
     /// The system's cursor images, for named shapes and the compositor's
     /// own pointer.
     pub(crate) cursor_theme: crate::xcursor::CursorTheme,
@@ -175,6 +178,7 @@ impl State {
             primary: crate::primary_selection::PrimarySelections::default(),
             lock: crate::lock::Lock::default(),
             idle_inhibitors: crate::idle_inhibit::IdleInhibitors::default(),
+            foreign: crate::xdg_foreign::Foreign::default(),
             cursor_theme: crate::xcursor::CursorTheme::none(),
             grab: None,
             commit_counts: std::collections::BTreeMap::new(),
@@ -242,6 +246,16 @@ impl State {
             &wp_cursor_shape_manager_v1::INFO,
             crate::cursor_shape::CURSOR_SHAPE_VERSION,
             GlobalKind::CursorShapeManager,
+        );
+        self.add_global(
+            &zxdg_exporter_v2::INFO,
+            crate::xdg_foreign::XDG_FOREIGN_VERSION,
+            GlobalKind::Exporter,
+        );
+        self.add_global(
+            &zxdg_importer_v2::INFO,
+            crate::xdg_foreign::XDG_FOREIGN_VERSION,
+            GlobalKind::Importer,
         );
     }
 
@@ -528,6 +542,8 @@ impl State {
             }
             ObjectKind::SyncobjTimeline(timeline) => self.forget_timeline(*timeline),
             ObjectKind::IdleInhibitor(inhibitor) => self.forget_inhibitor(*inhibitor),
+            ObjectKind::Exported(export) => self.forget_export(*export),
+            ObjectKind::Imported(import) => self.forget_import(*import),
             _ => {}
         }
     }
@@ -699,6 +715,12 @@ impl State {
                 ObjectKind::CursorShapeDevice => {
                     wp_cursor_shape_device_v1::Request::decode(opcode, &mut args).map(Request::CursorShapeDevice)
                 }
+                ObjectKind::Exporter => zxdg_exporter_v2::Request::decode(opcode, &mut args).map(Request::Exporter),
+                ObjectKind::Importer => zxdg_importer_v2::Request::decode(opcode, &mut args).map(Request::Importer),
+                ObjectKind::Exported(export) => zxdg_exported_v2::Request::decode(opcode, &mut args)
+                    .map(|request| Request::Exported(*export, request)),
+                ObjectKind::Imported(import) => zxdg_imported_v2::Request::decode(opcode, &mut args)
+                    .map(|request| Request::Imported(*import, request)),
                 ObjectKind::DmabufFeedback => {
                     zwp_linux_dmabuf_feedback_v1::Request::decode(opcode, &mut args).map(Request::DmabufFeedback)
                 }
@@ -782,6 +804,10 @@ impl State {
                 self.cursor_shape_manager_request(client_id, id, version, request)?
             }
             Request::CursorShapeDevice(request) => self.cursor_shape_device_request(client_id, id, version, request)?,
+            Request::Exporter(request) => self.exporter_request(client_id, id, request)?,
+            Request::Importer(request) => self.importer_request(client_id, request)?,
+            Request::Exported(export, zxdg_exported_v2::Request::Destroy) => self.forget_export(export),
+            Request::Imported(import, request) => self.imported_request(client_id, id, import, request)?,
         }
         if destructor && let Some(client) = self.clients.get_mut(&client_id) {
             client.destroy(id);
@@ -873,6 +899,10 @@ enum Request {
     IdleInhibitor(crate::idle_inhibit::InhibitorId, zwp_idle_inhibitor_v1::Request),
     CursorShapeManager(wp_cursor_shape_manager_v1::Request),
     CursorShapeDevice(wp_cursor_shape_device_v1::Request),
+    Exporter(zxdg_exporter_v2::Request),
+    Importer(zxdg_importer_v2::Request),
+    Exported(crate::xdg_foreign::ExportId, zxdg_exported_v2::Request),
+    Imported(crate::xdg_foreign::ImportId, zxdg_imported_v2::Request),
     Presentation(wp_presentation::Request),
     ExplicitSync(wp_linux_drm_syncobj_manager_v1::Request),
     SyncobjSurface(SurfaceId, wp_linux_drm_syncobj_surface_v1::Request),

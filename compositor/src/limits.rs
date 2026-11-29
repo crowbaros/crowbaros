@@ -12,7 +12,8 @@
 //! - **Each client has a budget** of [`CLIENT_POOLS`] pools,
 //!   [`CLIENT_POOL_BYTES`] bytes of them mapped, and [`CLIENT_PIXEL_BYTES`]
 //!   bytes of pixels: the compositor copies each buffer a client commits,
-//!   and holds the copy until the next. A connection holds at most
+//!   and holds the copy until the next. It may hold [`CLIENT_EXPORTS`]
+//!   windows exported with xdg-foreign. A connection holds at most
 //!   `fulcrum_wire::socket::MAX_FDS_IN` descriptors that no message has taken yet.
 //!
 //! The reserve is kept at every place an app can make the compositor hold
@@ -78,6 +79,10 @@ pub const CLIENT_POOLS: usize = 128;
 pub const CLIENT_POOL_BYTES: usize = 8 * 1024 * 1024 * 1024;
 /// Bytes of pixels the compositor may hold for one client's surfaces.
 pub const CLIENT_PIXEL_BYTES: usize = 512 * 1024 * 1024;
+/// Windows one client may hold exported with xdg-foreign, each with a
+/// handle the compositor keeps: many more than an app that asks a portal
+/// for a dialog at a time needs.
+pub const CLIENT_EXPORTS: usize = 256;
 
 /// The descriptors this process may hold, as its soft limit says.
 pub fn descriptor_limit() -> usize {
@@ -108,6 +113,7 @@ pub enum OverBudget {
     Pools,
     PoolBytes,
     PixelBytes,
+    Exports,
 }
 
 impl std::fmt::Display for OverBudget {
@@ -117,6 +123,7 @@ impl std::fmt::Display for OverBudget {
             OverBudget::Pools => write!(f, "the client holds {CLIENT_POOLS} pools"),
             OverBudget::PoolBytes => write!(f, "the client holds {CLIENT_POOL_BYTES} bytes of shared memory"),
             OverBudget::PixelBytes => write!(f, "the client's surfaces hold {CLIENT_PIXEL_BYTES} bytes of pixels"),
+            OverBudget::Exports => write!(f, "the client holds {CLIENT_EXPORTS} exported windows"),
         }
     }
 }
@@ -227,6 +234,14 @@ impl State {
             .sum();
         if held.saturating_add(bytes) > CLIENT_POOL_BYTES {
             return Err(OverBudget::PoolBytes);
+        }
+        Ok(())
+    }
+
+    /// Whether a client may export one more window.
+    pub(crate) fn may_export(&self, client_id: ClientId) -> Result<(), OverBudget> {
+        if self.foreign.exports_held(client_id) >= CLIENT_EXPORTS {
+            return Err(OverBudget::Exports);
         }
         Ok(())
     }
