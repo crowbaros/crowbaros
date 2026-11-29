@@ -238,7 +238,8 @@ jobs:
 
   # Base's desktop helpers: the unlock helper, the launcher, the shell's
   # connection, and Ctrl+Alt+Del. Their tests serve real sockets and hash
-  # with libcrypt, which the runner has.
+  # with libcrypt, which the runner has. Then the portal's appearance
+  # backend, whose tests serve it on a private bus of their own.
   helpers:
     name: Desktop helpers
     needs: changes
@@ -262,6 +263,17 @@ jobs:
       - name: Test
         # One test starts the runner's own dbus-daemon, which it does only
         # where asked: never on a person's desktop by chance.
+        env:
+          CROWBAR_HOST_BUS_TESTS: "1"
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Test the portal's backend
+        working-directory: base/portal
+        # Its bus tests start a dbus-daemon of their own, so they run only
+        # where asked, as here on GitHub's runner.
         env:
           CROWBAR_HOST_BUS_TESTS: "1"
         run: |
@@ -419,9 +431,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .lab/base/target
-          key: base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock') }}-${{ github.sha }}
+          key: base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock') }}-
+            base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock') }}-
             base-build-
 
       # Cargo rebuilds a crate whose files are newer than its last build, and

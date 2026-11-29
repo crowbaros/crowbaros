@@ -13,7 +13,7 @@ import desktop_check
 import desktop_session
 import evidence
 import guest
-from scenarios import agent_threads, apps, shell
+from scenarios import agent_threads, apps, portal, shell
 import test_guest
 
 base = guest.void_base
@@ -723,6 +723,80 @@ class DrawerReachedLeverAndTyping(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             desktop_session.qmp_keys_for_text('bad\n')
+
+
+class PortalScenario(unittest.TestCase):
+    """The portal's scenario: what it reads from captures and the portal."""
+
+    def test_luminance_tells_a_dark_window_from_a_light_one(self):
+        self.assertAlmostEqual(portal.luminance(bytes([255, 255, 255] * 4)), 1.0)
+        self.assertAlmostEqual(portal.luminance(bytes([0, 0, 0] * 4)), 0.0)
+        self.assertLess(portal.luminance(bytes([0x24, 0x24, 0x24] * 4)), 0.35)
+        self.assertGreater(portal.luminance(bytes([0xfa, 0xfa, 0xfa] * 4)), 0.5)
+        self.assertEqual(portal.luminance(b''), 0.0)
+
+    def test_the_portals_answer_is_read_as_the_asking_app_prints_it(self):
+        monitor = (
+            "(objectpath '/org/freedesktop/portal/desktop/request/1_42/t',)\n"
+            "/org/freedesktop/portal/desktop/request/1_42/t: org.freedesktop.portal.Request.Response "
+            "(uint32 0, {'uris': <['file:///home/crowbar/portal-pick.txt']>, "
+            "'choices': <@a(ss) []>, 'current_filter': <('All Files', [(0, '*')])>})\n")
+        self.assertEqual(portal.response_uris(monitor), ('0', ['file:///home/crowbar/portal-pick.txt']))
+        cancelled = "/r: org.freedesktop.portal.Request.Response (uint32 1, @a{sv} {})\n"
+        self.assertEqual(portal.response_uris(cancelled), ('1', []))
+        self.assertIsNone(portal.response_uris("(objectpath '/r',)\n"))
+
+    @staticmethod
+    def screen(width, height, paint=()):
+        """A dark screen, with each (x, y, w, h, rgb) in `paint` drawn on it."""
+        pixels = bytearray(bytes([10, 14, 20]) * (width * height))
+        for x, y, w, h, rgb in paint:
+            for row in range(y, y + h):
+                start = (row * width + x) * 3
+                pixels[start:start + w * 3] = bytes(rgb) * w
+        return bytes(pixels)
+
+    def test_the_window_is_found_by_what_its_opening_changed(self):
+        desktop = self.screen(400, 300)
+        # The bar's title changes a little; the window, all of its area.
+        shown = self.screen(400, 300, [(150, 2, 40, 10, (200, 200, 200)),
+                                       (60, 50, 220, 180, (0x24, 0x24, 0x24))])
+        self.assertEqual(portal.window_area(desktop, shown, 400, 300, least=50, inset=6),
+                         (66, 56, 208, 168))
+        area = portal.window_area(desktop, shown, 400, 300, least=50)
+        inside = portal.crop(shown, 400, area)
+        self.assertEqual(len(inside), area[2] * area[3] * 3)
+        self.assertEqual(set(inside), {0x24})
+
+    def test_the_shell_and_wallpaper_are_not_read_as_the_window(self):
+        desktop = self.screen(400, 300)
+        window = (60, 50, 220, 180, (0x24, 0x24, 0x24))
+        area = portal.window_area(desktop, self.screen(400, 300, [window]), 400, 300, least=50)
+        # The bar turns light and a wide strip of wallpaper changes; inside
+        # the window it is still dark.
+        later = self.screen(400, 300, [(0, 0, 400, 20, (250, 250, 250)), (0, 250, 400, 50, (250, 250, 250)),
+                                       window])
+        self.assertLess(portal.luminance(portal.crop(later, 400, area)), portal.DARK)
+        self.assertGreater(portal.luminance(later), 0.15)
+
+    def test_no_window_is_found_where_nothing_opened(self):
+        desktop = self.screen(400, 300)
+        self.assertIsNone(portal.window_area(desktop, desktop, 400, 300))
+        title = self.screen(400, 300, [(150, 2, 40, 10, (200, 200, 200))])
+        self.assertIsNone(portal.window_area(desktop, title, 400, 300, least=50))
+
+    def test_the_app_is_one_process_only_when_pgrep_prints_one(self):
+        self.assertEqual(portal.one_pid('1088\n'), '1088')
+        self.assertEqual(portal.one_pid(''), '')
+        self.assertEqual(portal.one_pid('1088\n1090\n'), '')
+        self.assertEqual(portal.one_pid('pgrep: bad\n'), '')
+
+    def test_only_portal_runs_the_portal_scenario_alone(self):
+        self.assertIs(desktop_check.ONLY['portal'], desktop_check.run_portal)
+
+    def test_the_lab_image_has_libadwaitas_demo(self):
+        self.assertIn('libadwaita-demo', base.CFG['lab_packages'])
+        self.assertEqual(portal.APP, '/usr/bin/adwaita-1-demo')
 
 
 if __name__ == '__main__':

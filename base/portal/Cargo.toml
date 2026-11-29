@@ -1,0 +1,16 @@
+[package]
+name = "crowbar-portal"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Base's backend for the portal's Settings: reports the person's saved appearance, dark or light, and tells apps when it changes. Part of Base."
+
+[[bin]]
+name = "crowbar-portal"
+path = "src/main.rs"
+
+[dependencies]
+crowbar-theme = { path = "../../libs/crowbar-theme" }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+zvariant = "5"

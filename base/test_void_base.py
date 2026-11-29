@@ -522,7 +522,7 @@ class Desktop(BuildFixture):
         self.envs.clear()
         image.build(lab_account=True)
         _, lab = self.image_step()
-        self.assertEqual(lab['LAB_PACKAGES'].split(), ['python3', 'wl-clipboard'])
+        self.assertEqual(lab['LAB_PACKAGES'].split(), ['python3', 'wl-clipboard', 'libadwaita-demo'])
         self.assertEqual(lab['XBPS'], '/xbps-static/usr/bin')
         self.assertTrue(lab['STUB_MODEL'].endswith('lab/void/stub_model.py'))
         self.assertEqual(lab['OPENCODE'], '/opencode')
@@ -1130,6 +1130,163 @@ class SessionBusChecks(unittest.TestCase):
         self.assertEqual(self.login(me, DBUS_SESSION_BUS_ADDRESS='unix:path=/tmp/mine'),
                          [f'/run/user/{me}', 'unix:path=/tmp/mine'])
 
+
+class PortalChecks(unittest.TestCase):
+    """The portal, its GTK backend, and ours (ADR 0041)."""
+
+    UID = image.PERSON_UID
+    FILE_CHOOSER = "the portal offers apps a file picker from GTK's backend, as the person, and only the portals Base serves"
+    APPEARANCE = "the portal reports the saved appearance, dark or light, and tells apps when it changes"
+
+    def setUp(self):
+        self.checks = {name: (command, ok, as_person)
+                       for name, command, ok, *as_person in boot_checks.CHECKS}
+
+    def good_appearance(self):
+        return '\n'.join([
+            'had 0', 'initial 1', 'dark 1', 'light 2', 'restored 1', 'signals 2 1 ',
+            'namespaces org.freedesktop.appearance ',
+            f'backend {self.UID} {boot_checks.BUS_ADDRESS}', 'desktop CrowbarOS',
+        ]) + '\n'
+
+    def test_both_run_as_the_person_and_before_the_bus_is_killed(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        kill = names.index('the launcher starts the session bus again after a kill, and logs it')
+        for name in (self.FILE_CHOOSER, self.APPEARANCE):
+            command, _, as_person = self.checks[name]
+            self.assertEqual(as_person, ['person'], name)
+            self.assertLess(names.index(name), kill, name)
+            self.assertNotIn('session bus', name)
+        # GTK's backend runs before the settings are read, so it would
+        # answer them if the portals file let it.
+        self.assertLess(names.index(self.FILE_CHOOSER), names.index(self.APPEARANCE))
+        command = self.checks[self.APPEARANCE][0]
+        self.assertIn('org.freedesktop.portal.Settings.ReadOne string:org.freedesktop.appearance '
+                      'string:color-scheme', command)
+        self.assertIn("member='SettingChanged'", command)
+        # The monitor writes in the folder the appearance is saved in, which
+        # a person who never saved one does not have yet.
+        self.assertLess(command.index('mkdir -p "$d"; dbus-monitor'), command.index('save dark'))
+
+    def test_the_schemes_apps_are_told_of(self):
+        self.assertEqual(boot_checks.changes(['1', '1', '2', '1']), ['2', '1'])
+        self.assertEqual(boot_checks.changes(['2', '1', '2', '2']), ['1', '2'])
+        self.assertEqual(boot_checks.changes(['1']), [])
+
+    def test_the_portal_follows_the_saved_appearance(self):
+        ok = self.checks[self.APPEARANCE][1]
+        good = self.good_appearance()
+        self.assertTrue(ok(good))
+        # Light saved before: dark, then light, then light again, told twice.
+        self.assertTrue(ok(good.replace('had 0', 'had 1').replace('initial 1', 'initial 2')
+                           .replace('restored 1', 'restored 2').replace('signals 2 1', 'signals 1 2')))
+        for before, after in (('dark 1', 'dark 2'), ('light 2', 'light 1'), ('light 2', 'light Error'),
+                              ('restored 1', 'restored 2'), ('initial 1', 'initial 0'),
+                              ('initial 1', 'initial org.freedesktop.portal.Error.NotFound'),
+                              # Nothing saved, yet light: not the default dark.
+                              ('initial 1', 'initial 2'),
+                              ('signals 2 1', 'signals 2'), ('signals 2 1', 'signals 2 2 1'),
+                              ('signals 2 1', 'signals '),
+                              ('namespaces org.freedesktop.appearance',
+                               'namespaces org.freedesktop.appearance org.gnome.desktop.interface'),
+                              ('namespaces org.freedesktop.appearance', 'namespaces '),
+                              (f'backend {self.UID}', 'backend 0'),
+                              (boot_checks.BUS_ADDRESS, 'unix:path=/tmp/other'),
+                              ('desktop CrowbarOS', 'desktop GNOME')):
+            self.assertFalse(ok(good.replace(before, after)), (before, after))
+        self.assertFalse(ok(''))
+
+    def test_a_service_s_bus_is_read_without_the_id_the_bus_adds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = subprocess.run(
+                ['env', '-i', 'PATH=/usr/bin:/bin', f'HOME={tmp}',
+                 f'DBUS_SESSION_BUS_ADDRESS={boot_checks.BUS_ADDRESS},guid=05a60d1f', 'sh', '-c',
+                 boot_checks.PORTAL_IN_GUEST + 'sleep 7.0314 & proc "sleep 7.0314"; kill $!'],
+                text=True, capture_output=True, check=True).stdout
+        self.assertEqual(out.split(), [str(os.getuid()), boot_checks.BUS_ADDRESS])
+
+    def test_the_portal_offers_a_file_chooser_from_gtk(self):
+        ok = self.checks[self.FILE_CHOOSER][1]
+        good = ('gtk org.freedesktop.DBus.Introspectable org.freedesktop.impl.portal.FileChooser '
+                'org.freedesktop.impl.portal.Settings \n'
+                'portal org.freedesktop.portal.FileChooser org.freedesktop.portal.OpenURI '
+                'org.freedesktop.portal.Settings org.freedesktop.portal.Trash \n'
+                f'gtk-process {self.UID} {boot_checks.BUS_ADDRESS}\n')
+        self.assertTrue(ok(good))
+        for before, after in (('org.freedesktop.portal.FileChooser ', ''),
+                              ('org.freedesktop.portal.Settings ', ''),
+                              ('org.freedesktop.portal.OpenURI ', ''),
+                              ('org.freedesktop.impl.portal.FileChooser ', ''),
+                              (f'gtk-process {self.UID}', 'gtk-process 0'),
+                              (f'gtk-process {self.UID} {boot_checks.BUS_ADDRESS}', 'gtk-process ')):
+            self.assertFalse(ok(good.replace(before, after)), before)
+        # A portal whose backend the portals file does not name is not offered.
+        for name in ('Print', 'Notification', 'Inhibit', 'Account', 'Email', 'DynamicLauncher'):
+            offered = good.replace('org.freedesktop.portal.Trash', f'org.freedesktop.portal.{name}')
+            self.assertFalse(ok(offered), name)
+
+    def test_the_check_saves_the_appearance_as_studio_settings_does(self):
+        with tempfile.TemporaryDirectory() as home:
+            subprocess.run(
+                ['env', '-i', 'PATH=/usr/bin:/bin', f'HOME={home}', 'sh', '-c',
+                 boot_checks.PORTAL_IN_GUEST + 'save light'], check=True)
+            saved = Path(home) / '.config/crowbaros/appearance.json'
+            self.assertEqual(json.loads(saved.read_text()), {
+                'schema_version': 1, 'theme': 'light', 'wallpaper': 'signal-feather',
+                'studio': False, 'reduced_motion': True})
+            self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(sorted(p.name for p in saved.parent.iterdir()), ['appearance.json'])
+
+    def test_the_image_carries_the_portal_its_backends_and_the_portals_file(self):
+        packages = rootfs.CFG['packages']
+        self.assertIn('xdg-desktop-portal', packages)
+        self.assertIn('xdg-desktop-portal-gtk', packages)
+        self.assertIn(('base/portal', 'portal'), image.PROJECTS)
+        self.assertEqual(image.PROGRAMS['crowbar-portal'], 'base/portal')
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        for source, target in (
+                ('crowbaros-portals.conf', '/usr/share/xdg-desktop-portal/crowbaros-portals.conf'),
+                ('crowbar.portal', '/usr/share/xdg-desktop-portal/portals/crowbar.portal'),
+                ('org.freedesktop.impl.portal.desktop.crowbar.service',
+                 '/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.crowbar.service')):
+            self.assertIn(f'"$DESKTOP/{source}"', script)
+            self.assertIn(f'"$R{target}"', script)
+
+    def ini(self, name):
+        """A desktop file's keys, by section, without its comments."""
+        sections, section = {}, None
+        for line in (rootfs.HERE / 'desktop' / name).read_text().splitlines():
+            if not line.strip() or line.startswith('#'):
+                continue
+            if line.startswith('['):
+                section = sections.setdefault(line.strip('[]'), {})
+            else:
+                key, _, value = line.partition('=')
+                section[key] = value
+        return sections
+
+    def test_settings_come_from_our_backend_and_file_pickers_from_gtks(self):
+        # The portal finds the file by the desktop's name in the apps'
+        # environment, XDG_CURRENT_DESKTOP, in lower case (portals.conf(5)).
+        # It asks the default backend for settings as well as the named
+        # one, and GTK's serves any portal not named as a last resort, so
+        # there is none. GTK's chooses an app for OpenURI, which the portal
+        # offers only with an AppChooser backend. Nothing else has one: no
+        # yes-or-no dialogs, and no app adding launcher entries.
+        self.assertEqual(self.ini('crowbaros-portals.conf')['preferred'], {
+            'default': 'none',
+            'org.freedesktop.impl.portal.Settings': 'crowbar',
+            'org.freedesktop.impl.portal.FileChooser': 'gtk',
+            'org.freedesktop.impl.portal.AppChooser': 'gtk',
+        })
+        name = 'org.freedesktop.impl.portal.desktop.crowbar'
+        self.assertEqual(self.ini('crowbar.portal'), {'portal': {
+            'DBusName': name, 'Interfaces': 'org.freedesktop.impl.portal.Settings;'}})
+        self.assertEqual(self.ini(f'{name}.service'), {'D-BUS Service': {
+            'Name': name, 'Exec': '/usr/local/bin/crowbar-portal'}})
+        self.assertIn('crowbar-portal', image.PROGRAMS)
+        self.assertIn('XDG_CURRENT_DESKTOP", "CrowbarOS"',
+                      (rootfs.ROOT / 'base/helpers/src/launcher/app.rs').read_text())
 
 class RebootCheck(unittest.TestCase):
     def setUp(self):

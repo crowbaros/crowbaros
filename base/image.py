@@ -24,6 +24,7 @@ PROJECTS = [
     ("apps/editor", ""), ("apps/monitor", ""), ("apps/viewer", ""),
     ("apps/calc", ""), ("apps/theme-studio", ""), ("libs/crowbar-calc", ""),
     ("apps/studio-settings", ""), ("base/helpers", "helpers"), ("lever", "lever"),
+    ("base/portal", "portal"),
 ]
 # The programs the image holds, and the project each comes from. The probe is
 # Fulcrum's test client. The helpers are the desktop's four helpers in one
@@ -37,6 +38,7 @@ PROGRAMS = {
     "crowbaros-studio-settings": "apps/studio-settings",
     "crowbar-helpers": "base/helpers", "crowbar-lever": "lever",
     "crowbar-agent": "lever",
+    "crowbar-portal": "base/portal",
 }
 
 # What the host needs, as (command or file, the Arch package that provides it).
