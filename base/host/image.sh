@@ -132,6 +132,11 @@ install -D -m 644 "$DESKTOP/crowbaros-portals.conf" "$R/usr/share/xdg-desktop-po
 install -D -m 644 "$DESKTOP/crowbar.portal" "$R/usr/share/xdg-desktop-portal/portals/crowbar.portal"
 install -D -m 644 "$DESKTOP/org.freedesktop.impl.portal.desktop.crowbar.service" \
   "$R/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.crowbar.service"
+# The person's keyring takes their password (ADR 0041): the unlock helper
+# unlocks it with the one typed at the lock screen, and `passwd` gives it the
+# new password when the login's changes.
+test -f "$R/usr/lib/security/pam_gnome_keyring.so"
+printf 'password\toptional\tpam_gnome_keyring.so\n' >> "$R/etc/pam.d/passwd"
 install -d "$R/usr/share/crowbaros-shell" "$R/usr/share/applications" "$R/usr/share/fonts/crowbaros" "$R/usr/share/icons/default"
 install -m 644 "$REPO_ROOT/apps/shell/assets/wallpaper.png" "$REPO_ROOT/apps/shell/assets/nightwatch.png" "$REPO_ROOT/apps/shell/assets/mark.png" "$REPO_ROOT/apps/shell/assets/quiet-signal.png" "$R/usr/share/crowbaros-shell/"
 install -m 644 "$REPO_ROOT/apps/studio-settings/packaging/com.crowbaros.StudioSettings.desktop" "$R/usr/share/applications/"

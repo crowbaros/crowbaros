@@ -443,6 +443,86 @@ def portal_offers_a_file_chooser(out):
             and not any(name in portal for name in PORTALS_WITH_NO_BACKEND)
             and "org.freedesktop.impl.portal.FileChooser" in gtk
             and (only(lines, "gtk-process") or "").split() == [str(image.PERSON_UID), BUS_ADDRESS])
+# The person's keyring (ADR 0041), which the unlock helper unlocks. Each
+# check runs a step of the guest script.
+KEYRING_CHECK_PATH = rootfs.HERE / "checks/keyring_check.sh"
+KEYRING_CHECK = (
+    f"PERSON_UID={image.PERSON_UID}\n"
+    f"LAB_PASSWORD={shlex.quote(image.LAB_ACCOUNT['password'])}\n"
+    + KEYRING_CHECK_PATH.read_text()
+)
+# What the guest script stores and reads back, and the daemon the unlock
+# helper leaves running, with the password on its input and not here.
+KEYRING_SECRET = "stored-by-the-boot-check"
+KEYRING_DAEMON = "/usr/bin/gnome-keyring-daemon --replace --unlock --components=secrets"
+UNLOCKED = '{"ok":true}'
+
+
+def keyring_step(step):
+    """The guest command that runs one step of the keyring's checks."""
+    return KEYRING_CHECK + f"\nstep_{step}\n"
+
+
+def keyring_locked_before_unlock(out):
+    """Whether, before any unlock, the person has no keyring, an app reads
+    no secret, and the unlock helper has unlocked nothing."""
+    lines = labelled(out)
+    lookup = only(lines, "lookup")
+    return lookup is not None and lookup != "0" and only(lines, "secret") == "" \
+        and only(lines, "keyrings") == "0" and only(lines, "unlocks") == "0"
+
+
+def keyring_made_by_unlock(out):
+    """Whether the password sent as the shell sends it unlocked the desktop
+    and made the person's keyring, theirs alone, where a secret stored through
+    libsecret reads back, with the daemon the helper started running as the
+    person, given no password in its arguments."""
+    lines = labelled(out)
+    return (only(lines, "password") == "0" and only(lines, "reply") == UNLOCKED
+            and only(lines, "keyring") == "KEYRING unlocked" and only(lines, "locked") == "false"
+            and only(lines, "store") == "0" and only(lines, "lookup") == KEYRING_SECRET
+            and only(lines, "file") == f"{image.LAB_ACCOUNT['name']} 600"
+            and only(lines, "daemon-uid") == str(image.PERSON_UID)
+            and (only(lines, "daemon") or "").strip() == KEYRING_DAEMON)
+
+
+def keyring_unlocked_again(out):
+    """Whether the daemon the bus starts in place of a killed one is locked,
+    and the unlock helper unlocks it, so the secret reads back with no
+    prompt."""
+    lines = labelled(out)
+    return (only(lines, "restarted-locked") == "true" and only(lines, "restarted") == "yes"
+            and only(lines, "reply") == UNLOCKED and only(lines, "keyring") == "KEYRING unlocked"
+            and only(lines, "locked") == "false" and only(lines, "lookup") == KEYRING_SECRET
+            and only(lines, "prompts") == "0")
+
+
+def password_in_no_arguments_or_log(out):
+    """Whether the check's password, 24 characters, is in no process's
+    arguments and no file under /var/log, of which some were read."""
+    lines = labelled(out)
+    return (only(lines, "length") == "24" and only(lines, "arguments") == "0"
+            and only(lines, "logs") == "0" and only(lines, "files") == "1")
+
+
+def keyring_stays_locked_when_passwords_differ(out):
+    """Whether a login password that is not the keyring's unlocks the desktop,
+    and the helper logs that the keyring stayed locked."""
+    lines = labelled(out)
+    return (only(lines, "reply") == UNLOCKED
+            and only(lines, "keyring") == "KEYRING stayed locked: its password is not the login's"
+            and only(lines, "locked") == "true")
+
+
+def passwd_rekeys_the_keyring(out):
+    """Whether `passwd` as the person gave the keyring their new password, so
+    the helper unlocks it with that one and the secret reads back, and
+    whether locking the desktop then leaves the keyring unlocked."""
+    lines = labelled(out)
+    return (only(lines, "passwd") == "0" and only(lines, "restarted-locked") == "true"
+            and only(lines, "reply") == UNLOCKED and only(lines, "keyring") == "KEYRING unlocked"
+            and only(lines, "lookup") == KEYRING_SECRET and only(lines, "lock") == "0"
+            and only(lines, "locked-after-lock") == "false")
 
 
 # Retired Pi Durable Harness, Node.js, and `crowbar-agent` service artifacts
@@ -791,6 +871,28 @@ CHECKS = [
      "\"/proc/$(pgrep -u \"$(id -u)\" -x -f /usr/libexec/xdg-desktop-portal | head -n 1)/environ\" "
      "| sed -n 's/^XDG_CURRENT_DESKTOP=//p')\"",
      lambda out: portal_follows_the_appearance(out), "person"),
+
+    # The person's keyring (ADR 0041), on the bus, before the bus's kill.
+    # The first comes before anything unlocks; the last leaves the lab's
+    # password in place, and the desktop locked.
+    ("before any unlock, the person has no keyring and an app reads no secret",
+     keyring_step("before"),
+     lambda out: keyring_locked_before_unlock(out)),
+    ("the unlock helper makes the person's keyring with their password, and a stored secret reads back",
+     keyring_step("unlock"),
+     lambda out: keyring_made_by_unlock(out)),
+    ("a keyring daemon started again is locked until the unlock helper unlocks it, with no prompt",
+     keyring_step("restart"),
+     lambda out: keyring_unlocked_again(out)),
+    ("the person's password is in no process's arguments and no log",
+     keyring_step("hidden"),
+     lambda out: password_in_no_arguments_or_log(out)),
+    ("a login password that is not the keyring's unlocks the desktop, and the keyring stays locked",
+     keyring_step("differ"),
+     lambda out: keyring_stays_locked_when_passwords_differ(out)),
+    ("passwd gives the keyring the person's new password, and locking the desktop leaves it unlocked",
+     keyring_step("passwd"),
+     lambda out: passwd_rekeys_the_keyring(out)),
     ("the launcher starts the session bus again after a kill, and logs it",
      PERSON_IN_GUEST + BUS_IN_GUEST
      + "l=$(launcher); b=$(bus); kill -KILL \"$b\"; a=; "
