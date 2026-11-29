@@ -1146,7 +1146,7 @@ class PortalChecks(unittest.TestCase):
         return '\n'.join([
             'had 0', 'initial 1', 'dark 1', 'light 2', 'restored 1', 'signals 2 1 ',
             'namespaces org.freedesktop.appearance ',
-            f'backend {self.UID} /usr/bin/dbus-daemon', 'desktop CrowbarOS',
+            f'backend {self.UID} {boot_checks.BUS_ADDRESS}', 'desktop CrowbarOS',
         ]) + '\n'
 
     def test_both_run_as_the_person_and_before_the_bus_is_killed(self):
@@ -1164,6 +1164,9 @@ class PortalChecks(unittest.TestCase):
         self.assertIn('org.freedesktop.portal.Settings.ReadOne string:org.freedesktop.appearance '
                       'string:color-scheme', command)
         self.assertIn("member='SettingChanged'", command)
+        # The monitor writes in the folder the appearance is saved in, which
+        # a person who never saved one does not have yet.
+        self.assertLess(command.index('mkdir -p "$d"; dbus-monitor'), command.index('save dark'))
 
     def test_the_schemes_apps_are_told_of(self):
         self.assertEqual(boot_checks.changes(['1', '1', '2', '1']), ['2', '1'])
@@ -1188,7 +1191,7 @@ class PortalChecks(unittest.TestCase):
                                'namespaces org.freedesktop.appearance org.gnome.desktop.interface'),
                               ('namespaces org.freedesktop.appearance', 'namespaces '),
                               (f'backend {self.UID}', 'backend 0'),
-                              ('/usr/bin/dbus-daemon', '/usr/local/bin/crowbar-helpers'),
+                              (boot_checks.BUS_ADDRESS, 'unix:path=/tmp/other'),
                               ('desktop CrowbarOS', 'desktop GNOME')):
             self.assertFalse(ok(good.replace(before, after)), (before, after))
         self.assertFalse(ok(''))
@@ -1198,13 +1201,13 @@ class PortalChecks(unittest.TestCase):
         good = ('gtk org.freedesktop.DBus.Introspectable org.freedesktop.impl.portal.FileChooser '
                 'org.freedesktop.impl.portal.Settings \n'
                 'portal org.freedesktop.portal.FileChooser org.freedesktop.portal.Settings \n'
-                f'gtk-process {self.UID} /usr/bin/dbus-daemon\n')
+                f'gtk-process {self.UID} {boot_checks.BUS_ADDRESS}\n')
         self.assertTrue(ok(good))
         for before, after in (('org.freedesktop.portal.FileChooser ', ''),
                               ('org.freedesktop.portal.Settings ', ''),
                               ('org.freedesktop.impl.portal.FileChooser ', ''),
                               (f'gtk-process {self.UID}', 'gtk-process 0'),
-                              (f'gtk-process {self.UID} /usr/bin/dbus-daemon', 'gtk-process ')):
+                              (f'gtk-process {self.UID} {boot_checks.BUS_ADDRESS}', 'gtk-process ')):
             self.assertFalse(ok(good.replace(before, after)), before)
 
     def test_the_check_saves_the_appearance_as_studio_settings_does(self):
@@ -1250,8 +1253,17 @@ class PortalChecks(unittest.TestCase):
     def test_settings_come_from_our_backend_alone_and_the_rest_from_gtks(self):
         # The portal finds the file by the desktop's name in the apps'
         # environment, XDG_CURRENT_DESKTOP, in lower case (portals.conf(5)).
-        self.assertEqual(self.ini('crowbaros-portals.conf'), {'preferred': {
-            'default': 'gtk', 'org.freedesktop.impl.portal.Settings': 'crowbar'}})
+        preferred = self.ini('crowbaros-portals.conf')['preferred']
+        self.assertEqual(preferred['org.freedesktop.impl.portal.Settings'], 'crowbar')
+        self.assertEqual(preferred['org.freedesktop.impl.portal.FileChooser'], 'gtk')
+        # The portal asks the default backend for settings as well as the
+        # named one, so there is none, and GTK's is named for each portal
+        # it serves, never Settings.
+        self.assertEqual(preferred['default'], 'none')
+        self.assertEqual({k for k, v in preferred.items() if v == 'crowbar'},
+                         {'org.freedesktop.impl.portal.Settings'})
+        for portal in ('Settings', 'Wallpaper', 'Lockdown'):
+            self.assertNotEqual(preferred.get(f'org.freedesktop.impl.portal.{portal}'), 'gtk', portal)
         name = 'org.freedesktop.impl.portal.desktop.crowbar'
         self.assertEqual(self.ini('crowbar.portal'), {'portal': {
             'DBusName': name, 'Interfaces': 'org.freedesktop.impl.portal.Settings;'}})

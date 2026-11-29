@@ -260,7 +260,8 @@ starts each, as the person and in the apps' environment, when an app first
 asks.
 
 - GTK's backend, `xdg-desktop-portal-gtk`, opens file pickers, and serves the
-  other portals it has.
+  other portals it has, but for its settings, wallpaper, and lockdown, which
+  are GNOME's.
 - Ours, `crowbar-portal` ([`portal/`](portal/README.md)), answers how the
   desktop looks. It reports the appearance the person saved in Studio
   Settings as the portal's colour scheme: Dark and Studio mode are dark, Light
@@ -270,8 +271,10 @@ asks.
   turns dark or light with no restart.
 - `crowbaros-portals.conf`, in `/usr/share/xdg-desktop-portal`, says which
   backend serves what. The portal finds it by the desktop's name in
-  `XDG_CURRENT_DESKTOP`, `CrowbarOS`, in lower case. Settings come from ours alone: GTK's
-  would report GNOME's, which nothing in CrowbarOS sets.
+  `XDG_CURRENT_DESKTOP`, `CrowbarOS`, in lower case. It names GTK's backend
+  for each portal it serves, with no default: the portal asks the default
+  backend for settings as well, and GTK's would report GNOME's, which nothing
+  in CrowbarOS sets. So settings come from ours alone.
 
 The picker is GTK's own window. It is not yet attached to the window that
 asked for it, as Fulcrum does not offer `xdg-foreign`.

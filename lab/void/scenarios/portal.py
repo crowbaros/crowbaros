@@ -83,7 +83,8 @@ def _as_app(command):
 
 
 def _start_app(session, command, out):
-    session.run('setsid -f sh -c ' + shlex.quote(_as_app(command) + f' >{out} 2>&1 </dev/null'))
+    # The redirections are setsid's own, so SSH is not kept waiting on them.
+    session.run('setsid -f sh -c ' + shlex.quote(_as_app(command)) + f' >{out} 2>&1 </dev/null')
 
 
 def _client(session, cls):
