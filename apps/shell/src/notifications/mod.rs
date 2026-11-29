@@ -92,6 +92,9 @@ impl Hide {
 pub struct Cards {
     shown: Vec<Card>,
     seq: u64,
+    /// The connection of the service the cards came from, which hears
+    /// when they go.
+    from: u64,
 }
 
 impl Cards {
@@ -162,6 +165,16 @@ impl Cards {
     }
 
     /// Removes every card, and says which.
+    pub fn from(&self) -> u64 {
+        self.from
+    }
+
+    /// The service the next cards come from. The shell takes the last
+    /// one's cards down before a new one's come.
+    pub fn set_from(&mut self, number: u64) {
+        self.from = number;
+    }
+
     pub fn clear(&mut self) -> Vec<u32> {
         self.shown.drain(..).map(|c| c.id).collect()
     }

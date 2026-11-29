@@ -168,8 +168,9 @@ fn may_show(model: &Entity<Model>, cx: &App) -> bool {
 }
 
 fn answer(model: &Entity<Model>, id: u32, reason: CloseReason, cx: &App) {
-    if let Some(link) = &model.read(cx).notify_link {
-        link.closed(id, reason);
+    let model = model.read(cx);
+    if let Some(link) = &model.notify_link {
+        link.closed(model.notifications.from(), id, reason);
     }
 }
 
@@ -193,6 +194,7 @@ pub fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: &mut Ap
     if !link.is_live(number) {
         return;
     }
+    model.update(cx, |m, _| m.notifications.set_from(number));
     match message {
         ToShell::Show {
             id,

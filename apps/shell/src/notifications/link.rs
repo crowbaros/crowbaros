@@ -35,10 +35,11 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// holds up no other, and many cannot start many threads.
 const MAX_HANDSHAKES: usize = 4;
 
-/// The most cards one connection may ask for at once, and then how many a
-/// second. These are the service's own bound for all apps together, so the
-/// service never meets them: a peer that speaks for itself does.
-const SHOW_BURST: u64 = 20;
+/// The most cards the service may ask for at once, and then how many a
+/// second, across its connections, so connecting again earns nothing. Twice
+/// the service's own bound for all apps together, so the service, read late,
+/// never meets it: a peer that speaks for itself does.
+const SHOW_BURST: u64 = 40;
 const SHOWS_PER_SECOND: u64 = 4;
 
 /// What a connection may still ask to show, in thousandths of a card, so it
@@ -78,16 +79,20 @@ type Current = Arc<Mutex<Option<(u64, UnixStream)>>>;
 /// What the interface holds of the link.
 #[derive(Clone)]
 pub struct Link {
-    answers: SyncSender<ToService>,
+    /// Answers, each with the connection it is for.
+    answers: SyncSender<(u64, ToService)>,
+    budget: Arc<Mutex<ShowBudget>>,
     pending: Arc<AtomicUsize>,
     /// The number of the connected service, or 0 with none.
     live: Arc<AtomicU64>,
 }
 
 impl Link {
-    /// Tells the service a card went away, or was never drawn.
-    pub fn closed(&self, id: u32, reason: CloseReason) {
-        let _ = self.answers.try_send(ToService::Closed { id, reason });
+    /// Tells service `number` a card went away, or was never drawn. A
+    /// service that took its place does not hear it: it may have given the
+    /// same ID to a card of its own.
+    pub fn closed(&self, number: u64, id: u32, reason: CloseReason) {
+        let _ = self.answers.try_send((number, ToService::Closed { id, reason }));
     }
 
     /// Whether a message read from service `number` is from the one
@@ -137,6 +142,7 @@ pub fn start(path: &Path, person: Option<u32>, tx: Sender) -> std::io::Result<Li
     let (answers, waiting) = sync_channel(MAX_ANSWERS);
     let link = Link {
         answers,
+        budget: Arc::new(Mutex::new(ShowBudget::new(Instant::now()))),
         pending,
         live: Arc::new(AtomicU64::new(0)),
     };
@@ -151,12 +157,13 @@ pub fn start(path: &Path, person: Option<u32>, tx: Sender) -> std::io::Result<Li
     Ok(link)
 }
 
-fn write_answers(waiting: &Receiver<ToService>, current: &Current) {
-    for answer in waiting {
-        let stream = current
-            .lock()
-            .ok()
-            .and_then(|c| c.as_ref().and_then(|(_, s)| s.try_clone().ok()));
+fn write_answers(waiting: &Receiver<(u64, ToService)>, current: &Current) {
+    for (number, answer) in waiting {
+        let stream = current.lock().ok().and_then(|c| {
+            c.as_ref()
+                .filter(|(n, _)| *n == number)
+                .and_then(|(_, s)| s.try_clone().ok())
+        });
         if let Some(mut stream) = stream {
             let _ = stream.set_write_timeout(Some(DEADLINE));
             let _ = write_frame(&mut stream, &answer);
@@ -236,19 +243,18 @@ fn handshake(stream: &mut UnixStream) -> Result<(), FrameError> {
 /// Reads the service's frames until it goes, or sends one the shell does
 /// not take, and passes each to the interface while few enough wait.
 fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &Link, tx: &Sender) {
-    let mut budget = ShowBudget::new(Instant::now());
     while let Ok(message) = read_frame::<ToShell>(&mut stream, MAX_FRAME) {
         // A flood is bounded here too, whatever is on the other end.
         if let ToShell::Show { id, .. } = message
-            && !budget.take(Instant::now())
+            && !link.budget.lock().is_ok_and(|mut b| b.take(Instant::now()))
         {
-            link.closed(id, CloseReason::Undefined);
+            link.closed(number, id, CloseReason::Undefined);
             continue;
         }
         if link.pending.fetch_add(1, Ordering::AcqRel) >= MAX_PENDING {
             link.taken();
             if let ToShell::Show { id, .. } = message {
-                link.closed(id, CloseReason::Undefined);
+                link.closed(number, id, CloseReason::Undefined);
             }
             continue;
         }
@@ -334,15 +340,16 @@ mod tests {
         assert_eq!(mode, 0o660);
         let mut service = connect(&path);
         service.write_frame(&show(5)).unwrap();
-        match next(&mut rx) {
+        let number = match next(&mut rx) {
             Event::Notification(number, message) => {
                 assert!(link.is_live(number));
                 assert_eq!(message, show(5));
+                number
             }
             other => panic!("unexpected {other:?}"),
-        }
+        };
         link.taken();
-        link.closed(5, CloseReason::Dismissed);
+        link.closed(number, 5, CloseReason::Dismissed);
         let answer: ToService = service.read_frame().unwrap();
         assert_eq!(
             answer,
@@ -413,21 +420,65 @@ mod tests {
         let path = temp_sock("burst");
         let (tx, mut rx) = events::channel();
         let link = start(&path, None, tx).unwrap();
+        // One card is left of the burst; it refills by a card each 250 ms.
+        link.budget.lock().unwrap().held = 1000;
         let mut peer = connect(&path);
-        // The interface takes each card as it comes, so only the burst bounds them.
-        let mut passed = 0;
-        for id in 0..(SHOW_BURST as u32) {
-            peer.write_frame(&show(id)).unwrap();
-            assert!(matches!(next(&mut rx), Event::Notification(..)));
-            link.taken();
-            passed += 1;
-        }
-        let over = SHOW_BURST as u32 + 100;
-        peer.write_frame(&show(over)).unwrap();
+        peer.write_frame(&show(1)).unwrap();
+        assert!(matches!(next(&mut rx), Event::Notification(..)));
+        link.taken();
+        peer.write_frame(&show(2)).unwrap();
         let ToService::Closed { id, reason } = peer.read_frame().unwrap();
-        assert_eq!((id, reason), (over, CloseReason::Undefined));
+        assert_eq!((id, reason), (2, CloseReason::Undefined));
         assert!(rx.try_recv().is_err());
-        assert_eq!(passed, SHOW_BURST as u32);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_answer_for_a_replaced_service_does_not_reach_the_one_that_took_its_place() {
+        let path = temp_sock("stale-answer");
+        let (tx, mut rx) = events::channel();
+        let link = start(&path, None, tx).unwrap();
+        let mut first = connect(&path);
+        first.write_frame(&show(1)).unwrap();
+        let Event::Notification(old, _) = next(&mut rx) else {
+            panic!("no card from the first service");
+        };
+        link.taken();
+        let mut second = connect(&path);
+        assert!(matches!(next(&mut rx), Event::NotificationsEnded));
+        second.write_frame(&show(1)).unwrap();
+        let Event::Notification(new, _) = next(&mut rx) else {
+            panic!("no card from the second service");
+        };
+        link.taken();
+        // The first service's card 1 went; the second's card 1 is still up.
+        link.closed(old, 1, CloseReason::Dismissed);
+        link.closed(new, 2, CloseReason::Expired);
+        let answer: ToService = second.read_frame().unwrap();
+        assert_eq!(
+            answer,
+            ToService::Closed {
+                id: 2,
+                reason: CloseReason::Expired
+            }
+        );
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn connecting_again_earns_no_new_burst() {
+        let path = temp_sock("burst-again");
+        let (tx, mut rx) = events::channel();
+        let link = start(&path, None, tx).unwrap();
+        let first = connect(&path);
+        // The burst is spent; it refills by a card each 250 ms.
+        link.budget.lock().unwrap().held = 0;
+        drop(first);
+        assert!(matches!(next(&mut rx), Event::NotificationsEnded));
+        let mut again = connect(&path);
+        again.write_frame(&show(7)).unwrap();
+        let ToService::Closed { id, .. } = again.read_frame().unwrap();
+        assert_eq!(id, 7);
         let _ = fs::remove_file(&path);
     }
 
