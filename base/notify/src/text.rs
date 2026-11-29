@@ -28,15 +28,23 @@ pub fn body(text: &str) -> String {
 pub fn strip_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    // Whether a `>` is still ahead. Once none is, no later `<` can start a
+    // tag, so the text is not searched again for each: one pass, however
+    // many `<` an app sends.
+    let mut closes_ahead = true;
     while let Some(c) = rest.chars().next() {
-        if c == '<'
-            && let Some((tag, after)) = tag_at(rest)
-        {
-            if matches!(tag.as_str(), "br" | "br/" | "/p" | "/div") {
-                out.push('\n');
+        if c == '<' && closes_ahead {
+            match tag_at(rest) {
+                Tag::Found(tag, after) => {
+                    if matches!(tag.as_str(), "br" | "br/" | "/p" | "/div") {
+                        out.push('\n');
+                    }
+                    rest = after;
+                    continue;
+                }
+                Tag::Unclosed => closes_ahead = false,
+                Tag::Text => {}
             }
-            rest = after;
-            continue;
         }
         if c == '&'
             && let Some((decoded, after)) = entity_at(rest)
@@ -51,21 +59,35 @@ pub fn strip_markup(text: &str) -> String {
     out
 }
 
-/// The name of the tag `text` starts with, lowercased, with a leading `/`
-/// for a closing tag, and what follows it; `None` if it starts no tag.
-fn tag_at(text: &str) -> Option<(String, &str)> {
+/// What a `<` starts.
+enum Tag<'a> {
+    /// A tag: its name, lowercased, with a leading `/` for a closing tag,
+    /// and what follows it.
+    Found(String, &'a str),
+    /// What could start a tag, but no `>` follows anywhere.
+    Unclosed,
+    /// No tag: what follows it cannot start one.
+    Text,
+}
+
+/// What the `<` `text` starts with starts.
+fn tag_at(text: &str) -> Tag<'_> {
     let inner = &text[1..];
-    let first = inner.chars().next()?;
+    let Some(first) = inner.chars().next() else {
+        return Tag::Text;
+    };
     if !(first.is_ascii_alphabetic() || matches!(first, '/' | '!' | '?')) {
-        return None;
+        return Tag::Text;
     }
-    let end = inner.find('>')?;
+    let Some(end) = inner.find('>') else {
+        return Tag::Unclosed;
+    };
     let name: String = inner[..end]
         .split(|c: char| c.is_whitespace())
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    Some((name, &inner[end + 1..]))
+    Tag::Found(name, &inner[end + 1..])
 }
 
 /// The character the entity `text` starts with stands for, and what follows
@@ -122,6 +144,25 @@ mod tests {
         assert_eq!(strip_markup("x<3"), "x<3");
         assert_eq!(strip_markup("open <b never closed"), "open <b never closed");
         assert_eq!(strip_markup("<"), "<");
+        assert_eq!(strip_markup("<a <b> c"), " c");
+        assert_eq!(strip_markup("<a x<b y"), "<a x<b y");
+    }
+
+    #[test]
+    fn many_tags_left_open_are_read_in_one_pass() {
+        // Searched again from each `<`, this took tens of seconds; the
+        // bound on what a card shows comes only after.
+        for open in ["<a", "<a&amp;"] {
+            let text = open.repeat(400_000);
+            let started = std::time::Instant::now();
+            let stripped = strip_markup(&text);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(2),
+                "{:?}",
+                started.elapsed()
+            );
+            assert!(stripped.starts_with("<a"));
+        }
     }
 
     #[test]
