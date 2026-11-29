@@ -512,10 +512,26 @@ mod tests {
     fn a_peer_that_connects_again_and_again_queues_one_end_at_most() {
         let path = temp_sock("ends");
         let (tx, mut rx) = events::channel();
-        let _link = start(&path, None, tx).unwrap();
-        // The interface takes nothing while a peer connects ten times.
+        let link = start(&path, None, tx).unwrap();
+        let wait_until = |what: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !what() {
+                assert!(Instant::now() < deadline, "the shell did not get there");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // The interface takes nothing while a peer connects ten times. Each
+        // time, the shell takes the peer as its service, and then sees it go,
+        // before the next comes, so no late peer takes the last one's place.
         for _ in 0..10 {
-            drop(connect(&path));
+            let before = link.live.load(Ordering::Acquire);
+            let peer = connect(&path);
+            wait_until(&|| {
+                let live = link.live.load(Ordering::Acquire);
+                live != 0 && live != before
+            });
+            drop(peer);
+            wait_until(&|| link.live.load(Ordering::Acquire) == 0);
         }
         let mut last = connect(&path);
         last.write_frame(&show(1)).unwrap();
