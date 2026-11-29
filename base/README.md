@@ -268,9 +268,9 @@ asks.
   It looks at the saved appearance every 600 ms, as the desktop's own apps do,
   and tells apps when the scheme changes, so an app that follows the portal
   turns dark or light with no restart.
-- `CrowbarOS-portals.conf`, in `/usr/share/xdg-desktop-portal`, says which
+- `crowbaros-portals.conf`, in `/usr/share/xdg-desktop-portal`, says which
   backend serves what. The portal finds it by the desktop's name in
-  `XDG_CURRENT_DESKTOP`, `CrowbarOS`. Settings come from ours alone: GTK's
+  `XDG_CURRENT_DESKTOP`, `CrowbarOS`, in lower case. Settings come from ours alone: GTK's
   would report GNOME's, which nothing in CrowbarOS sets.
 
 The picker is GTK's own window. It is not yet attached to the window that

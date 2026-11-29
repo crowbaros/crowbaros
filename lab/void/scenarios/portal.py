@@ -14,10 +14,29 @@ FACTORY_CLASS = 'org.gtk.WidgetFactory4'
 FACTORY = '/usr/bin/gtk4-widget-factory'
 PICKER_CLASS = 'xdg-desktop-portal-gtk'
 PICKED = 'portal-pick.txt'
-PORTAL = '--dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop'
 # What the check writes in the guest, as the person.
 MONITOR_LOG = '/tmp/portal-monitor.log'
 CALL_LOG = '/tmp/portal-call.log'
+# An app asking for a file, as GLib's D-Bus does it: it prints the request's
+# path, and stays on the bus, as the portal closes a request whose app has
+# left. The answer comes as a signal, which `gdbus monitor` records.
+ASK_FOR_A_FILE = '''
+import ctypes, sys, time
+gio = ctypes.CDLL("libgio-2.0.so.0")
+gio.g_bus_get_sync.restype = ctypes.c_void_p
+gio.g_variant_new_parsed.restype = ctypes.c_void_p
+gio.g_dbus_connection_call_sync.restype = ctypes.c_void_p
+gio.g_dbus_connection_call_sync.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+    ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+gio.g_variant_print.restype = ctypes.c_char_p
+gio.g_variant_print.argtypes = [ctypes.c_void_p, ctypes.c_int]
+bus = gio.g_bus_get_sync(2, None, None)
+args = gio.g_variant_new_parsed(b"('', 'Open a file', @a{sv} {})")
+reply = gio.g_dbus_connection_call_sync(bus, b"org.freedesktop.portal.Desktop", b"/org/freedesktop/portal/desktop",
+    b"org.freedesktop.portal.FileChooser", b"OpenFile", args, None, 0, -1, None, None)
+print(gio.g_variant_print(reply, 0).decode() if reply else "no reply", flush=True)
+time.sleep(float(sys.argv[1]))
+'''
 # Studio Settings' saved appearance and what saving it generates.
 SAVED = ['crowbaros/appearance.json', 'crowbaros/current-theme.json', 'foot', 'gtk-3.0', 'gtk-4.0']
 
@@ -80,9 +99,9 @@ def _window_luminance(session, name, cls):
     return luminance(session.region(name, x + inset, y + inset, max(w - 2 * inset, 1), max(h - 2 * inset, 1)))
 
 
-def _close(session, cls):
+def _close_factory(session):
     session.run(f'pkill -u 1003 -f {shlex.quote(FACTORY)} || true')
-    session.wait(f'{cls} closes', lambda: _client(session, cls) is None)
+    session.wait('the widget factory closes', lambda: _client(session, FACTORY_CLASS) is None)
 
 
 def _save_dark(session):
@@ -110,7 +129,7 @@ def appearance(session):
     before = _window_luminance(session, 'portal-01-before-no-portal-light', FACTORY_CLASS)
     session.check('with no portal to ask, a GTK app draws light on a dark desktop', before > 0.5,
                   f'mean luminance {before:.2f}')
-    _close(session, FACTORY_CLASS)
+    _close_factory(session)
 
     _start_app(session, FACTORY, '/tmp/portal-factory.log')
     time.sleep(3)
@@ -123,8 +142,10 @@ def appearance(session):
     session.click(720, 935)
     settings = session.wait('Settings launched', lambda: _client(session, SETTINGS_CLASS))
     session.wait('Settings focus', lambda: session.snapshot()['active']['address'] == settings['address'])
+    log = len(session.app_log())
     session.key('tab')
     session.key('spc')
+    session.wait('Light preview', lambda: 'event=preview theme=Light' in session.app_log()[log:])
     session.key('ctrl', 's')
     session.wait('Settings saves Light', lambda: (session.preferences() or {}).get('theme') == 'light')
     session.wait('the portal reports light', lambda: scheme(session) == '2')
@@ -132,8 +153,10 @@ def appearance(session):
     light = _window_luminance(session, 'portal-03-settings-light-live', FACTORY_CLASS)
     session.check('the running app turns light when Light is saved in Studio Settings', light > 0.5,
                   f'mean luminance {light:.2f}')
+    log = len(session.app_log())
     session.key('shift', 'tab')
     session.key('spc')
+    session.wait('Dark preview', lambda: 'event=preview theme=Dark' in session.app_log()[log:])
     session.key('ctrl', 's')
     session.wait('Settings saves Dark', lambda: (session.preferences() or {}).get('theme') == 'dark')
     session.wait('the portal reports dark again', lambda: scheme(session) == '1')
@@ -144,7 +167,7 @@ def appearance(session):
     pid = session.run(f'pgrep -u 1003 -f {shlex.quote(FACTORY)} | wc -l').strip()
     session.check('the app ran once throughout', pid == '1', pid)
     session.key('ctrl', 'q')
-    _close(session, FACTORY_CLASS)
+    _close_factory(session)
 
 
 def picker(session):
@@ -154,11 +177,10 @@ def picker(session):
     path = f'{home}/{PICKED}'
     session.python(f'open({path!r}, "w").write("picked through the portal\\n")', person)
     session.run(f'rm -f {MONITOR_LOG} {CALL_LOG}')
-    _start_app(session, f'gdbus monitor --session {PORTAL}', MONITOR_LOG)
+    _start_app(session, 'gdbus monitor --session --dest org.freedesktop.portal.Desktop', MONITOR_LOG)
     time.sleep(1)
-    session.run(_as_app(f'gdbus call --session {PORTAL} --method org.freedesktop.portal.FileChooser.OpenFile '
-                        "'' 'Open a file' '{}'") + f' >{CALL_LOG} 2>&1')
-    handle = session.run(f'cat {CALL_LOG}').strip()
+    _start_app(session, f'python3 -c {shlex.quote(ASK_FOR_A_FILE)} 120', CALL_LOG)
+    handle = session.wait('the portal takes the request', lambda: session.run(f'cat {CALL_LOG}').strip())
     session.check('the portal takes the request for a file', '/org/freedesktop/portal/desktop/request/' in handle,
                   handle)
     session.wait('the picker opens', lambda: _client(session, PICKER_CLASS), timeout=60)
@@ -174,7 +196,8 @@ def picker(session):
     code, uris = answer
     session.check('the picker returns the chosen file', code == '0' and uris == [f'file://{path}'],
                   json.dumps({'response': code, 'uris': uris}))
-    session.run(f'pkill -u 1003 -f "gdbus monitor" || true; rm -f {shlex.quote(path)}')
+    session.run(f'pkill -u 1003 -f "gdbus monitor" || true; pkill -u 1003 -f "Open a file" || true; '
+                f'rm -f {shlex.quote(path)}')
 
 
 def portal(session):

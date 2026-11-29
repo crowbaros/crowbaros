@@ -725,10 +725,6 @@ class DrawerReachedLeverAndTyping(unittest.TestCase):
             desktop_session.qmp_keys_for_text('bad\n')
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class PortalScenario(unittest.TestCase):
     """The portal's scenario: what it reads from captures and the portal."""
 
@@ -756,3 +752,7 @@ class PortalScenario(unittest.TestCase):
     def test_the_lab_image_has_gtk4s_widget_factory(self):
         self.assertIn('gtk4-demo', base.CFG['lab_packages'])
         self.assertEqual(portal.FACTORY, '/usr/bin/gtk4-widget-factory')
+
+
+if __name__ == '__main__':
+    unittest.main()

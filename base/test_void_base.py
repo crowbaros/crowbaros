@@ -1227,7 +1227,7 @@ class PortalChecks(unittest.TestCase):
         self.assertEqual(image.PROGRAMS['crowbar-portal'], 'base/portal')
         script = (rootfs.HERE / 'host/image.sh').read_text()
         for source, target in (
-                ('CrowbarOS-portals.conf', '/usr/share/xdg-desktop-portal/CrowbarOS-portals.conf'),
+                ('crowbaros-portals.conf', '/usr/share/xdg-desktop-portal/crowbaros-portals.conf'),
                 ('crowbar.portal', '/usr/share/xdg-desktop-portal/portals/crowbar.portal'),
                 ('org.freedesktop.impl.portal.desktop.crowbar.service',
                  '/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.crowbar.service')):
@@ -1249,8 +1249,8 @@ class PortalChecks(unittest.TestCase):
 
     def test_settings_come_from_our_backend_alone_and_the_rest_from_gtks(self):
         # The portal finds the file by the desktop's name in the apps'
-        # environment, XDG_CURRENT_DESKTOP.
-        self.assertEqual(self.ini('CrowbarOS-portals.conf'), {'preferred': {
+        # environment, XDG_CURRENT_DESKTOP, in lower case (portals.conf(5)).
+        self.assertEqual(self.ini('crowbaros-portals.conf'), {'preferred': {
             'default': 'gtk', 'org.freedesktop.impl.portal.Settings': 'crowbar'}})
         name = 'org.freedesktop.impl.portal.desktop.crowbar'
         self.assertEqual(self.ini('crowbar.portal'), {'portal': {

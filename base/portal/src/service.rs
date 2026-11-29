@@ -54,7 +54,8 @@ impl Settings {
         value: Value<'_>,
     ) -> zbus::Result<()>;
 
-    #[zbus(property)]
+    // Portal interfaces name it in lower case; zbus would say `Version`.
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         1
     }
@@ -239,6 +240,16 @@ mod tests {
             .unwrap();
         let all: HashMap<String, HashMap<String, OwnedValue>> = all.body().deserialize().unwrap();
         assert_eq!(u32::try_from(&all[APPEARANCE][COLOR_SCHEME]).unwrap(), 1);
+        let version = client
+            .call_method(
+                Some(NAME),
+                PATH,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(INTERFACE, "version"),
+            )
+            .unwrap();
+        assert_eq!(scheme_from(version), 1, "the interface's version");
 
         let changes = MessageIterator::for_match_rule(
             format!("type='signal',interface='{INTERFACE}',member='SettingChanged'").as_str(),
