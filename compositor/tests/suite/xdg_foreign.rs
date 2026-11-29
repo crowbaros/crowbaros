@@ -591,6 +591,90 @@ fn a_loop_through_another_clients_window_ends_no_client() {
     assert!(served(&mut first));
 }
 
+/// A window's parent, as its requests name it.
+fn parent_of(compositor: &Compositor, title: &'static str) -> Option<u64> {
+    compositor.with(move |state| {
+        state
+            .window_requests()
+            .into_iter()
+            .find(|requests| requests.title == title)
+            .unwrap_or_else(|| panic!("no window {title}"))
+            .parent
+    })
+}
+
+/// Maps a window again after a null buffer unmapped it: an empty commit,
+/// the configure, then a buffer.
+fn map_again(client: &mut Client, window: &Toplevel, size: (i32, i32)) {
+    client.request(window.surface, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+    client.redraw(window, size, 0xff80_0000).unwrap();
+}
+
+/// xdg-shell: when a parent unmaps, its children take its own parent, or
+/// none, and mapping it again does not bring them back.
+#[test]
+fn a_window_that_unmaps_passes_its_dialogs_to_its_own_parent_and_does_not_take_them_back() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let grand = app
+        .open_toplevel("grand", "test.main", (600, 400), 0xff80_0000)
+        .unwrap();
+    let set_parent = |parent: Toplevel| {
+        move |client: &mut Client, window: &Toplevel| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetParent {
+                    parent: Some(ObjectId(parent.toplevel)),
+                },
+            )
+        }
+    };
+    let main = app
+        .open_toplevel_then("main", "test.main", (400, 300), 0xff00_8000, set_parent(grand))
+        .unwrap();
+    app.open_toplevel_then("dialog", "test.main", (200, 100), 0xff00_0080, set_parent(main))
+        .unwrap();
+    let grand_id = parent_of(&compositor, "main");
+    assert!(grand_id.is_some());
+    assert_ne!(parent_of(&compositor, "dialog"), grand_id);
+
+    app.show(main.surface, None).unwrap();
+    app.roundtrip().unwrap();
+    assert_eq!(parent_of(&compositor, "dialog"), grand_id);
+
+    map_again(&mut app, &main, (400, 300));
+    assert_eq!(parent_of(&compositor, "dialog"), grand_id);
+    assert_eq!(titles(&compositor), ["grand", "dialog", "main"]);
+    assert!(served(&mut app));
+}
+
+/// The same for a parent another client exported: the import no longer
+/// holds the dialog's parent once the window it names unmaps.
+#[test]
+fn an_exported_window_that_unmaps_lets_go_of_its_dialog_for_good() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+    app.roundtrip().unwrap();
+
+    app.show(editor.surface, None).unwrap();
+    app.roundtrip().unwrap();
+    assert!(!has_parent(&compositor, "picker"));
+    assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 1, 0));
+
+    map_again(&mut app, &editor, (600, 400));
+    assert!(!has_parent(&compositor, "picker"));
+    assert_eq!(titles(&compositor), ["picker", "editor"]);
+    assert!(served(&mut portal));
+}
+
 /// A dialog given a parent by one import, let go, then given it by a
 /// second: destroying the second takes the parent back, whatever the first
 /// once gave.

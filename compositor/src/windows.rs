@@ -311,10 +311,32 @@ impl State {
             xdg.mapped = false;
         }
         self.windows.retain(|window| window.surface != surface);
+        self.pass_children_up(surface);
         self.drag_surface_unmapped(surface);
         self.drop_focus_from(surface);
         for output in outputs {
             self.queue_redraw(output);
+        }
+    }
+
+    /// A toplevel unmapped: its children are managed as though its own
+    /// parent, or none, were theirs, as xdg-shell has it. Mapping it again
+    /// does not bring them back, and no import holds their parent now.
+    fn pass_children_up(&mut self, surface: SurfaceId) {
+        let Some(grandparent) = self.xdg.get(&surface).map(|xdg| xdg.toplevel.parent) else {
+            return;
+        };
+        let children: Vec<SurfaceId> = self
+            .xdg
+            .iter()
+            .filter(|(_, xdg)| xdg.toplevel.parent == Some(surface))
+            .map(|(child, _)| *child)
+            .collect();
+        for child in children {
+            if let Some(xdg) = self.xdg.get_mut(&child) {
+                xdg.toplevel.parent = grandparent;
+            }
+            self.foreign.parent_changed(child);
         }
     }
 
