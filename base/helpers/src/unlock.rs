@@ -104,7 +104,8 @@ fn read_password(stream: &mut impl Read) -> Result<Password, String> {
 }
 
 /// The reply to one connection from a peer with this user ID, and the
-/// password, when it matched. Only the shell's is read.
+/// password, when it matched and the desktop unlocked. Only the shell's is
+/// read.
 pub fn answer(
     peer: u32,
     shell_uid: u32,
@@ -124,11 +125,12 @@ pub fn answer(
         authority.pause();
         return (request::refusal("Wrong password"), None);
     }
-    let reply = match authority.tell_compositor("unlock") {
-        Ok(()) => json!({"ok": true}),
-        Err(error) => request::refusal(error),
-    };
-    (reply, Some(password))
+    // The keyring opens only with the desktop: before an unlock, nothing
+    // reads a secret, so a compositor that refuses leaves it locked too.
+    match authority.tell_compositor("unlock") {
+        Ok(()) => (json!({"ok": true}), Some(password)),
+        Err(error) => (request::refusal(error), None),
+    }
 }
 
 /// Unlocks the person's keyring with the password that matched, and logs
@@ -335,14 +337,14 @@ mod tests {
         assert_eq!(fake.keyring, ["crowbar"]);
     }
 
-    /// The password was the person's, so the keyring is theirs to open even
-    /// when the compositor refuses.
+    /// Before an unlock, nothing reads a secret: a desktop the compositor
+    /// kept locked keeps the keyring locked, though the password matched.
     #[test]
-    fn the_keyring_is_unlocked_when_the_password_matched_whatever_the_compositor_said() {
+    fn the_keyring_stays_locked_when_the_compositor_refuses_the_unlock() {
         let mut fake = Fake::new("crowbar");
         fake.compositor_refusal = Some("not now".into());
         assert_eq!(ask(&mut fake, "crowbar"), json!({"ok": false, "error": "not now"}));
-        assert_eq!(fake.keyring, ["crowbar"]);
+        assert!(fake.keyring.is_empty());
     }
 
     /// Over the socket, the shell has its answer before the keyring is
