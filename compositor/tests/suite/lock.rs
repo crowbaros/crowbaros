@@ -33,15 +33,6 @@ const KEY_CTRL: u32 = 29;
 const KEY_ALT: u32 = 56;
 const KEY_ENTER: u32 = 28;
 
-fn chord(compositor: &Compositor, keys: &[u32]) {
-    for key in keys {
-        compositor.key(*key, true);
-    }
-    for key in keys.iter().rev() {
-        compositor.key(*key, false);
-    }
-}
-
 /// The shell's lock screen over the whole of the first output, taking the
 /// keyboard.
 fn lock_screen(shell: &mut Client) {
@@ -108,7 +99,7 @@ fn locked_the_lock_screen_is_all_that_shows_and_all_that_hears() {
     // A click or a chord moves nothing, and the lock screen takes text at
     // once: the person types their password with nothing first.
     compositor.click(60, 60);
-    chord(&compositor, &[KEY_SUPER, KEY_2]);
+    compositor.chord(&[KEY_SUPER, KEY_2]);
     compositor.key(KEY_A, true);
     compositor.key(KEY_A, false);
     shell.roundtrip().unwrap();
@@ -139,7 +130,7 @@ fn super_l_locks_and_nothing_else_draws_on_another_display() {
     let mut control = Control::connect(&compositor);
     let _client = focused_window(&compositor);
 
-    chord(&compositor, &[KEY_SUPER, KEY_L]);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
     assert_eq!(control.message(), r#"{"event":"locked"}"#);
     let mut shell = compositor.shell();
     lock_screen(&mut shell);
@@ -152,7 +143,7 @@ fn super_l_locks_and_nothing_else_draws_on_another_display() {
     );
 
     // Super tapped alone does not open the launcher while locked.
-    chord(&compositor, &[KEY_SUPER]);
+    compositor.chord(&[KEY_SUPER]);
     control.send(r#"{"op":"snapshot"}"#);
     let reply = control.message();
     assert!(reply.starts_with(r#"{"reply":"snapshot""#), "{reply}");
@@ -261,7 +252,7 @@ fn the_confirm_chord_neither_locks_nor_unlocks_and_no_client_hears_its_enter() {
 
     // Unlocked, the chord does not lock, and the window does not hear its
     // Enter.
-    chord(&compositor, &[KEY_CTRL, KEY_ALT, KEY_ENTER]);
+    compositor.chord(&[KEY_CTRL, KEY_ALT, KEY_ENTER]);
     client.roundtrip().unwrap();
     let keys = pressed(&mut client);
     assert!(!keys.contains(&KEY_ENTER), "a client heard the chord's Enter: {keys:?}");
@@ -275,7 +266,7 @@ fn the_confirm_chord_neither_locks_nor_unlocks_and_no_client_hears_its_enter() {
     let mut shell = compositor.shell();
     lock_screen(&mut shell);
     shell.take_keys().unwrap();
-    chord(&compositor, &[KEY_CTRL, KEY_ALT, KEY_ENTER]);
+    compositor.chord(&[KEY_CTRL, KEY_ALT, KEY_ENTER]);
     shell.roundtrip().unwrap();
     let keys = pressed(&mut shell);
     assert!(

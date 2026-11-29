@@ -203,6 +203,17 @@ impl Compositor {
         self.with(move |state| state.handle_key(evdev, pressed, 0));
     }
 
+    /// The keys go down in order and come up in reverse, as a person
+    /// presses a chord such as Super+Shift+1.
+    pub fn chord(&self, keys: &[u32]) {
+        for key in keys {
+            self.key(*key, true);
+        }
+        for key in keys.iter().rev() {
+            self.key(*key, false);
+        }
+    }
+
     /// The pointer moves to a place on the desktop, and its left button is
     /// pressed and let go.
     pub fn click(&self, x: i32, y: i32) {
@@ -221,6 +232,20 @@ impl Compositor {
             state.render_output(number).unwrap()
         })
     }
+}
+
+/// The keys a client heard go down or up since it was last asked.
+pub fn keys_heard(client: &mut Client) -> Vec<u32> {
+    client.roundtrip().unwrap();
+    client
+        .take_keys()
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event {
+            probe::KeyEvent::Key { key, .. } => Some(key),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Connects to a socket by its path, as a program that found it would.

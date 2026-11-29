@@ -5,7 +5,7 @@ use crate::common;
 
 use common::{Compositor, control::Control};
 use crowbar_compositor::{NEW_WINDOW_OFFSET, identity::Identity};
-use crowbar_probe::{Client, KeyEvent, LayerRequest, Toplevel};
+use crowbar_probe::{Client, LayerRequest, Toplevel};
 use fulcrum_wire::{
     ObjectId,
     protocol::{
@@ -28,28 +28,6 @@ const KEY_SHIFT: u32 = 42;
 const KEY_CTRL: u32 = 29;
 const KEY_ALT: u32 = 56;
 const KEY_W: u32 = 17;
-
-fn chord(compositor: &Compositor, keys: &[u32]) {
-    for key in keys {
-        compositor.key(*key, true);
-    }
-    for key in keys.iter().rev() {
-        compositor.key(*key, false);
-    }
-}
-
-fn keys(client: &mut Client) -> Vec<u32> {
-    client.roundtrip().unwrap();
-    client
-        .take_keys()
-        .unwrap()
-        .into_iter()
-        .filter_map(|event| match event {
-            KeyEvent::Key { key, .. } => Some(key),
-            _ => None,
-        })
-        .collect()
-}
 
 fn client(compositor: &Compositor) -> Client {
     compositor.app()
@@ -462,10 +440,8 @@ fn super_w_asks_only_the_focused_window_to_close() {
     second.roundtrip().unwrap();
     first.take_keys().unwrap();
     second.take_keys().unwrap();
-    // Drain the initial snapshot updates from opening the two windows.
-    let _ = control.ask(r#"{"op":"launching"}"#);
 
-    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    compositor.chord(&[KEY_SUPER, KEY_W]);
     first.roundtrip().unwrap();
     second.roundtrip().unwrap();
 
@@ -478,7 +454,7 @@ fn super_w_asks_only_the_focused_window_to_close() {
         "an unfocused window was asked to close"
     );
     assert!(
-        !keys(&mut second).contains(&KEY_W),
+        !common::keys_heard(&mut second).contains(&KEY_W),
         "the focused window heard W from Super+W"
     );
     assert_eq!(
@@ -496,7 +472,7 @@ fn super_w_asks_only_the_focused_window_to_close() {
     second.roundtrip().unwrap();
     assert_eq!(compositor.with(|state| state.window_rects().len()), 1);
 
-    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    compositor.chord(&[KEY_SUPER, KEY_W]);
     first.roundtrip().unwrap();
     assert!(
         first.take_event(one.toplevel, "close").is_none(),
@@ -506,7 +482,7 @@ fn super_w_asks_only_the_focused_window_to_close() {
     // Focusing the first window and using Right Super + W asks it to close too.
     let (x, y) = NEW_WINDOW_OFFSET;
     compositor.click(x + 10, y + 10);
-    chord(&compositor, &[KEY_RIGHT_SUPER, KEY_W]);
+    compositor.chord(&[KEY_RIGHT_SUPER, KEY_W]);
     first.roundtrip().unwrap();
     assert!(
         first.take_event(one.toplevel, "close").is_some(),
@@ -544,7 +520,7 @@ fn super_w_ignored_on_layer_focus_or_lock() {
     shell.roundtrip().unwrap();
     shell.take_keys().unwrap();
 
-    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    compositor.chord(&[KEY_SUPER, KEY_W]);
     app.roundtrip().unwrap();
     shell.roundtrip().unwrap();
     assert!(
@@ -555,7 +531,10 @@ fn super_w_ignored_on_layer_focus_or_lock() {
         shell.take_event(launcher.layer_surface, "closed").is_none(),
         "Super+W closed a layer surface"
     );
-    assert!(!keys(&mut shell).contains(&KEY_W), "the layer surface heard W");
+    assert!(
+        !common::keys_heard(&mut shell).contains(&KEY_W),
+        "the layer surface heard W"
+    );
 
     // Closing the layer returns focus to the window.
     shell
@@ -583,18 +562,21 @@ fn super_w_ignored_on_layer_focus_or_lock() {
     shell.roundtrip().unwrap();
     shell.take_keys().unwrap();
 
-    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    compositor.chord(&[KEY_SUPER, KEY_W]);
     app.roundtrip().unwrap();
     shell.roundtrip().unwrap();
     assert!(
         app.take_event(window.toplevel, "close").is_none(),
         "Super+W closed a window while locked"
     );
-    assert!(!keys(&mut shell).contains(&KEY_W), "the lock screen heard W");
+    assert!(
+        !common::keys_heard(&mut shell).contains(&KEY_W),
+        "the lock screen heard W"
+    );
 
     assert_eq!(control.ask(r#"{"op":"unlock"}"#), r#"{"event":"unlocked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
-    chord(&compositor, &[KEY_SUPER, KEY_W]);
+    compositor.chord(&[KEY_SUPER, KEY_W]);
     app.roundtrip().unwrap();
     assert!(
         app.take_event(window.toplevel, "close").is_some(),
@@ -603,7 +585,7 @@ fn super_w_ignored_on_layer_focus_or_lock() {
 }
 
 #[test]
-fn super_w_ignores_extra_modifiers() {
+fn super_w_asks_the_window_to_close_with_another_modifier_held_too() {
     let compositor = Compositor::start();
     let mut app = client(&compositor);
     app.listen_to_keyboard().unwrap();
@@ -612,22 +594,15 @@ fn super_w_ignores_extra_modifiers() {
     app.take_keys().unwrap();
 
     for modifier in [KEY_SHIFT, KEY_CTRL, KEY_ALT] {
-        chord(&compositor, &[KEY_SUPER, modifier, KEY_W]);
+        compositor.chord(&[KEY_SUPER, modifier, KEY_W]);
         app.roundtrip().unwrap();
         assert!(
-            app.take_event(window.toplevel, "close").is_none(),
-            "Super+{modifier}+W asked the window to close"
+            app.take_event(window.toplevel, "close").is_some(),
+            "Super+{modifier}+W did not ask the window to close"
         );
         assert!(
-            !keys(&mut app).contains(&KEY_W),
-            "Super+{modifier}+W leaked W to the client"
+            !common::keys_heard(&mut app).contains(&KEY_W),
+            "the window heard W from Super+{modifier}+W"
         );
     }
-
-    chord(&compositor, &[KEY_SUPER, KEY_W]);
-    app.roundtrip().unwrap();
-    assert!(
-        app.take_event(window.toplevel, "close").is_some(),
-        "plain Super+W did not ask the window to close"
-    );
 }

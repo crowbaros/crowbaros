@@ -16,15 +16,6 @@ use fulcrum_wire::{
 const KEY_SUPER: u32 = 125;
 const KEY_1: u32 = 2;
 
-fn chord(compositor: &Compositor, keys: &[u32]) {
-    for key in keys {
-        compositor.key(*key, true);
-    }
-    for key in keys.iter().rev() {
-        compositor.key(*key, false);
-    }
-}
-
 /// An inhibitor for a surface.
 fn inhibit(client: &mut Client, surface: u32) -> u32 {
     let manager = client.bind(zwp_idle_inhibit_manager_v1::NAME, 1).unwrap();
@@ -78,10 +69,10 @@ fn a_window_on_another_workspace_inhibits_nothing_until_it_shows_again() {
         .unwrap();
     inhibit(&mut client, window.surface);
 
-    chord(&compositor, &[KEY_SUPER, KEY_1 + 1]);
+    compositor.chord(&[KEY_SUPER, KEY_1 + 1]);
     assert!(inhibited(&compositor).is_empty(), "a hidden window inhibits");
 
-    chord(&compositor, &[KEY_SUPER, KEY_1]);
+    compositor.chord(&[KEY_SUPER, KEY_1]);
     assert_eq!(inhibited(&compositor), [first_output(&compositor)]);
 }
 

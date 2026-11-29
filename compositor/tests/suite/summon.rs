@@ -6,7 +6,7 @@ use crate::common;
 
 use common::{Compositor, control::Control, own_uid};
 use crowbar_compositor::{agent::AGENT_NAMESPACE, geometry::Rect};
-use crowbar_probe::{Client, KeyEvent, LayerRequest, LayerWindow};
+use crowbar_probe::{Client, LayerRequest, LayerWindow};
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
     self,
     anchor::{BOTTOM, LEFT, RIGHT, TOP},
@@ -18,15 +18,6 @@ const OVERLAY: u32 = 3;
 const KEY_SUPER: u32 = 125;
 const KEY_SPACE: u32 = 57;
 
-fn chord(compositor: &Compositor, keys: &[u32]) {
-    for key in keys {
-        compositor.key(*key, true);
-    }
-    for key in keys.iter().rev() {
-        compositor.key(*key, false);
-    }
-}
-
 /// An app's window at 48,48 that has the keyboard, as a new window does.
 fn window(compositor: &Compositor, app_id: &str) -> Client {
     let mut client = compositor.app();
@@ -35,20 +26,6 @@ fn window(compositor: &Compositor, app_id: &str) -> Client {
     client.roundtrip().unwrap();
     client.take_keys().unwrap();
     client
-}
-
-/// The keys a client heard go down or up since it was last asked.
-fn keys(client: &mut Client) -> Vec<u32> {
-    client.roundtrip().unwrap();
-    client
-        .take_keys()
-        .unwrap()
-        .into_iter()
-        .filter_map(|event| match event {
-            KeyEvent::Key { key, .. } => Some(key),
-            _ => None,
-        })
-        .collect()
 }
 
 /// Super+Space is the compositor's: the shell is told, with the display the
@@ -60,18 +37,21 @@ fn super_space_tells_the_shell_and_no_app_hears_it() {
     let mut control = Control::connect(&compositor);
     let mut app = window(&compositor, "test.app");
 
-    chord(&compositor, &[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
 
     assert_eq!(
         control.message(),
         r#"{"event":"summon","output":"TEST-1","width":1280,"keyboard":false}"#
     );
-    assert!(!keys(&mut app).contains(&KEY_SPACE), "an app heard the summon gesture");
+    assert!(
+        !common::keys_heard(&mut app).contains(&KEY_SPACE),
+        "an app heard the summon gesture"
+    );
     let next = control.ask(r#"{"op":"launching"}"#);
     assert_eq!(next, r#"{"reply":"ok"}"#, "the gesture also asked for the launcher");
 
     // Super tapped alone still asks for the launcher.
-    chord(&compositor, &[KEY_SUPER]);
+    compositor.chord(&[KEY_SUPER]);
     assert_eq!(control.message(), r#"{"event":"launcher"}"#);
 }
 
@@ -100,17 +80,17 @@ fn the_gesture_is_dropped_while_locked() {
         .unwrap();
     shell.take_keys().unwrap();
 
-    chord(&compositor, &[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
 
     assert!(
-        !keys(&mut shell).contains(&KEY_SPACE),
+        !common::keys_heard(&mut shell).contains(&KEY_SPACE),
         "the lock screen heard the gesture"
     );
     assert_eq!(control.ask(r#"{"op":"unlock"}"#), r#"{"event":"unlocked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
 
     // Unlocked, the same gesture reaches the shell.
-    chord(&compositor, &[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
     assert!(control.message().starts_with(r#"{"event":"summon","#));
 }
 
@@ -154,7 +134,7 @@ fn the_agents_surface_comes_up_on_the_display_the_pointer_was_on_at_the_summon()
     let mut shell = compositor.shell();
     compositor.pointer(640 + 100, 100);
 
-    chord(&compositor, &[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
     assert_eq!(
         control.message(),
         r#"{"event":"summon","output":"TEST-2","width":900,"keyboard":false}"#
@@ -203,13 +183,13 @@ fn the_shell_gives_the_agents_surface_the_keyboard_as_it_shows() {
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
 
-    chord(&compositor, &[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
     assert_eq!(control.message(), summoned(false));
     assert_eq!(control.ask(FOCUS), OK);
     app.take_keys().unwrap();
     tap(&compositor, KEY_A);
     assert_eq!(
-        keys(&mut app),
+        common::keys_heard(&mut app),
         [KEY_A, KEY_A],
         "the window lost the keyboard to a surface not shown"
     );
@@ -218,13 +198,13 @@ fn the_shell_gives_the_agents_surface_the_keyboard_as_it_shows() {
     shell.take_keys().unwrap();
     tap(&compositor, KEY_A);
     assert_eq!(
-        keys(&mut shell),
+        common::keys_heard(&mut shell),
         [KEY_A, KEY_A],
         "the Agent's surface did not get the keyboard"
     );
-    assert_eq!(keys(&mut app), [], "the window kept the keyboard");
+    assert_eq!(common::keys_heard(&mut app), [], "the window kept the keyboard");
 
-    chord(&compositor, &[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
     assert_eq!(control.message(), summoned(true));
 }
 
@@ -254,7 +234,7 @@ fn the_keyboard_goes_to_a_clicked_window_back_to_the_surface_and_then_to_the_win
     compositor.click(60, 60);
     tap(&compositor, KEY_A);
     assert_eq!(
-        keys(&mut first),
+        common::keys_heard(&mut first),
         [KEY_A, KEY_A],
         "the clicked window did not get the keyboard"
     );
@@ -263,14 +243,14 @@ fn the_keyboard_goes_to_a_clicked_window_back_to_the_surface_and_then_to_the_win
         Some(DRAWER),
         "the Agent's surface went away"
     );
-    chord(&compositor, &[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
     assert_eq!(control.message(), summoned(false));
 
     assert_eq!(control.ask(FOCUS), OK);
     shell.take_keys().unwrap();
     tap(&compositor, KEY_A);
     assert_eq!(
-        keys(&mut shell),
+        common::keys_heard(&mut shell),
         [KEY_A, KEY_A],
         "the keyboard did not return to the Agent's surface"
     );
@@ -279,11 +259,11 @@ fn the_keyboard_goes_to_a_clicked_window_back_to_the_surface_and_then_to_the_win
     first.take_keys().unwrap();
     tap(&compositor, KEY_A);
     assert_eq!(
-        keys(&mut first),
+        common::keys_heard(&mut first),
         [KEY_A, KEY_A],
         "the window that had the keyboard did not get it back"
     );
-    assert_eq!(keys(&mut second), [], "another window got the keyboard");
+    assert_eq!(common::keys_heard(&mut second), [], "another window got the keyboard");
 }
 
 /// Takes the Agent's surface down, as the shell does to put it away.
@@ -315,11 +295,11 @@ fn the_keyboard_goes_back_whether_the_surface_goes_before_the_shell_asks_or_afte
         second.take_keys().unwrap();
         tap(&compositor, KEY_A);
         assert_eq!(
-            keys(&mut second),
+            common::keys_heard(&mut second),
             [KEY_A, KEY_A],
             "the window that had the keyboard did not get it back (surface first: {surface_first})"
         );
-        assert_eq!(keys(&mut first), []);
+        assert_eq!(common::keys_heard(&mut first), []);
         assert_ne!(compositor.screen(0).pixel(1280 - 10, 400), Some(DRAWER));
     }
 }
@@ -337,7 +317,11 @@ fn giving_the_keyboard_back_takes_it_from_no_window_and_gives_it_to_none_that_cl
     assert_eq!(control.ask(UNFOCUS), OK);
     first.take_keys().unwrap();
     tap(&compositor, KEY_A);
-    assert_eq!(keys(&mut first), [KEY_A, KEY_A], "the clicked window lost the keyboard");
+    assert_eq!(
+        common::keys_heard(&mut first),
+        [KEY_A, KEY_A],
+        "the clicked window lost the keyboard"
+    );
 
     // The surface takes the keyboard from the first window, which closes.
     assert_eq!(control.ask(FOCUS), OK);
@@ -348,7 +332,7 @@ fn giving_the_keyboard_back_takes_it_from_no_window_and_gives_it_to_none_that_cl
     second.take_keys().unwrap();
     tap(&compositor, KEY_A);
     assert_eq!(
-        keys(&mut second),
+        common::keys_heard(&mut second),
         [],
         "a window that never had the keyboard was handed it"
     );
@@ -372,7 +356,11 @@ fn after_unlock_the_agents_surface_is_up_with_the_keyboard_as_it_was() {
         "the Agent's surface shows while locked"
     );
     tap(&compositor, KEY_A);
-    assert_eq!(keys(&mut shell), [], "the Agent's surface heard a key while locked");
+    assert_eq!(
+        common::keys_heard(&mut shell),
+        [],
+        "the Agent's surface heard a key while locked"
+    );
     for request in [FOCUS, UNFOCUS] {
         let refused = control.ask(request);
         assert!(refused.starts_with(r#"{"reply":"error""#), "{request}: {refused}");
@@ -384,16 +372,16 @@ fn after_unlock_the_agents_surface_is_up_with_the_keyboard_as_it_was() {
     shell.take_keys().unwrap();
     tap(&compositor, KEY_A);
     assert_eq!(
-        keys(&mut shell),
+        common::keys_heard(&mut shell),
         [KEY_A, KEY_A],
         "the Agent's surface lost the keyboard to the lock"
     );
-    assert_eq!(keys(&mut second), []);
+    assert_eq!(common::keys_heard(&mut second), []);
 
     // And the window that had the keyboard before it is still remembered.
     assert_eq!(control.ask(UNFOCUS), OK);
     tap(&compositor, KEY_A);
-    assert_eq!(keys(&mut second), [KEY_A, KEY_A]);
+    assert_eq!(common::keys_heard(&mut second), [KEY_A, KEY_A]);
 }
 
 /// A fullscreen window covers the bar and the dock, and not the Agent's
@@ -408,7 +396,7 @@ fn the_agents_surface_is_above_a_fullscreen_window_and_takes_no_room_from_it() {
     let mut app = compositor.app();
     app.listen_to_keyboard().unwrap();
     let window = app.open_toplevel("app", "test.app", (200, 100), WINDOW).unwrap();
-    chord(&compositor, &[KEY_SUPER, KEY_F]);
+    compositor.chord(&[KEY_SUPER, KEY_F]);
     app.roundtrip().unwrap();
     app.redraw(&window, (1, 1), WINDOW).unwrap();
     let fullscreen = compositor.with(|state| state.window_rects()[0]);
@@ -416,7 +404,7 @@ fn the_agents_surface_is_above_a_fullscreen_window_and_takes_no_room_from_it() {
 
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
-    chord(&compositor, &[KEY_SUPER, KEY_SPACE]);
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
     assert_eq!(control.message(), summoned(false));
     drawer(&mut shell, 1280);
 
@@ -434,6 +422,6 @@ fn the_agents_surface_is_above_a_fullscreen_window_and_takes_no_room_from_it() {
     shell.take_keys().unwrap();
     app.take_keys().unwrap();
     tap(&compositor, KEY_A);
-    assert_eq!(keys(&mut shell), [KEY_A, KEY_A]);
-    assert_eq!(keys(&mut app), []);
+    assert_eq!(common::keys_heard(&mut shell), [KEY_A, KEY_A]);
+    assert_eq!(common::keys_heard(&mut app), []);
 }

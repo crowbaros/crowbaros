@@ -554,16 +554,12 @@ impl State {
         }
     }
 
-    /// The mapped toplevel on the workspace showing that currently has the
-    /// keyboard, directly or through a subsurface or popup.
+    /// The window that has the keyboard, directly or through a subsurface
+    /// or popup.
     pub(crate) fn focused_window(&self) -> Option<SurfaceId> {
         let focus = self.seat.keyboard_focus?;
-        let root = self.root_of(focus);
-        self.toplevel_of(root).filter(|toplevel| {
-            self.windows
-                .iter()
-                .any(|window| window.surface == *toplevel && window.workspace == self.workspace)
-        })
+        self.toplevel_of(self.root_of(focus))
+            .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
     }
 
     /// Asks the focused window, if any, to close via `xdg_toplevel.close`.
@@ -579,7 +575,7 @@ impl State {
     /// | --- | --- |
     /// | Super+1 to Super+9 | Shows that workspace |
     /// | Super+Shift+1 to Super+Shift+9 | Moves the window with the keyboard there |
-    /// | Super+W | Asks the window with the keyboard to close |
+    /// | Super+W, with or without another modifier | Asks the window with the keyboard to close |
     /// | Super+Up | Maximizes the window with the keyboard, or restores it |
     /// | Super+F | Makes it fullscreen, or restores it |
     /// | Super+Left, Super+Right | Snaps it to that half, or restores it |
@@ -597,16 +593,7 @@ impl State {
         match key {
             KEY_L => return self.lock("key"),
             KEY_SPACE => return self.summon(),
-            KEY_W
-                if !shift
-                    && !self
-                        .seat
-                        .keys
-                        .iter()
-                        .any(|held| CTRL.contains(held) || ALT.contains(held)) =>
-            {
-                return self.close_focused_window();
-            }
+            KEY_W => return self.close_focused_window(),
             47 => return self.control_event("clipboard"),  // Super+V
             52 => return self.control_event("characters"), // Super+.
             KEY_UP => return self.toggle_mode(Mode::Maximized),
