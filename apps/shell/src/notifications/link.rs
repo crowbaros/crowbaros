@@ -420,8 +420,13 @@ mod tests {
         let path = temp_sock("burst");
         let (tx, mut rx) = events::channel();
         let link = start(&path, None, tx).unwrap();
-        // One card is left of the burst; it refills by a card each 250 ms.
-        link.budget.lock().unwrap().held = 1000;
+        // One card is left of the burst, and none comes back while the test
+        // runs: it refills only from a moment an hour away.
+        {
+            let mut budget = link.budget.lock().unwrap();
+            budget.held = 1000;
+            budget.at = Instant::now() + Duration::from_secs(3600);
+        }
         let mut peer = connect(&path);
         peer.write_frame(&show(1)).unwrap();
         assert!(matches!(next(&mut rx), Event::Notification(..)));
@@ -471,8 +476,13 @@ mod tests {
         let (tx, mut rx) = events::channel();
         let link = start(&path, None, tx).unwrap();
         let first = connect(&path);
-        // The burst is spent; it refills by a card each 250 ms.
-        link.budget.lock().unwrap().held = 0;
+        // The burst is spent, and none comes back while the test runs: it
+        // refills only from a moment an hour away.
+        {
+            let mut budget = link.budget.lock().unwrap();
+            budget.held = 0;
+            budget.at = Instant::now() + Duration::from_secs(3600);
+        }
         drop(first);
         assert!(matches!(next(&mut rx), Event::NotificationsEnded));
         let mut again = connect(&path);

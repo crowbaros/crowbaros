@@ -164,7 +164,7 @@ impl Cards {
         self.remove(id, None)
     }
 
-    /// Removes every card, and says which.
+    /// The connection of the service the cards came from.
     pub fn from(&self) -> u64 {
         self.from
     }
@@ -175,6 +175,7 @@ impl Cards {
         self.from = number;
     }
 
+    /// Removes every card, and says which.
     pub fn clear(&mut self) -> Vec<u32> {
         self.shown.drain(..).map(|c| c.id).collect()
     }
