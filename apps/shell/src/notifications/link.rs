@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The most notifications waiting for the interface. A flood past this is
 /// dropped before it reaches it.
@@ -34,6 +34,43 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// The most peers stating their version at once. One that says nothing
 /// holds up no other, and many cannot start many threads.
 const MAX_HANDSHAKES: usize = 4;
+
+/// The most cards one connection may ask for at once, and then how many a
+/// second. These are the service's own bound for all apps together, so the
+/// service never meets them: a peer that speaks for itself does.
+const SHOW_BURST: u64 = 20;
+const SHOWS_PER_SECOND: u64 = 4;
+
+/// What a connection may still ask to show, in thousandths of a card, so it
+/// fills by whole milliseconds.
+struct ShowBudget {
+    held: u64,
+    at: Instant,
+}
+
+impl ShowBudget {
+    fn new(now: Instant) -> Self {
+        Self {
+            held: SHOW_BURST * 1000,
+            at: now,
+        }
+    }
+
+    /// Whether one more card may be shown at `now`.
+    fn take(&mut self, now: Instant) -> bool {
+        let ms = now
+            .saturating_duration_since(self.at)
+            .as_millis()
+            .min(u128::from(u32::MAX)) as u64;
+        self.held = (self.held + ms * SHOWS_PER_SECOND).min(SHOW_BURST * 1000);
+        self.at += Duration::from_millis(ms);
+        if self.held < 1000 {
+            return false;
+        }
+        self.held -= 1000;
+        true
+    }
+}
 
 /// The connected service, and which connection it is.
 type Current = Arc<Mutex<Option<(u64, UnixStream)>>>;
@@ -199,7 +236,15 @@ fn handshake(stream: &mut UnixStream) -> Result<(), FrameError> {
 /// Reads the service's frames until it goes, or sends one the shell does
 /// not take, and passes each to the interface while few enough wait.
 fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &Link, tx: &Sender) {
+    let mut budget = ShowBudget::new(Instant::now());
     while let Ok(message) = read_frame::<ToShell>(&mut stream, MAX_FRAME) {
+        // A flood is bounded here too, whatever is on the other end.
+        if let ToShell::Show { id, .. } = message
+            && !budget.take(Instant::now())
+        {
+            link.closed(id, CloseReason::Undefined);
+            continue;
+        }
         if link.pending.fetch_add(1, Ordering::AcqRel) >= MAX_PENDING {
             link.taken();
             if let ToShell::Show { id, .. } = message {
@@ -347,6 +392,42 @@ mod tests {
             passed += 1;
         }
         assert_eq!(passed, MAX_PENDING);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_connection_may_show_a_burst_and_then_four_a_second() {
+        let start = Instant::now();
+        let mut budget = ShowBudget::new(start);
+        for _ in 0..SHOW_BURST {
+            assert!(budget.take(start));
+        }
+        assert!(!budget.take(start));
+        assert!(!budget.take(start + Duration::from_millis(249)));
+        assert!(budget.take(start + Duration::from_millis(250)));
+        assert!(!budget.take(start + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn a_peer_that_floods_the_shell_is_answered_past_its_burst() {
+        let path = temp_sock("burst");
+        let (tx, mut rx) = events::channel();
+        let link = start(&path, None, tx).unwrap();
+        let mut peer = connect(&path);
+        // The interface takes each card as it comes, so only the burst bounds them.
+        let mut passed = 0;
+        for id in 0..(SHOW_BURST as u32) {
+            peer.write_frame(&show(id)).unwrap();
+            assert!(matches!(next(&mut rx), Event::Notification(..)));
+            link.taken();
+            passed += 1;
+        }
+        let over = SHOW_BURST as u32 + 100;
+        peer.write_frame(&show(over)).unwrap();
+        let ToService::Closed { id, reason } = peer.read_frame().unwrap();
+        assert_eq!((id, reason), (over, CloseReason::Undefined));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(passed, SHOW_BURST as u32);
         let _ = fs::remove_file(&path);
     }
 
