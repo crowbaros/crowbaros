@@ -938,19 +938,19 @@ impl State {
         }
     }
 
-    /// Puts a window on top of the others.
+    /// Puts a window on top of the others, and its dialogs above it.
     pub(crate) fn raise(&mut self, surface: SurfaceId) {
         let Some(index) = self.windows.iter().position(|window| window.surface == surface) else {
             return;
         };
-        if index + 1 == self.windows.len() {
-            return;
+        if index + 1 < self.windows.len() {
+            let window = self.windows.remove(index);
+            self.windows.push(window);
+            for output in self.outputs_showing(surface) {
+                self.queue_redraw(output);
+            }
         }
-        let window = self.windows.remove(index);
-        self.windows.push(window);
-        for output in self.outputs_showing(surface) {
-            self.queue_redraw(output);
-        }
+        self.lift_children(surface);
     }
 
     /// The surface under a point of the desktop, and where its corner is:

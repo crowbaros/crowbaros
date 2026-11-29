@@ -51,7 +51,17 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   positioners, `wl_surface.enter` and `leave`, and the protocol's errors. A
   new window opens inside the usable area of the output the pointer is on,
   offset from the last, opens above, and takes the keyboard, as on any
-  desktop. A dialog takes it only if its parent has it.
+  desktop. A dialog, a window with a parent, opens centred over its parent,
+  inside the usable area, and stays above it: raising a window raises its
+  dialogs with it. A dialog takes the keyboard only if its parent has it.
+- **xdg-foreign**, version 1 of `zxdg_exporter_v2` and `zxdg_importer_v2`:
+  one client exports a window and is sent a handle of 128 random bits.
+  Another imports the handle and makes the window its dialog's parent, as a
+  portal's file picker does for the app that asked for it (CrowbarOS
+  ADR 0041). A handle that is unknown, or whose window or export has gone,
+  does nothing: its import is told it is destroyed, and the parent it gave
+  is taken back. No client is ended for what another does. The shell and
+  every app are offered it.
 - **Windows maximize, go fullscreen, snap to a half, and close**: a window
   maximizes, goes fullscreen, or snaps to a half of its output at a client's
   request or by Super+Up, Super+F, and Super+Left or Right, and goes back to
@@ -201,7 +211,7 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   whatever request carries it, and every descriptor the compositor makes for
   an app: a keyboard's keymap, linux-dmabuf's format table, and the eventfd
   of a commit that waits for its acquire point. One client cannot make the
-  compositor hold pools or pixels without end.
+  compositor hold pools, pixels, or exported windows without end.
 - **The TTY backend**: the seat from seatd, through Fulcrum's own client of
   its socket; displays through the kernel's atomic mode setting; input
   through libinput; and monitors and input devices plugged in and out, heard
@@ -406,6 +416,7 @@ events.
 | `src/edid.rs` | A monitor's identity, from its EDID |
 | `src/lock.rs` | The locked session: the lock screen alone, and the idle timer |
 | `src/idle_inhibit.rs` | Surfaces that keep their outputs from going idle while shown |
+| `src/xdg_foreign.rs` | Windows one client exports and another makes its dialogs' parent |
 | `src/redraw.rs` | Drawing only on change |
 | `src/explicit_sync.rs` | Commits that wait for their acquire point, and release points |
 | `src/presentation.rs` | When each commit's content was shown |
@@ -418,7 +429,7 @@ events.
 | `sys/` | `fulcrum-sys`: the only crate with `unsafe` code. Every binding to the kernel and to C goes here: `dl.rs` (libraries loaded at run time), `gles.rs` (EGL and GLES: the context, textures, targets, and draws), `gbm.rs`, `dmabuf.rs` (telling a dma-buf from other files, and reading one with the CPU), `syncobj.rs` (DRM timelines), `drm.rs` (mode setting, dumb buffers, and framebuffers, by ioctl), `libinput.rs`, `xkb.rs` (libxkbcommon), and `shm.rs` (copying client pixel rows) |
 | `src/log.rs` | One line per event to standard error, at the level `FULCRUM_LOG` sets |
 | `probe/` | `crowbar-probe`: test clients, and apps that copy, paste, drag, and drop (`probe/src/apps.rs`). Base's image carries it for its desktop check |
-| `tests/` | Tests that run the compositor in-process against real client connections. The files in `suite/` are the modules of one test binary, `suite/main.rs`, and their tests run side by side in one process; a file directly in `tests/` is a binary of its own, for a test that needs the process to itself. `suite/table.rs`, `suite/connections.rs`, `suite/attacks.rs`, and `descriptors.rs` are ported from the baseline; `suite/protocol.rs` covers what the compositor refuses; `suite/surfaces.rs` checks pixels, held commits, and the shared-memory attacks; `exhaustion.rs` checks the limits on each client; `suite/redraw.rs` is the baseline's, ported; `suite/windows.rs` covers xdg-shell; `suite/layers.rs` covers layer shell; `suite/keyboard.rs` covers who gets the keys, and `suite/focus.rs` which new window takes them; `suite/seat.rs` covers the pointer and activation; `suite/cursor.rs` and `suite/cursor_shape.rs` cover the pointer's image; `suite/outputs.rs` covers outputs that change size; `suite/data_device.rs`, `suite/primary_selection.rs`, and `suite/viewporter.rs` cover those protocols; `suite/nested.rs` runs Fulcrum nested in Fulcrum; `suite/workspaces.rs` and `suite/control.rs` cover the workspaces and the shell's control channel, with its framing; `suite/summon.rs` covers the summon gesture and the Agent's surface; `suite/agent_socket.rs` covers the Harness's socket and its desktop-context snapshot; `suite/modes.rs` covers maximized, fullscreen, and snapped windows and their frames; `suite/grabs.rs` covers moving and resizing; `suite/gles.rs` draws each scene with both renderers and compares them; `suite/scale.rs` covers outputs at other scales; `suite/layout.rs` covers the layout of displays and the scale a display starts at; `suite/dmabuf.rs` covers linux-dmabuf; `suite/idle_inhibit.rs` covers idle inhibit; `suite/lock.rs` covers the locked session; `suite/gpu_import.rs` covers dma-bufs the GPU draws where they are; `suite/damage.rs` holds each frame drawn where it changed beside the frame drawn whole; `suite/probe_apps.rs` runs the probe's apps as the desktop check does; `shell_outputs.rs` runs the real shell while its only output goes away and comes back, when `CROWBAR_SHELL` names its binary; `suite/linked.rs` reads the built binary for what it links; `suite/dependencies.rs` fails if a crate [the plan](docs/PLAN.md) rules out enters `Cargo.lock` |
+| `tests/` | Tests that run the compositor in-process against real client connections. The files in `suite/` are the modules of one test binary, `suite/main.rs`, and their tests run side by side in one process; a file directly in `tests/` is a binary of its own, for a test that needs the process to itself. `suite/table.rs`, `suite/connections.rs`, `suite/attacks.rs`, and `descriptors.rs` are ported from the baseline; `suite/protocol.rs` covers what the compositor refuses; `suite/surfaces.rs` checks pixels, held commits, and the shared-memory attacks; `exhaustion.rs` checks the limits on each client; `suite/redraw.rs` is the baseline's, ported; `suite/windows.rs` covers xdg-shell; `suite/layers.rs` covers layer shell; `suite/keyboard.rs` covers who gets the keys, and `suite/focus.rs` which new window takes them; `suite/seat.rs` covers the pointer and activation; `suite/cursor.rs` and `suite/cursor_shape.rs` cover the pointer's image; `suite/outputs.rs` covers outputs that change size; `suite/data_device.rs`, `suite/primary_selection.rs`, and `suite/viewporter.rs` cover those protocols; `suite/nested.rs` runs Fulcrum nested in Fulcrum; `suite/workspaces.rs` and `suite/control.rs` cover the workspaces and the shell's control channel, with its framing; `suite/summon.rs` covers the summon gesture and the Agent's surface; `suite/agent_socket.rs` covers the Harness's socket and its desktop-context snapshot; `suite/modes.rs` covers maximized, fullscreen, and snapped windows and their frames; `suite/grabs.rs` covers moving and resizing; `suite/gles.rs` draws each scene with both renderers and compares them; `suite/scale.rs` covers outputs at other scales; `suite/layout.rs` covers the layout of displays and the scale a display starts at; `suite/dmabuf.rs` covers linux-dmabuf; `suite/idle_inhibit.rs` covers idle inhibit; `suite/xdg_foreign.rs` covers dialogs whose parent is another client's window; `suite/lock.rs` covers the locked session; `suite/gpu_import.rs` covers dma-bufs the GPU draws where they are; `suite/damage.rs` holds each frame drawn where it changed beside the frame drawn whole; `suite/probe_apps.rs` runs the probe's apps as the desktop check does; `shell_outputs.rs` runs the real shell while its only output goes away and comes back, when `CROWBAR_SHELL` names its binary; `suite/linked.rs` reads the built binary for what it links; `suite/dependencies.rs` fails if a crate [the plan](docs/PLAN.md) rules out enters `Cargo.lock` |
 | `docs/` | [The plan](docs/PLAN.md), [picking up the work](docs/picking-up.md), [how to run Fulcrum on real hardware](docs/hardware-runs.md), and dated records of what was run |
 
 Only `sys/` may hold `unsafe` code. Every other crate forbids it.

@@ -36,6 +36,7 @@ use fulcrum_wire::{
             wl_buffer, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_display, wl_keyboard,
             wl_seat, wl_shm, wl_shm_pool, wl_surface,
         },
+        xdg_foreign_unstable_v2::{zxdg_exported_v2, zxdg_exporter_v2},
     },
 };
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
@@ -154,6 +155,48 @@ fn a_client_is_stopped_at_its_budget_of_pools() {
     let error = client.error.clone().unwrap();
     assert_eq!(error.code, wl_display::error::NO_MEMORY, "{error:?}");
     assert!(error.message.contains("pools"), "{error:?}");
+    compositor.shell().roundtrip().unwrap();
+}
+
+/// An export is a handle the compositor keeps for as long as the client
+/// holds it. One window may be exported again and again.
+#[test]
+fn a_client_is_stopped_at_its_budget_of_exported_windows() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let window = client
+        .open_toplevel("exported", "test.exported", (10, 10), 0xff80_0000)
+        .unwrap();
+    let exporter = client.bind(zxdg_exporter_v2::NAME, 1).unwrap();
+    let export = |client: &mut Client| {
+        let id = client.new_id(zxdg_exported_v2::NAME);
+        client.request(
+            exporter,
+            zxdg_exporter_v2::Request::ExportToplevel {
+                id,
+                surface: ObjectId(window.surface),
+            },
+        )?;
+        Ok::<u32, probe::Error>(id.0)
+    };
+    let mut held = Vec::new();
+    for _ in 0..limits::CLIENT_EXPORTS {
+        held.push(export(&mut client).unwrap());
+    }
+    client.roundtrip().unwrap();
+    // One let go makes room for one more.
+    client
+        .request(held.pop().unwrap(), zxdg_exported_v2::Request::Destroy)
+        .unwrap();
+    export(&mut client).unwrap();
+    client.roundtrip().unwrap();
+
+    let refused = export(&mut client).and_then(|_| client.roundtrip());
+    assert!(refused.is_err(), "the compositor took an export over the budget");
+    let error = client.error.clone().unwrap();
+    assert_eq!(error.code, wl_display::error::NO_MEMORY, "{error:?}");
+    assert!(error.message.contains("exported windows"), "{error:?}");
     compositor.shell().roundtrip().unwrap();
 }
 

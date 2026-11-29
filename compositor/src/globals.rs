@@ -40,6 +40,8 @@ pub(crate) enum GlobalKind {
     PrimarySelection,
     IdleInhibitManager,
     CursorShapeManager,
+    Exporter,
+    Importer,
     /// A global a test added, of an interface Fulcrum may not even know.
     Planted,
 }
@@ -214,6 +216,8 @@ impl State {
             GlobalKind::PrimarySelection => ObjectKind::PrimaryManager,
             GlobalKind::IdleInhibitManager => ObjectKind::IdleInhibitManager,
             GlobalKind::CursorShapeManager => ObjectKind::CursorShapeManager,
+            GlobalKind::Exporter => ObjectKind::Exporter,
+            GlobalKind::Importer => ObjectKind::Importer,
             GlobalKind::Planted => {
                 self.planted_binds += 1;
                 ObjectKind::Unimplemented

@@ -619,6 +619,27 @@ impl Client {
         argb: u32,
         maximized: bool,
     ) -> Result<Toplevel, Error> {
+        self.open_toplevel_then(title, app_id, size, argb, |client, window| {
+            if maximized {
+                client.request(
+                    window.toplevel,
+                    fulcrum_wire::protocol::xdg_shell::xdg_toplevel::Request::SetMaximized,
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Opens a window as [`Client::open_toplevel`] does, and sends what
+    /// `before` sends before its first commit, as a dialog names its parent.
+    pub fn open_toplevel_then(
+        &mut self,
+        title: &str,
+        app_id: &str,
+        size: (i32, i32),
+        argb: u32,
+        before: impl FnOnce(&mut Self, &Toplevel) -> Result<(), Error>,
+    ) -> Result<Toplevel, Error> {
         use fulcrum_wire::protocol::xdg_shell::{xdg_surface, xdg_toplevel, xdg_wm_base};
         let wm_base = self.wm_base()?;
         let surface = self.create_surface()?;
@@ -634,16 +655,14 @@ impl Client {
         self.request(xdg.0, xdg_surface::Request::GetToplevel { id: toplevel })?;
         self.request(toplevel.0, xdg_toplevel::Request::SetTitle { title: title.into() })?;
         self.request(toplevel.0, xdg_toplevel::Request::SetAppId { app_id: app_id.into() })?;
-        if maximized {
-            self.request(toplevel.0, xdg_toplevel::Request::SetMaximized)?;
-        }
-        self.request(surface, wayland::wl_surface::Request::Commit)?;
-        self.wait_until(|client| client.configured.contains(&xdg.0))?;
         let window = Toplevel {
             surface,
             xdg_surface: xdg.0,
             toplevel: toplevel.0,
         };
+        before(self, &window)?;
+        self.request(surface, wayland::wl_surface::Request::Commit)?;
+        self.wait_until(|client| client.configured.contains(&xdg.0))?;
         self.redraw(&window, size, argb)?;
         Ok(window)
     }

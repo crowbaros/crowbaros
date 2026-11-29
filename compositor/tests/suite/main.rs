@@ -52,3 +52,4 @@ mod table;
 mod viewporter;
 mod windows;
 mod workspaces;
+mod xdg_foreign;

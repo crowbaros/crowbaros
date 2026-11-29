@@ -61,6 +61,7 @@ mod windows;
 pub mod workspaces;
 mod xcursor;
 mod xdg;
+mod xdg_foreign;
 
 pub use output::{OUTPUT_VERSION, Output};
 pub use scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
