@@ -563,6 +563,18 @@ def notification_reaches_the_shell(out):
             and only(lines, "words") == "0")
 
 
+def notification_service_follows_the_bus(out):
+    """Whether, after the bus was started again, the service the last bus
+    started stopped, one service runs, and a notification sent on the new
+    bus reached the shell."""
+    lines = labelled(out)
+    before, after = only(lines, "dropped-before") or "", only(lines, "dropped-after") or ""
+    stopped = only(lines, "stopped") or ""
+    return (before.isdigit() and after.isdigit() and int(after) > int(before)
+            and only(lines, "services") == "1"
+            and stopped.isdigit() and int(stopped) >= 1)
+
+
 # Retired Pi Durable Harness, Node.js, and `crowbar-agent` service artifacts
 # that Base's image must no longer carry (ADR 0036). `/usr/local/bin/crowbar-agent`
 # is back as Lever's Rust client.
@@ -966,6 +978,19 @@ CHECKS = [
      "echo \"launcher-before $l\"; echo \"launcher-after $(launcher)\"; "
      "echo \"logged $(grep -c \"The session bus, process $b, \" /var/log/crowbar-launcher.log)\"",
      lambda out: session_bus_restarted(out)),
+    # After the bus above was killed: the service it had started ends with
+    # it, and the new bus starts the one that reaches the shell. The new
+    # service's IDs start again, so this counts the shell's drops.
+    ("after the bus is started again, one notification service serves it and reaches the shell",
+     PERSON_IN_GUEST + NOTIFY_IN_GUEST
+     + f"d=$(grep -c 'SHELL notification dropped' {SHELL_LOG}); "
+     + wait_in_guest(f"send crowbar-check-again >/dev/null; "
+                     f"[ \"$(grep -c 'SHELL notification dropped' {SHELL_LOG})\" -gt \"$d\" ]")
+     + f"echo \"dropped-before $d\"; echo \"dropped-after $(grep -c 'SHELL notification dropped' {SHELL_LOG})\"; "
+     f"echo \"services $(pgrep -c -x -f {NOTIFY_PROGRAM})\"; "
+     "echo \"stopped $(cat /var/log/crowbar-launcher.log /var/log/socklog/*/current 2>/dev/null | "
+     "grep -c 'NOTIFY the session bus went: stopping')\"",
+     lambda out: notification_service_follows_the_bus(out)),
     # ADR 0036 retired the Pi Durable Harness and Node.js: fail if the image
     # still carries any Harness files, Node.js, or the `crowbar-agent` service.
     ("the image holds no Harness, no Node.js, and no crowbar-agent service",

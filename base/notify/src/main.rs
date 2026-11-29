@@ -194,6 +194,9 @@ fn send_closed(connection: &'static OnceLock<Connection>, waiting: Receiver<Clos
     });
 }
 
+/// How often the service looks whether its bus went.
+const BUS_POLL: Duration = Duration::from_millis(500);
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     if std::env::args().nth(1).as_deref() == Some("--version") {
@@ -220,10 +223,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .name(NAME)?
         .build()?;
     log::info!("NOTIFY serving name={NAME}");
-    let _ = CONNECTION.set(connection);
-    loop {
-        std::thread::park();
+    let connection = CONNECTION.get_or_init(|| connection);
+    // A service left on a bus that went would hold the shell's link against
+    // the one the next bus starts, so this one ends with its bus.
+    while !connection.is_closed() {
+        std::thread::park_timeout(BUS_POLL);
     }
+    log::info!("NOTIFY the session bus went: stopping");
+    Ok(())
 }
 
 #[cfg(test)]

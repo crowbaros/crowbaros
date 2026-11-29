@@ -1461,6 +1461,23 @@ class NotificationChecks(unittest.TestCase):
         self.assertLess(names.index(self.NAME),
                         names.index('the launcher starts the session bus again after a kill, and logs it'))
 
+    def test_after_the_bus_comes_back_one_service_serves_it(self):
+        name = 'after the bus is started again, one notification service serves it and reaches the shell'
+        checks = {n: (command, ok) for n, command, ok, *_ in boot_checks.CHECKS}
+        command, ok = checks[name]
+        names = [n for n, *_ in boot_checks.CHECKS]
+        self.assertEqual(names.index(name),
+                         names.index('the launcher starts the session bus again after a kill, and logs it') + 1)
+        self.assertIn(f'pgrep -c -x -f {boot_checks.NOTIFY_PROGRAM}', command)
+        good = 'dropped-before 1\ndropped-after 2\nservices 1\nstopped 1\n'
+        self.assertTrue(ok(good))
+        for before, after in (('services 1', 'services 2'),
+                              ('dropped-after 2', 'dropped-after 1'),
+                              ('stopped 1', 'stopped 0'),
+                              ('stopped 1\n', '')):
+            self.assertFalse(ok(good.replace(before, after)), before)
+        self.assertFalse(ok(''))
+
     def test_the_image_installs_the_service_and_gives_the_shell_its_socket(self):
         self.assertEqual(image.PROGRAMS['crowbar-notify'], 'base/notify')
         self.assertIn('base/notify', dict(image.PROJECTS))
