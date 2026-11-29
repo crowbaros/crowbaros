@@ -1135,7 +1135,7 @@ class PortalChecks(unittest.TestCase):
     """The portal, its GTK backend, and ours (ADR 0041)."""
 
     UID = image.PERSON_UID
-    FILE_CHOOSER = "the portal offers apps a file picker from GTK's backend, as the person"
+    FILE_CHOOSER = "the portal offers apps a file picker from GTK's backend, as the person, and only the portals Base serves"
     APPEARANCE = "the portal reports the saved appearance, dark or light, and tells apps when it changes"
 
     def setUp(self):
@@ -1209,15 +1209,21 @@ class PortalChecks(unittest.TestCase):
         ok = self.checks[self.FILE_CHOOSER][1]
         good = ('gtk org.freedesktop.DBus.Introspectable org.freedesktop.impl.portal.FileChooser '
                 'org.freedesktop.impl.portal.Settings \n'
-                'portal org.freedesktop.portal.FileChooser org.freedesktop.portal.Settings \n'
+                'portal org.freedesktop.portal.FileChooser org.freedesktop.portal.OpenURI '
+                'org.freedesktop.portal.Settings org.freedesktop.portal.Trash \n'
                 f'gtk-process {self.UID} {boot_checks.BUS_ADDRESS}\n')
         self.assertTrue(ok(good))
         for before, after in (('org.freedesktop.portal.FileChooser ', ''),
                               ('org.freedesktop.portal.Settings ', ''),
+                              ('org.freedesktop.portal.OpenURI ', ''),
                               ('org.freedesktop.impl.portal.FileChooser ', ''),
                               (f'gtk-process {self.UID}', 'gtk-process 0'),
                               (f'gtk-process {self.UID} {boot_checks.BUS_ADDRESS}', 'gtk-process ')):
             self.assertFalse(ok(good.replace(before, after)), before)
+        # A portal whose backend the portals file does not name is not offered.
+        for name in ('Print', 'Notification', 'Inhibit', 'Account', 'Email', 'DynamicLauncher'):
+            offered = good.replace('org.freedesktop.portal.Trash', f'org.freedesktop.portal.{name}')
+            self.assertFalse(ok(offered), name)
 
     def test_the_check_saves_the_appearance_as_studio_settings_does(self):
         with tempfile.TemporaryDirectory() as home:
@@ -1259,20 +1265,20 @@ class PortalChecks(unittest.TestCase):
                 section[key] = value
         return sections
 
-    def test_settings_come_from_our_backend_alone_and_the_rest_from_gtks(self):
+    def test_settings_come_from_our_backend_and_file_pickers_from_gtks(self):
         # The portal finds the file by the desktop's name in the apps'
         # environment, XDG_CURRENT_DESKTOP, in lower case (portals.conf(5)).
-        preferred = self.ini('crowbaros-portals.conf')['preferred']
-        self.assertEqual(preferred['org.freedesktop.impl.portal.Settings'], 'crowbar')
-        self.assertEqual(preferred['org.freedesktop.impl.portal.FileChooser'], 'gtk')
-        # The portal asks the default backend for settings as well as the
-        # named one, so there is none, and GTK's is named for each portal
-        # it serves, never Settings.
-        self.assertEqual(preferred['default'], 'none')
-        self.assertEqual({k for k, v in preferred.items() if v == 'crowbar'},
-                         {'org.freedesktop.impl.portal.Settings'})
-        for portal in ('Settings', 'Wallpaper', 'Lockdown'):
-            self.assertNotEqual(preferred.get(f'org.freedesktop.impl.portal.{portal}'), 'gtk', portal)
+        # It asks the default backend for settings as well as the named
+        # one, and GTK's serves any portal not named as a last resort, so
+        # there is none. GTK's chooses an app for OpenURI, which the portal
+        # offers only with an AppChooser backend. Nothing else has one: no
+        # yes-or-no dialogs, and no app adding launcher entries.
+        self.assertEqual(self.ini('crowbaros-portals.conf')['preferred'], {
+            'default': 'none',
+            'org.freedesktop.impl.portal.Settings': 'crowbar',
+            'org.freedesktop.impl.portal.FileChooser': 'gtk',
+            'org.freedesktop.impl.portal.AppChooser': 'gtk',
+        })
         name = 'org.freedesktop.impl.portal.desktop.crowbar'
         self.assertEqual(self.ini('crowbar.portal'), {'portal': {
             'DBusName': name, 'Interfaces': 'org.freedesktop.impl.portal.Settings;'}})

@@ -175,9 +175,10 @@ started it, in the apps' environment, comes back from the same launcher after
 a kill, and refuses root, the shell's account, and the compositor's, that a
 login shell and a command over SSH as the person find the bus, and a login
 shell as the shell's account does not, that the portal offers the person
-GTK's file picker, and answers them with the colour scheme of the appearance
-they saved, dark and then light, tells apps of each change once, and takes
-no settings from GTK's backend, that the image
+GTK's file picker and no portal Base gives no backend, and answers them with
+the colour scheme of the appearance they saved, dark and then light, tells
+apps of each change once, and takes no settings from GTK's backend, that the
+image
 holds no retired Harness, no Node.js, and no `crowbar-agent` service, and that
 the kernel logged nothing critical.
 
@@ -259,9 +260,9 @@ Base carries the portal and two backends for it. The person's session bus
 starts each, as the person and in the apps' environment, when an app first
 asks.
 
-- GTK's backend, `xdg-desktop-portal-gtk`, opens file pickers, and serves the
-  other portals it has, but for its settings, wallpaper, and lockdown, which
-  are GNOME's.
+- GTK's backend, `xdg-desktop-portal-gtk`, opens file pickers. It also
+  chooses an app when an app asks the portal to open a link or a file, as the
+  portal offers that, `OpenURI`, only with a backend that chooses one.
 - Ours, `crowbar-portal` ([`portal/`](portal/README.md)), answers how the
   desktop looks. It reports the appearance the person saved in Studio
   Settings as the portal's colour scheme: Dark and Studio mode are dark, Light
@@ -271,10 +272,13 @@ asks.
   turns dark or light with no restart.
 - `crowbaros-portals.conf`, in `/usr/share/xdg-desktop-portal`, says which
   backend serves what. The portal finds it by the desktop's name in
-  `XDG_CURRENT_DESKTOP`, `CrowbarOS`, in lower case. It names GTK's backend
-  for each portal it serves, with no default: the portal asks the default
-  backend for settings as well, and GTK's would report GNOME's, which nothing
-  in CrowbarOS sets. So settings come from ours alone.
+  `XDG_CURRENT_DESKTOP`, `CrowbarOS`, in lower case. It names ours for
+  settings, and GTK's for file pickers and choosing an app, with no default.
+  No other portal that needs a backend has one, so the portal does not offer
+  printing, notifications, or adding launcher entries, and GTK's backend asks
+  no yes-or-no questions for apps. With a default, the portal would ask it
+  for settings as well, and GTK's would report GNOME's, which nothing in
+  CrowbarOS sets. So settings come from ours alone.
 
 The picker is GTK's own window. It is not yet attached to the window that
 asked for it, as Fulcrum does not offer `xdg-foreign`.

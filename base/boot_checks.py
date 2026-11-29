@@ -423,14 +423,24 @@ def portal_follows_the_appearance(out):
             and only(lines, "desktop") == "CrowbarOS")
 
 
+# The portals the portal offers only with a backend that CrowbarOS gives
+# none: the portals file names one for settings, file pickers, and choosing
+# an app to open a link or a file with (ADR 0041).
+PORTALS_WITH_NO_BACKEND = tuple(f"org.freedesktop.portal.{name}" for name in (
+    "Print", "Notification", "Inhibit", "Account", "Email", "DynamicLauncher"))
+
+
 def portal_offers_a_file_chooser(out):
-    """Whether the portal offers apps its file chooser and its settings, and
-    GTK's backend, which opens the picker, answers on the person's bus as
-    the person."""
+    """Whether the portal offers apps its file chooser, its settings, and a
+    way to open a link or a file, and none of the portals CrowbarOS gives no
+    backend, and GTK's backend, which opens the picker, answers on the
+    person's bus as the person."""
     lines = labelled(out)
     portal = (only(lines, "portal") or "").split()
     gtk = (only(lines, "gtk") or "").split()
     return ("org.freedesktop.portal.FileChooser" in portal and "org.freedesktop.portal.Settings" in portal
+            and "org.freedesktop.portal.OpenURI" in portal
+            and not any(name in portal for name in PORTALS_WITH_NO_BACKEND)
             and "org.freedesktop.impl.portal.FileChooser" in gtk
             and (only(lines, "gtk-process") or "").split() == [str(image.PERSON_UID), BUS_ADDRESS])
 
@@ -753,7 +763,7 @@ CHECKS = [
     # The portal (ADR 0041), as the person over SSH, before the bus is
     # killed. GTK's backend first, so it is running when the portal is
     # asked for its settings, and would answer if the portals file let it.
-    ("the portal offers apps a file picker from GTK's backend, as the person",
+    ("the portal offers apps a file picker from GTK's backend, as the person, and only the portals Base serves",
      PORTAL_IN_GUEST
      + "echo \"gtk $(introspect org.freedesktop.impl.portal.desktop.gtk)\"; "
      "echo \"portal $(introspect org.freedesktop.portal.Desktop)\"; "
