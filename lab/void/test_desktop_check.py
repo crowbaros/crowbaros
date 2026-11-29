@@ -405,6 +405,106 @@ class EvidenceAndStubSession(unittest.TestCase):
             self.assertTrue((Path(directory) / 'agent-lever.log').exists())
             self.assertTrue((Path(directory) / 'agent-model.jsonl').exists())
 
+    def test_stub_model_session_tears_down_if_enter_fails(self):
+        commands = []
+
+        def responder(user, command):
+            commands.append(command)
+            if command.startswith('getent passwd'):
+                return 0, 'crowbar:x:1003:1003::/home/crowbar:/bin/bash\n', ''
+            if 'control.sock' in command:
+                return 0, json.dumps({'clients': [], 'active': {}}), ''
+            if 'cat /tmp/crowbar-drawer-check/clip.out' in command:
+                return 0, 'copied\n', ''
+            if 'cat /tmp/crowbar-drawer-check/port' in command:
+                return 1, '', 'missing'
+            return 0, '', ''
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = desktop_session.DesktopSession(FakeGuest(directory, responder))
+            self.addCleanup(session.close)
+            real_wait = session.wait
+
+            def fast_wait(name, probe, timeout=40):
+                if name == 'stub Model port ready':
+                    raise TimeoutError('timed out waiting for stub Model port ready')
+                return real_wait(name, probe, timeout=timeout)
+
+            session.wait = fast_wait
+            with self.assertRaises(TimeoutError):
+                with agent_threads.StubModelSession(session):
+                    self.fail('should not enter body when port wait fails')
+            joined = '\n'.join(commands)
+            self.assertIn('/usr/local/lib/crowbar-lab/stub-model.py', joined)
+            self.assertIn("pkill -f '[s]tub-model.py'", joined)
+            self.assertIn('sv start /var/service/crowbar-lever', joined)
+            self.assertTrue((Path(directory) / 'agent-lever.log').exists())
+            self.assertTrue((Path(directory) / 'agent-model.jsonl').exists())
+
+    def test_backup_config_preserves_backup_when_restore_fails_and_cleans_up_on_success(self):
+        # Success path: restores and deletes the backup directory.
+        ok_commands = []
+
+        def ok_responder(user, command):
+            ok_commands.append(command)
+            if command.startswith('getent passwd'):
+                return 0, 'crowbar:x:1003:1003::/home/crowbar:/bin/bash\n', ''
+            if 'tempfile.mkdtemp' in command:
+                return 0, '/tmp/crowbar-cfg-ok\n', ''
+            return 0, '', ''
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = desktop_session.DesktopSession(FakeGuest(directory, ok_responder))
+            self.addCleanup(session.close)
+            with session.backup_config(('crowbaros',)) as backup_dir:
+                self.assertEqual(backup_dir, '/tmp/crowbar-cfg-ok')
+            self.assertTrue(any('shutil.rmtree' in c and '/tmp/crowbar-cfg-ok' in c for c in ok_commands))
+
+        # Restore failure path: keeps backup directory intact and logs its path.
+        fail_commands = []
+
+        def fail_responder(user, command):
+            fail_commands.append(command)
+            if command.startswith('getent passwd'):
+                return 0, 'crowbar:x:1003:1003::/home/crowbar:/bin/bash\n', ''
+            if 'tempfile.mkdtemp' in command:
+                return 0, '/tmp/crowbar-cfg-keep\n', ''
+            if 'manifest.json' in command and 'json.loads' in command:
+                return 1, '', 'disk full during restore'
+            return 0, '', ''
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = desktop_session.DesktopSession(FakeGuest(directory, fail_responder))
+            self.addCleanup(session.close)
+            with self.assertRaises(RuntimeError):
+                with session.backup_config(('crowbaros',)):
+                    pass
+            self.assertFalse(any("shutil.rmtree('/tmp/crowbar-cfg-keep'" in c for c in fail_commands))
+            log_text = (Path(directory) / 'desktop.log').read_text()
+            self.assertIn('/tmp/crowbar-cfg-keep', log_text)
+
+    def test_ask_framed_passes_user_and_strict_mode(self):
+        seen = []
+
+        def responder(user, command):
+            seen.append(command)
+            if command.endswith(' 1'):
+                return 0, '{"ok": true}\n', ''
+            return 0, 'refused\n', ''
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = desktop_session.DesktopSession(FakeGuest(directory, responder))
+            self.addCleanup(session.close)
+            reply = session.ask_framed('/run/lever/person', '{"op":"status"}', user='crowbar')
+            self.assertEqual(reply, {'ok': True})
+            self.assertTrue(seen[0].startswith('chpst -u crowbar:crowbar '))
+            self.assertTrue(seen[0].endswith(' 1'))
+
+            raw = session.ask_framed('/run/lever/surface', '{"op":"status"}', parse_json=False)
+            self.assertEqual(raw, 'refused\n')
+            self.assertNotIn('chpst -u', seen[1])
+            self.assertTrue(seen[1].endswith(' 0'))
+
 
 class Runs(unittest.TestCase):
     """What a whole run leaves behind, on a guest that is not there."""

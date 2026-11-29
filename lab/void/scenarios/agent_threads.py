@@ -214,40 +214,44 @@ class StubModelSession:
 
     def __enter__(self):
         s = self.session
-        s.run(f'rm -rf {self.tmp} && mkdir -p {self.tmp}')
-        stub_script = _default_stub_script(self.tmp, self.home)
-        # Put unique secrets in the terminal window and live clipboard to
-        # prove neither crosses into desktop context or reaches the Model.
-        self.foot = next((c for c in s.snapshot()['clients'] if c['class'] == 'foot'), None)
-        if self.foot is not None:
-            s.click_v1(680, 935)
-            s.wait('foot focused for window secret',
-                   lambda: s.snapshot()['active']['address'] == self.foot['address'])
-            s.type(f'echo {self.window_secret}')
-            s.key('ret')
-            time.sleep(0.3)
-        s.as_app(f'crowbar-probe copy {self.clipboard_secret}', f'{self.tmp}/clip.out')
-        s.wait('clipboard secret copied',
-               lambda: 'copied' in s.guest.ssh(f'cat {self.tmp}/clip.out', check=False).stdout)
-        if self.foot is not None:
-            s.click_v1(680, 935)
-            s.wait('foot refocused before summoning drawer',
-                   lambda: s.snapshot()['active']['address'] == self.foot['address'])
+        try:
+            s.run(f'rm -rf {self.tmp} && mkdir -p {self.tmp}')
+            stub_script = _default_stub_script(self.tmp, self.home)
+            # Put unique secrets in the terminal window and live clipboard to
+            # prove neither crosses into desktop context or reaches the Model.
+            self.foot = next((c for c in s.snapshot()['clients'] if c['class'] == 'foot'), None)
+            if self.foot is not None:
+                s.click_v1(680, 935)
+                s.wait('foot focused for window secret',
+                       lambda: s.snapshot()['active']['address'] == self.foot['address'])
+                s.type(f'echo {self.window_secret}')
+                s.key('ret')
+                time.sleep(0.3)
+            s.as_app(f'crowbar-probe copy {self.clipboard_secret}', f'{self.tmp}/clip.out')
+            s.wait('clipboard secret copied',
+                   lambda: 'copied' in s.guest.ssh(f'cat {self.tmp}/clip.out', check=False).stdout)
+            if self.foot is not None:
+                s.click_v1(680, 935)
+                s.wait('foot refocused before summoning drawer',
+                       lambda: s.snapshot()['active']['address'] == self.foot['address'])
 
-        # Start stub Model before the first-summon choice is answered so we
-        # can hold that no request reaches it until the person chooses.
-        s.run(f"cat > {self.tmp}/script.json <<'EOF'\n{json.dumps(stub_script, indent=2)}\nEOF")
-        s.run(
-            f"setsid -f python3 /usr/local/lib/crowbar-lab/stub-model.py "
-            f"--script {self.tmp}/script.json --port-file {self.tmp}/port --log {self.tmp}/stub.jsonl "
-            f"--forbid {shlex.quote(self.window_secret)} --forbid {shlex.quote(self.clipboard_secret)} "
-            f">{self.tmp}/stub.out 2>&1 </dev/null"
-        )
-        self.port = s.wait('stub Model port ready',
-                           lambda: s.guest.ssh(f'cat {self.tmp}/port', check=False).stdout.strip())
-        return self
+            # Start stub Model before the first-summon choice is answered so we
+            # can hold that no request reaches it until the person chooses.
+            s.run(f"cat > {self.tmp}/script.json <<'EOF'\n{json.dumps(stub_script, indent=2)}\nEOF")
+            s.run(
+                f"setsid -f python3 /usr/local/lib/crowbar-lab/stub-model.py "
+                f"--script {self.tmp}/script.json --port-file {self.tmp}/port --log {self.tmp}/stub.jsonl "
+                f"--forbid {shlex.quote(self.window_secret)} --forbid {shlex.quote(self.clipboard_secret)} "
+                f">{self.tmp}/stub.out 2>&1 </dev/null"
+            )
+            self.port = s.wait('stub Model port ready',
+                               lambda: s.guest.ssh(f'cat {self.tmp}/port', check=False).stdout.strip())
+            return self
+        except BaseException:
+            self._cleanup()
+            raise
 
-    def __exit__(self, exc_type, exc, tb):
+    def _cleanup(self):
         s = self.session
         # Retain the synthetic conversation and service diagnostics before
         # restoring the guest's empty settings and state below.
@@ -267,6 +271,9 @@ class StubModelSession:
             f"sv start /var/service/crowbar-lever >/dev/null 2>&1 || true",
             check=False,
         )
+
+    def __exit__(self, exc_type, exc, tb):
+        self._cleanup()
         return False
 
     @staticmethod

@@ -186,10 +186,14 @@ class DesktopSession:
         return self.evidence.stream
 
     def close(self):
-        if self.qmp is not None:
-            self.qmp.close()
-            self.qmp = None
-        self.evidence.close()
+        try:
+            if self.qmp is not None:
+                try:
+                    self.qmp.close()
+                finally:
+                    self.qmp = None
+        finally:
+            self.evidence.close()
 
     def log(self, message):
         self.evidence.log(message)
@@ -237,20 +241,30 @@ class DesktopSession:
         """Back up `~/.config/<rel>` paths as the person and restore them on exit.
 
         Yields the temporary directory inside the guest so callers that also
-        need a scratch folder can reuse it.
+        need a scratch folder can reuse it. Only deletes the backup once
+        restoration succeeds so a failed restore preserves recovery files.
         """
         person, home = self.person()
         directory = self.python(
             f'import tempfile; print(tempfile.mkdtemp(prefix={prefix!r}))', person
         ).strip()
-        self.python(config_backup_script(home, directory, rel_paths, restore=False), person)
+        try:
+            self.python(config_backup_script(home, directory, rel_paths, restore=False), person)
+        except BaseException:
+            try:
+                self.python(f'import shutil; shutil.rmtree({directory!r}, ignore_errors=True)', person)
+            except Exception:
+                pass
+            raise
         try:
             yield directory
         finally:
             try:
                 self.python(config_backup_script(home, directory, rel_paths, restore=True), person)
-            finally:
-                self.python(f'import shutil; shutil.rmtree({directory!r}, ignore_errors=True)', person)
+            except BaseException:
+                self.log(f'config restore failed; backup preserved at {directory}')
+                raise
+            self.python(f'import shutil; shutil.rmtree({directory!r}, ignore_errors=True)', person)
 
     def wait(self, name, probe, timeout=40):
         deadline = time.monotonic() + timeout

@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -140,12 +141,29 @@ def stop():
     if not running():
         print("The guest is not running")
         return
-    pid = vm.stop_guest(
-        PIDFILE,
-        running,
-        lambda: ssh("poweroff", timeout=15) if ssh_up() else None,
-        lambda _pid: monitor("quit"),
-    )
+
+    def poweroff():
+        if not ssh_up():
+            return False
+        ssh("poweroff", timeout=15)
+        return True
+
+    def fallback_quit(pid):
+        try:
+            monitor("quit")
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    result = vm.stop_guest(PIDFILE, running, poweroff, fallback_quit)
+    if result is None:
+        print("The guest is not running")
+        return
+    pid, stopped = result
+    if not stopped:
+        raise SystemExit(f"The guest (pid {pid}) is still running")
     print(f"Powered off the guest (pid {pid})")
 
 
@@ -185,13 +203,19 @@ def check():
         lines += [f"    $ {l}" for l in command.splitlines()] + [f"    {l}" for l in result.stdout.strip().splitlines()]
         if result.stderr.strip():
             lines += [f"    ! {l}" for l in result.stderr.strip().splitlines()]
-    stop()
+    stop_error = None
+    try:
+        stop()
+    except SystemExit as error:
+        stop_error = error
     lines += ["", f"{len(checks) - failed} of {len(checks)} checks passed", "",
               "--- serial console ---", serial_text()]
     log = WORK / f"boot-{stamp}.log"
     log.write_text("\n".join(lines))
     print("\n".join(l for l in lines[:lines.index("--- serial console ---")]))
     print(f"Log: {log}")
+    if stop_error is not None:
+        raise stop_error
     if failed:
         raise SystemExit(1)
 

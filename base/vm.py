@@ -87,6 +87,9 @@ def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100,
                interval=0.2, sleep_fn=time.sleep):
     """Gracefully power off a guest, falling back to `fallback_quit(pid)`.
 
+    Returns `None` if no guest was running, `(pid, True)` once it has exited,
+    or `(pid, False)` if it is still alive after the fallback deadline. If
+    `poweroff_fn()` returns `False`, the graceful wait is skipped immediately.
     Only unlinks `pidfile` once the process is actually gone so a runaway guest
     is still recognized as running.
     """
@@ -95,18 +98,18 @@ def stop_guest(pidfile, running_fn, poweroff_fn, fallback_quit, grace_steps=100,
         return None
     pid = int(pidfile.read_text().strip())
     try:
-        poweroff_fn()
-        for _ in range(grace_steps):
-            if not running_fn():
-                pidfile.unlink(missing_ok=True)
-                return pid
-            sleep_fn(interval)
+        if poweroff_fn() is not False:
+            for _ in range(grace_steps):
+                if not running_fn():
+                    pidfile.unlink(missing_ok=True)
+                    return (pid, True)
+                sleep_fn(interval)
     except (OSError, subprocess.TimeoutExpired):
         pass
     fallback_quit(pid)
     for _ in range(fallback_steps):
         if not running_fn():
             pidfile.unlink(missing_ok=True)
-            return pid
+            return (pid, True)
         sleep_fn(interval)
-    return pid
+    return (pid, False)

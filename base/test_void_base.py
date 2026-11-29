@@ -183,17 +183,34 @@ class RootfsTrust(unittest.TestCase):
         with patch.dict(rootfs.CFG, nvidia_options=['another'], vcpus=64, lab_packages=[],
                         build_packages=['another'], opencode_version='9.9.9'):
             self.assertEqual(rootfs.root_key(), key)
-        # Every config.json key read inside rootfs.py must be listed in ROOT_CONFIG_KEYS.
+        # Every config.json key read inside rootfs.py must be a literal CFG["key"]
+        # subscript listed in ROOT_CONFIG_KEYS (so CFG.get() or dynamic lookups
+        # cannot silently bypass root_key()).
         tree = ast.parse(Path(rootfs.__file__).read_text())
-        read_keys = {
-            node.slice.value
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Subscript)
-            and isinstance(node.value, ast.Name)
-            and node.value.id == 'CFG'
-            and isinstance(node.slice, ast.Constant)
-            and isinstance(node.slice.value, str)
-        }
+        parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+        def in_root_key(node):
+            cur = parent.get(node)
+            while cur is not None:
+                if isinstance(cur, ast.FunctionDef) and cur.name == 'root_key':
+                    return True
+                cur = parent.get(cur)
+            return False
+
+        read_keys = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == 'CFG':
+                if isinstance(node.ctx, ast.Store) or in_root_key(node):
+                    continue
+                p = parent.get(node)
+                self.assertTrue(
+                    isinstance(p, ast.Subscript)
+                    and p.value is node
+                    and isinstance(p.slice, ast.Constant)
+                    and isinstance(p.slice.value, str),
+                    f'Unexpected non-literal CFG access at line {node.lineno}: {ast.dump(p)}',
+                )
+                read_keys.add(p.slice.value)
         self.assertEqual(read_keys, set(rootfs.ROOT_CONFIG_KEYS))
         # No AST walker remains in void_base.py or rootfs.py.
         for mod in (void_base, rootfs):
@@ -864,6 +881,17 @@ class LeverChecks(unittest.TestCase):
         result = subprocess.run(['sh', '-n', str(boot_checks.OPENCODE_STUB_CHECK_PATH)],
                                 text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        script = boot_checks.OPENCODE_STUB_CHECK_PATH.read_text()
+        self.assertIn(f'PERSON_UID="${{PERSON_UID:-{image.PERSON_UID}}}"', script)
+        self.assertIn(f'VERSION_FRAME="${{VERSION_FRAME:-{boot_checks.VERSION_FRAME}}}"', script)
+        self.assertIn(f'STATUS_FRAME="${{STATUS_FRAME:-{boot_checks.STATUS_FRAME}}}"', script)
+        self.assertIn(f'PROBE_TIMEOUT="${{PROBE_TIMEOUT:-{boot_checks.PROBE_TIMEOUT}}}"', script)
+        self.assertTrue(boot_checks.OPENCODE_STUB_CHECK.startswith(
+            f'PERSON_UID={image.PERSON_UID}\n'
+            f'VERSION_FRAME={boot_checks.VERSION_FRAME}\n'
+            f'STATUS_FRAME={boot_checks.STATUS_FRAME}\n'
+            f'PROBE_TIMEOUT={boot_checks.PROBE_TIMEOUT}\n'
+        ))
 
     def test_opencode_and_stub_model_boot_check_parsers(self):
         tools_ok = (
@@ -1134,17 +1162,75 @@ class SharedVmHelpers(unittest.TestCase):
             self.assertTrue(vm.pid_running(pidfile))
             running = [True]
             fallback = []
-            vm.stop_guest(
+            result = vm.stop_guest(
                 pidfile,
                 lambda: running[0],
-                lambda: None,
+                lambda: True,
                 lambda pid: (fallback.append(pid), running.__setitem__(0, False)),
                 grace_steps=1,
                 fallback_steps=2,
                 interval=0,
             )
+            self.assertEqual(result, (os.getpid(), True))
             self.assertEqual(fallback, [os.getpid()])
             self.assertFalse(pidfile.exists())
+
+    def test_stop_guest_skips_grace_wait_when_poweroff_not_sent_and_reports_runaway(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / 'qemu.pid'
+            pidfile.write_text(f'{os.getpid()}\n')
+            sleeps = []
+            fallback = []
+            result = vm.stop_guest(
+                pidfile,
+                lambda: True,
+                lambda: False,
+                lambda pid: fallback.append(pid),
+                grace_steps=100,
+                fallback_steps=3,
+                interval=0.2,
+                sleep_fn=sleeps.append,
+            )
+            self.assertEqual(result, (os.getpid(), False))
+            self.assertEqual(fallback, [os.getpid()])
+            # Only fallback_steps sleeps ran; the 100-step grace loop was skipped.
+            self.assertEqual(len(sleeps), 3)
+            # Pidfile stays in place while the process is still alive.
+            self.assertTrue(pidfile.exists())
+
+    def test_void_base_stop_falls_back_to_sigterm_and_errors_if_guest_stays_alive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / 'qemu.pid'
+            pidfile.write_text('424242\n')
+            killed = []
+            running_state = [True]
+
+            def fake_kill(pid, sig):
+                killed.append((pid, sig))
+                running_state[0] = False
+
+            with patch.object(void_base, 'PIDFILE', pidfile), \
+                    patch.object(void_base, 'running', lambda: running_state[0]), \
+                    patch.object(void_base, 'ssh_up', lambda: False), \
+                    patch.object(void_base, 'monitor', side_effect=OSError('monitor gone')), \
+                    patch.object(void_base.os, 'kill', side_effect=fake_kill), \
+                    patch.object(vm.time, 'sleep', lambda _s: None):
+                void_base.stop()
+            self.assertEqual(killed, [(424242, void_base.signal.SIGTERM)])
+            self.assertFalse(pidfile.exists())
+
+            # When QEMU survives both monitor and SIGTERM, stop() fails loudly and keeps pidfile.
+            pidfile.write_text('424242\n')
+            with patch.object(void_base, 'PIDFILE', pidfile), \
+                    patch.object(void_base, 'running', lambda: True), \
+                    patch.object(void_base, 'ssh_up', lambda: False), \
+                    patch.object(void_base, 'monitor', side_effect=OSError('monitor gone')), \
+                    patch.object(void_base.os, 'kill', lambda _p, _s: None), \
+                    patch.object(vm.time, 'sleep', lambda _s: None):
+                with self.assertRaises(SystemExit) as error:
+                    void_base.stop()
+            self.assertIn('424242', str(error.exception))
+            self.assertTrue(pidfile.exists())
 
     def test_wait_for_raises_when_guest_exits_early(self):
         with self.assertRaises(RuntimeError) as error:

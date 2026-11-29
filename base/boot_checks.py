@@ -347,7 +347,13 @@ def opencode_stub_turn_ok(out):
 
 
 OPENCODE_STUB_CHECK_PATH = rootfs.HERE / "checks/opencode_stub_check.sh"
-OPENCODE_STUB_CHECK = OPENCODE_STUB_CHECK_PATH.read_text()
+OPENCODE_STUB_CHECK = (
+    f"PERSON_UID={image.PERSON_UID}\n"
+    f"VERSION_FRAME={VERSION_FRAME}\n"
+    f"STATUS_FRAME={STATUS_FRAME}\n"
+    f"PROBE_TIMEOUT={PROBE_TIMEOUT}\n"
+    + OPENCODE_STUB_CHECK_PATH.read_text()
+)
 
 
 # What a booted base must show, as (name, guest command, test on its output).

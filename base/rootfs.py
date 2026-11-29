@@ -1,9 +1,10 @@
 """Void Linux rootfs installation, verification, caching, and cache key.
 
 Everything that decides what a finished Void root holds and how its archive is
-packed lives in this module. `root_key()` hashes this file, `host/rootfs.sh`,
-and `ROOT_CONFIG_KEYS` from `config.json`, so edits to image assembly, VM
-helpers, or boot checks never invalidate CI's cached Void root.
+packed lives in this module (along with the small subprocess and pinning
+helpers it relies on). `root_key()` hashes this file, `host/rootfs.sh`, and
+`ROOT_CONFIG_KEYS` from `config.json`, so edits to `image.py`, `vm.py`, or
+`boot_checks.py` never invalidate CI's cached Void root.
 """
 import hashlib
 import json

@@ -297,8 +297,8 @@ class Guest:
         self.sockets.mkdir(mode=0o700, exist_ok=True)
         for path in (self.qmp_sock, self.pidfile, self.known_hosts, *self.vnc):
             path.unlink(missing_ok=True)
-        base_vm.prepare_disk(void_base.BASE_DISK, self.disk, self.nvram, void_base.CFG)
         try:
+            base_vm.prepare_disk(void_base.BASE_DISK, self.disk, self.nvram, void_base.CFG)
             self._boot()
         except BaseException:
             shutil.rmtree(self.sockets, ignore_errors=True)

@@ -64,6 +64,13 @@ impl CommandRunner for SystemRunner {
     }
 }
 
+fn deserialize_non_null_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
@@ -72,7 +79,7 @@ enum Request {
     Themes {},
     ApplyTheme {
         id: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "deserialize_non_null_string")]
         background: Option<String>,
     },
     CycleBackground {},
@@ -174,7 +181,11 @@ pub fn answer(
             return Err("Only the shell may make a request".to_string());
         }
         let line = request::read_line(stream, request::MAX_REQUEST)?;
-        let parsed: Request = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
+        let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
+        if !raw.is_object() {
+            return Err("A request must be a JSON object".to_string());
+        }
+        let parsed: Request = serde_json::from_value(raw).map_err(|e| e.to_string())?;
         dispatch(parsed, person, backlight_root, runner)
     })();
     reply.unwrap_or_else(request::refusal)
@@ -363,12 +374,14 @@ mod tests {
         })
     }
 
-    /// The reply to `line` from `peer`, and each launched command formatted.
+    /// The reply to `line` from `peer`, and every command recorded (both launched and output).
     fn ask(line: &[u8], peer: u32, person: &Account) -> (serde_json::Value, Vec<RecordedCommand>) {
         let backlight = TempDir::new();
         let mut runner = FakeRunner::new();
         let reply = answer(peer, SHELL_UID, &mut &line[..], person, &backlight.0, &mut runner);
-        (reply, runner.launched)
+        let mut ran = runner.launched;
+        ran.extend(runner.outputs_ran);
+        (reply, ran)
     }
 
     struct Home {
@@ -513,10 +526,13 @@ mod tests {
         for line in [
             b"{\"op\":\"appearance\"}".as_slice(),
             b"[]\n",
+            b"[\"appearance\"]\n",
+            b"42\n",
             b"{\"op\":\"run\",\"command\":\"sh\"}\n",
             b"{\"op\":\"launch\",\"desktop\":\"/usr/share/applications/foot.desktop\",\"uid\":0}\n",
             b"{\"op\":\"launch\",\"desktop\":1}\n",
             b"{\"op\":\"appearance\",\"path\":\"/etc/shadow\"}\n",
+            b"{\"op\":\"apply_theme\",\"id\":\"nord\",\"background\":null}\n",
             b"{\"op\":\"quick_status\",\"extra\":true}\n",
             b"{\"op\":\"set_volume\",\"percent\":-5}\n",
             b"{\"op\":\"set_brightness\",\"percent\":\"50\"}\n",
@@ -1094,6 +1110,29 @@ mod tests {
         );
         assert_eq!(step_b["ok"], true);
         assert_eq!(step_b["brightness"]["percent"], 65);
+
+        // Large values clamp to 100 without u64->u32 truncation, and 0 clamps to the 5% floor.
+        let high_b = answer(
+            SHELL_UID,
+            SHELL_UID,
+            &mut b"{\"op\":\"set_brightness\",\"percent\":4294967297}\n".as_slice(),
+            &alex,
+            &backlight.0,
+            &mut runner,
+        );
+        assert_eq!(high_b["ok"], true);
+        assert_eq!(high_b["brightness"]["percent"], 100);
+
+        let low_b = answer(
+            SHELL_UID,
+            SHELL_UID,
+            &mut b"{\"op\":\"set_brightness\",\"percent\":0}\n".as_slice(),
+            &alex,
+            &backlight.0,
+            &mut runner,
+        );
+        assert_eq!(low_b["ok"], true);
+        assert_eq!(low_b["brightness"]["percent"], 5);
     }
 
     #[test]
@@ -1125,6 +1164,8 @@ mod tests {
             ok_out("Volume: 0.90 [MUTED]\n"),
             ok_out("Audio\n ├─ Sinks:\n │  * 10. Speakers [vol: 0.90]\n"),
             ok_out("Volume: 0.50 [MUTED]\n"),
+            // failing set_volume -> error
+            fail_out("wpctl failed"),
         ]));
 
         let set = answer(
@@ -1180,6 +1221,16 @@ mod tests {
         );
         assert_eq!(mic["ok"], true);
         assert_eq!(mic["audio"]["mic_muted"], true);
+
+        let failed = answer(
+            SHELL_UID,
+            SHELL_UID,
+            &mut b"{\"op\":\"set_volume\",\"percent\":50}\n".as_slice(),
+            &alex,
+            &backlight.0,
+            &mut runner,
+        );
+        assert_eq!(failed, json!({"ok": false, "error": "Could not set volume"}));
     }
 
     #[test]
@@ -1205,6 +1256,10 @@ mod tests {
             ok_out(bt_on),
             // set_wifi_power with no adapter -> error
             fail_out("no iwd"),
+            // set_wifi_power with unsafe D-Bus object path -> rejected before dbus-send Set
+            ok_out(
+                "object path \"/net/connman/iwd/../evil\"\nstring \"net.connman.iwd.Device\"\nstring \"Powered\"\nboolean true\n",
+            ),
         ]));
 
         let wifi = answer(
@@ -1246,20 +1301,36 @@ mod tests {
             &mut runner,
         );
         assert_eq!(missing["ok"], false);
+
+        let before_bad_path = runner.outputs_ran.len();
+        let bad_path = answer(
+            SHELL_UID,
+            SHELL_UID,
+            &mut b"{\"op\":\"set_wifi_power\",\"powered\":false}\n".as_slice(),
+            &alex,
+            &backlight.0,
+            &mut runner,
+        );
+        assert_eq!(bad_path, json!({"ok": false, "error": "Invalid D-Bus object path"}));
+        // Only the GetManagedObjects query ran; Properties.Set was never invoked.
+        assert_eq!(runner.outputs_ran.len(), before_bad_path + 1);
     }
 
     #[test]
     fn power_op_only_accepts_bounded_actions_from_the_shell() {
         let home = Home::new();
-        let (reply, ran) = ask(
-            b"{\"op\":\"power\",\"action\":\"suspend\"}\n",
-            SHELL_UID,
-            &person(home.path()),
-        );
-        assert_eq!(reply, json!({"ok": true}));
-        assert_eq!(ran.len(), 1);
-        assert_eq!(ran[0].program, "/usr/bin/sudo");
-        assert_eq!(ran[0].args, ["-n", "/usr/bin/zzz"]);
+        for (action, target) in [
+            ("suspend", "/usr/bin/zzz"),
+            ("reboot", "/usr/bin/reboot"),
+            ("poweroff", "/usr/bin/poweroff"),
+        ] {
+            let line = format!("{{\"op\":\"power\",\"action\":\"{action}\"}}\n");
+            let (reply, ran) = ask(line.as_bytes(), SHELL_UID, &person(home.path()));
+            assert_eq!(reply, json!({"ok": true}), "{action}");
+            assert_eq!(ran.len(), 1, "{action}");
+            assert_eq!(ran[0].program, "/usr/bin/sudo");
+            assert_eq!(ran[0].args, ["-n", target]);
+        }
 
         let (bad_action, ran_bad) = ask(
             b"{\"op\":\"power\",\"action\":\"rm -rf /\"}\n",
