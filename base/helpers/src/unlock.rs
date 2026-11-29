@@ -52,6 +52,7 @@ pub trait Authority {
 pub struct Password(String);
 
 impl Password {
+    /// The password, to check or to hand on.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -133,7 +134,7 @@ pub fn answer(
 /// Unlocks the person's keyring with the password that matched, and logs
 /// whether it did, never the password. A keyring that stays locked, as one
 /// whose password is no longer the login's does, leaves the desktop as it is.
-pub fn unlock_keyring(authority: &mut impl Authority, password: Password) {
+pub fn unlock_keyring_and_log(authority: &mut impl Authority, password: Password) {
     match authority.unlock_keyring(&password) {
         Ok(()) => println!("KEYRING unlocked"),
         Err(error) => println!("KEYRING stayed locked: {error}"),
@@ -157,7 +158,7 @@ pub fn serve_one(listener: &UnixListener, shell_uid: u32, authority: &mut impl A
     // The shell has its answer before the keyring is unlocked.
     drop(connection);
     if let Some(password) = password {
-        unlock_keyring(authority, password);
+        unlock_keyring_and_log(authority, password);
     }
 }
 
@@ -297,7 +298,7 @@ mod tests {
         let line = format!("{}\n", json!({ "password": password }));
         let (reply, matched) = answer(SHELL_UID, SHELL_UID, &mut line.as_bytes(), fake);
         if let Some(matched) = matched {
-            unlock_keyring(fake, matched);
+            unlock_keyring_and_log(fake, matched);
         }
         reply
     }

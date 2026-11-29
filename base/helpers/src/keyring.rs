@@ -16,13 +16,14 @@ use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-/// Void's keyring daemon, and the program that asks the session bus.
-pub const DAEMON: &str = "/usr/bin/gnome-keyring-daemon";
-pub const DBUS_SEND: &str = "/usr/bin/dbus-send";
+/// Void's keyring daemon.
+const DAEMON: &str = "/usr/bin/gnome-keyring-daemon";
+/// The program that asks the session bus.
+const DBUS_SEND: &str = "/usr/bin/dbus-send";
 /// What the daemon is asked to do: take the place of any daemon running, and
 /// unlock the login keyring with the password on its standard input, as the
 /// person's secret store and nothing else.
-pub const DAEMON_ARGS: [&str; 3] = ["--replace", "--unlock", "--components=secrets"];
+const DAEMON_ARGS: [&str; 3] = ["--replace", "--unlock", "--components=secrets"];
 /// The login keyring, on the session bus.
 const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
 /// How long each program may take before it is stopped.
@@ -30,7 +31,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What `dbus-send` is given to ask the session bus whether the login keyring
 /// is locked. The bus starts the keyring's daemon on demand to answer.
-pub fn locked_query() -> Vec<String> {
+fn locked_query() -> [&'static str; 8] {
     [
         "--session",
         "--print-reply",
@@ -41,41 +42,72 @@ pub fn locked_query() -> Vec<String> {
         "string:org.freedesktop.Secret.Collection",
         "string:Locked",
     ]
-    .map(String::from)
-    .to_vec()
 }
 
-/// Whether `dbus-send`'s reply to [`locked_query`] says the login keyring is
-/// unlocked: a reply that ends `boolean false`. An error, or no keyring,
-/// says it is not.
-pub fn says_unlocked(reply: &str) -> bool {
-    reply
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .ends_with(&["variant", "boolean", "false"])
+/// The login keyring, as the session bus tells of it.
+#[derive(Debug, PartialEq)]
+enum Login {
+    Unlocked,
+    /// Locked, or not made yet.
+    Locked,
+}
+
+/// What `dbus-send`'s answer to [`locked_query`], everything it wrote, says
+/// of the login keyring. A daemon with no login keyring answers that there
+/// is no such object; any other error is the bus's, or the daemon's.
+fn login_from(answered: bool, output: &str) -> Result<Login, String> {
+    let words: Vec<_> = output.split_whitespace().collect();
+    if answered && words.ends_with(&["variant", "boolean", "false"]) {
+        return Ok(Login::Unlocked);
+    }
+    if answered && words.ends_with(&["variant", "boolean", "true"]) {
+        return Ok(Login::Locked);
+    }
+    let no_such_object = ["UnknownMethod", "UnknownObject", "NoSuchObject"]
+        .iter()
+        .any(|error| output.contains(&format!("Error.{error}")));
+    if !answered && no_such_object {
+        return Ok(Login::Locked);
+    }
+    Err(format!(
+        "The session bus did not say whether the keyring is locked: {}",
+        output.lines().next().unwrap_or("no answer")
+    ))
 }
 
 /// Runs `command` to its end, with `input`, if any, on its standard input
-/// and nothing after it, within `timeout`, and returns how it ended and what
-/// it wrote. One that takes longer is stopped.
-fn run(mut command: Command, input: Option<&[u8]>, timeout: Duration) -> Result<(ExitStatus, String), String> {
+/// and nothing after it, within `timeout`, and returns how it ended and,
+/// when `output` is set, what it wrote. One that takes longer is stopped. A
+/// program whose output is not wanted writes to nothing, so a daemon it
+/// leaves holds no pipe of ours.
+fn run(
+    mut command: Command,
+    input: Option<&[u8]>,
+    output: bool,
+    timeout: Duration,
+) -> Result<(ExitStatus, String), String> {
+    let out = || if output { Stdio::piped() } else { Stdio::null() };
     command
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stdout(out())
+        .stderr(out());
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         // A child that ends without reading it is found by its status below.
         let _ = stdin.write_all(input);
     }
     let status = wait(&mut child, timeout)?;
-    let mut output = String::new();
+    let mut written = String::new();
     if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_string(&mut output);
+        let _ = stdout.read_to_string(&mut written);
     }
-    Ok((status, output))
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut written);
+    }
+    Ok((status, written))
 }
 
+/// Waits for `child` to end, for at most `timeout`, and stops it after.
 fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus, String> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -91,31 +123,32 @@ fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus, String> {
     }
 }
 
-/// Whether the session bus says the login keyring is unlocked.
-fn is_unlocked(as_person: &dyn Fn(&str) -> Result<Command, String>) -> Result<bool, String> {
+/// The login keyring, as the session bus tells of it.
+fn login(as_person: &dyn Fn(&str) -> Result<Command, String>) -> Result<Login, String> {
     let mut command = as_person(DBUS_SEND)?;
     command.args(locked_query());
-    let (_, reply) = run(command, None, TIMEOUT).map_err(|e| format!("The session bus did not answer: {e}"))?;
-    Ok(says_unlocked(&reply))
+    let (status, output) =
+        run(command, None, true, TIMEOUT).map_err(|e| format!("The session bus did not answer: {e}"))?;
+    login_from(status.success(), &output)
 }
 
 /// Unlocks the person's login keyring with `password`, or makes it with that
 /// password if there is none. `as_person` gives a command for a program, to
 /// run as the person, in their environment.
 pub fn unlock(as_person: &dyn Fn(&str) -> Result<Command, String>, password: &[u8]) -> Result<(), String> {
-    if is_unlocked(as_person)? {
+    if login(as_person)? == Login::Unlocked {
         return Ok(());
     }
     let mut command = as_person(DAEMON)?;
     command.args(DAEMON_ARGS);
-    let (status, _) = run(command, Some(password), TIMEOUT).map_err(|e| format!("The keyring's daemon failed: {e}"))?;
-    if !status.success() {
-        return Err(format!("The keyring's daemon failed: {status}"));
-    }
-    if is_unlocked(as_person)? {
-        Ok(())
-    } else {
-        Err("its password is not the login's".into())
+    let (status, _) =
+        run(command, Some(password), false, TIMEOUT).map_err(|e| format!("The keyring's daemon failed: {e}"))?;
+    match login(as_person)? {
+        Login::Unlocked => Ok(()),
+        Login::Locked if status.success() => Err("its password is not the login's".into()),
+        Login::Locked => Err(format!(
+            "its password is not the login's, or its daemon failed: {status}"
+        )),
     }
 }
 
@@ -125,42 +158,67 @@ pub fn unlock(as_person: &dyn Fn(&str) -> Result<Command, String>, password: &[u
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_a_reply_that_the_keyring_is_not_locked_says_unlocked() {
-        let reply = |value: &str| {
-            format!(
-                "method return time=1.5 sender=:1.3 -> destination=:1.9 serial=7 reply_serial=2\n   variant       boolean {value}\n"
-            )
-        };
-        assert!(says_unlocked(&reply("false")));
-        assert!(!says_unlocked(&reply("true")));
-        assert!(!says_unlocked(""));
-        assert!(!says_unlocked(
-            "Error org.freedesktop.DBus.Error.UnknownMethod: Object does not exist at path “/org/freedesktop/secrets/collection/login”"
-        ));
-        assert!(!says_unlocked("   variant       string \"boolean false\"\n"));
+    fn reply(value: &str) -> String {
+        format!(
+            "method return time=1.5 sender=:1.3 -> destination=:1.9 serial=7 reply_serial=2\n   variant       boolean {value}\n"
+        )
     }
 
     #[test]
-    fn the_daemon_takes_the_password_on_its_standard_input_and_not_its_arguments() {
+    fn the_bus_answer_says_whether_the_login_keyring_is_unlocked() {
+        assert_eq!(login_from(true, &reply("false")), Ok(Login::Unlocked));
+        assert_eq!(login_from(true, &reply("true")), Ok(Login::Locked));
+        // A daemon with no login keyring yet.
+        for error in ["UnknownMethod", "UnknownObject"] {
+            let output = format!("Error org.freedesktop.DBus.Error.{error}: Object does not exist at path “{LOGIN}”\n");
+            assert_eq!(login_from(false, &output), Ok(Login::Locked), "{error}");
+        }
+        assert_eq!(
+            login_from(false, "Error org.freedesktop.Secret.Error.NoSuchObject: no such\n"),
+            Ok(Login::Locked)
+        );
+        // Not an answer about the keyring.
+        assert!(login_from(true, "   variant       string \"boolean false\"\n").is_err());
+        assert!(login_from(false, &reply("false")).is_err());
+        let bus_down = login_from(
+            false,
+            "Failed to open connection to \"session\" message bus: No such file\n",
+        );
+        assert!(
+            bus_down
+                .unwrap_err()
+                .contains("did not say whether the keyring is locked: Failed to open")
+        );
+        assert!(login_from(false, "").unwrap_err().ends_with("no answer"));
+    }
+
+    #[test]
+    fn the_daemon_replaces_any_running_and_unlocks_the_secret_store() {
         assert_eq!(DAEMON_ARGS, ["--replace", "--unlock", "--components=secrets"]);
-        let query = locked_query();
-        assert!(query.contains(&"--session".to_string()));
-        assert!(query.contains(&LOGIN.to_string()));
-        assert_eq!(query.last().map(String::as_str), Some("string:Locked"));
+        assert_eq!(&locked_query()[..2], ["--session", "--print-reply"]);
+        assert!(locked_query().contains(&LOGIN));
     }
 
+    /// The password goes on the daemon's standard input, never in its
+    /// arguments, and nothing it leaves running holds a pipe of ours.
     #[test]
     fn a_program_is_given_its_input_and_one_that_takes_too_long_is_stopped() {
         let mut cat = Command::new("/bin/sh");
-        cat.args(["-c", "cat; echo ."]);
-        let (status, output) = run(cat, Some(b"secret"), TIMEOUT).unwrap();
+        cat.args(["-c", "cat; echo .; echo said >&2"]);
+        let (status, output) = run(cat, Some(b"secret"), true, TIMEOUT).unwrap();
         assert!(status.success());
-        assert_eq!(output, "secret.\n");
+        assert_eq!(output, "secret.\nsaid\n");
+        // A program that leaves a process behind, as a daemon does.
+        let mut leaves = Command::new("/bin/sh");
+        leaves.args(["-c", "cat >/dev/null; sleep 3 & exit 0"]);
+        let start = Instant::now();
+        let (status, output) = run(leaves, Some(b"secret"), false, TIMEOUT).unwrap();
+        assert!(status.success() && output.is_empty());
+        assert!(start.elapsed() < Duration::from_secs(2));
         let mut slow = Command::new("/bin/sh");
         slow.args(["-c", "sleep 5"]);
         let start = Instant::now();
-        assert!(run(slow, None, Duration::from_millis(200)).is_err());
+        assert!(run(slow, None, true, Duration::from_millis(200)).is_err());
         assert!(start.elapsed() < Duration::from_secs(4));
     }
 }

@@ -9,19 +9,22 @@
 #   restart    the keyring's daemon is killed, the one the bus starts in its
 #              place is locked, and the unlock helper unlocks it again, with
 #              no prompt
-#   hidden     the check password is in no process's arguments and no log
 #   differ     with a login password that is not the keyring's, the desktop
 #              unlocks and the helper logs that the keyring stayed locked
 #   passwd     `passwd` as the person gives the keyring their new password,
 #              the lab's again, and locking the desktop leaves it unlocked
+#   hidden     after all of that, the check password is in no process's
+#              arguments and no log
 #
 # The check password is random, so it can be looked for, and it is kept in
 # FILE, root's alone, and handed on through standard input or a pipe, never
-# in a command's arguments. Each step prints `label value` lines.
+# in a command's arguments; the last steps keep it in CHECK_FILE once FILE
+# holds the lab's. Each step prints `label value` lines.
 
 PERSON_UID="${PERSON_UID:-1003}"
 LAB_PASSWORD="${LAB_PASSWORD:-crowbar}"
 FILE=/run/crowbar-keyring-check
+CHECK_FILE=/run/crowbar-keyring-check.password
 LOG=/var/log/crowbar-unlock.log
 SECRET=stored-by-the-boot-check
 
@@ -52,7 +55,8 @@ lookup() { app timeout 20 secret-tool lookup crowbaros keyring-check 2>/dev/null
 
 # Sends the password in FILE to the unlock helper as the shell's account,
 # the way the lock screen does, and waits for the helper's word on the
-# keyring, which comes after its answer.
+# keyring, which comes after its answer. Prints that word only if a new one
+# came.
 unlock() {
     n=$(grep -c '^KEYRING ' "$LOG")
     chpst -u crowbar-shell python3 -c '
@@ -68,7 +72,7 @@ print("reply", s.makefile().readline().strip())
         [ "$(date +%s)" -ge "$t" ] && break
         sleep 0.2
     done
-    echo "keyring $(grep '^KEYRING ' "$LOG" | tail -n 1)"
+    [ "$(grep -c '^KEYRING ' "$LOG")" -gt "$n" ] && echo "keyring $(grep '^KEYRING ' "$LOG" | tail -n 1)"
 }
 
 # Kills the keyring's daemon, as a crash would, and waits until it is gone.
@@ -118,6 +122,37 @@ step_restart() {
     echo "activations $(grep -c "Activating service name='org.freedesktop.secrets'" /var/log/crowbar-launcher.log)"
 }
 
+step_differ() {
+    # The login's password becomes the lab's, and the keyring's stays the
+    # check password.
+    (umask 077; printf '%s' "$LAB_PASSWORD" > "$FILE.lab")
+    { printf '%s:' "$u"; cat "$FILE.lab"; } | chpasswd
+    kill_daemon
+    mv "$FILE" "$FILE.keyring" && mv "$FILE.lab" "$FILE"
+    unlock
+    echo "locked $(locked)"
+    # Back to the check password for both, for the next step.
+    mv "$FILE.keyring" "$FILE"
+    set_password
+}
+
+step_passwd() {
+    # The person changes their password from the check's to the lab's, as
+    # at a terminal: the old one, then the new one twice.
+    { cat "$FILE"; printf '\n%s\n%s\n' "$LAB_PASSWORD" "$LAB_PASSWORD"; } |
+        su -l "$u" -c passwd >/dev/null 2>&1
+    echo "passwd $?"
+    mv "$FILE" "$CHECK_FILE"
+    (umask 077; printf '%s' "$LAB_PASSWORD" > "$FILE")
+    kill_daemon
+    echo "restarted-locked $(locked)"
+    unlock
+    echo "lookup $(lookup)"
+    /usr/local/bin/crowbar-unlock lock
+    echo "lock $?"
+    echo "locked-after-lock $(locked)"
+}
+
 step_hidden() {
     python3 -c '
 import os, sys
@@ -142,36 +177,6 @@ print("length", len(password))
 print("arguments", arguments)
 print("logs", logs)
 print("files", int(files > 0))
-' < "$FILE"
-}
-
-step_differ() {
-    # The login's password becomes the lab's, and the keyring's stays the
-    # check password.
-    (umask 077; printf '%s' "$LAB_PASSWORD" > "$FILE.lab")
-    { printf '%s:' "$u"; cat "$FILE.lab"; } | chpasswd
-    kill_daemon
-    mv "$FILE" "$FILE.keyring" && mv "$FILE.lab" "$FILE"
-    unlock
-    echo "locked $(locked)"
-    # Back to the check password for both, for the next step.
-    mv "$FILE.keyring" "$FILE"
-    set_password
-}
-
-step_passwd() {
-    # The person changes their password from the check's to the lab's, as
-    # at a terminal: the old one, then the new one twice.
-    { cat "$FILE"; printf '\n%s\n%s\n' "$LAB_PASSWORD" "$LAB_PASSWORD"; } |
-        su -l "$u" -c passwd >/dev/null 2>&1
-    echo "passwd $?"
-    (umask 077; printf '%s' "$LAB_PASSWORD" > "$FILE")
-    kill_daemon
-    echo "restarted-locked $(locked)"
-    unlock
-    echo "lookup $(lookup)"
-    /usr/local/bin/crowbar-unlock lock
-    echo "lock $?"
-    echo "locked-after-lock $(locked)"
-    rm -f "$FILE"
+' < "$CHECK_FILE"
+    rm -f "$FILE" "$CHECK_FILE"
 }

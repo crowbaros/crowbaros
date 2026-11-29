@@ -184,7 +184,7 @@ through `libsecret` reads back, that a keyring daemon started again stays
 locked until the unlock helper unlocks it, with no prompt, that the password
 is in no process's arguments and no log, that a login password that is not
 the keyring's unlocks the desktop and leaves the keyring locked, that
-`passwd` gives the keyring the person's new password, and that locking the
+`passwd` gives the keyring the person's new password, that locking the
 desktop leaves the keyring unlocked, that the image
 holds no retired Harness, no Node.js, and no `crowbar-agent` service, and that
 the kernel logged nothing critical.
@@ -254,7 +254,8 @@ says. Nothing in the desktop runs as root to start an app.
   keyring takes the person's password, so they meet no second prompt. Once
   the unlock helper has answered the lock screen, it gives the password that
   matched to `gnome-keyring-daemon --replace --unlock`, run as the person in
-  the apps' environment, on its standard input alone, and then clears it.
+  the apps' environment, on its standard input alone, and then clears its
+  own copy.
   That daemon unlocks the login keyring, or makes it the first time, and
   takes the place of any the session bus started on demand. Before the first
   unlock, there is no keyring to read. Locking the desktop leaves the keyring

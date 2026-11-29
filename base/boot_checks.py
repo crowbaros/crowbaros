@@ -499,7 +499,8 @@ def keyring_unlocked_again(out):
 
 def password_in_no_arguments_or_log(out):
     """Whether the check's password, 24 characters, is in no process's
-    arguments and no file under /var/log, of which some were read."""
+    arguments and no file under /var/log, of which some were read, after every
+    step that handed it on, `passwd` among them."""
     lines = labelled(out)
     return (only(lines, "length") == "24" and only(lines, "arguments") == "0"
             and only(lines, "logs") == "0" and only(lines, "files") == "1")
@@ -510,7 +511,7 @@ def keyring_stays_locked_when_passwords_differ(out):
     and the helper logs that the keyring stayed locked."""
     lines = labelled(out)
     return (only(lines, "reply") == UNLOCKED
-            and only(lines, "keyring") == "KEYRING stayed locked: its password is not the login's"
+            and (only(lines, "keyring") or "").startswith("KEYRING stayed locked: its password is not the login's")
             and only(lines, "locked") == "true")
 
 
@@ -873,8 +874,9 @@ CHECKS = [
      lambda out: portal_follows_the_appearance(out), "person"),
 
     # The person's keyring (ADR 0041), on the bus, before the bus's kill.
-    # The first comes before anything unlocks; the last leaves the lab's
-    # password in place, and the desktop locked.
+    # The first comes before anything unlocks; `passwd` leaves the lab's
+    # password in place, and the desktop locked; the last looks for the
+    # check's password after them all.
     ("before any unlock, the person has no keyring and an app reads no secret",
      keyring_step("before"),
      lambda out: keyring_locked_before_unlock(out)),
@@ -884,15 +886,15 @@ CHECKS = [
     ("a keyring daemon started again is locked until the unlock helper unlocks it, with no prompt",
      keyring_step("restart"),
      lambda out: keyring_unlocked_again(out)),
-    ("the person's password is in no process's arguments and no log",
-     keyring_step("hidden"),
-     lambda out: password_in_no_arguments_or_log(out)),
     ("a login password that is not the keyring's unlocks the desktop, and the keyring stays locked",
      keyring_step("differ"),
      lambda out: keyring_stays_locked_when_passwords_differ(out)),
     ("passwd gives the keyring the person's new password, and locking the desktop leaves it unlocked",
      keyring_step("passwd"),
      lambda out: passwd_rekeys_the_keyring(out)),
+    ("the person's password is in no process's arguments and no log",
+     keyring_step("hidden"),
+     lambda out: password_in_no_arguments_or_log(out)),
     ("the launcher starts the session bus again after a kill, and logs it",
      PERSON_IN_GUEST + BUS_IN_GUEST
      + "l=$(launcher); b=$(bus); kill -KILL \"$b\"; a=; "

@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tarfile
@@ -1294,9 +1295,9 @@ class KeyringChecks(unittest.TestCase):
         'before any unlock, the person has no keyring and an app reads no secret',
         "the unlock helper makes the person's keyring with their password, and a stored secret reads back",
         'a keyring daemon started again is locked until the unlock helper unlocks it, with no prompt',
-        "the person's password is in no process's arguments and no log",
         "a login password that is not the keyring's unlocks the desktop, and the keyring stays locked",
         "passwd gives the keyring the person's new password, and locking the desktop leaves it unlocked",
+        "the person's password is in no process's arguments and no log",
     ]
 
     def setUp(self):
@@ -1320,7 +1321,7 @@ class KeyringChecks(unittest.TestCase):
         # Nothing before the first sends the unlock helper a password.
         for name, command, *_ in boot_checks.CHECKS[:at[0]]:
             self.assertNotIn('crowbar-unlock/socket', command, name)
-        for name, step in zip(self.NAMES, ('before', 'unlock', 'restart', 'hidden', 'differ', 'passwd')):
+        for name, step in zip(self.NAMES, ('before', 'unlock', 'restart', 'differ', 'passwd', 'hidden')):
             self.assertTrue(self.checks[name][0].endswith(f'\nstep_{step}\n'), name)
             self.assertIn(f'step_{step}() {{', boot_checks.KEYRING_CHECK)
 
@@ -1351,13 +1352,13 @@ class KeyringChecks(unittest.TestCase):
             ('prompts 0', 'prompts 1')])
 
     def test_the_password_is_in_no_arguments_and_no_log(self):
-        self.assert_each_line_counts(self.ok(3), 'length 24\narguments 0\nlogs 0\nfiles 1\n', [
+        self.assert_each_line_counts(self.ok(5), 'length 24\narguments 0\nlogs 0\nfiles 1\n', [
             ('arguments 0', 'arguments 1'), ('logs 0', 'logs 2'), ('files 1', 'files 0'),
             ('length 24', 'length 0')])
 
     def test_passwords_that_differ_unlock_the_desktop_and_leave_the_keyring_locked(self):
         good = 'reply {"ok":true}\nkeyring KEYRING stayed locked: its password is not the login\'s\nlocked true\n'
-        self.assert_each_line_counts(self.ok(4), good, [
+        self.assert_each_line_counts(self.ok(3), good, [
             ('reply {"ok":true}', 'reply {"ok":false,"error":"Wrong password"}'),
             ("KEYRING stayed locked: its password is not the login's", 'KEYRING unlocked'),
             ('locked true', 'locked false')])
@@ -1365,18 +1366,29 @@ class KeyringChecks(unittest.TestCase):
     def test_passwd_rekeys_the_keyring_and_a_lock_leaves_it_unlocked(self):
         good = (f'passwd 0\nrestarted-locked true\nreply {{"ok":true}}\nkeyring KEYRING unlocked\n'
                 f'lookup {boot_checks.KEYRING_SECRET}\nlock 0\nlocked-after-lock false\n')
-        self.assert_each_line_counts(self.ok(5), good, [
+        self.assert_each_line_counts(self.ok(4), good, [
             ('passwd 0', 'passwd 1'), ('KEYRING unlocked', "KEYRING stayed locked: its password is not the login's"),
             (f'lookup {boot_checks.KEYRING_SECRET}', 'lookup '), ('locked-after-lock false', 'locked-after-lock true')])
 
     def test_the_guest_script_hands_the_password_on_through_input_alone(self):
+        """Every use of a file that holds a password reads it into standard
+        input or a pipe, writes it, or moves or removes the file: none puts
+        what it holds in a command's arguments."""
         script = boot_checks.KEYRING_CHECK_PATH.read_text()
-        self.assertEqual(script.count('"$FILE"'), script.count('< "$FILE"') + script.count('cat "$FILE"')
-                         + script.count('> "$FILE"') + script.count('mv "$FILE"') + script.count('rm -f "$FILE"')
-                         + script.count('"$FILE")'))
+        uses = 0
+        for line in script.splitlines():
+            for use in re.finditer(r'"\$(CHECK_)?FILE[^"]*"', line):
+                before = line[:use.start()]
+                self.assertRegex(before, r'(<|>|\bcat|\bmv|\brm -f)( "[^"]*")* $', line)
+                uses += 1
+        self.assertGreater(uses, 10)
         self.assertNotIn('$(cat', script)
         self.assertIn(f'SECRET={boot_checks.KEYRING_SECRET}', script)
         self.assertIn(f"LAB_PASSWORD={image.LAB_ACCOUNT['password']}", boot_checks.KEYRING_CHECK)
+
+    def test_a_keyring_word_is_printed_only_when_the_helper_logged_a_new_one(self):
+        script = boot_checks.KEYRING_CHECK_PATH.read_text()
+        self.assertIn('[ "$(grep -c \'^KEYRING \' "$LOG")" -gt "$n" ] && echo "keyring', script)
 
     def test_the_image_has_the_keyring_and_passwd_changes_its_password(self):
         self.assertTrue({'gnome-keyring', 'libsecret'} <= set(rootfs.CFG['packages']))

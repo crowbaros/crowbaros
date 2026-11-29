@@ -12,6 +12,8 @@ pub fn read_line(stream: &mut impl Read, max: usize) -> Result<Vec<u8>, String> 
         .read_until(b'\n', &mut line)
         .map_err(|e| e.to_string())?;
     if line.len() > max || !line.ends_with(b"\n") {
+        // It may hold a password the shell sent.
+        crowbar_ipc::line::zeroize_bytes(&mut line);
         return Err("Request too large or incomplete".into());
     }
     Ok(line)
