@@ -411,7 +411,7 @@ impl State {
                 if let Some(parent) = parent
                     && self.is_ancestor_or_self(surface, parent)
                 {
-                    if self.ancestors_all_of(client_id, parent) {
+                    if self.loop_all_of(client_id, parent, surface) {
                         return Err(fail(
                             xdg_toplevel::error::INVALID_PARENT,
                             "a toplevel would be its own ancestor",
@@ -509,9 +509,12 @@ impl State {
         self.lineage(surface).any(|at| at == ancestor)
     }
 
-    /// Whether `surface` and every parent above it are the client's own.
-    fn ancestors_all_of(&self, client_id: ClientId, surface: SurfaceId) -> bool {
-        self.lineage(surface)
+    /// Whether the windows from `parent` up its parents to `surface`, the
+    /// loop that making `parent` the parent of `surface` would close, are
+    /// all the client's own. Windows above `surface` are not in the loop.
+    fn loop_all_of(&self, client_id: ClientId, parent: SurfaceId, surface: SurfaceId) -> bool {
+        self.lineage(parent)
+            .take_while(|at| *at != surface)
             .all(|at| self.xdg.get(&at).is_none_or(|xdg| xdg.client == client_id))
     }
 

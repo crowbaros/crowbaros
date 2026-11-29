@@ -803,3 +803,42 @@ fn a_parent_set_directly_after_an_import_gave_it_outlives_the_import() {
     );
     assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 0, 0));
 }
+
+/// A loop made of one client's windows alone is that client's mistake,
+/// even where another client's window sits above them in the chain.
+#[test]
+fn a_loop_of_ones_own_windows_under_another_clients_window_is_invalid_parent() {
+    let compositor = Compositor::start();
+    let mut owner = compositor.app();
+    let other = owner
+        .open_toplevel("other", "test.other", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut owner, &other);
+    let mut app = compositor.app();
+    let imported = import(&mut app, &handle);
+    // s is the other client's window's child, and p is s's.
+    let s = open_dialog(&mut app, imported, "s", (300, 200));
+    let p = app
+        .open_toplevel_then("p", "test.dialog", (200, 100), 0xff00_0080, |client, window| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetParent {
+                    parent: Some(ObjectId(s.toplevel)),
+                },
+            )
+        })
+        .unwrap();
+    assert!(served(&mut app));
+
+    // p, s would loop, and both are this client's.
+    app.request(
+        s.toplevel,
+        xdg_toplevel::Request::SetParent {
+            parent: Some(ObjectId(p.toplevel)),
+        },
+    )
+    .unwrap();
+    assert!(app.roundtrip().is_err(), "the loop was let pass");
+    assert_eq!(app.error.clone().unwrap().code, xdg_toplevel::error::INVALID_PARENT);
+    assert!(served(&mut owner));
+}
