@@ -35,6 +35,14 @@ The Base service that starts the apps the shell asks for, as the person. The she
 **Default apps**:
 The handful of apps CrowbarOS installs. Studio Settings is the first, and Files, the file manager, the second.
 
+**Vendor app**:
+A program the person installs that Void's repositories do not carry, taken from its vendor's own release. It may have a window, or be a tool with none.
+_Avoid_: Third-party app, external app
+
+**Recipe**:
+The file that describes one vendor app: where its releases come from, which file to take, and how the download is checked.
+_Avoid_: Manifest, formula, package
+
 **Desktop**:
 The compositor, the shell, and the apps running on Base: what the person sees and works in.
 _Avoid_: Alpha desktop, session
