@@ -570,11 +570,13 @@ def studio_settings_appearance_flow(session, terminal):
     session.key('spc')
     session.wait('Light preview', lambda: 'event=preview theme=Light' in session.app_log())
     session.check('preview has not written preferences', session.preferences() is None)
+    # Base's portal check saves Light for a moment too, so count only what the shell logs after this Save.
+    shell_offset = len(session.shell_log())
     session.key('ctrl', 's')
     saved = session.wait('Settings Save', lambda: session.preferences())
     session.check('Save persists Light appearance', saved['theme'] == 'light')
     session.wait('shell follows saved appearance',
-                 lambda: 'SHELL appearance theme=Light' in session.shell_log())
+                 lambda: 'SHELL appearance theme=Light' in session.shell_log()[shell_offset:])
     session.capture('03-settings-saved')
     session.key('tab')
     session.key('spc')
