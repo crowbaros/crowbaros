@@ -109,6 +109,9 @@ def notification_cards(session, theme):
         session.check('a fourth card pushes out the oldest that is not critical',
                       logged(session, f'SHELL notification hide id={one} reason=pushed-out') == 1,
                       cards_log(session))
+        # The pointer moves onto the card, as a person's does: one left
+        # still where a new layer opened has not entered it.
+        session.qmp.pointer(0.5, 0.5)
         session.click(*NEWEST)
         wait_logged(session, 'a click dismisses a card', f'SHELL notification hide id={four} reason=dismissed')
         for _ in range(4):
