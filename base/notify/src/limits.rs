@@ -78,7 +78,7 @@ impl Limits {
         }
         if !self.apps.contains_key(app) && self.apps.len() >= MAX_APPS {
             // Every bucket is in use: the app counts against all alone.
-            return self.take_all();
+            return self.all.take();
         }
         let bucket = self.apps.entry(app.to_string()).or_insert(Bucket::full(APP_BURST, now));
         bucket.fill(APP_BURST, APP_PER_SECOND, now);
@@ -86,10 +86,6 @@ impl Limits {
             return false;
         }
         bucket.take() && self.all.take()
-    }
-
-    fn take_all(&mut self) -> bool {
-        self.all.take()
     }
 
     /// Drops the buckets that have filled again: they would start full.

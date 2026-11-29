@@ -7,7 +7,7 @@
 
 use gpui::{layer_shell::*, prelude::*, *};
 
-use super::Card;
+use super::{Card, Hide};
 use crate::ui::{BAR_HEIGHT, Model, layer_with_margin};
 use crowbar_ipc::notifications::{CloseReason, ToShell};
 
@@ -173,15 +173,25 @@ fn answer(model: &Entity<Model>, id: u32, reason: CloseReason, cx: &App) {
     }
 }
 
-fn hidden(model: &Entity<Model>, id: u32, reason: CloseReason, why: &str, cx: &App) {
-    log::info!("SHELL notification hide id={id} reason={why}");
-    answer(model, id, reason, cx);
+fn hidden(model: &Entity<Model>, id: u32, why: Hide, cx: &App) {
+    log::info!("SHELL notification hide id={id} reason={}", why.name());
+    answer(model, id, why.reason(), cx);
 }
 
-/// Takes one message from the notification service.
-pub fn receive(model: &Entity<Model>, message: ToShell, cx: &mut App) {
-    if let Some(link) = &model.read(cx).notify_link {
-        link.taken();
+fn dropped(model: &Entity<Model>, id: u32, why: &str, cx: &App) {
+    log::info!("SHELL notification dropped id={id} reason={why}");
+    answer(model, id, CloseReason::Undefined, cx);
+}
+
+/// Takes one message from connection `number` of the notification service.
+pub fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: &mut App) {
+    let Some(link) = model.read(cx).notify_link.clone() else {
+        return;
+    };
+    link.taken();
+    // What a service sent before another took its place is not drawn.
+    if !link.is_live(number) {
+        return;
     }
     match message {
         ToShell::Show {
@@ -193,34 +203,25 @@ pub fn receive(model: &Entity<Model>, message: ToShell, cx: &mut App) {
             timeout_ms,
         } => {
             if !may_show(model, cx) {
-                log::info!("SHELL notification dropped id={id} reason=locked");
-                answer(model, id, CloseReason::Undefined, cx);
+                dropped(model, id, "locked", cx);
                 return;
             }
-            let shown = model.update(cx, |m, _| {
+            let Some(shown) = model.update(cx, |m, _| {
                 m.notifications.show(id, &app, &summary, &body, urgency, timeout_ms)
-            });
-            let card_app = model
-                .read(cx)
-                .notifications
-                .shown()
-                .iter()
-                .find(|c| c.id == id)
-                .map(|c| c.app.clone())
-                .unwrap_or_default();
+            }) else {
+                dropped(model, id, "critical-cards-up", cx);
+                return;
+            };
             log::info!(
-                "SHELL notification show id={id} app={card_app:?} urgency={} stays={}",
-                match urgency {
-                    crowbar_ipc::notifications::Urgency::Low => "low",
-                    crowbar_ipc::notifications::Urgency::Normal => "normal",
-                    crowbar_ipc::notifications::Urgency::Critical => "critical",
-                },
+                "SHELL notification show id={id} app={:?} urgency={} stays={}",
+                shown.app,
+                urgency.name(),
                 shown
                     .timeout
                     .map_or("until-clicked".to_string(), |t| format!("{}ms", t.as_millis()))
             );
-            for out in shown.pushed_out {
-                hidden(model, out, CloseReason::Undefined, "pushed-out", cx);
+            if let Some(out) = shown.pushed_out {
+                hidden(model, out, Hide::PushedOut, cx);
             }
             if let Some(timeout) = shown.timeout {
                 let seq = shown.seq;
@@ -229,7 +230,7 @@ pub fn receive(model: &Entity<Model>, message: ToShell, cx: &mut App) {
                     cx.background_executor().timer(timeout).await;
                     let _ = cx.update(|cx| {
                         if expire.update(cx, |m, _| m.notifications.expire(id, seq)) {
-                            hidden(&expire, id, CloseReason::Expired, "expired", cx);
+                            hidden(&expire, id, Hide::Expired, cx);
                             sync(&expire, cx);
                         }
                     });
@@ -240,7 +241,7 @@ pub fn receive(model: &Entity<Model>, message: ToShell, cx: &mut App) {
         }
         ToShell::Close { id } => {
             if model.update(cx, |m, _| m.notifications.close(id)) {
-                hidden(model, id, CloseReason::Closed, "closed", cx);
+                hidden(model, id, Hide::Closed, cx);
                 sync(model, cx);
             }
         }
@@ -250,16 +251,16 @@ pub fn receive(model: &Entity<Model>, message: ToShell, cx: &mut App) {
 /// The person clicked a card.
 pub fn dismiss(model: &Entity<Model>, id: u32, cx: &mut App) {
     if model.update(cx, |m, _| m.notifications.close(id)) {
-        hidden(model, id, CloseReason::Dismissed, "dismissed", cx);
+        hidden(model, id, Hide::Dismissed, cx);
         sync(model, cx);
     }
 }
 
 /// Takes every card down, as locking does.
-pub fn close_all(model: &Entity<Model>, why: &str, cx: &mut App) {
+pub fn close_all(model: &Entity<Model>, cx: &mut App) {
     let ids = model.update(cx, |m, _| m.notifications.clear());
     for id in ids {
-        hidden(model, id, CloseReason::Undefined, why, cx);
+        hidden(model, id, Hide::Locked, cx);
     }
     sync(model, cx);
 }

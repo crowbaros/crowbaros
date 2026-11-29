@@ -1,5 +1,5 @@
 //! The service's link to the shell (ADR 0041). The shell listens on a socket
-//! that only the person's account may reach; the service connects, states
+//! that only the person's account and the shell's own may reach; the service connects, states
 //! version 1, and sends each notification as a frame. The shell answers when
 //! a card goes away. When the shell is not there, the service tries again,
 //! from 200 ms up to every 5 s, and what apps send meanwhile is dropped: there
@@ -73,6 +73,13 @@ fn closed_unsent(message: &ToShell, on_closed: &OnClosed) {
     }
 }
 
+/// Closes what waits to be written: it never reaches the shell.
+fn drop_waiting(waiting: &Receiver<ToShell>, on_closed: &OnClosed) {
+    while let Ok(message) = waiting.try_recv() {
+        closed_unsent(&message, on_closed);
+    }
+}
+
 /// The pause before the next try, after `last`.
 pub fn next_retry(last: Duration) -> Duration {
     (last * 2).clamp(FIRST_RETRY, LAST_RETRY)
@@ -85,15 +92,14 @@ fn run(path: &Path, waiting: &Receiver<ToShell>, connected: &AtomicBool, on_clos
         match connect(path) {
             Ok(stream) => {
                 log::info!("NOTIFY shell connected={}", path.display());
+                // What was queued as the last connection ended is stale.
+                drop_waiting(waiting, on_closed);
                 said_waiting = false;
                 retry = FIRST_RETRY;
                 connected.store(true, Ordering::Release);
                 serve(stream, waiting, on_closed);
                 connected.store(false, Ordering::Release);
-                // What was waiting never reaches the shell.
-                while let Ok(message) = waiting.try_recv() {
-                    closed_unsent(&message, on_closed);
-                }
+                drop_waiting(waiting, on_closed);
                 log::info!("NOTIFY shell connected=false");
             }
             Err(error) => {

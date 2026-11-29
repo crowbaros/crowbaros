@@ -532,7 +532,7 @@ pub fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App) {
     }
     close_active_popover(model, cx);
     quick_settings::close_osd(model, cx);
-    notifications::close_all(model, "locked", cx);
+    notifications::close_all(model, cx);
     log::info!("SHELL lock open=true");
     let screen = model.clone();
     let result = cx.open_window(

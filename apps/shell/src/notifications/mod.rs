@@ -3,14 +3,15 @@
 //!
 //! The person's notification service (`base/notify`) owns the notification
 //! name on their session bus and connects to a socket here that only the
-//! person's account may reach. It sends each notification as a frame
-//! ([`crowbar_ipc::notifications`]); the shell draws it as a plain-text card
-//! at the top right, under the bar, and answers when the card goes away.
+//! person's account, and the shell's own, may reach. It sends each
+//! notification as a frame ([`crowbar_ipc::notifications`]); the shell draws
+//! it as a plain-text card at the top right, under the bar, and answers when
+//! the card goes away.
 //!
 //! A card is never an ask: it has no buttons and no actions, takes no
-//! keyboard, and a click only dismisses it. At most three are shown. Nothing
-//! is shown while the desktop is locked, what arrives then is dropped, and
-//! nothing is kept.
+//! keyboard, and a click only dismisses it. At most three are shown, and a
+//! critical one stays until it is clicked. Nothing is shown while the
+//! desktop is locked, what arrives then is dropped, and nothing is kept.
 
 mod link;
 mod view;
@@ -18,7 +19,9 @@ mod view;
 pub use link::{Link, start_from_env};
 pub use view::{CardsView, Place, close_all, connection_ended, dismiss, follow_agent, receive};
 
-use crowbar_ipc::notifications::{MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, Urgency, clamp_timeout, clean_text};
+use crowbar_ipc::notifications::{
+    CloseReason, MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, Urgency, clamp_timeout, clean_text,
+};
 use std::time::Duration;
 
 /// The most cards shown at once.
@@ -39,13 +42,49 @@ pub struct Card {
     pub seq: u64,
 }
 
-/// What [`Cards::show`] did: the card's showing, how long it stays, and the
-/// cards it pushed out.
+/// What [`Cards::show`] did: the card's showing, its app's name as shown,
+/// how long it stays, and the card it pushed out.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shown {
     pub seq: u64,
+    pub app: String,
     pub timeout: Option<Duration>,
-    pub pushed_out: Vec<u32>,
+    pub pushed_out: Option<u32>,
+}
+
+/// Why the shell takes a card down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hide {
+    Expired,
+    Dismissed,
+    /// The app closed it.
+    Closed,
+    /// A newer card took its place.
+    PushedOut,
+    Locked,
+}
+
+impl Hide {
+    /// What the app is told.
+    pub fn reason(self) -> CloseReason {
+        match self {
+            Self::Expired => CloseReason::Expired,
+            Self::Dismissed => CloseReason::Dismissed,
+            Self::Closed => CloseReason::Closed,
+            Self::PushedOut | Self::Locked => CloseReason::Undefined,
+        }
+    }
+
+    /// The word the shell's log gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Expired => "expired",
+            Self::Dismissed => "dismissed",
+            Self::Closed => "closed",
+            Self::PushedOut => "pushed-out",
+            Self::Locked => "locked",
+        }
+    }
 }
 
 /// The cards shown, newest first.
@@ -63,7 +102,8 @@ impl Cards {
     /// Shows a card, or replaces the one with its ID where it stands. The
     /// text is bounded and cleaned again, and the timeout clamped, whatever
     /// the service sent. A fourth card pushes out the oldest that is not
-    /// critical, or the oldest of all when all are.
+    /// critical. With three critical cards up, a new card is not shown and
+    /// this returns `None`: a critical card stays until it is clicked.
     pub fn show(
         &mut self,
         id: u32,
@@ -72,7 +112,14 @@ impl Cards {
         body: &str,
         urgency: Urgency,
         timeout_ms: Option<u64>,
-    ) -> Shown {
+    ) -> Option<Shown> {
+        let replaces = self.shown.iter().position(|c| c.id == id);
+        let oldest = match replaces {
+            None if self.shown.len() >= MAX_CARDS => {
+                Some(self.shown.iter().rposition(|c| c.urgency != Urgency::Critical)?)
+            }
+            _ => None,
+        };
         self.seq = self.seq.wrapping_add(1);
         let timeout = clamp_timeout(urgency, timeout_ms);
         let card = Card {
@@ -84,25 +131,17 @@ impl Cards {
             timeout,
             seq: self.seq,
         };
-        let mut pushed_out = Vec::new();
-        if let Some(existing) = self.shown.iter_mut().find(|c| c.id == id) {
-            *existing = card;
-        } else {
-            self.shown.insert(0, card);
-            while self.shown.len() > MAX_CARDS {
-                let oldest = self
-                    .shown
-                    .iter()
-                    .rposition(|c| c.urgency != Urgency::Critical)
-                    .unwrap_or(self.shown.len() - 1);
-                pushed_out.push(self.shown.remove(oldest).id);
-            }
-        }
-        Shown {
+        let shown = Shown {
             seq: self.seq,
+            app: card.app.clone(),
             timeout,
-            pushed_out,
+            pushed_out: oldest.map(|at| self.shown.remove(at).id),
+        };
+        match replaces {
+            Some(at) => self.shown[at] = card,
+            None => self.shown.insert(0, card),
         }
+        Some(shown)
     }
 
     fn remove(&mut self, id: u32, seq: Option<u64>) -> bool {
@@ -133,7 +172,7 @@ mod tests {
     use super::*;
 
     fn show(cards: &mut Cards, id: u32, urgency: Urgency) -> Shown {
-        cards.show(id, "app", "summary", "body", urgency, None)
+        cards.show(id, "app", "summary", "body", urgency, None).expect("shown")
     }
 
     fn ids(cards: &Cards) -> Vec<u32> {
@@ -144,26 +183,31 @@ mod tests {
     fn at_most_three_are_shown_newest_first_and_the_oldest_goes() {
         let mut cards = Cards::default();
         for id in 1..=3 {
-            assert!(show(&mut cards, id, Urgency::Normal).pushed_out.is_empty());
+            assert_eq!(show(&mut cards, id, Urgency::Normal).pushed_out, None);
         }
         assert_eq!(ids(&cards), [3, 2, 1]);
-        assert_eq!(show(&mut cards, 4, Urgency::Normal).pushed_out, [1]);
+        assert_eq!(show(&mut cards, 4, Urgency::Normal).pushed_out, Some(1));
         assert_eq!(ids(&cards), [4, 3, 2]);
     }
 
     #[test]
-    fn a_critical_card_is_pushed_out_only_when_all_are_critical() {
+    fn a_critical_card_is_never_pushed_out() {
         let mut cards = Cards::default();
         show(&mut cards, 1, Urgency::Critical);
         show(&mut cards, 2, Urgency::Normal);
         show(&mut cards, 3, Urgency::Low);
-        assert_eq!(show(&mut cards, 4, Urgency::Normal).pushed_out, [2]);
+        assert_eq!(show(&mut cards, 4, Urgency::Normal).pushed_out, Some(2));
         assert_eq!(ids(&cards), [4, 3, 1]);
         let mut cards = Cards::default();
         for id in 1..=3 {
             show(&mut cards, id, Urgency::Critical);
         }
-        assert_eq!(show(&mut cards, 4, Urgency::Critical).pushed_out, [1]);
+        assert_eq!(cards.show(4, "a", "s", "", Urgency::Critical, None), None);
+        assert_eq!(cards.show(5, "a", "s", "", Urgency::Low, None), None);
+        assert_eq!(ids(&cards), [3, 2, 1]);
+        // A critical card that is up may still be updated.
+        assert!(cards.show(2, "a", "new", "", Urgency::Critical, None).is_some());
+        assert_eq!(cards.shown()[1].summary, "new");
     }
 
     #[test]
@@ -171,7 +215,7 @@ mod tests {
         let mut cards = Cards::default();
         let mut out = 0;
         for id in 0..10_000 {
-            out += show(&mut cards, id, Urgency::Normal).pushed_out.len();
+            out += usize::from(show(&mut cards, id, Urgency::Normal).pushed_out.is_some());
         }
         assert_eq!(cards.shown().len(), MAX_CARDS);
         assert_eq!(out, 10_000 - MAX_CARDS);
@@ -182,8 +226,8 @@ mod tests {
         let mut cards = Cards::default();
         let first = show(&mut cards, 1, Urgency::Normal);
         show(&mut cards, 2, Urgency::Normal);
-        let again = cards.show(1, "app", "new", "", Urgency::Normal, Some(12_000));
-        assert!(again.pushed_out.is_empty());
+        let again = cards.show(1, "app", "new", "", Urgency::Normal, Some(12_000)).unwrap();
+        assert_eq!(again.pushed_out, None);
         assert_eq!(again.timeout, Some(Duration::from_secs(12)));
         assert_eq!(ids(&cards), [2, 1]);
         assert_eq!(cards.shown()[1].summary, "new");
@@ -196,27 +240,28 @@ mod tests {
     fn cards_last_as_long_as_their_urgency_says_within_bounds() {
         let mut cards = Cards::default();
         let s = Duration::from_secs;
-        assert_eq!(cards.show(1, "a", "s", "", Urgency::Normal, None).timeout, Some(s(8)));
-        assert_eq!(cards.show(2, "a", "s", "", Urgency::Low, None).timeout, Some(s(5)));
-        assert_eq!(
-            cards.show(3, "a", "s", "", Urgency::Normal, Some(u64::MAX)).timeout,
-            Some(s(30))
-        );
-        assert_eq!(cards.show(4, "a", "s", "", Urgency::Critical, Some(1000)).timeout, None);
+        let mut stays = |id, urgency, ms| cards.show(id, "a", "s", "", urgency, ms).unwrap().timeout;
+        assert_eq!(stays(1, Urgency::Normal, None), Some(s(8)));
+        assert_eq!(stays(2, Urgency::Low, None), Some(s(5)));
+        assert_eq!(stays(3, Urgency::Normal, Some(u64::MAX)), Some(s(30)));
+        assert_eq!(stays(4, Urgency::Critical, Some(1000)), None);
     }
 
     #[test]
     fn what_the_service_sent_is_cleaned_and_bounded_again() {
         let mut cards = Cards::default();
-        cards.show(
-            1,
-            &"n".repeat(500),
-            "line\none\u{1b}[2J",
-            &"b".repeat(50_000),
-            Urgency::Normal,
-            None,
-        );
+        let shown = cards
+            .show(
+                1,
+                &"n".repeat(500),
+                "line\none\u{1b}[2J",
+                &"b".repeat(50_000),
+                Urgency::Normal,
+                None,
+            )
+            .unwrap();
         let card = &cards.shown()[0];
+        assert_eq!(shown.app, card.app);
         assert_eq!(card.app.chars().count(), MAX_APP_NAME);
         assert_eq!(card.summary, "line one[2J");
         assert_eq!(card.body.chars().count(), MAX_BODY);
@@ -231,5 +276,14 @@ mod tests {
         assert!(!cards.close(1));
         assert_eq!(cards.clear(), [2]);
         assert!(cards.shown().is_empty());
+    }
+
+    #[test]
+    fn each_hide_tells_the_app_the_specs_reason() {
+        assert_eq!(Hide::Expired.reason(), CloseReason::Expired);
+        assert_eq!(Hide::Dismissed.reason(), CloseReason::Dismissed);
+        assert_eq!(Hide::Closed.reason(), CloseReason::Closed);
+        assert_eq!(Hide::PushedOut.reason(), CloseReason::Undefined);
+        assert_eq!(Hide::Locked.reason(), CloseReason::Undefined);
     }
 }

@@ -15,7 +15,7 @@ use limits::Limits;
 use link::Link;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use zbus::blocking::Connection;
@@ -63,9 +63,7 @@ impl State {
         self.held_logged = Some(now);
         true
     }
-}
 
-impl State {
     /// The ID for a notification: the one it replaces, if this service gave
     /// it, or a new one, never 0.
     fn id_for(&mut self, replaces_id: u32) -> u32 {
@@ -81,7 +79,7 @@ impl State {
 struct Notifications {
     state: Mutex<State>,
     link: Link,
-    closed: SyncSender<(u32, CloseReason)>,
+    closed: link::OnClosed,
 }
 
 /// What a notification becomes on its way to the shell: plain, bounded text,
@@ -140,7 +138,11 @@ impl Notifications {
             if log_held {
                 log::warn!("NOTIFY held back id={id} app={app:?}: too many came at once");
             }
-            let _ = self.closed.try_send((id, CloseReason::Undefined));
+            // An update held back leaves its card as it was: only a new
+            // notification is closed, as it is never drawn.
+            if id != replaces_id {
+                (self.closed)(id, CloseReason::Undefined);
+            }
             return id;
         }
         self.link
@@ -167,11 +169,19 @@ impl Notifications {
     }
 }
 
+/// How long a `NotificationClosed` waits, so an app that is told at once
+/// that its notification was not drawn hears it after `Notify` answered.
+const SIGNAL_DELAY: Duration = Duration::from_millis(50);
+
+/// A notification that went away, and when it may be told.
+type Closed = (u32, CloseReason, Instant);
+
 /// Sends `NotificationClosed` for each notification that went away, on a
-/// thread of its own, so an app hears it after `Notify` has answered.
-fn send_closed(connection: &'static OnceLock<Connection>, waiting: Receiver<(u32, CloseReason)>) {
+/// thread of its own, each [`SIGNAL_DELAY`] after it went.
+fn send_closed(connection: &'static OnceLock<Connection>, waiting: Receiver<Closed>) {
     std::thread::spawn(move || {
-        for (id, reason) in waiting {
+        for (id, reason, at) in waiting {
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
             let Some(connection) = connection.get() else {
                 continue;
             };
@@ -196,13 +206,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = std::env::var_os("CROWBAR_NOTIFY_SOCKET")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(SHELL_SOCKET));
-    let on_closed = {
-        let closed = closed.clone();
-        Arc::new(move |id, reason| {
-            let _ = closed.try_send((id, reason));
-        })
-    };
-    let link = Link::start(socket, on_closed);
+    let closed: link::OnClosed = Arc::new(move |id, reason| {
+        let _ = closed.try_send((id, reason, Instant::now() + SIGNAL_DELAY));
+    });
+    let link = Link::start(socket, closed.clone());
     let service = Notifications {
         state: Mutex::new(State::new(Instant::now())),
         link,
@@ -233,6 +240,48 @@ mod tests {
         state.next_id = u32::MAX;
         assert_eq!(state.id_for(0), u32::MAX);
         assert_eq!(state.id_for(0), 1);
+    }
+
+    type Seen = Arc<Mutex<Vec<(u32, CloseReason)>>>;
+
+    /// The service with no shell to reach, and what it closed.
+    fn service() -> (Notifications, Seen) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
+        let closed: link::OnClosed = Arc::new(move |id, reason| record.lock().unwrap().push((id, reason)));
+        let path = std::env::temp_dir().join(format!("crowbar-notify-absent-{}.sock", std::process::id()));
+        let service = Notifications {
+            state: Mutex::new(State::new(Instant::now())),
+            link: Link::start(path, closed.clone()),
+            closed,
+        };
+        (service, seen)
+    }
+
+    fn send(service: &Notifications, replaces_id: u32) -> u32 {
+        service.notify(
+            "Flood".into(),
+            replaces_id,
+            String::new(),
+            "s".into(),
+            String::new(),
+            vec![],
+            HashMap::new(),
+            -1,
+        )
+    }
+
+    #[test]
+    fn a_held_back_update_leaves_its_card_and_a_held_back_new_one_is_closed() {
+        let (service, seen) = service();
+        let ids: Vec<u32> = (0..limits::APP_BURST).map(|_| send(&service, 0)).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5]);
+        // With no shell, each was closed as never drawn.
+        assert_eq!(seen.lock().unwrap().len(), 5);
+        assert_eq!(send(&service, 3), 3);
+        assert_eq!(seen.lock().unwrap().len(), 5, "an update held back closed its card");
+        assert_eq!(send(&service, 0), 6);
+        assert_eq!(seen.lock().unwrap().last(), Some(&(6, CloseReason::Undefined)));
     }
 
     #[test]

@@ -46,6 +46,15 @@ pub enum Urgency {
 }
 
 impl Urgency {
+    /// Its name, as the link and logs give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::Critical => "critical",
+        }
+    }
+
     /// The urgency the notification spec's `urgency` hint names: 0 low, 1
     /// normal, 2 critical. Anything else is normal.
     pub fn from_hint(value: Option<i64>) -> Self {
@@ -231,6 +240,9 @@ mod tests {
         assert_eq!(Urgency::from_hint(Some(2)), Urgency::Critical);
         assert_eq!(Urgency::from_hint(Some(7)), Urgency::Normal);
         assert_eq!(Urgency::from_hint(None), Urgency::Normal);
+        for urgency in [Urgency::Low, Urgency::Normal, Urgency::Critical] {
+            assert_eq!(serde_json::to_value(urgency).unwrap(), urgency.name());
+        }
     }
 
     #[test]

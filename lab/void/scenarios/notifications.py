@@ -105,7 +105,6 @@ def notification_cards(session, theme):
         wait_logged(session, 'a click dismisses a card', f'SHELL notification hide id={four} reason=dismissed')
         for _ in range(4):
             frame()
-        session.check('a click dismisses the card under the pointer', True)
         encode_recording(frames, session.work / f'notifications-{theme}.mp4')
 
         # Locking takes every card down, and what comes while locked is

@@ -20,7 +20,9 @@ It then stays.
   spec version `1.2`.
 - `NotificationClosed` tells the app why a card went: its time ran out (1),
   the person clicked it (2), the app closed it (3), or anything else (4),
-  such as being dropped. It never sends `ActionInvoked`.
+  such as being dropped. It sends it 50 ms after the card went, so an app
+  told at once that its notification was not drawn hears it after `Notify`
+  answered. It never sends `ActionInvoked`.
 
 ## What it does to what an app sends
 
@@ -35,7 +37,9 @@ It then stays.
   person clicks it.
 - **Floods.** One app's name may send 5 at once and then one a second; all
   apps together may send 20 at once and then four a second. What is over is
-  closed at once and never drawn, and the log says so at most once every 5 s.
+  never drawn: a new notification is closed at once, and an update to one
+  already shown leaves its card as it was. The log says so at most once
+  every 5 s.
 
 ## How it reaches the shell
 

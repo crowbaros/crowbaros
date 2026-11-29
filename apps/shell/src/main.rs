@@ -117,7 +117,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
-            Event::Notification(message) => notifications::receive(model, message, cx),
+            Event::Notification(number, message) => notifications::receive(model, number, message, cx),
             Event::NotificationsEnded => notifications::connection_ended(model, cx),
             Event::Unlock(result) => {
                 if let Some(w) = model.read(cx).lock {

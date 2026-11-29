@@ -5,7 +5,8 @@
 //! Base makes its directory the shell's, and the person's group's alone.
 //!
 //! One service is connected at a time: a new one takes the place of the
-//! last, whose cards are taken down. What it sends is bounded: frames, the
+//! last, whose cards are taken down, and what the last sent after that is
+//! not drawn. What it sends is bounded: frames, the
 //! notifications waiting for the interface, and the answers waiting for the
 //! service. What is over is dropped, and answered as never drawn.
 
@@ -30,6 +31,9 @@ const MAX_ANSWERS: usize = 64;
 /// How long the service has to state its version, and the shell to write
 /// an answer.
 const DEADLINE: Duration = Duration::from_secs(2);
+/// The most peers stating their version at once. One that says nothing
+/// holds up no other, and many cannot start many threads.
+const MAX_HANDSHAKES: usize = 4;
 
 /// The connected service, and which connection it is.
 type Current = Arc<Mutex<Option<(u64, UnixStream)>>>;
@@ -39,12 +43,20 @@ type Current = Arc<Mutex<Option<(u64, UnixStream)>>>;
 pub struct Link {
     answers: SyncSender<ToService>,
     pending: Arc<AtomicUsize>,
+    /// The number of the connected service, or 0 with none.
+    live: Arc<AtomicU64>,
 }
 
 impl Link {
     /// Tells the service a card went away, or was never drawn.
     pub fn closed(&self, id: u32, reason: CloseReason) {
         let _ = self.answers.try_send(ToService::Closed { id, reason });
+    }
+
+    /// Whether a message read from service `number` is from the one
+    /// connected now. One that took its place has the screen.
+    pub fn is_live(&self, number: u64) -> bool {
+        number != 0 && self.live.load(Ordering::Acquire) == number
     }
 
     /// The interface took one notification.
@@ -86,7 +98,11 @@ pub fn start(path: &Path, person: Option<u32>, tx: Sender) -> std::io::Result<Li
     let current: Current = Arc::new(Mutex::new(None));
     let pending = Arc::new(AtomicUsize::new(0));
     let (answers, waiting) = sync_channel(MAX_ANSWERS);
-    let link = Link { answers, pending };
+    let link = Link {
+        answers,
+        pending,
+        live: Arc::new(AtomicU64::new(0)),
+    };
     {
         let current = current.clone();
         std::thread::spawn(move || write_answers(&waiting, &current));
@@ -112,7 +128,7 @@ fn write_answers(waiting: &Receiver<ToService>, current: &Current) {
 }
 
 fn accept(listener: &UnixListener, own: u32, person: Option<u32>, current: &Current, link: &Link, tx: &Sender) {
-    static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
+    let handshakes = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
         let Ok(peer) = crowbar_ipc::peer_uid(&stream) else {
             continue;
@@ -121,25 +137,50 @@ fn accept(listener: &UnixListener, own: u32, person: Option<u32>, current: &Curr
             log::warn!("SHELL notifications refused uid={peer}");
             continue;
         }
-        let mut stream = stream;
-        if handshake(&mut stream).is_err() {
-            log::warn!("SHELL notifications refused a peer that did not state version 1");
+        if handshakes.fetch_add(1, Ordering::AcqRel) >= MAX_HANDSHAKES {
+            handshakes.fetch_sub(1, Ordering::AcqRel);
             continue;
         }
-        let Ok(reading) = stream.try_clone() else {
-            continue;
-        };
-        let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
-        let replaced = current.lock().ok().and_then(|mut c| c.replace((number, stream)));
-        if let Some((_, old)) = replaced {
-            // The last service's cards go before this one's can come.
-            let _ = old.shutdown(std::net::Shutdown::Both);
-            let _ = tx.send(Event::NotificationsEnded);
-        }
-        log::info!("SHELL notifications connected uid={peer}");
-        let (current, link, tx) = (current.clone(), link.clone(), tx.clone());
-        std::thread::spawn(move || read_service(reading, number, &current, &link, &tx));
+        let (handshakes, current, link, tx) = (handshakes.clone(), current.clone(), link.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let stated = connect(stream, peer, &current, &link, &tx);
+            handshakes.fetch_sub(1, Ordering::AcqRel);
+            if let Some((reading, number)) = stated {
+                read_service(reading, number, &current, &link, &tx);
+            }
+        });
     }
+}
+
+/// Takes a peer that states version 1 as the connected service, in the
+/// place of the last, and returns its reading end and its number.
+fn connect(
+    mut stream: UnixStream,
+    peer: u32,
+    current: &Current,
+    link: &Link,
+    tx: &Sender,
+) -> Option<(UnixStream, u64)> {
+    static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
+    if handshake(&mut stream).is_err() {
+        log::warn!("SHELL notifications refused a peer that did not state version 1");
+        return None;
+    }
+    let reading = stream.try_clone().ok()?;
+    let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
+    let replaced = {
+        let mut current = current.lock().ok()?;
+        link.live.store(number, Ordering::Release);
+        current.replace((number, stream))
+    };
+    if let Some((_, old)) = replaced {
+        // The last service's cards go before this one's can come, and what
+        // it sent that is still on its way is not drawn.
+        let _ = old.shutdown(std::net::Shutdown::Both);
+        let _ = tx.send(Event::NotificationsEnded);
+    }
+    log::info!("SHELL notifications connected uid={peer}");
+    Some((reading, number))
 }
 
 fn handshake(stream: &mut UnixStream) -> Result<(), FrameError> {
@@ -165,7 +206,7 @@ fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &L
             }
             continue;
         }
-        if tx.send(Event::Notification(message)).is_err() {
+        if tx.send(Event::Notification(number, message)).is_err() {
             return;
         }
     }
@@ -173,6 +214,7 @@ fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &L
     let ours = current.lock().ok().is_some_and(|mut c| match c.as_ref() {
         Some((n, _)) if *n == number => {
             c.take();
+            link.live.store(0, Ordering::Release);
             true
         }
         _ => false,
@@ -250,7 +292,10 @@ mod tests {
         let mut service = connect(&path);
         service.write_frame(&show(5)).unwrap();
         match next(&mut rx) {
-            Event::Notification(message) => assert_eq!(message, show(5)),
+            Event::Notification(number, message) => {
+                assert!(link.is_live(number));
+                assert_eq!(message, show(5));
+            }
             other => panic!("unexpected {other:?}"),
         }
         link.taken();
@@ -300,10 +345,48 @@ mod tests {
             (MAX_PENDING as u32..MAX_PENDING as u32 + 4).collect::<Vec<_>>()
         );
         let mut passed = 0;
-        while let Ok(Event::Notification(_)) = rx.try_recv() {
+        while let Ok(Event::Notification(..)) = rx.try_recv() {
             passed += 1;
         }
         assert_eq!(passed, MAX_PENDING);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_new_service_takes_the_place_of_the_last_and_the_last_is_no_longer_live() {
+        let path = temp_sock("replace");
+        let (tx, mut rx) = events::channel();
+        let link = start(&path, None, tx).unwrap();
+        let mut first = connect(&path);
+        first.write_frame(&show(1)).unwrap();
+        let Event::Notification(old, _) = next(&mut rx) else {
+            panic!("no card from the first service");
+        };
+        let mut second = connect(&path);
+        assert!(matches!(next(&mut rx), Event::NotificationsEnded));
+        assert!(!link.is_live(old), "a replaced service's cards would still be drawn");
+        second.write_frame(&show(1)).unwrap();
+        let Event::Notification(new, _) = next(&mut rx) else {
+            panic!("no card from the second service");
+        };
+        assert!(link.is_live(new));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_silent_peer_holds_up_no_other() {
+        let path = temp_sock("silent");
+        let (tx, mut rx) = events::channel();
+        let _link = start(&path, None, tx).unwrap();
+        let _silent = UnixStream::connect(&path).unwrap();
+        let started = Instant::now();
+        let mut service = connect(&path);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the handshake waited on a silent peer"
+        );
+        service.write_frame(&show(9)).unwrap();
+        assert!(matches!(next(&mut rx), Event::Notification(..)));
         let _ = fs::remove_file(&path);
     }
 

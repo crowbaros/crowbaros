@@ -254,11 +254,13 @@ historical behavior evidence, not a current Fedora workflow.
   notification as a frame of JSON
   ([`crowbar-ipc`](../../libs/crowbar-ipc/src/notifications.rs)). One service
   is connected at a time, and a new one takes the last one's place and its
-  cards down. The shell answers when a card goes, so the app hears why.
+  cards down. A peer has 2 s to state its version, and at most four may be
+  stating theirs at once. The shell answers when a card goes, so the app hears why.
 - A notification is a plain-text card at the top right, 12 pixels under the
   bar: the app's name, the summary in two lines at most, and the body in four
   at most. At most three are shown, newest first; a fourth pushes out the
-  oldest that is not critical. A card stays 8 s, a low-urgency one 5 s, and
+  oldest that is not critical, and with three critical cards up a new one is
+  dropped. A card stays 8 s, a low-urgency one 5 s, and
   an app may ask for 1 to 30 s. A critical card stays until it is clicked.
   A click dismisses a card. Cards take no keyboard, have no buttons and no
   actions, and keep no history, so a card is never taken for an ask. They
