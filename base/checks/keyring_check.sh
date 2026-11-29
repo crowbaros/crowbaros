@@ -83,8 +83,23 @@ kill_daemon() {
     while [ -n "$d" ] && [ -e "/proc/$d" ] && [ "$(date +%s)" -lt "$t" ]; do sleep 0.2; done
 }
 
-# Sets the person's login password to what FILE holds, as root may.
-set_password() { { printf '%s:' "$u"; cat "$FILE"; } | chpasswd; }
+# Sets the person's login password to what the file holds, as root may: a
+# hash from libcrypt, as /etc/shadow keeps it. Void's PAM leaves a plain
+# `chpasswd` to pam_permit, which changes nothing.
+set_password() {
+    hash=$(python3 -c '
+import base64, ctypes, os, sys
+crypt = ctypes.CDLL("libcrypt.so.1").crypt
+crypt.restype = ctypes.c_char_p
+crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+salt = "$6$" + base64.b64encode(os.urandom(12), b"./").decode()
+print(crypt(sys.stdin.buffer.read(), salt.encode()).decode())
+' < "${1:-$FILE}")
+    case "$hash" in
+        '$6$'*) printf '%s:%s\n' "$u" "$hash" | chpasswd -e ;;
+        *) return 1 ;;
+    esac
+}
 
 step_before() {
     secret=$(lookup)
@@ -100,7 +115,7 @@ step_unlock() {
     echo "password $?"
     unlock
     echo "locked $(locked)"
-    printf '%s' "$SECRET" | app secret-tool store --label='CrowbarOS boot check' crowbaros keyring-check
+    printf '%s' "$SECRET" | app timeout 20 secret-tool store --label='CrowbarOS boot check' crowbaros keyring-check
     echo "store $?"
     echo "lookup $(lookup)"
     stat -c 'file %U %a' "$h/.local/share/keyrings/login.keyring"
@@ -126,7 +141,7 @@ step_differ() {
     # The login's password becomes the lab's, and the keyring's stays the
     # check password.
     (umask 077; printf '%s' "$LAB_PASSWORD" > "$FILE.lab")
-    { printf '%s:' "$u"; cat "$FILE.lab"; } | chpasswd
+    set_password "$FILE.lab"
     kill_daemon
     mv "$FILE" "$FILE.keyring" && mv "$FILE.lab" "$FILE"
     unlock

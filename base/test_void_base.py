@@ -1372,17 +1372,19 @@ class KeyringChecks(unittest.TestCase):
 
     def test_the_guest_script_hands_the_password_on_through_input_alone(self):
         """Every use of a file that holds a password reads it into standard
-        input or a pipe, writes it, or moves or removes the file: none puts
-        what it holds in a command's arguments."""
+        input or a pipe, writes it, moves or removes the file, or names it to
+        `set_password`, which reads it so: none puts what it holds in a
+        command's arguments."""
         script = boot_checks.KEYRING_CHECK_PATH.read_text()
         uses = 0
         for line in script.splitlines():
             for use in re.finditer(r'"\$(CHECK_)?FILE[^"]*"', line):
                 before = line[:use.start()]
-                self.assertRegex(before, r'(<|>|\bcat|\bmv|\brm -f)( "[^"]*")* $', line)
+                self.assertRegex(before, r'(<|>|\bcat|\bmv|\brm -f|\bset_password)( "[^"]*")* $', line)
                 uses += 1
         self.assertGreater(uses, 10)
         self.assertNotIn('$(cat', script)
+        self.assertIn("' < \"${1:-$FILE}\")", script)
         self.assertIn(f'SECRET={boot_checks.KEYRING_SECRET}', script)
         self.assertIn(f"LAB_PASSWORD={image.LAB_ACCOUNT['password']}", boot_checks.KEYRING_CHECK)
 
