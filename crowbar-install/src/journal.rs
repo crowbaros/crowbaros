@@ -71,9 +71,12 @@ fn taken(path: &str, by_step: bool) -> Option<Taken> {
     }
     match plain_parts(path)?.as_slice() {
         [".local", "bin", _] => Some(Taken::Link),
-        [".local", "share", "applications", _]
-        | [".local", "share", "icons", _]
-        | [".local", "share", "icons", "hicolor", _, "apps", _] => Some(Taken::Launcher),
+        [".local", "share", "applications", entry] if entry.ends_with(".desktop") => Some(Taken::Launcher),
+        [".local", "share", "icons", icon] | [".local", "share", "icons", "hicolor", _, "apps", icon]
+            if icon.ends_with(".png") || icon.ends_with(".svg") =>
+        {
+            Some(Taken::Launcher)
+        }
         _ => None,
     }
 }
@@ -827,5 +830,45 @@ pub mod tests {
         assert!(sleeper.wait().unwrap().code().is_none());
         assert!(!home.root().join(".local/share/codex").exists());
         assert!(!home.apps().join(".journal-codex.json").exists());
+    }
+
+    #[test]
+    fn a_launcher_path_is_taken_only_as_a_file_at_its_own_depth() {
+        for path in [
+            ".local/share/applications/t3-code.desktop",
+            ".local/share/icons/t3-code.png",
+            ".local/share/icons/hicolor/64x64/apps/t3-code.png",
+        ] {
+            assert_eq!(taken(path, false), Some(Taken::Launcher), "{path}");
+        }
+        for path in [
+            ".local/share/applications/.",
+            ".local/share/icons/.",
+            ".local/share/icons/hicolor",
+            ".local/share/icons/hicolor/64x64",
+            ".local/share/icons/hicolor/64x64/apps",
+            ".local/share/applications",
+        ] {
+            assert_eq!(taken(path, false), None, "{path}");
+        }
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        let apps = home.icons().join("hicolor/64x64/apps");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join("other.png"), "another app's").unwrap();
+        fs::create_dir_all(home.applications()).unwrap();
+        fs::write(home.applications().join("other.desktop"), "another app's").unwrap();
+        left(
+            &home,
+            "x",
+            &[
+                (".local/share/icons/hicolor", false),
+                (".local/share/icons/.", false),
+                (".local/share/applications/.", false),
+            ],
+        );
+        drop(home.lock().unwrap());
+        assert_eq!(fs::read_to_string(apps.join("other.png")).unwrap(), "another app's");
+        assert!(home.applications().join("other.desktop").exists());
     }
 }
