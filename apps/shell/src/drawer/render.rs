@@ -19,7 +19,7 @@ use crate::{
     },
     appearance::Palette,
     chrome, composer, markdown,
-    slash::{Menu, MenuKind},
+    slash::{Menu, MenuKind, Run},
     ui::{Next, Previous, SendMessage, icon},
 };
 
@@ -1124,6 +1124,499 @@ impl AgentSurface {
             .text_color(rgb(p.muted))
             .text_ellipsis()
             .child(parts.join("  ·  "))
+    }
+
+    /// What the thread runs on, in the message box: its Model and effort,
+    /// and its mode, each a control that brings up the picker. Where the
+    /// Agent cannot be reached there is nothing to pick, and it says so.
+    fn settings(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Div {
+        if !state.configured || !state.connected || state.no_harness {
+            return self.status_line(state, p);
+        }
+        let model = state.shown_model();
+        let mut runs_on = match &model {
+            Some(model) => state.model_label(model),
+            None => state.harnesses.first().cloned().unwrap_or_else(|| "Model".into()),
+        };
+        if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
+            runs_on.push_str("  ·  ");
+            runs_on.push_str(&state.effort_label(model.as_deref(), &effort));
+        }
+        let mode = state.shown_mode();
+        let full_access = mode.as_deref() == Some("full-access");
+        let fill = style::hover_fill(p);
+        let chip = |id: &'static str, control: &'static str| {
+            div()
+                .id(id)
+                .relative()
+                .min_w_0()
+                .h(px(24.))
+                .px(px(6.))
+                .rounded(px(style::RADIUS_S))
+                .border_1()
+                .border_color(transparent_black())
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .tab_index(0)
+                .cursor_pointer()
+                .text_size(px(style::SMALL))
+                .focus(move |s| s.border_color(rgb(p.focus)))
+                .child(tracked(&self.frame, control.into(), false))
+                .on_click(cx.listener(|this, _, w, cx| this.toggle_picker(w, cx)))
+                .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    this.toggle_picker(w, cx);
+                }))
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .ml(px(-6.))
+            .child(
+                chip("agent-picker-model", "picker")
+                    .text_color(rgb(p.muted))
+                    .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+                    .when(self.picker_open, |c| c.bg(rgb(fill)).text_color(rgb(p.text)))
+                    .child(div().min_w_0().text_ellipsis().child(runs_on))
+                    .child(div().flex_none().child(icon("chevron-down", p.muted, 12.))),
+            )
+            .when_some(mode, |row, mode| {
+                let name = agent::mode_name(&mode, &state.modes);
+                row.child(if full_access {
+                    // A thread that asks nothing says so where the person types.
+                    chip("agent-picker-mode", "mode")
+                        .flex_none()
+                        .bg(rgb(style::mix(p.canvas, p.warning(), 0.16)))
+                        .text_color(rgb(p.warning()))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon("shield-off", p.warning(), 13.))
+                        .child(name)
+                } else {
+                    chip("agent-picker-mode", "mode")
+                        .flex_none()
+                        .text_color(rgb(p.muted))
+                        .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+                        .child(name)
+                })
+            })
+    }
+
+    /// The picker over the message box: the providers, the Models of the one
+    /// picked or of a search, the effort levels of the thread's Model, the
+    /// thread's mode, and where Models come from.
+    fn picker_panel(
+        &self,
+        controller: &AgentRenderSnapshot,
+        column: f32,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let state = &controller.state;
+        let locked = state.mode_locked();
+        let current = state.shown_model();
+        let providers = agent::providers(&state.models);
+        let query = self.picker_search.read(cx).text().trim().to_lowercase();
+        let provider_of = |id: &str| {
+            state
+                .models
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.provider.clone().unwrap_or_default())
+        };
+        let provider = self
+            .picker_provider
+            .clone()
+            .or_else(|| current.as_deref().and_then(provider_of))
+            .or_else(|| providers.first().map(|p| p.id.clone()))
+            .unwrap_or_default();
+        let heading = |text: &'static str| {
+            div()
+                .px(px(8.))
+                .pb(px(4.))
+                .text_size(px(style::META))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        // One row of a list in the picker, with a tick on the one in use.
+        let row = |id: String, control: String, label: String, on: bool, run: Run, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(id))
+                .relative()
+                .w_full()
+                .h(px(style::CONTROL))
+                .px(px(8.))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(style::UI))
+                .text_color(rgb(p.text))
+                .when(on, |r| r.bg(rgb(p.surface)).font_weight(FontWeight::SEMIBOLD))
+                .when(!locked, |r| r.cursor_pointer().hover(move |s| s.bg(rgb(p.surface))))
+                .child(div().flex_1().min_w_0().text_ellipsis().child(label))
+                .when(on, |r| r.child(div().flex_none().child(icon("check", p.focus, 14.))))
+                .child(tracked(&self.frame, control, false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                }))
+        };
+
+        let mut rail = div().flex_none().w(px(116.)).pr(px(6.)).flex().flex_col().gap(px(2.));
+        for each in &providers {
+            let on = query.is_empty() && each.id == provider;
+            let pick = each.id.clone();
+            rail = rail.child(
+                div()
+                    .id(SharedString::from(format!("picker-provider-{}", each.id)))
+                    .relative()
+                    .w_full()
+                    .h(px(style::CONTROL))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(style::UI))
+                    .when(on, |r| {
+                        r.bg(rgb(p.surface))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                    })
+                    .when(!on, |r| {
+                        r.text_color(rgb(p.muted)).hover(move |s| s.text_color(rgb(p.text)))
+                    })
+                    .child(div().w_full().text_ellipsis().child(each.name.clone()))
+                    .child(tracked(&self.frame, format!("picker-provider:{}", each.id), false))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.picker_provider = Some(pick.clone());
+                        this.picker_search.update(cx, |input, cx| input.set_text("", cx));
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let search_focused = self.picker_search.focus_handle(cx).is_focused(window);
+        let mut models = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(
+            div()
+                .w_full()
+                .h(px(30.))
+                .mb(px(4.))
+                .pl(px(8.))
+                .pr(px(4.))
+                .rounded(px(style::RADIUS_S))
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(if search_focused {
+                    rgb(p.focus).into()
+                } else {
+                    transparent_black()
+                })
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(div().flex_none().child(icon("search", p.muted, 14.)))
+                .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
+        );
+        let listed: Vec<_> = state
+            .models
+            .iter()
+            .filter(|m| {
+                if query.is_empty() {
+                    m.provider.clone().unwrap_or_default() == provider
+                } else {
+                    m.label().to_lowercase().contains(&query) || m.id.to_lowercase().contains(&query)
+                }
+            })
+            .take(12)
+            .collect();
+        for model in &listed {
+            models = models.child(row(
+                format!("picker-model-{}", model.id),
+                format!("picker-model:{}", model.id),
+                model.label().to_string(),
+                current.as_deref() == Some(model.id.as_str()),
+                Run::PickModel(model.id.clone()),
+                cx,
+            ));
+        }
+        if listed.is_empty() {
+            models = models.child(
+                div()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(px(style::SMALL))
+                    .line_height(px(18.))
+                    .text_color(rgb(p.muted))
+                    .child(if let Some(error) = state.modes_error.clone() {
+                        error
+                    } else if state.modes_loading || !state.offer_known {
+                        "Asking the harness for its Models…".to_string()
+                    } else if query.is_empty() {
+                        "No Models here. Sign in, or turn on free hosted Models.".to_string()
+                    } else {
+                        "No Model has that in its name.".to_string()
+                    }),
+            );
+        }
+
+        let effort = state.shown_effort();
+        let levels = current
+            .as_deref()
+            .and_then(|model| state.efforts.get(model))
+            .cloned()
+            .unwrap_or_default();
+        let wide = column >= 600.;
+        let mut efforts = div().flex().gap(px(2.));
+        efforts = if wide {
+            efforts
+                .flex_none()
+                .w(px(132.))
+                .pl(px(6.))
+                .flex_col()
+                .child(heading("Effort"))
+        } else {
+            efforts
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .child(heading("Effort").pb(px(0.)))
+        };
+        for level in &levels {
+            let label = if level.name.trim().is_empty() {
+                state.effort_label(current.as_deref(), &level.id)
+            } else {
+                level.name.clone()
+            };
+            let each = row(
+                format!("picker-effort-{}", level.id),
+                format!("picker-effort:{}", level.id),
+                label,
+                effort.as_deref() == Some(level.id.as_str()),
+                Run::PickEffort(level.id.clone()),
+                cx,
+            );
+            efforts = efforts.child(if wide { each } else { each.w_auto().flex_none() });
+        }
+        if levels.is_empty() {
+            efforts = efforts.child(
+                div()
+                    .px(px(8.))
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child("This Model has one."),
+            );
+        }
+
+        let mode = state.shown_mode();
+        let offered: Vec<(String, String)> = if state.modes.is_empty() {
+            agent::DEFAULT_MODES
+                .iter()
+                .map(|id| (id.to_string(), agent::mode_name(id, &state.modes)))
+                .collect()
+        } else {
+            state
+                .modes
+                .iter()
+                .map(|m| (m.id.clone(), agent::mode_name(&m.id, &state.modes)))
+                .collect()
+        };
+        let mut modes = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(2.))
+            .child(heading("Mode").pb(px(0.)));
+        for (id, name) in offered {
+            let on = mode.as_deref() == Some(id.as_str());
+            let caution = id == "full-access";
+            let run = Run::PickMode(id.clone());
+            modes = modes.child(
+                div()
+                    .id(SharedString::from(format!("picker-mode-{id}")))
+                    .relative()
+                    .flex_none()
+                    .h(px(26.))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(style::UI))
+                    .when(on && caution, |c| {
+                        c.bg(rgb(style::mix(p.canvas, p.warning(), 0.18)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.warning()))
+                            .child(icon("shield-off", p.warning(), 13.))
+                    })
+                    .when(on && !caution, |c| {
+                        c.bg(rgb(p.surface))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                    })
+                    .when(!on, |c| c.text_color(rgb(p.muted)))
+                    .when(!locked, |c| {
+                        c.cursor_pointer().hover(move |s| s.text_color(rgb(p.text)))
+                    })
+                    .child(name)
+                    .child(tracked(&self.frame, format!("picker-mode:{id}"), false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                    })),
+            );
+        }
+
+        let free = state.free_hosted_models;
+        let sources = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("picker-free-models")
+                    .relative()
+                    .flex_none()
+                    .h(px(26.))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .text_size(px(style::UI))
+                    .text_color(rgb(p.text))
+                    .hover(move |s| s.bg(rgb(p.surface)))
+                    .child("Free hosted Models")
+                    .child(
+                        // A switch: its knob is to the right while they are on.
+                        div()
+                            .flex_none()
+                            .w(px(28.))
+                            .h(px(16.))
+                            .p(px(2.))
+                            .rounded_full()
+                            .bg(rgb(if free { p.accent } else { p.line }))
+                            .flex()
+                            .when(free, |s| s.justify_end())
+                            .child(div().size(px(12.)).rounded_full().bg(rgb(if free {
+                                p.on_accent
+                            } else {
+                                p.elevated()
+                            }))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(p.muted))
+                            .child(if free { "On" } else { "Off" }),
+                    )
+                    .child(tracked(&self.frame, "toggle-free-models".into(), false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.dispatch_intent(AgentIntent::Pick(Run::SetFreeModels(!free)), w, cx);
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("picker-sign-in")
+                    .relative()
+                    .flex_none()
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(style::UI))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.text))
+                    .hover(move |s| s.bg(rgb(p.surface)))
+                    .child("Sign in")
+                    .child(tracked(&self.frame, "sign-in".into(), false))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.dispatch_intent(AgentIntent::Pick(Run::SignIn), w, cx);
+                    })),
+            );
+        let rule = style::hairline(p);
+        // Beside the Models where there is room, and under them where not.
+        let (beside, below) = if wide {
+            (Some(efforts), None)
+        } else {
+            (None, Some(efforts))
+        };
+        div()
+            .id("agent-picker")
+            .w_full()
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_picker(true, w, cx)))
+            .child(
+                div()
+                    .w_full()
+                    .p(px(8.))
+                    .flex()
+                    .when(locked, |d| d.opacity(0.55))
+                    .child(rail.border_r_1().border_color(rgb(rule)))
+                    .child(models.px(px(6.)))
+                    .when_some(beside, |d, efforts| {
+                        d.child(efforts.border_l_1().border_color(rgb(rule)))
+                    }),
+            )
+            .when_some(below, |d, efforts| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .border_t_1()
+                        .border_color(rgb(rule))
+                        .when(locked, |d| d.opacity(0.55))
+                        .child(efforts),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_t_1()
+                    .border_color(rgb(rule))
+                    .when(locked, |d| d.opacity(0.55))
+                    .child(modes),
+            )
+            .when(locked, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px(px(16.))
+                        .pb(px(6.))
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child("The Agent is working on this thread. These can change once it stops."),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_t_1()
+                    .border_color(rgb(rule))
+                    .child(sources),
+            )
     }
 }
 
@@ -2639,6 +3132,7 @@ impl AgentSurface {
         column: f32,
         focused: bool,
         p: Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
@@ -2709,6 +3203,9 @@ impl AgentSurface {
                 .when_some(controller.menu.as_ref(), |d, menu| {
                     d.child(self.list_panel(controller, menu, p, cx))
                 })
+                .when(self.picker_open && controller.menu.is_none(), |d| {
+                    d.child(self.picker_panel(controller, column, p, window, cx))
+                })
                 .child(
                     div()
                         .w_full()
@@ -2739,7 +3236,7 @@ impl AgentSurface {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(self.status_line(state, p))
+                                .child(self.settings(state, p, cx))
                                 .child(send),
                         ),
                 ),
@@ -3533,7 +4030,7 @@ impl Render for AgentSurface {
                 )
             })
             .when(in_thread, |main| {
-                main.child(self.composer_area(&controller, column, composer_focused, p, cx))
+                main.child(self.composer_area(&controller, column, composer_focused, p, window, cx))
             });
 
         div()
@@ -3637,6 +4134,9 @@ impl Render for AgentSurface {
                     {
                         cx.stop_propagation();
                     }
+                } else if key == "escape" && this.picker_open {
+                    cx.stop_propagation();
+                    this.close_picker(false, w, cx);
                 } else if key == "escape" && confirm_delete {
                     this.action(ThreadAction::CancelDelete, w, cx);
                 }

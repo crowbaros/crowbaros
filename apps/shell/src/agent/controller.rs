@@ -77,11 +77,19 @@ pub enum AgentIntent {
     SelectProvider(String),
     Dismiss,
     StopTurn,
-    AnswerRequest { request: String, answer: String },
+    AnswerRequest {
+        request: String,
+        answer: String,
+    },
     AnswerWaiting(usize),
     Action(ThreadAction),
     ModelPickerSignIn,
     ModelPickerFreeModels(bool),
+    /// The picker of Model, effort, and mode came up from the message box:
+    /// what it lists is asked of Lever.
+    PickerOpened,
+    /// A pick made in that picker. What the message box holds stays.
+    Pick(Run),
     SignInLaunchResult(Result<(), String>),
 }
 
@@ -708,6 +716,30 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::PickerOpened => {
+                if self.state.configured && self.state.connected && !self.state.no_harness {
+                    if !self.asked_offer && !self.state.offer_known {
+                        self.asked_offer = true;
+                        if self.state.ask_offer() {
+                            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                                refresh: false,
+                            }));
+                        }
+                    }
+                    if let Some(model) = self.state.shown_model()
+                        && !self.state.efforts.contains_key(&model)
+                        && self.asked_efforts.insert(model.clone())
+                    {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts { model }));
+                    }
+                }
+                effects.push(AgentEffect::NotifyDrawer);
+            }
+            AgentIntent::Pick(run) => {
+                self.run_with(run, false, &mut effects);
+                effects.push(AgentEffect::SyncAgentView);
+                effects.push(AgentEffect::NotifyDrawer);
+            }
             AgentIntent::SignInLaunchResult(result) => {
                 if let Err(error) = result {
                     self.state.sign_in_launched = false;
@@ -1166,6 +1198,13 @@ impl AgentController {
     }
 
     fn run(&mut self, run: Run, effects: &mut Vec<AgentEffect>) {
+        self.run_with(run, true, effects);
+    }
+
+    /// Carries out a pick or a command. From the message box (`typed`) it
+    /// takes what was typed out of the box, and offers a picked Model's
+    /// effort levels next; from the picker it leaves the box as it is.
+    fn run_with(&mut self, run: Run, typed: bool, effects: &mut Vec<AgentEffect>) {
         match run {
             Run::PickModel(model) => {
                 let pick = self.state.pick_model(&model);
@@ -1180,7 +1219,9 @@ impl AgentController {
                     effort: self.state.last_effort.clone(),
                 });
                 let known = self.state.efforts.contains_key(&model);
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 self.state.error = None;
                 self.provider = None;
                 if self.state.configured {
@@ -1196,7 +1237,9 @@ impl AgentController {
                         }));
                     }
                 }
-                self.effort_after = Some(model);
+                if typed {
+                    self.effort_after = Some(model);
+                }
             }
             Run::PickEffort(effort) => {
                 let pick = self.state.pick_effort(&effort);
@@ -1210,7 +1253,9 @@ impl AgentController {
                     model: self.state.last_model.clone(),
                     effort: self.state.last_effort.clone(),
                 });
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 self.state.error = None;
                 if self.state.configured
                     && let SettingPick::SetThread { thread, value } = pick
@@ -1229,7 +1274,9 @@ impl AgentController {
                         effects,
                     );
                 }
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 self.state.error = None;
                 if self.state.configured
                     && let ModePick::SetThread { thread, mode } = pick
@@ -1238,59 +1285,77 @@ impl AgentController {
                 }
             }
             Run::PickDefaultMode(mode) => {
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 self.state.error = None;
                 if self.state.configured {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetDefaultMode { mode }));
                 }
             }
             Run::SetFreeModels(enabled) => {
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 if self.apply_action(ThreadAction::ChooseFreeModels(enabled), effects) {
                     return;
                 }
             }
             Run::SignIn => {
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 if self.apply_action(ThreadAction::SignIn, effects) {
                     return;
                 }
             }
             Run::New => {
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 self.state.error = None;
                 if self.apply_action(ThreadAction::New, effects) {
                     return;
                 }
             }
             Run::Threads => {
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 self.state.error = None;
                 if self.apply_action(ThreadAction::List, effects) {
                     return;
                 }
             }
             Run::MakeProject => {
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 self.state.error = None;
                 if self.apply_action(ThreadAction::AskMakeProject, effects) {
                     return;
                 }
             }
             Run::Stop => {
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 self.state.error = None;
                 self.stop_turn(effects);
             }
             Run::Archive => {
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 self.state.error = None;
                 if self.apply_action(ThreadAction::Archive, effects) {
                     return;
                 }
             }
             Run::Delete => {
-                self.set_composer_text("", effects);
+                if typed {
+                    self.set_composer_text("", effects);
+                }
                 self.state.error = None;
                 if self.apply_action(ThreadAction::AskDelete, effects) {
                     return;
