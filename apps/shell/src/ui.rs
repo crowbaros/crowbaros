@@ -42,6 +42,15 @@ impl AssetSource for Assets {
             "close" => include_bytes!("../assets/close.svg"),
             "arrow" => include_bytes!("../assets/arrow.svg"),
             "user" => include_bytes!("../assets/user.svg"),
+            "chevron-left" => include_bytes!("../assets/chevron-left.svg"),
+            "chevron-right" => include_bytes!("../assets/chevron-right.svg"),
+            "chevron-down" => include_bytes!("../assets/chevron-down.svg"),
+            "plus" => include_bytes!("../assets/plus.svg"),
+            "arrow-up" => include_bytes!("../assets/arrow-up.svg"),
+            "stop" => include_bytes!("../assets/stop.svg"),
+            "folder" => include_bytes!("../assets/folder.svg"),
+            "folder-plus" => include_bytes!("../assets/folder-plus.svg"),
+            "alert" => include_bytes!("../assets/alert.svg"),
             "mark-micro" => include_bytes!("../assets/mark-micro.png"),
             "mark-dark" => include_bytes!("../assets/mark-dark.png"),
             "mark-frost" => include_bytes!("../assets/mark-frost.png"),
@@ -300,6 +309,7 @@ pub struct Model {
     pub lock: Option<WindowHandle<lock::LockScreen>>,
     /// The Agent's surface, while it is up.
     pub agent_window: Option<WindowHandle<drawer::AgentSurface>>,
+
     /// The floating Agent mark shown over a fullscreen window.
     pub mark_overlay: Option<(WindowHandle<chrome::MarkOverlay>, String)>,
     /// Unified MVU controller for the Agent's surface and mark.
@@ -350,6 +360,7 @@ impl Model {
             timer: calendar::QuickTimer::default(),
             lock: None,
             agent_window: None,
+
             mark_overlay: None,
             agent,
             agent_tx,

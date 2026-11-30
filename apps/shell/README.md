@@ -21,8 +21,7 @@ CI runs `cargo fmt --check` and
 
 The drawer gallery shows the Agent's surface in each of its states from fixed
 records, with no Lever and on any compositor that has layer shell, for design
-work. It is built only with the `gallery` feature, which Base never builds,
-and CI lints and tests it:
+work. It is built only with the `gallery` feature, which Base never builds:
 
 ```sh
 cargo run --release --locked --features gallery -- --drawer-gallery thread \
@@ -30,7 +29,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `request`, `list`, `empty`, `first-run`, `commands`,
-`models`, `trouble`, `offline`, `project`, `delete`, and `long`.
+`models`, `trouble`, `failed`, `offline`, `project`, `delete`, and `long`.
 
 GPUI 0.2.2 uses the existing verified layer-shell backport, a patch with
 which a still window commits nothing, and one with which a destroyed window
@@ -106,7 +105,9 @@ historical behavior evidence, not a current Fedora workflow.
   ([ADR 0035](../../docs/adr/0035-fulcrum-draws-every-ask-and-holds-what-the-agent-may-take.md)):
   a drawer on the right of the display the pointer is on, that display's
   full height and a third of its width, above every window, a fullscreen one
-  included, and taking no room from any. The compositor tells the shell of
+  included, and taking no room from any. On a display wide
+  enough that the drawer is 760 pixels wide, the list of threads shows beside
+  the thread. The compositor tells the shell of
   each gesture, with the display and whether the keyboard is in the drawer,
   and the shell holds whether the drawer is up. A gesture brings the drawer
   up with the keyboard; with the drawer up and the keyboard in a window, it
@@ -139,9 +140,11 @@ historical behavior evidence, not a current Fedora workflow.
   and the change, with removed (`-`) and added (`+`) lines told apart in the
   mono face, and one control per answer it offers, named as the harness names
   them. A click sends `answer`, and so does Alt with a digit, for the answer
-  at that place of the request that has waited longest; the card then says
-  what was answered, or that
-  the request was withdrawn. A request waits with no time limit, as long as
+  at that place of the request that has waited longest; the request's act then says in its row
+  what was answered, or that the request was withdrawn, and the card goes; a
+  request with no act the thread shows keeps its card, which says the same.
+  A request that waits is the last thing in its turn, under what the Agent
+  said of it. A request waits with no time limit, as long as
   Lever says it does, after its turn ended too: the drawer redraws it when
   summoned again and after the shell restarts, from `resume`. Stop shows
   while the thread works or a request of its waits, and withdraws it. A long
@@ -186,8 +189,8 @@ historical behavior evidence, not a current Fedora workflow.
   line, and pasted text keeps its lines. It grows with what it holds, to
   eight lines, and then scrolls. What the person typed in a thread and did
   not send is there when they come back to that thread, and when the drawer
-  is put away and summoned again. One quiet line under the box says the
-  thread's Model, effort, and mode. While a turn works, a message sent from
+  is put away and summoned again. One quiet line in the box, under what is
+  typed, says the thread's Model, effort, and mode. While a turn works, a message sent from
   the box goes into that turn where the thread's harness can take one, as
   Lever's `models` says (`steering`): it shows in the turn's answer where the
   harness took it, as the person's message does, set to the right, and stays
@@ -198,8 +201,8 @@ historical behavior evidence, not a current Fedora workflow.
 - An answer shows as the Markdown it is: paragraphs, headings, lists, quotes,
   strong and emphasised words, links (with destinations shown beside titled
   links; clicking copies the URL to the clipboard since the shell runs as its
-  own account), inline code, and fenced code in the
-  mono face, read again as each piece arrives. The person's message sits to
+  own account), inline code, fenced code in the
+  mono face, and tables as rows of cells, read again as each piece arrives. The person's message sits to
   the right. While a turn works its acts show as lines, with how long the
   turn has worked. When it ends they fold into one line, as `Worked for 12s ·
   3 acts`, which opens, and an act's line opens to what it gave. Each subagent
@@ -227,20 +230,32 @@ historical behavior evidence, not a current Fedora workflow.
   (`list`: what it is a list of, its rows in order, and the row the keys are
   on), and `controls`, the bounds of each control the drawer shows, in the
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
-  `acts:<turn>`, `act:<id>`, `subagent:<id>`, `context:<turn>`, `newest`, `send`, `stop`, and
-  `close`, and, of an open list, `command:<name>`, `choice:<value>`, and
+  `acts:<turn>`, `act:<id>`, `subagent:<id>`, `context:<turn>`, `newest`, `send`, `stop`,
+  `close`, `back` out of a form, and
+  `send-again:<turn>`, `filter`, the list's filter field, and, of an open list, `command:<name>`, `choice:<value>`, and
   `provider:<id>`. Model-source controls add `choose-free-models`,
   `disable-free-models`, `toggle-free-models`, `sign-in`, and `refresh-models`.
   Thread navigation adds `new-thread`, `threads`,
   `thread:<id>`, `cancel-delete`, and `confirm-delete`. A control scrolled
-  out of view is left out.
+  out of view is left out, but for a thread in the list beside the thread.
+  
 - The drawer has a thread list and a thread view. **Threads**, `/threads`, or
   `Ctrl+L` returns to the list, grouped by folder with newest activity first.
+  Each thread shows its title, how long ago it changed, and how it stands,
+  with a dot: working, waiting for the person, failed, or done. Once the
+  surface is 760 pixels wide the list stays beside the thread, with the
+  thread in front marked. A filter field over the list narrows it to the
+  threads whose title or folder has every word typed, and the list's title
+  says how many threads wait for the person.
   **New thread**, `/new`, or `Ctrl+N` starts in the person's home; terminal
   threads keep their
   terminal's working directory. Summoning returns to the view left behind.
   Opening a record reads Lever's history without starting its harness. Tab and
   Shift+Tab move among controls; Enter activates the focused control.
+- A thread's newest turn that failed offers **Send again**, which sends its
+  message as the thread's next, as long as a message can be sent and the
+  message box is empty. While Lever cannot be reached, a working turn shows
+  as paused and a waiting request's answers cannot be picked.
 - `/archive` hides a thread but keeps its record. `/delete` asks for
   confirmation; Escape cancels that confirmation. Stop active work before
   deleting it. Lever requests harness session deletion, and explains when the
@@ -252,8 +267,11 @@ historical behavior evidence, not a current Fedora workflow.
 - Streamed answers follow the bottom only while the person is already near it.
   Scrolled up, the thread holds its place and shows **Newest**, which goes
   back to its newest line. What an act gave shows its first lines, and all
-  of it when asked; desktop context after the first turn is collapsed until
-  requested.
+  of it when asked. A turn's desktop context is folded to one line, which
+  says how many windows it named, until requested. A turn with more than
+  eight acts shows its newest six, and the earlier ones when asked. An act
+  on a file keeps the file's name where its path is too long for the row.
+  What the person put between backticks in a message shows as code.
 - The desktop starts locked. While the compositor has it locked, the shell
   shows its lock screen, and the bar's lock button and Super+L lock it. The
   lock screen takes the person's password at once and sends it to Base's

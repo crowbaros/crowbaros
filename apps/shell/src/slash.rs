@@ -67,7 +67,7 @@ impl Own {
             Own::Effort => "Pick how hard the Model thinks",
             Own::Mode => "Pick how much the Agent asks before it acts",
             Own::DefaultMode => "Pick the mode new threads start in",
-            Own::FreeModels => "Switch OpenCode's free hosted Models on or off",
+            Own::FreeModels => "Turn OpenCode's free hosted Models on or off",
             Own::SignIn => "Sign in to a Model provider in a terminal",
             Own::New => "Start a new thread",
             Own::Threads => "Go to the list of threads",

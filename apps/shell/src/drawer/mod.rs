@@ -6,7 +6,9 @@
 
 #[cfg(feature = "gallery")]
 pub mod gallery;
+mod place;
 mod render;
+mod style;
 
 use gpui::{layer_shell::*, prelude::*, *};
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -19,7 +21,7 @@ use crate::{
     ui::{Model, close_active_popover, layer, layer_with_margin},
 };
 
-pub const AGENT_HEADER_HEIGHT: f32 = 48.;
+pub const AGENT_HEADER_HEIGHT: f32 = 52.;
 
 /// What the summon gesture, Super+Space, does (ADR 0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,11 +41,6 @@ pub fn gesture_does(up: bool, keyboard_in_surface: bool) -> Gesture {
         (true, false) => Gesture::TakeKeyboard,
         (true, true) => Gesture::PutAway,
     }
-}
-
-/// How wide the Agent's surface is on a display: about a third of it.
-pub fn agent_surface_width(display_width: f32) -> f32 {
-    (display_width / 3.).round()
 }
 
 /// Plain Enter in the focused message box counts once per physical press;
@@ -117,12 +114,14 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
     let m = model.read(cx);
     if let Ok(mut view) = m.agent_view.lock() {
         view.drawer_up = m.agent_window.is_some();
+
         view.mark_overlay = m.mark_overlay.is_some();
         view.mark_overlay_output = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
         view.state = m.agent.state().clone();
         if !view.drawer_up {
             view.controls.clear();
             view.drawer_output = None;
+
             view.list = None;
             view.draft.clear();
         }
@@ -134,7 +133,8 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
 pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
     let (want_output, existing_output, mark) = {
         let m = model.read(cx);
-        let want = fullscreen_mark_overlay_output(m.agent.state().mark, &m.snapshot, m.agent_window.is_some());
+        let drawer_shows = m.agent_window.is_some();
+        let want = fullscreen_mark_overlay_output(m.agent.state().mark, &m.snapshot, drawer_shows);
         let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
         (want, existing, m.agent.state().mark)
     };
@@ -333,6 +333,18 @@ pub struct AgentSurface {
     pub(crate) scroll_to_bottom: bool,
     pub(crate) output: String,
     pub(crate) left: f32,
+
+    /// Lever can be reached, as of the frame being drawn.
+    pub(crate) reachable: bool,
+    /// How many letters of an act's title fit its row, as of the frame
+    /// being drawn.
+    pub(crate) act_chars: usize,
+    /// What the person answered a request with, by the act it was about, as
+    /// of the frame being drawn.
+    pub(crate) act_outcomes: std::collections::HashMap<String, String>,
+    /// What the person typed to narrow the list of threads.
+    pub(crate) filter_input: Entity<crowbar_ui::TextInput>,
+    _filter_sub: Subscription,
     pub(crate) frame: Rc<RefCell<ControlFrame>>,
     _input_sub: Subscription,
     _project_name_sub: Subscription,
@@ -353,9 +365,9 @@ impl AgentSurface {
         let project_name_input = cx.new(|cx| {
             let mut field = crowbar_ui::TextInput::new("Project name", 128, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
-                .with_text_size(15.)
-                .with_line_height(22.)
-                .with_inner_height(30.)
+                .with_text_size(14.)
+                .with_line_height(20.)
+                .with_inner_height(24.)
                 .with_inner_padding(4.)
                 .with_tab_stop(false)
                 .with_submit_cancel_keys(false);
@@ -365,15 +377,27 @@ impl AgentSurface {
         let project_folder_input = cx.new(|cx| {
             let mut field = crowbar_ui::TextInput::new("~/Projects/<name>", 512, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
-                .with_text_size(15.)
-                .with_line_height(22.)
-                .with_inner_height(30.)
+                .with_text_size(14.)
+                .with_line_height(20.)
+                .with_inner_height(24.)
                 .with_inner_padding(4.)
                 .with_tab_stop(false)
                 .with_submit_cancel_keys(false);
             field.set_palette(ui_palette);
             field
         });
+        let filter_input = cx.new(|cx| {
+            let mut field = crowbar_ui::TextInput::new("Filter threads", 128, cx)
+                .with_style(crowbar_ui::TextInputStyle::Bare)
+                .with_text_size(13.)
+                .with_line_height(20.)
+                .with_inner_height(22.)
+                .with_inner_padding(2.)
+                .with_submit_cancel_keys(false);
+            field.set_palette(ui_palette);
+            field
+        });
+        let filter_sub = cx.observe(&filter_input, |_, _, cx| cx.notify());
         let focus = cx.focus_handle();
 
         let input_sub = cx.observe(&input, |this, input, cx| {
@@ -426,6 +450,12 @@ impl AgentSurface {
             scroll_to_bottom: false,
             output,
             left,
+
+            reachable: true,
+            act_chars: 40,
+            act_outcomes: Default::default(),
+            filter_input,
+            _filter_sub: filter_sub,
             frame: Rc::new(RefCell::new(ControlFrame::default())),
             _input_sub: input_sub,
             _project_name_sub: project_name_sub,
@@ -443,6 +473,7 @@ impl AgentSurface {
         self.input.update(cx, |input, _| input.palette = p);
         self.project_name_input.update(cx, |input, _| input.set_palette(ui_p));
         self.project_folder_input.update(cx, |input, _| input.set_palette(ui_p));
+        self.filter_input.update(cx, |input, _| input.set_palette(ui_p));
         cx.notify();
     }
 
@@ -621,10 +652,10 @@ pub fn handle_agent_event(model: &Entity<Model>, agent_event: agent::AgentEvent,
     apply_effects_from_app(model, effects, cx)
 }
 
-/// Brings the Agent's surface up on the display the gesture named, a third
-/// of it wide, and asks the compositor to give it the keyboard.
+/// Brings the Agent's surface up, and asks the compositor to give it the
+/// keyboard: the drawer on the display the gesture named, a third of it wide.
 fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Summon, cx: &mut App) {
-    let width = agent_surface_width(summon.width);
+    let width = place::agent_surface_width(summon.width);
     log::info!("SHELL agent-surface up=true output={} width={width}", summon.output);
     let surface = model.clone();
     let output = summon.output.clone();
@@ -685,7 +716,7 @@ pub fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &mut App)
 
 #[cfg(test)]
 mod tests {
-    use super::{Gesture, agent_surface_width, gesture_does, should_answer_with_alt_digit, should_take_composer_enter};
+    use super::{Gesture, gesture_does, should_answer_with_alt_digit, should_take_composer_enter};
     use crate::agent::{
         AgentState,
         controller::{
@@ -845,13 +876,6 @@ mod tests {
         assert_eq!(gesture_does(true, false), Gesture::TakeKeyboard);
         assert_eq!(gesture_does(true, true), Gesture::PutAway);
         assert_eq!(gesture_does(false, true), Gesture::Show);
-    }
-
-    #[test]
-    fn the_agents_surface_is_a_third_of_its_display() {
-        assert_eq!(agent_surface_width(1280.), 427.);
-        assert_eq!(agent_surface_width(2560.), 853.);
-        assert_eq!(agent_surface_width(1024.), 341.);
     }
 
     #[test]

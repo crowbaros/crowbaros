@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MIT
+//! The drawer's sizes, and the small parts its views share.
+//!
+//! One type scale (`META` to `HEADING`), one spacing scale on 4 px, and one
+//! radius scale. Colours are the theme's roles (`appearance::Palette`); the
+//! only ones made here are mixes of two roles.
+
+use gpui::{prelude::*, *};
+
+use crate::{appearance::Palette, ui::icon};
+
+/// Times, states, key hints, and labels over a block.
+pub(crate) const META: f32 = 11.;
+/// Secondary lines, and mono text.
+pub(crate) const SMALL: f32 = 12.;
+/// Controls, rows, and titles in a bar.
+pub(crate) const UI: f32 = 13.;
+/// What the person and the Agent say.
+pub(crate) const BODY: f32 = 14.;
+pub(crate) const BODY_LINE: f32 = 22.;
+/// A view's own title.
+pub(crate) const TITLE: f32 = 16.;
+pub(crate) const HEADING: f32 = 18.;
+
+pub(crate) const RADIUS_S: f32 = 6.;
+pub(crate) const RADIUS_M: f32 = 8.;
+pub(crate) const RADIUS_L: f32 = 12.;
+
+/// The height of every control in a bar or a row of buttons.
+pub(crate) const CONTROL: f32 = 28.;
+/// The drawer's side padding.
+pub(crate) const GUTTER: f32 = 16.;
+
+/// From this width the drawer shows the list of threads beside the thread.
+pub(crate) const WIDE_FROM: f32 = 760.;
+pub(crate) const SIDEBAR_WIDTH: f32 = 288.;
+/// The widest a thread's column grows, so lines stay readable.
+pub(crate) const COLUMN_MAX: f32 = 760.;
+
+/// How the drawer lays out at a width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// The list of threads or the thread, one at a time.
+    Single,
+    /// The list of threads beside the thread.
+    Split,
+}
+
+pub(crate) fn layout_for(width: f32) -> Layout {
+    if width >= WIDE_FROM {
+        Layout::Split
+    } else {
+        Layout::Single
+    }
+}
+
+/// A colour `t` of the way from `a` to `b`.
+pub(crate) fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0., 1.);
+    let channel = |shift: u32| {
+        let (a, b) = (((a >> shift) & 0xff) as f32, ((b >> shift) & 0xff) as f32);
+        ((a + (b - a) * t).round() as u32) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
+/// The fill under the pointer, and of the row that is picked: between the
+/// canvas and the surface in the dark, and the surface itself in the light.
+pub(crate) fn hover_fill(p: Palette) -> u32 {
+    if p.is_dark() {
+        mix(p.canvas, p.surface, 0.7)
+    } else {
+        p.surface
+    }
+}
+
+/// The fill of a block that sits in the thread: code, and what an act gave.
+pub(crate) fn block_fill(p: Palette) -> u32 {
+    if p.is_dark() {
+        mix(p.canvas, p.surface, 0.55)
+    } else {
+        p.surface
+    }
+}
+
+/// A quiet line between two parts of one surface.
+pub(crate) fn hairline(p: Palette) -> u32 {
+    mix(p.canvas, p.line, 0.75)
+}
+
+/// The drawer's face for words: Manrope as it is written, with no letters
+/// joined or swapped, so that `--` in a command stays two dashes.
+pub(crate) fn face() -> Font {
+    Font {
+        family: "Manrope".into(),
+        features: FontFeatures(std::sync::Arc::new(
+            ["calt", "liga", "clig", "dlig"]
+                .map(|tag| (tag.to_string(), 0))
+                .to_vec(),
+        )),
+        weight: FontWeight::NORMAL,
+        style: FontStyle::Normal,
+        fallbacks: None,
+    }
+}
+
+/// `text` cut in its middle to at most `most` letters, keeping more of its
+/// end, where a path has its file's name.
+pub(crate) fn middle_ellipsis(text: &str, most: usize) -> String {
+    let count = text.chars().count();
+    if count <= most || most < 5 {
+        return text.to_string();
+    }
+    let keep = most - 1;
+    let head = keep * 2 / 5;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count - (keep - head)).collect();
+    format!("{start}…{end}")
+}
+
+/// How long ago, as the list of threads says it: `now`, `4m`, `3h`, `9d`.
+pub(crate) fn ago(now: i64, then: i64) -> String {
+    let seconds = (now - then).max(0);
+    match seconds {
+        0..=59 => "now".into(),
+        60..=3599 => format!("{}m", seconds / 60),
+        3600..=86_399 => format!("{}h", seconds / 3600),
+        86_400..=2_591_999 => format!("{}d", seconds / 86_400),
+        _ => format!("{}mo", seconds / 2_592_000),
+    }
+}
+
+/// The small label that says what an icon's control does.
+struct Tip {
+    label: SharedString,
+    palette: Palette,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        div().pt(px(6.)).child(
+            div()
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(RADIUS_S))
+                .bg(rgb(p.elevated()))
+                .border_1()
+                .border_color(rgb(p.line))
+                .font(face())
+                .text_size(px(SMALL))
+                .text_color(rgb(p.text))
+                .child(self.label.clone()),
+        )
+    }
+}
+
+/// A control that is an icon alone, with a label that shows under the
+/// pointer.
+pub(crate) fn icon_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: &'static str,
+    enabled: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .size(px(CONTROL))
+        .rounded(px(RADIUS_S))
+        .flex()
+        .items_center()
+        .justify_center()
+        .tab_index(0)
+        .border_1()
+        .border_color(transparent_black())
+        .focus(move |s| s.border_color(rgb(p.focus)))
+        .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(rgb(hover_fill(p)))))
+        .when(!enabled, |s| s.opacity(0.4))
+        .child(icon(name, p.muted, 16.))
+        .tooltip(move |_, cx| {
+            cx.new(|_| Tip {
+                label: label.into(),
+                palette: p,
+            })
+            .into()
+        })
+}
+
+/// Whether a thread is one the person is looking for: every word they
+/// typed is in its title or its folder, in any case.
+pub(crate) fn thread_matches(title: &str, folder: &str, query: &str) -> bool {
+    let (title, folder) = (title.to_lowercase(), folder.to_lowercase());
+    query
+        .split_whitespace()
+        .all(|word| title.contains(&word.to_lowercase()) || folder.contains(&word.to_lowercase()))
+}
+
+/// A dot and a word for how a thread or an act stands.
+pub(crate) fn state_dot(color: u32) -> Div {
+    div().flex_none().size(px(6.)).rounded_full().bg(rgb(color))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Layout, ago, layout_for, middle_ellipsis, mix, thread_matches};
+
+    #[test]
+    fn a_thread_is_found_by_any_words_of_its_title_or_folder() {
+        let (title, folder) = ("Set Chrome as the default browser", "/home/crowbar/Code/crowbaros");
+        assert!(thread_matches(title, folder, ""));
+        assert!(thread_matches(title, folder, "chrome"));
+        assert!(thread_matches(title, folder, "BROWSER chrome"));
+        assert!(thread_matches(title, folder, "crowbaros"));
+        assert!(thread_matches(title, folder, "default code"));
+        assert!(!thread_matches(title, folder, "firefox"));
+        assert!(!thread_matches(title, folder, "chrome firefox"));
+    }
+
+    #[test]
+    fn a_long_path_is_cut_in_its_middle_and_keeps_its_files_name() {
+        assert_eq!(middle_ellipsis("src/main.rs", 20), "src/main.rs");
+        let cut = middle_ellipsis("compositor/src/backend/a_long_module/session.rs", 24);
+        assert_eq!(cut.chars().count(), 24);
+        assert!(cut.starts_with("composito") && cut.ends_with("/session.rs"), "{cut}");
+        assert!(cut.contains('…'));
+        // Letters of more than one byte are counted as letters.
+        assert_eq!(middle_ellipsis("ééééééééééé", 7).chars().count(), 7);
+        assert_eq!(middle_ellipsis("abcdefgh", 3), "abcdefgh");
+    }
+
+    #[test]
+    fn a_mix_goes_from_one_colour_to_the_other() {
+        assert_eq!(mix(0x000000, 0xffffff, 0.), 0x000000);
+        assert_eq!(mix(0x000000, 0xffffff, 1.), 0xffffff);
+        assert_eq!(mix(0x102030, 0x304050, 0.5), 0x203040);
+        assert_eq!(mix(0x102030, 0x304050, 7.), 0x304050);
+    }
+
+    #[test]
+    fn the_list_says_how_long_ago_in_one_short_word() {
+        assert_eq!(ago(100, 100), "now");
+        assert_eq!(ago(100, 400), "now");
+        assert_eq!(ago(1000, 1000 - 240), "4m");
+        assert_eq!(ago(100_000, 100_000 - 3 * 3600), "3h");
+        assert_eq!(ago(10_000_000, 10_000_000 - 9 * 86_400), "9d");
+        assert_eq!(ago(10_000_000, 10_000_000 - 70 * 86_400), "2mo");
+    }
+
+    #[test]
+    fn the_drawer_shows_the_list_beside_the_thread_once_it_is_wide() {
+        assert_eq!(layout_for(427.), Layout::Single);
+        assert_eq!(layout_for(759.), Layout::Single);
+        assert_eq!(layout_for(760.), Layout::Split);
+        assert_eq!(layout_for(1280.), Layout::Split);
+    }
+}

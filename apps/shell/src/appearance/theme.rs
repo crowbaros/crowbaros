@@ -92,6 +92,27 @@ impl Palette {
         }
     }
 
+    /// A surface raised over `surface`: a list above the message box.
+    pub fn elevated(&self) -> u32 {
+        self.surface_elevated
+    }
+
+    pub fn danger(&self) -> u32 {
+        self.danger
+    }
+
+    pub fn warning(&self) -> u32 {
+        self.warning
+    }
+
+    pub fn success(&self) -> u32 {
+        self.success
+    }
+
+    pub fn is_dark(&self) -> bool {
+        self.is_dark
+    }
+
     pub fn to_ui_palette(self) -> crowbar_ui::UiPalette {
         crowbar_ui::UiPalette {
             canvas: self.canvas,
