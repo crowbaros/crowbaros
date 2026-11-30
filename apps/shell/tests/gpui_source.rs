@@ -125,3 +125,24 @@ fn a_slash_is_part_of_a_word_where_a_line_wraps() {
     let layout = read(&shell().join("gpui-source/src/text_system/line_layout.rs"));
     assert!(layout.contains("LineWrapper::is_word_char(ch)"));
 }
+
+/// `patches/gpui-0.2.2-run-backgrounds.patch`: the background of a run of
+/// text is as tall as the line's letters, so code in a sentence that wraps
+/// shows as one piece on each line and not as one block.
+#[test]
+fn a_runs_background_is_as_tall_as_its_letters() {
+    let line = read(&shell().join("gpui-source/src/text_system/line.rs"));
+    let (_, background) = line
+        .split_once("fn run_background(")
+        .expect("run_background is in src/text_system/line.rs");
+    let (body, _) = background.split_once("\n}\n").expect("run_background ends");
+    assert!(body.contains("(layout.ascent + layout.descent).min(line_height)"));
+    assert!(body.contains("origin.y + above"));
+    // Every background a line paints goes through it: none is the line's own height.
+    let (_, painter) = line
+        .split_once("fn paint_line_background(")
+        .expect("paint_line_background is in src/text_system/line.rs");
+    let (painter, _) = painter.split_once("fn run_background(").unwrap();
+    assert_eq!(painter.matches("window.paint_quad(run_background(").count(), 3);
+    assert_eq!(painter.matches("window.paint_quad(").count(), 3);
+}

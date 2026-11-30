@@ -229,6 +229,8 @@ pub struct AgentController {
     picker_open: bool,
     asked_efforts: HashSet<String>,
     asked_commands: Option<Option<String>>,
+    /// Lever was asked where the person's home is, on this connection.
+    asked_home: bool,
     was_choosing: bool,
 }
 
@@ -264,6 +266,7 @@ impl AgentController {
             picker_open: false,
             asked_efforts: HashSet::new(),
             asked_commands: None,
+            asked_home: false,
             was_choosing,
         }
     }
@@ -351,7 +354,11 @@ impl AgentController {
     fn reset_ephemeral_drawer_ui(&mut self) {
         self.current_draft.clear();
         self.confirm_delete = false;
-        self.project = ProjectFormState::default();
+        // Where home is does not change with the drawer going up and away.
+        self.project = ProjectFormState {
+            browse_home: self.project.browse_home.take(),
+            ..ProjectFormState::default()
+        };
         self.expanded_acts.clear();
         self.whole_acts.clear();
         self.expanded_context.clear();
@@ -458,9 +465,12 @@ impl AgentController {
                 effects.push(AgentEffect::SyncAgentView);
                 notify_drawer = true;
             }
-            if let Some(listing) = dirs_listing
-                && self.on_dirs_listed(listing)
-            {
+        }
+        // A list of folders says where home is, whether or not the drawer is
+        // up to show it: the next thing drawn shows folders under it as `~`.
+        if let Some(listing) = dirs_listing {
+            let learned = self.project.browse_home.as_deref() != Some(listing.home.as_str());
+            if self.on_dirs_listed(listing) || learned {
                 effects.push(AgentEffect::SyncAgentView);
                 notify_drawer = true;
             }
@@ -863,6 +873,15 @@ impl AgentController {
             self.asked_offer = false;
             self.asked_efforts.clear();
             self.asked_commands = None;
+            self.asked_home = false;
+        }
+
+        // Where the person's home is, so that a folder under it shows as
+        // `~`: Lever says with any list of folders, so one is asked for,
+        // once a connection.
+        if self.state.configured && self.state.connected && !self.asked_home && self.project.browse_home.is_none() {
+            self.asked_home = true;
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: None }));
         }
 
         let menu = self.menu();

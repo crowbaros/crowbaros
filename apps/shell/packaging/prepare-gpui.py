@@ -21,7 +21,8 @@ SHA = "979b45cfa6ec723b6f42330915a1b3769b930d02b2d505f9697f8ca602bee707"
 PATCHES = ["gpui-0.2.2-layer-shell.patch", "gpui-0.2.2-still-frames.patch",
            "gpui-0.2.2-closed-windows.patch", "gpui-0.2.2-builds-without-warnings.patch",
            "gpui-0.2.2-image-clipboard.patch", "gpui-0.2.2-optional-axis-source.patch",
-           "gpui-0.2.2-emoji-families.patch", "gpui-0.2.2-path-words.patch"]
+           "gpui-0.2.2-emoji-families.patch", "gpui-0.2.2-path-words.patch",
+           "gpui-0.2.2-run-backgrounds.patch"]
 MARKER = ".crowbaros-generated"
 
 

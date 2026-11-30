@@ -233,18 +233,20 @@ impl AgentSurface {
     }
 
     /// One folder in the project form's list of folders.
+    #[allow(clippy::too_many_arguments)]
     fn folder_row(
         &self,
         id: SharedString,
         name: String,
         note: Option<&'static str>,
         action: ThreadAction,
+        on: bool,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let click = action.clone();
         let control = control_id(&action);
-        let fill = style::hover_fill(p);
+        let fill = p.surface;
         div()
             .id(id)
             .relative()
@@ -259,6 +261,18 @@ impl AgentSurface {
             .items_center()
             .gap(px(8.))
             .cursor_pointer()
+            .when(on, |r| {
+                r.bg(rgb(fill)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(6.))
+                        .bottom(px(6.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(rgb(p.focus)),
+                )
+            })
             .focus(move |s| s.border_color(rgb(p.focus)))
             .hover(move |s| s.bg(rgb(fill)))
             .child(icon("folder", p.muted, 14.))
@@ -415,7 +429,7 @@ impl AgentSurface {
                     .text_size(px(style::SMALL))
                     .line_height(px(18.))
                     .text_color(rgb(p.text))
-                    .child(path.clone()),
+                    .child(display_folder_path(path, self.home.as_deref())),
             );
         }
         let lines = agent::request_detail_lines(&req.kind, &req.detail);
@@ -445,7 +459,7 @@ impl AgentSurface {
                         .text_color(rgb(p.text)),
                     agent::DetailLine::Removed => row
                         .bg(rgb(style::mix(p.canvas, p.danger(), 0.14)))
-                        .text_color(rgb(p.muted)),
+                        .text_color(rgb(p.text)),
                 });
             }
             card = card.child(detail);
@@ -457,11 +471,12 @@ impl AgentSurface {
                 let primary = i == 0;
                 let request = req.id.clone();
                 let answer = choice.answer.clone();
+
                 row = row.child(
                     div()
                         .id(SharedString::from(id.clone()))
                         .relative()
-                        .h(px(style::CONTROL))
+                        .h(px(32.))
                         .px(px(10.))
                         .rounded(px(style::RADIUS_S))
                         .flex()
@@ -479,13 +494,13 @@ impl AgentSurface {
                             b.border_1().border_color(rgb(p.line)).text_color(rgb(p.text))
                         })
                         .child(choice.label())
-                        .when(hinted && i < 9, |b| {
+                        .when(hinted && answerable && i < 9, |b| {
                             b.child(
                                 div()
                                     .font_family("IBM Plex Mono")
                                     .text_size(px(style::META))
                                     .font_weight(FontWeight::NORMAL)
-                                    .opacity(0.75)
+                                    .opacity(0.9)
                                     .child(format!("Alt+{}", i + 1)),
                             )
                         })
@@ -567,7 +582,13 @@ impl AgentSurface {
                             if matches!(act.kind.as_str(), "command" | "fetch" | "think" | "search") {
                                 act.title.clone()
                             } else {
-                                style::middle_ellipsis(&act.title, self.act_chars)
+                                // A row with nothing at its right has that room for its title.
+                                let room = if display.label == "Done" && !self.act_outcomes.contains_key(&act.id) {
+                                    self.act_chars + 8
+                                } else {
+                                    self.act_chars
+                                };
+                                style::middle_ellipsis(&act.title, room)
                             },
                         ),
                 )
@@ -575,15 +596,19 @@ impl AgentSurface {
                     act_says(self.act_outcomes.get(&act.id).map(String::as_str), display.label)
                         .into_iter()
                         .map(|said| {
-                            let (label, color) = match said {
-                                ActSays::Answered(outcome) => (outcome, p.muted),
-                                ActSays::Stands(label) => (label, state_color),
+                            let (label, color, answered) = match said {
+                                ActSays::Answered(outcome) => (outcome, p.muted, true),
+                                ActSays::Stands(label) => (label, state_color, false),
                             };
                             div()
                                 .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
                                 .text_size(px(style::META))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(color))
+                                .when(answered, |d| d.child(icon("check", color, 12.)))
                                 .child(label.to_string())
                         }),
                 ),
@@ -855,19 +880,20 @@ impl AgentSurface {
                             .text_ellipsis()
                             .child(item.refusal.clone().unwrap_or_else(|| item.detail.clone())),
                     )
-                    .when_some(
-                        item.tag.clone().or_else(|| item.current.then(|| "Current".to_string())),
-                        |r, tag| {
-                            r.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(style::META))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(if item.current { p.focus } else { p.muted }))
-                                    .child(tag),
-                            )
-                        },
-                    )
+                    .when_some(item.tag.clone(), |r, tag| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.muted))
+                                .child(tag),
+                        )
+                    })
+                    // The value in use has a tick, here as in the picker.
+                    .when(item.current, |r| {
+                        r.child(div().flex_none().child(icon("check", p.focus, 14.)))
+                    })
                     .child(tracked(&self.frame, item.id.clone(), false))
                     .on_mouse_move(cx.listener(move |this, _, w, cx| {
                         this.dispatch_intent(AgentIntent::HoverMenuRow(at), w, cx);
@@ -977,61 +1003,38 @@ impl AgentSurface {
                 d.child(
                     div()
                         .w_full()
-                        .px(px(8.))
+                        .px(px(2.))
                         .pt(px(4.))
                         .border_t_1()
-                        .border_color(rgb(p.line))
+                        .border_color(rgb(style::hairline(p)))
                         .flex()
                         .items_center()
-                        .justify_between()
                         .gap(px(8.))
                         .child(
-                            div()
-                                .id("model-picker-sign-in")
-                                .relative()
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(rgb(p.line))
-                                .cursor_pointer()
-                                .text_size(px(style::SMALL))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .child("Sign in")
-                                .child(tracked(&self.frame, "sign-in".into(), false))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.dispatch_intent(AgentIntent::ModelPickerSignIn, w, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("model-picker-free-models")
-                                .relative()
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(rgb(p.line))
-                                .cursor_pointer()
-                                .text_size(px(style::SMALL))
-                                .text_color(rgb(p.text))
-                                .child(if free_on {
-                                    "Free hosted Models: On"
-                                } else {
-                                    "Free hosted Models: Off"
-                                })
+                            free_models_switch("model-picker-free-models", free_on, p)
                                 .child(tracked(&self.frame, "toggle-free-models".into(), false))
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     this.dispatch_intent(AgentIntent::ModelPickerFreeModels(next_free), w, cx);
+                                })),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            sign_in_control("model-picker-sign-in", p)
+                                .child(tracked(&self.frame, "sign-in".into(), false))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.dispatch_intent(AgentIntent::ModelPickerSignIn, w, cx);
                                 })),
                         ),
                 )
             })
             .child(
                 div()
-                    .px(px(8.))
+                    .mx(px(2.))
+                    .px(px(6.))
+                    .pt(px(6.))
                     .pb(px(1.))
+                    .border_t_1()
+                    .border_color(rgb(style::hairline(p)))
                     .font_family("IBM Plex Mono")
                     .text_size(px(style::META))
                     .text_color(rgb(p.muted))
@@ -1071,7 +1074,10 @@ impl AgentSurface {
     /// and its mode, each a control that brings up the picker. Where the
     /// Agent cannot be reached there is nothing to pick, and it says so.
     fn settings(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Div {
-        if !state.configured || !state.connected || state.no_harness {
+        if !state.configured {
+            return div().flex_1();
+        }
+        if state.no_harness {
             return self.status_line(state, p);
         }
         let model = state.shown_model();
@@ -1085,7 +1091,9 @@ impl AgentSurface {
         }
         let mode = state.shown_mode();
         let full_access = mode.as_deref() == Some("full-access");
-        let fill = style::hover_fill(p);
+        // Lifted off the box's own fill, so each reads as a control.
+        let fill = style::mix(field_fill(p), p.text, 0.08);
+        let live = state.connected;
         let chip = |id: &'static str, control: &'static str| {
             div()
                 .id(id)
@@ -1104,10 +1112,16 @@ impl AgentSurface {
                 .text_size(px(style::SMALL))
                 .focus(move |s| s.border_color(rgb(p.focus)))
                 .child(tracked(&self.frame, control.into(), false))
-                .on_click(cx.listener(|this, _, w, cx| this.toggle_picker(w, cx)))
-                .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if live {
+                        this.toggle_picker(w, cx);
+                    }
+                }))
+                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                     cx.stop_propagation();
-                    this.toggle_picker(w, cx);
+                    if live {
+                        this.toggle_picker(w, cx);
+                    }
                 }))
         };
         div()
@@ -1115,13 +1129,15 @@ impl AgentSurface {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .ml(px(-6.))
+            .gap(px(4.))
+            .ml(px(-4.))
+            .when(!live, |row| row.opacity(0.6))
             .child(
                 chip("agent-picker-model", "picker")
+                    .bg(rgb(fill))
                     .text_color(rgb(p.muted))
-                    .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
-                    .when(self.picker_open, |c| c.bg(rgb(fill)).text_color(rgb(p.text)))
+                    .hover(move |s| s.text_color(rgb(p.text)))
+                    .when(self.picker_open, |c| c.text_color(rgb(p.text)))
                     .child(div().min_w_0().text_ellipsis().child(runs_on))
                     .child(div().flex_none().child(icon("chevron-down", p.muted, 12.))),
             )
@@ -1136,12 +1152,15 @@ impl AgentSurface {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(icon("shield-off", p.warning(), 13.))
                         .child(name)
+                        .child(div().flex_none().child(icon("chevron-down", p.warning(), 12.)))
                 } else {
                     chip("agent-picker-mode", "mode")
                         .flex_none()
+                        .bg(rgb(fill))
                         .text_color(rgb(p.muted))
-                        .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+                        .hover(move |s| s.text_color(rgb(p.text)))
                         .child(name)
+                        .child(div().flex_none().child(icon("chevron-down", p.muted, 12.)))
                 })
             })
     }
@@ -1208,7 +1227,14 @@ impl AgentSurface {
                 }))
         };
 
-        let mut rail = div().flex_none().w(px(116.)).pr(px(6.)).flex().flex_col().gap(px(2.));
+        let mut rail = div()
+            .flex_none()
+            .w(px(116.))
+            .pr(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(heading("Provider"));
         for each in &providers {
             let on = query.is_empty() && each.id == provider;
             let pick = each.id.clone();
@@ -1243,11 +1269,17 @@ impl AgentSurface {
         }
 
         let search_focused = self.picker_search.focus_handle(cx).is_focused(window);
-        let mut models = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(
+        let mut models = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(heading("Model"));
+        let search = div().w_full().px(px(8.)).pt(px(8.)).child(
             div()
                 .w_full()
                 .h(px(30.))
-                .mb(px(4.))
                 .pl(px(8.))
                 .pr(px(4.))
                 .rounded(px(style::RADIUS_S))
@@ -1306,6 +1338,42 @@ impl AgentSurface {
             );
         }
 
+        // One of a few choices in a row: effort levels, and modes. The one in
+        // use is filled and ticked; full access is in the warning colour.
+        let choice =
+            |id: String, control: String, label: String, on: bool, caution: bool, run: Run, cx: &mut Context<Self>| {
+                let ink = if on && caution { p.warning() } else { p.text };
+                div()
+                    .id(SharedString::from(id))
+                    .relative()
+                    .flex_none()
+                    .h(px(26.))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(style::UI))
+                    .when(on && caution, |c| {
+                        c.bg(rgb(style::mix(p.canvas, p.warning(), 0.18)))
+                            .child(icon("shield-off", p.warning(), 13.))
+                    })
+                    .when(on && !caution, |c| c.bg(rgb(p.surface)))
+                    .when(on, |c| c.font_weight(FontWeight::SEMIBOLD).text_color(rgb(ink)))
+                    .when(!on, |c| c.text_color(rgb(p.muted)))
+                    .when(!locked, |c| {
+                        c.cursor_pointer().hover(move |s| s.text_color(rgb(p.text)))
+                    })
+                    .child(label)
+                    .when(on, |c| {
+                        c.child(icon("check", if caution { p.warning() } else { p.focus }, 12.))
+                    })
+                    .child(tracked(&self.frame, control, false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                    }))
+            };
+
         let effort = state.shown_effort();
         let levels = current
             .as_deref()
@@ -1320,6 +1388,7 @@ impl AgentSurface {
                 .w(px(132.))
                 .pl(px(6.))
                 .flex_col()
+                .items_start()
                 .child(heading("Effort"))
         } else {
             efforts
@@ -1334,15 +1403,15 @@ impl AgentSurface {
             } else {
                 level.name.clone()
             };
-            let each = row(
+            efforts = efforts.child(choice(
                 format!("picker-effort-{}", level.id),
                 format!("picker-effort:{}", level.id),
                 label,
                 effort.as_deref() == Some(level.id.as_str()),
+                false,
                 Run::PickEffort(level.id.clone()),
                 cx,
-            );
-            efforts = efforts.child(if wide { each } else { each.w_auto().flex_none() });
+            ));
         }
         if levels.is_empty() {
             efforts = efforts.child(
@@ -1374,42 +1443,15 @@ impl AgentSurface {
             .gap(px(2.))
             .child(heading("Mode").pb(px(0.)));
         for (id, name) in offered {
-            let on = mode.as_deref() == Some(id.as_str());
-            let caution = id == "full-access";
-            let run = Run::PickMode(id.clone());
-            modes = modes.child(
-                div()
-                    .id(SharedString::from(format!("picker-mode-{id}")))
-                    .relative()
-                    .flex_none()
-                    .h(px(26.))
-                    .px(px(8.))
-                    .rounded(px(style::RADIUS_S))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(style::UI))
-                    .when(on && caution, |c| {
-                        c.bg(rgb(style::mix(p.canvas, p.warning(), 0.18)))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.warning()))
-                            .child(icon("shield-off", p.warning(), 13.))
-                    })
-                    .when(on && !caution, |c| {
-                        c.bg(rgb(p.surface))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text))
-                    })
-                    .when(!on, |c| c.text_color(rgb(p.muted)))
-                    .when(!locked, |c| {
-                        c.cursor_pointer().hover(move |s| s.text_color(rgb(p.text)))
-                    })
-                    .child(name)
-                    .child(tracked(&self.frame, format!("picker-mode:{id}"), false))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
-                    })),
-            );
+            modes = modes.child(choice(
+                format!("picker-mode-{id}"),
+                format!("picker-mode:{id}"),
+                name,
+                mode.as_deref() == Some(id.as_str()),
+                id == "full-access",
+                Run::PickMode(id.clone()),
+                cx,
+            ));
         }
 
         let free = state.free_hosted_models;
@@ -1419,44 +1461,7 @@ impl AgentSurface {
             .items_center()
             .gap(px(8.))
             .child(
-                div()
-                    .id("picker-free-models")
-                    .relative()
-                    .flex_none()
-                    .h(px(26.))
-                    .px(px(8.))
-                    .rounded(px(style::RADIUS_S))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .text_size(px(style::UI))
-                    .text_color(rgb(p.text))
-                    .hover(move |s| s.bg(rgb(p.surface)))
-                    .child("Free hosted Models")
-                    .child(
-                        // A switch: its knob is to the right while they are on.
-                        div()
-                            .flex_none()
-                            .w(px(28.))
-                            .h(px(16.))
-                            .p(px(2.))
-                            .rounded_full()
-                            .bg(rgb(if free { p.accent } else { p.line }))
-                            .flex()
-                            .when(free, |s| s.justify_end())
-                            .child(div().size(px(12.)).rounded_full().bg(rgb(if free {
-                                p.on_accent
-                            } else {
-                                p.elevated()
-                            }))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(style::SMALL))
-                            .text_color(rgb(p.muted))
-                            .child(if free { "On" } else { "Off" }),
-                    )
+                free_models_switch("picker-free-models", free, p)
                     .child(tracked(&self.frame, "toggle-free-models".into(), false))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.dispatch_intent(AgentIntent::Pick(Run::SetFreeModels(!free)), w, cx);
@@ -1464,23 +1469,7 @@ impl AgentSurface {
             )
             .child(div().flex_1())
             .child(
-                div()
-                    .id("picker-sign-in")
-                    .relative()
-                    .flex_none()
-                    .h(px(26.))
-                    .px(px(10.))
-                    .rounded(px(style::RADIUS_S))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(px(style::UI))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(p.text))
-                    .hover(move |s| s.bg(rgb(p.surface)))
-                    .child("Sign in")
+                sign_in_control("picker-sign-in", p)
                     .child(tracked(&self.frame, "sign-in".into(), false))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.dispatch_intent(AgentIntent::Pick(Run::SignIn), w, cx);
@@ -1504,6 +1493,7 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_picker(true, w, cx)))
+            .child(search)
             .child(
                 div()
                     .w_full()
@@ -1557,6 +1547,18 @@ impl AgentSurface {
                     .border_t_1()
                     .border_color(rgb(rule))
                     .child(sources),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(px(16.))
+                    .py(px(6.))
+                    .border_t_1()
+                    .border_color(rgb(rule))
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child("Esc close   Type /model, /effort, /mode"),
             )
     }
 }
@@ -1725,7 +1727,8 @@ fn message_bubble(text: String, p: Palette) -> Div {
         .text_color(rgb(p.text));
     // Code in the bubble sits on the canvas, not on the bubble's own fill.
     let mut within = p;
-    within.surface = p.canvas;
+    within.canvas = bubble_fill(p);
+    within.surface = style::mix(bubble_fill(p), p.text, 0.22);
     for (at, line) in text.split('\n').enumerate() {
         said = said.child(if line.is_empty() {
             div().h(px(style::BODY_LINE)).into_any_element()
@@ -1799,6 +1802,87 @@ pub(crate) fn act_says<'a>(outcome: Option<&'a str>, stands: &'a str) -> Vec<Act
         .into_iter()
         .chain((stands != "Done").then_some(ActSays::Stands(stands)))
         .collect()
+}
+
+/// The rows of the project popup's folder list: the way up, then the
+/// folders whose name has what the person typed. Each is its name, whether
+/// it is the way up, and its path.
+pub(crate) fn folder_rows(proj: &agent::controller::ProjectFormState, query: &str) -> Vec<(String, bool, String)> {
+    let query = query.trim().to_lowercase();
+    let up = proj
+        .browse_parent
+        .iter()
+        .map(|parent| ("..".to_string(), true, parent.clone()));
+    let entries = proj
+        .browse_entries
+        .iter()
+        .filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query))
+        .map(|entry| (format!("{}/", entry.name), false, entry.path.clone()));
+    up.chain(entries).collect()
+}
+
+/// The switch for free hosted Models, as the picker and the Model list both
+/// show it: its knob is to the right while they are on.
+fn free_models_switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .h(px(26.))
+        .px(px(8.))
+        .rounded(px(style::RADIUS_S))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .text_size(px(style::UI))
+        .text_color(rgb(p.text))
+        .hover(move |s| s.bg(rgb(p.surface)))
+        .child("Free hosted Models")
+        .child(
+            div()
+                .flex_none()
+                .w(px(28.))
+                .h(px(16.))
+                .p(px(2.))
+                .rounded_full()
+                .bg(rgb(if on { p.accent } else { p.line }))
+                .flex()
+                .when(on, |s| s.justify_end())
+                .child(
+                    div()
+                        .size(px(12.))
+                        .rounded_full()
+                        .bg(rgb(if on { p.on_accent } else { p.elevated() })),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(style::SMALL))
+                .text_color(rgb(p.muted))
+                .child(if on { "On" } else { "Off" }),
+        )
+}
+
+/// The control that starts a sign-in to a provider, beside that switch.
+fn sign_in_control(id: &'static str, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .h(px(26.))
+        .px(px(10.))
+        .rounded(px(style::RADIUS_S))
+        .border_1()
+        .border_color(rgb(p.line))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .text_size(px(style::UI))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.text))
+        .hover(move |s| s.bg(rgb(p.surface)))
+        .child("Sign in")
 }
 
 /// What a folded desktop context says of itself: how many windows it named.
@@ -1992,7 +2076,7 @@ fn code_block(id: String, language: Option<&str>, text: String, p: Palette, view
             true,
             p,
         )
-        .when(wraps, |b| b.bg(rgb(style::hover_fill(p))))
+        .when(wraps, |b| b.bg(rgb(style::mix(style::block_fill(p), p.text, 0.1))))
         .child(tracked(view.frame, format!("wrap:{id}"), true))
         .on_click(move |_, _, cx| {
             let _ = surface.update(cx, |this, cx| this.toggle_code_wrap(block.clone(), cx));
@@ -2240,7 +2324,7 @@ impl AgentSurface {
                         .bottom(px(8.))
                         .w(px(2.))
                         .rounded_full()
-                        .bg(rgb(p.accent)),
+                        .bg(rgb(p.focus)),
                 )
             })
             .focus(move |s| s.border_color(rgb(p.focus)))
@@ -2598,10 +2682,13 @@ impl AgentSurface {
                         })),
                 );
             }
+            // A thread that is not a project works in the person's home,
+            // which is no folder worth a line under its title.
             let folder = state
                 .cwd
                 .as_deref()
-                .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()));
+                .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()))
+                .filter(|folder| folder != "~");
             bar = bar.child(
                 div()
                     .flex_1()
@@ -2772,21 +2859,75 @@ impl AgentSurface {
         let query = self.project_search.read(cx).text().trim().to_lowercase();
         let rule = style::hairline(p);
         let busy = state.loading;
-        let heading = |text: String| {
+        let label = |text: &'static str| {
             div()
-                .px(px(12.))
-                .pt(px(10.))
-                .pb(px(4.))
-                .text_size(px(style::META))
+                .text_size(px(style::SMALL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.muted))
                 .child(text)
         };
-
-        let (field, field_control) = match step {
-            ProjectStep::Name => (self.project_name_input.clone(), "project-name"),
-            _ => (self.project_search.clone(), "project-search"),
+        // A field of the popup, with an edge that shows it has the keyboard.
+        let field = |input: Entity<crowbar_ui::TextInput>, control: &'static str, glyph: Option<&'static str>| {
+            let focused = input.focus_handle(cx).is_focused(window);
+            div()
+                .relative()
+                .w_full()
+                .h(px(34.))
+                .pl(px(8.))
+                .pr(px(4.))
+                .rounded(px(style::RADIUS_M))
+                .bg(rgb(field_fill(p)))
+                .border_1()
+                .border_color(rgb(if focused { p.focus } else { p.line }))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .when_some(glyph, |d, glyph| {
+                    d.child(div().flex_none().child(icon(glyph, p.muted, 14.)))
+                })
+                .child(div().flex_1().min_w_0().child(input))
+                .child(tracked(&self.frame, control.into(), false))
         };
+        let title = match step {
+            ProjectStep::Sources => "Make this thread a project",
+            ProjectStep::Name => "New project",
+            ProjectStep::Folder => "Local folder",
+        };
+        let mut bar = div()
+            .w_full()
+            .h(px(44.))
+            .pl(px(if step == ProjectStep::Sources { 14. } else { 6. }))
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .border_b_1()
+            .border_color(rgb(rule));
+        if step != ProjectStep::Sources {
+            bar = bar.child(
+                style::icon_button("agent-project-back", "chevron-left", "Back (Esc)", true, p)
+                    .child(tracked(&self.frame, "project-back".into(), false))
+                    .on_click(cx.listener(|this, _, w, cx| this.project_back(w, cx))),
+            );
+        }
+        bar = bar
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(style::BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text))
+                    .text_ellipsis()
+                    .child(title),
+            )
+            .child(
+                style::icon_button("agent-project-close", "close", "Close", true, p)
+                    .child(tracked(&self.frame, "project-close".into(), false))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.action(ThreadAction::CancelMakeProject, w, cx);
+                    })),
+            );
         let mut card = div()
             .id("agent-project")
             .w(px((column - 2. * style::GUTTER).min(520.)))
@@ -2801,50 +2942,13 @@ impl AgentSurface {
             .on_mouse_down_out(cx.listener(|this, _, w, cx| {
                 this.action(ThreadAction::CancelMakeProject, w, cx);
             }))
-            .child(
-                div()
-                    .w_full()
-                    .h(px(48.))
-                    .pl(px(6.))
-                    .pr(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .border_b_1()
-                    .border_color(rgb(rule))
-                    .child(
-                        style::icon_button(
-                            "agent-project-back",
-                            "chevron-left",
-                            if step == ProjectStep::Sources { "Close" } else { "Back" },
-                            true,
-                            p,
-                        )
-                        .child(tracked(&self.frame, "project-back".into(), false))
-                        .on_click(cx.listener(|this, _, w, cx| this.project_back(w, cx))),
-                    )
-                    .child(div().relative().flex_1().min_w_0().child(field).child(tracked(
-                        &self.frame,
-                        field_control.into(),
-                        false,
-                    ))),
-            );
+            .child(bar);
 
         match step {
             ProjectStep::Sources => {
-                let sources = project_sources(&query);
+                let sources = project_sources("");
                 let on = self.project_row.min(sources.len().saturating_sub(1));
                 let mut rows = div().w_full().p(px(6.)).flex().flex_col().gap(px(2.));
-                if sources.is_empty() {
-                    rows = rows.child(
-                        div()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .text_size(px(style::UI))
-                            .text_color(rgb(p.muted))
-                            .child("Nothing by that name. A project starts from a name, or from a folder."),
-                    );
-                }
                 for (at, (key, glyph, name, says)) in sources.into_iter().enumerate() {
                     rows = rows.child(
                         div()
@@ -2858,7 +2962,18 @@ impl AgentSurface {
                             .items_center()
                             .gap(px(12.))
                             .cursor_pointer()
-                            .when(at == on, |r| r.bg(rgb(p.surface)))
+                            .when(at == on, |r| {
+                                r.bg(rgb(p.surface)).child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(px(10.))
+                                        .bottom(px(10.))
+                                        .w(px(2.))
+                                        .rounded_full()
+                                        .bg(rgb(p.focus)),
+                                )
+                            })
                             .hover(move |s| s.bg(rgb(p.surface)))
                             .child(div().flex_none().child(icon(glyph, p.text, 18.)))
                             .child(
@@ -2882,33 +2997,39 @@ impl AgentSurface {
                                             .child(says),
                                     ),
                             )
+                            .child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
                             .child(tracked(&self.frame, format!("project-source:{key}"), false))
                             .on_click(cx.listener(move |this, _, w, cx| this.project_pick(key, w, cx))),
                     );
                 }
-                card = card.child(heading("Make this thread a project".into())).child(rows);
+                card = card.child(rows);
             }
             ProjectStep::Name => {
                 let name = proj.name.trim();
                 let checked = validate_project_form(&proj.name, &proj.folder, proj.place.as_deref());
                 let can_confirm = state.connected && !busy && !state.mode_locked() && checked.is_ok();
                 let says = match (&checked, name.is_empty()) {
-                    (_, true) => "Type a name. The project is made in ~/Projects.".to_string(),
-                    (Ok(_), _) => format!("Will be made at {}", join_project_place("~/Projects", name)),
+                    (_, true) => "The project's folder is made in ~/Projects.".to_string(),
+                    (Ok(_), _) => "Will be made at".to_string(),
                     (Err(why), _) => why.clone(),
                 };
-                card = card.child(heading("New project".into())).child(
+                card = card.child(
                     div()
                         .w_full()
-                        .px(px(12.))
-                        .pb(px(12.))
+                        .p(px(12.))
                         .flex()
                         .flex_col()
                         .items_start()
-                        .gap(px(10.))
+                        .gap(px(8.))
+                        .child(label("Name"))
+                        .child(field(self.project_name_input.clone(), "project-name", None))
                         .child(
                             div()
                                 .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.))
                                 .text_size(px(style::UI))
                                 .line_height(px(20.))
                                 .text_color(rgb(if checked.is_err() && !name.is_empty() {
@@ -2916,9 +3037,18 @@ impl AgentSurface {
                                 } else {
                                     p.muted
                                 }))
-                                .child(says),
+                                .child(says)
+                                .when(checked.is_ok() && !name.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .font_family("IBM Plex Mono")
+                                            .text_size(px(style::SMALL))
+                                            .text_color(rgb(p.text))
+                                            .child(join_project_place("~/Projects", name)),
+                                    )
+                                }),
                         )
-                        .child(self.button_styled(
+                        .child(div().pt(px(2.)).child(self.button_styled(
                             "confirm-make-project-btn",
                             if busy { "Making project…" } else { "Make project" },
                             ThreadAction::ConfirmMakeProject,
@@ -2926,47 +3056,40 @@ impl AgentSurface {
                             true,
                             p,
                             cx,
-                        )),
+                        ))),
                 );
             }
             ProjectStep::Folder => {
-                let mut rows = div()
-                    .id("agent-project-folders")
-                    .w_full()
-                    .max_h(px(280.))
-                    .overflow_y_scroll()
-                    .px(px(6.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.));
                 let shown_dir = proj.browse_dir.as_deref().map(|dir| display_folder_path(dir, home));
+                card = card.child(div().w_full().px(px(12.)).pt(px(12.)).child(field(
+                    self.project_search.clone(),
+                    "project-search",
+                    Some("search"),
+                )));
                 if let Some(dir) = proj.browse_dir.clone() {
-                    if let Some(parent) = proj.browse_parent.clone() {
+                    let listed = folder_rows(proj, &query);
+                    let on = self.project_row.min(listed.len().saturating_sub(1));
+                    let mut rows = div()
+                        .id("agent-project-folders")
+                        .w_full()
+                        .max_h(px(280.))
+                        .overflow_y_scroll()
+                        .px(px(6.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.));
+                    for (at, (name, up, path)) in listed.iter().enumerate() {
                         rows = rows.child(self.folder_row(
-                            "project-dir-parent".into(),
-                            "..".into(),
-                            Some("up one folder"),
-                            ThreadAction::BrowseProjectDir(parent),
+                            SharedString::from(format!("project-dir-{at}")),
+                            name.clone(),
+                            up.then_some("up one folder"),
+                            ThreadAction::BrowseProjectDir(path.clone()),
+                            at == on,
                             p,
                             cx,
                         ));
                     }
-                    let mut listed = 0;
-                    for (ix, entry) in proj.browse_entries.iter().enumerate() {
-                        if !query.is_empty() && !entry.name.to_lowercase().contains(&query) {
-                            continue;
-                        }
-                        listed += 1;
-                        rows = rows.child(self.folder_row(
-                            SharedString::from(format!("project-dir-entry-{ix}")),
-                            format!("{}/", entry.name),
-                            None,
-                            ThreadAction::BrowseProjectDir(entry.path.clone()),
-                            p,
-                            cx,
-                        ));
-                    }
-                    if listed == 0 {
+                    if listed.is_empty() {
                         rows = rows.child(
                             div()
                                 .px(px(8.))
@@ -2982,7 +3105,26 @@ impl AgentSurface {
                     }
                     let can_use = state.connected && !busy && !state.mode_locked();
                     card = card
-                        .child(heading(format!("Folders in {}", shown_dir.clone().unwrap_or_default())))
+                        .child(
+                            div()
+                                .px(px(14.))
+                                .pt(px(10.))
+                                .pb(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(label("Folders in"))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(style::SMALL))
+                                        .text_color(rgb(p.text))
+                                        .text_ellipsis()
+                                        .child(shown_dir.clone().unwrap_or_default()),
+                                ),
+                        )
                         .child(rows)
                         .child(
                             div()
@@ -3019,9 +3161,7 @@ impl AgentSurface {
                                         .child(tracked(&self.frame, "project-use-folder".into(), false))
                                         .on_click(cx.listener(move |this, _, w, cx| {
                                             if can_use {
-                                                // The folder as it is, with nothing in it changed.
-                                                this.action(ThreadAction::UseProjectFolder(dir.clone()), w, cx);
-                                                this.action(ThreadAction::ConfirmMakeProject, w, cx);
+                                                this.project_use_folder(dir.clone(), w, cx);
                                             }
                                         })),
                                 )
@@ -3037,10 +3177,10 @@ impl AgentSurface {
                                 ),
                         );
                 } else {
-                    card = card.child(heading("Local folder".into())).child(
+                    card = card.child(
                         div()
-                            .px(px(12.))
-                            .pb(px(12.))
+                            .px(px(14.))
+                            .py(px(12.))
                             .text_size(px(style::UI))
                             .text_color(rgb(p.muted))
                             .child(if proj.browse_loading {
@@ -3060,7 +3200,7 @@ impl AgentSurface {
         card = card.child(
             div()
                 .w_full()
-                .px(px(12.))
+                .px(px(14.))
                 .py(px(8.))
                 .border_t_1()
                 .border_color(rgb(rule))
@@ -3070,10 +3210,9 @@ impl AgentSurface {
                 .child(match step {
                     ProjectStep::Sources => "↑↓ move   Enter pick   Esc close",
                     ProjectStep::Name => "Enter make project   Esc back",
-                    ProjectStep::Folder => "Esc back",
+                    ProjectStep::Folder => "↑↓ move   Enter open   Ctrl+Enter use   Esc back",
                 }),
         );
-        let _ = window;
         // A veil over the thread, which stays where it was underneath.
         div()
             .absolute()
@@ -3081,7 +3220,11 @@ impl AgentSurface {
             .left_0()
             .size_full()
             .occlude()
-            .bg(rgba((p.canvas << 8) | 0xb0))
+            .bg(if p.is_dark() {
+                rgba((p.canvas << 8) | 0xcc)
+            } else {
+                rgba((p.text << 8) | 0x47)
+            })
             .flex()
             .justify_center()
             .items_start()
@@ -3181,9 +3324,9 @@ impl AgentSurface {
             .iter()
             .any(|req| agent::request_view(&turn.state, req) == agent::RequestView::Waiting);
         if working && !self.reachable {
-            turn_col = turn_col.child(turn_status("Paused: the Agent is not reachable".into(), p.muted));
+            turn_col = turn_col.child(turn_status("Paused".into(), p.muted));
         } else if working && asks {
-            turn_col = turn_col.child(turn_status("Waiting for your answer".into(), p.warning()));
+            turn_col = turn_col.child(turn_status("Waiting for you".into(), p.warning()));
         } else if working {
             turn_col = turn_col.child(turn_status(
                 match &elapsed {
@@ -3252,7 +3395,7 @@ impl AgentSurface {
             turn_col = turn_col.child(if self.reachable {
                 turn_status("Subagent working…".into(), p.focus)
             } else {
-                turn_status("Paused: the Agent is not reachable".into(), p.muted)
+                turn_status("Paused".into(), p.muted)
             });
         }
         for sub in &turn.subagents {
@@ -3342,7 +3485,7 @@ impl AgentSurface {
                     .px(px(12.))
                     .rounded(px(style::RADIUS_S))
                     .border_1()
-                    .border_color(rgb(p.text))
+                    .border_color(rgb(p.line))
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -3350,7 +3493,7 @@ impl AgentSurface {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .focus(move |s| s.border_color(rgb(p.focus)))
-                    .hover(move |s| s.bg(rgb(style::mix(p.canvas, p.danger(), 0.2))))
+                    .hover(move |s| s.border_color(rgb(p.text)))
                     .child("Send again")
                     .child(tracked(&self.frame, id, true))
                     .on_click({
@@ -3591,6 +3734,7 @@ impl Render for AgentSurface {
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
         let state = &controller.state;
         self.reachable = state.configured && state.connected;
+        self.home = controller.project.browse_home.clone();
         self.act_outcomes = act_outcomes(&state.turns);
         // How the person left a thread's blocks of code is that thread's.
         if self.code_thread != state.thread {
@@ -3998,6 +4142,21 @@ impl Render for AgentSurface {
                         .left_0()
                         .size_full(),
                     )
+                    .when(self.scroll.offset().y < px(-1.), |area| {
+                        area.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w_full()
+                                .h(px(40.))
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(rgb(p.canvas), 0.2),
+                                    linear_color_stop(rgba(p.canvas << 8), 1.),
+                                )),
+                        )
+                    })
                     .when(show_newest, |area| {
                         area.child(
                             div()
@@ -4005,11 +4164,11 @@ impl Render for AgentSurface {
                                 .bottom_0()
                                 .left_0()
                                 .w_full()
-                                .h(px(56.))
+                                .h(px(68.))
                                 .bg(linear_gradient(
                                     180.,
                                     linear_color_stop(rgba(p.canvas << 8), 0.),
-                                    linear_color_stop(rgb(p.canvas), 0.72),
+                                    linear_color_stop(rgb(p.canvas), 0.35),
                                 )),
                         )
                         .child(
@@ -4066,7 +4225,11 @@ impl Render for AgentSurface {
                             .flex()
                             .items_start()
                             .gap(px(8.))
-                            .child(div().flex_none().pt(px(1.)).child(icon("alert", p.muted, 16.)))
+                            .child(div().flex_none().pt(px(1.)).child(icon(
+                                "alert",
+                                if self.reachable { p.muted } else { p.warning() },
+                                16.,
+                            )))
                             .child(
                                 div()
                                     .flex_1()
@@ -4148,16 +4311,36 @@ impl Render for AgentSurface {
                     match (this.project_step, key) {
                         // Escape is a step back, and out of the popup from its first.
                         (_, "escape") => this.project_back(w, cx),
-                        (ProjectStep::Sources, "up" | "down") => {
-                            let rows = project_sources(this.project_search.read(cx).text()).len();
+                        (ProjectStep::Sources | ProjectStep::Folder, "up" | "down") => {
+                            let rows = if this.project_step == ProjectStep::Sources {
+                                project_sources("").len()
+                            } else {
+                                folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
+                                    .len()
+                            };
                             if rows > 0 {
                                 let step = if key == "up" { rows - 1 } else { 1 };
                                 this.project_row = (this.project_row.min(rows - 1) + step) % rows;
                                 cx.notify();
                             }
                         }
+                        (ProjectStep::Folder, "enter") if event.keystroke.modifiers.control && !event.is_held => {
+                            if let Some(dir) = this.model.read(cx).agent.project().browse_dir.clone() {
+                                this.project_use_folder(dir, w, cx);
+                            }
+                        }
+                        (ProjectStep::Folder, "enter") if plain => {
+                            let rows =
+                                folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
+                            if let Some((_, _, path)) = rows.get(this.project_row.min(rows.len().saturating_sub(1))) {
+                                let path = path.clone();
+                                this.project_row = 0;
+                                this.project_search.update(cx, |input, cx| input.set_text("", cx));
+                                this.action(ThreadAction::BrowseProjectDir(path), w, cx);
+                            }
+                        }
                         (ProjectStep::Sources, "enter") if plain => {
-                            let sources = project_sources(this.project_search.read(cx).text());
+                            let sources = project_sources("");
                             if let Some((source, ..)) =
                                 sources.get(this.project_row.min(sources.len().saturating_sub(1)))
                             {

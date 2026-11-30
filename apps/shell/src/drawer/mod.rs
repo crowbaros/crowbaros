@@ -391,6 +391,8 @@ pub struct AgentSurface {
     /// How many letters of an act's title fit its row, as of the frame
     /// being drawn.
     pub(crate) act_chars: usize,
+    /// The person's home, as of the frame being drawn, where Lever has said.
+    pub(crate) home: Option<String>,
     /// What the person answered a request with, by the act it was about, as
     /// of the frame being drawn.
     pub(crate) act_outcomes: std::collections::HashMap<String, String>,
@@ -564,6 +566,7 @@ impl AgentSurface {
             resize_grab: None,
             reachable: true,
             act_chars: 40,
+            home: None,
             act_outcomes: Default::default(),
             unwrapped_code: Default::default(),
             copied_code: None,
@@ -670,6 +673,12 @@ impl AgentSurface {
                         FocusTarget::ProjectName if self.project_step == ProjectStep::Name => {
                             window.focus(&self.project_name_input.focus_handle(cx))
                         }
+                        // Its first step has no field: the keys go to the popup.
+                        FocusTarget::ProjectName | FocusTarget::ProjectFolder
+                            if self.project_step == ProjectStep::Sources =>
+                        {
+                            window.focus(&self.focus)
+                        }
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder => {
                             window.focus(&self.project_search.focus_handle(cx))
                         }
@@ -739,6 +748,13 @@ impl AgentSurface {
         cx.notify();
     }
 
+    /// Makes the folder shown the thread's project, as it is, with nothing
+    /// in it changed.
+    pub(crate) fn project_use_folder(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.action(ThreadAction::UseProjectFolder(folder), window, cx);
+        self.action(ThreadAction::ConfirmMakeProject, window, cx);
+    }
+
     /// Back a step in the project popup, and out of it from its first.
     pub(crate) fn project_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.project_step {
@@ -750,7 +766,7 @@ impl AgentSurface {
                 self.project_step = ProjectStep::Sources;
                 self.project_row = 0;
                 self.project_search.update(cx, |input, cx| input.set_text("", cx));
-                window.focus(&self.project_search.focus_handle(cx));
+                window.focus(&self.focus);
                 cx.notify();
             }
         }
