@@ -4,16 +4,26 @@ Each of the three recipes Base ships was installed, started, listed, and
 removed on Base in the graphical guest, with `crowbar-install`, against its
 vendor's real release ([issue #463](https://github.com/crowbaros/crowbaros/issues/463),
 [ADR 0040](../adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
-Each installed, listed, and was removed. Claude Code and T3 Code started.
-**Codex did not start as installed**: its interactive start refused with
-`this CLI has no complete local package`, and started only with
-`--no-daemon`. `codex --version` and its other subcommands ran.
+
+## What was seen
+
+| | Codex | Claude Code | T3 Code |
+| --- | --- | --- | --- |
+| Install, checked against its origin's SHA-256 | Yes, `rust-v0.172.0` | Yes, `2.1.332`, through its own install step | Yes, `v0.1.13` |
+| Version, as the app reports it | `codex-cli 0.172.0` | `2.1.332 (Claude Code)` | `0.1.13` |
+| Starts | **No**: refused as shown below; starts with `--no-daemon` | Yes, in a new terminal | Yes, from the launcher, in Dark and Light |
+| In `--list` | Yes | Yes | Yes |
+| `--remove` | Yes, `~/.codex` kept | Yes, `~/.claude` and `~/.claude.json` kept | Yes, the app's own data kept |
+
+In a new terminal, `codex --version` and `claude --version` ran. T3 Code was
+in the launcher with its own icon, and gone from it after removal.
 
 ## What the image was built from
 
 None of the five pull requests of [#450](https://github.com/crowbaros/crowbaros/issues/450)
 was merged. Base was built from a local branch, never pushed: `main` with
-three branches merged into it, in this order, with no conflict.
+three branches merged into it, in this order, with no conflict. Its last
+merge was the local commit `07e5ceff`.
 
 | What | Commit |
 | --- | --- |
@@ -29,9 +39,8 @@ three branches merged into it, in this order, with no conflict.
 The guest booted it under UEFI with `virtio-gpu` at 1280×960, from
 `lab/void/guest.py`, and was driven with `lab/void/desktop_session.py`: keys
 and the pointer through QEMU, the shell's state from its control socket, and
-commands over SSH. The run held `/tmp/crowbaros-guest.lock`. The desktop
-booted locked and was unlocked with the person's password. Times are the
-guest's clock, in UTC.
+commands over SSH. The desktop booted locked and was unlocked with the
+person's password. The bar in the captures shows the guest's clock, in UTC.
 
 ## How each command was run
 
@@ -40,10 +49,11 @@ and `--remove` ran over SSH as `su -l crowbar -c '…'`: a login shell started
 fresh as the person, with the environment a login gives and nothing else.
 Its `PATH` begins with `/home/crowbar/.local/bin`, which #485 adds.
 
-**Claude Code's install step** refuses inside an agent session, because such a
-session sets `DISABLE_UPDATES`, and the step then installs nothing. The
-login shell had no such variable: `env | grep -c -e DISABLE_UPDATES -e CLAUDE`
-printed `0` just before the install. That is the environment a person has.
+**Claude Code's install step** installs nothing where `DISABLE_UPDATES` is
+set, as it was where #492's own run first tried it: there the step printed
+`Updates are disabled by your administrator`. The login shell had no such
+variable: `env | grep -c -e DISABLE_UPDATES -e CLAUDE` printed `0` just
+before the install. That is the environment a person has.
 
 The version checks and the starts of `codex` and `claude` were typed into a
 new terminal, Void's `foot`, opened from the shell's launcher by typing
@@ -86,9 +96,13 @@ Nobody signed in, and it was stopped.
 
 ![codex --no-daemon at its sign-in screen](assets/vendor-apps-on-base-2026-11-30/09-codex-started-no-daemon.jpg)
 
-`codex --help` and `codex doctor` ran. The doctor called the install
-`consistent`, with the install method `other`, and found no credentials,
-as expected with nobody signed in.
+`codex --help` and `codex doctor` ran, over SSH in a login shell. The doctor
+called the install `consistent`, with the install method `other`. It found no
+credentials, as expected with nobody signed in, and warned:
+
+```text
+⚠ websocket    Responses WebSocket failed; HTTPS fallback may still work - Check proxy, VPN, firewall, DNS, custom CA, and WebSocket policy support.
+```
 
 The recipe takes `codex-x86_64-unknown-linux-musl.tar.gz`, which holds the
 one program. The same release also publishes
@@ -250,7 +264,7 @@ At its first start, T3 Code wrote, as the person:
 - `~/.t3` and `~/.config/t3code-v2`, its own data.
 
 After this, the shell counted two of the person's entries (`person=2`), and
-listed only `t3-code.desktop`. #494 saw the same.
+listed only `t3-code.desktop`. #494's own run found the same files.
 
 ### Removal
 
@@ -304,21 +318,24 @@ ended with 0. `~/.local/share/crowbaros/apps` then held only `.lock`.
 
 ## What failed, what could not be run, and what was done differently
 
-- **Codex did not start as installed.** `codex` refused, as shown above, and
-  needed `--no-daemon`. The recipe takes the tarball with the one program,
-  and Codex's own message asks for a packaged install. This record does not
-  say which file a recipe should take.
+- **Codex did not start as installed**, as [its section](#codex) shows. This
+  record does not say which file its recipe should take.
 - **The installs, `--list`, `--update`, and `--remove` ran over SSH** in a
   login shell started fresh as the person, not typed into a terminal window.
   The version checks, `--list` once, and the starts of `codex` and `claude`
   were typed into a new terminal in the guest.
-- **Nobody signed in** to Codex, Claude Code, or T3 Code. Neither tool's
-  work with a Model was tried.
+- **Nobody signed in** to Codex, Claude Code, or T3 Code. Neither Codex nor
+  Claude Code was given work for a Model.
 - **Claude Code's first screen did not leave on Ctrl-C** and was ended with
   `SIGTERM`. Keys meant for the terminal moved it one screen on, to the choice
-  of how to sign in, where nothing was chosen. Ending `codex --no-daemon` the
-  same way left that terminal in a keyboard mode that read the next typing as
-  escape codes, so the last captures of Codex are from a second new terminal.
+  of how to sign in, where nothing was chosen. `codex --no-daemon` was then
+  started in the same terminal and ended the same way. After that, the
+  terminal read the next typing as escape codes; which of the two ended
+  programs left it so was not found. The capture of `codex` refusing is from a
+  second new terminal.
+- **`clear` is not in Base.** Typed in the terminal, it printed
+  `bash: clear: command not found`, which shows at the top of the capture of
+  Claude Code's first screen.
 - **No update was installed.** `crowbar-install --update` found Codex
   current, and T3 Code's updater found no newer release.
 - **Out of scope:** an aarch64 install, checking a signature, and an app
