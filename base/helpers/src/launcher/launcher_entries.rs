@@ -18,6 +18,7 @@ use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -151,7 +152,7 @@ impl Places {
     /// end is read, not followed, and the program it names is looked for the
     /// same way, once. Anything else that would lead elsewhere is not known.
     fn look_for(&self, program: &Path, links_left: u8) -> Found {
-        if !self.quick_to_look_at(program) {
+        if names_a_folder(program) || !self.quick_to_look_at(program) {
             return Found::NotKnown;
         }
         let parts: Vec<_> = program.components().skip(1).collect();
@@ -173,6 +174,9 @@ impl Places {
                 let Ok(target) = std::fs::read_link(&prefix) else {
                     return Found::NotKnown;
                 };
+                if names_a_folder(&target) {
+                    return Found::NotKnown;
+                }
                 let target = match prefix.parent() {
                     Some(folder) if target.is_relative() => match beside(folder, &target) {
                         Some(target) => target,
@@ -342,6 +346,13 @@ fn desktop_keys(text: &str) -> Keys<'_> {
         }
     }
     keys
+}
+
+/// Whether a path ends in `/` or `/.`, which only a folder answers to. Its
+/// parts drop that ending, so it is checked on the path as written.
+fn names_a_folder(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    bytes.ends_with(b"/") || bytes.ends_with(b"/.") || bytes == b"."
 }
 
 /// A link's relative target, as a path from the link's own folder, every
@@ -1879,7 +1890,10 @@ mod tests {
         std::os::unix::fs::symlink(format!("{ups}mnt/crowbar-stalls/tool"), bin.join("out")).unwrap();
         // A `..` after a name, which might itself be a link, is not resolved.
         std::os::unix::fs::symlink("../lib/../lib/app/app", bin.join("twisty")).unwrap();
-        for name in ["app", "gone", "out", "twisty"] {
+        // A target ending in `/` or `/.` names a folder, so the program does not run through it.
+        std::os::unix::fs::symlink("../lib/app/app/", bin.join("slash")).unwrap();
+        std::os::unix::fs::symlink("../lib/app/app/.", bin.join("dot")).unwrap();
+        for name in ["app", "gone", "out", "twisty", "slash", "dot"] {
             home.entry(&format!("bare-{name}.desktop"), &format!("TryExec={name}\n"));
         }
         let mut places = home.places();
@@ -1893,5 +1907,8 @@ mod tests {
         );
         assert_eq!(beside(Path::new("/usr/bin"), Path::new("../../../etc")), None);
         assert_eq!(beside(Path::new("/usr/bin"), Path::new("x/../y")), None);
+        assert!(names_a_folder(Path::new("../lib/app/")));
+        assert!(names_a_folder(Path::new("/usr/lib/app/.")));
+        assert!(!names_a_folder(Path::new("../lib/app/app")));
     }
 }
