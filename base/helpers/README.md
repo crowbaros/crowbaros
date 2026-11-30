@@ -81,7 +81,8 @@ past that, none is started until one ends. A `TryExec` program is looked
 for only in the person's home and the system's `/usr`, `/bin`, and `/sbin`,
 which answer at once, by a path of plain names, one part at a time, following
 no link. A link at the end is read, not followed, and the program it names is
-looked for the same way, once. A look that would leave those folders, by a
+looked for the same way, once; a relative name is taken from the link's own
+folder, each `..` it starts with taking one part off that folder. A look that would leave those folders, by a
 path elsewhere, a `..`, or a link, is not made: a full path is then taken to
 be there, so its entry is listed, and a folder on the `PATH` is passed over. The
 person's entries and the icon folders are still read on the launcher

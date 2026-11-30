@@ -174,7 +174,10 @@ impl Places {
                     return Found::NotKnown;
                 };
                 let target = match prefix.parent() {
-                    Some(folder) if target.is_relative() => folder.join(target),
+                    Some(folder) if target.is_relative() => match beside(folder, &target) {
+                        Some(target) => target,
+                        None => return Found::NotKnown,
+                    },
                     _ => target,
                 };
                 return self.look_for(&target, links_left - 1);
@@ -339,6 +342,32 @@ fn desktop_keys(text: &str) -> Keys<'_> {
         }
     }
     keys
+}
+
+/// A link's relative target, as a path from the link's own folder, every
+/// part of which has been looked at and is no link: each `..` it starts with
+/// takes off one of that folder's parts, as the folder holds no link for it
+/// to go through. A `..` after a name, which might be a link, or one past
+/// `/`, gives no path.
+fn beside(folder: &Path, target: &Path) -> Option<PathBuf> {
+    let mut path = folder.to_path_buf();
+    let mut named = false;
+    for part in target.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if !named => {
+                if !path.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(name) => {
+                named = true;
+                path.push(name);
+            }
+            _ => return None,
+        }
+    }
+    Some(path)
 }
 
 /// What a look for a program found.
@@ -1828,5 +1857,41 @@ mod tests {
             .collect();
         assert_eq!(hidden, ["bare-away.desktop", "gone.desktop"]);
         assert_eq!(STALLED_LOOKS.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_link_to_a_folder_beside_its_own_is_followed_by_name_and_no_further() {
+        let home = Fixture::new();
+        let bin = home.home().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // As /usr/bin/foo -> ../lib/foo/foo: a program found through it counts on the PATH.
+        let real = home.write("home/.local/lib/app/app", "#!/bin/sh\n");
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("../lib/app/app", bin.join("app")).unwrap();
+        std::os::unix::fs::symlink("../lib/app/gone", bin.join("gone")).unwrap();
+        // Out of the quick folders by `..`: never looked at, and not found.
+        // Up to `/`, then down to /mnt: a path out of the quick folders.
+        let ups = "../".repeat(bin.components().count() - 1);
+        assert_eq!(
+            beside(&bin, Path::new(&format!("{ups}mnt/crowbar-stalls/tool"))),
+            Some("/mnt/crowbar-stalls/tool".into())
+        );
+        std::os::unix::fs::symlink(format!("{ups}mnt/crowbar-stalls/tool"), bin.join("out")).unwrap();
+        // A `..` after a name, which might itself be a link, is not resolved.
+        std::os::unix::fs::symlink("../lib/../lib/app/app", bin.join("twisty")).unwrap();
+        for name in ["app", "gone", "out", "twisty"] {
+            home.entry(&format!("bare-{name}.desktop"), &format!("TryExec={name}\n"));
+        }
+        let mut places = home.places();
+        places.lstat = stalled_lstat;
+        let reply = quick_reply_with(&places, &bin.display().to_string());
+        assert_eq!(listed_ids(&reply), ["bare-app.desktop"]);
+        assert_eq!(STALLED_LOOKS.load(Ordering::Acquire), 0);
+        assert_eq!(
+            beside(Path::new("/usr/bin"), Path::new("../lib/foo/foo")),
+            Some("/usr/lib/foo/foo".into())
+        );
+        assert_eq!(beside(Path::new("/usr/bin"), Path::new("../../../etc")), None);
+        assert_eq!(beside(Path::new("/usr/bin"), Path::new("x/../y")), None);
     }
 }
