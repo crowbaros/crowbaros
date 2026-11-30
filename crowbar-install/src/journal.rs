@@ -548,6 +548,7 @@ pub mod tests {
             install_id: String::new(),
             appimage: None,
             desktop: Vec::new(),
+            deb_version: None,
         }
     }
 

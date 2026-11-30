@@ -57,10 +57,30 @@ Exec=/usr/bin/google-chrome-stable --incognito
 ";
 
 /// A tar of `(path, mode, contents)`; a mode of 0 makes a symbolic link to
-/// the contents.
+/// the contents. Emits leading `./` and parent directory entries, as
+/// `dpkg-deb` does.
 fn tar(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
+    let mut dirs = std::collections::BTreeSet::new();
+    let mut root = tar::Header::new_gnu();
+    root.set_size(0);
+    root.set_mode(0o755);
+    root.set_entry_type(tar::EntryType::Directory);
+    builder.append_data(&mut root, "./", &[][..]).unwrap();
     for (path, mode, contents) in files {
+        let mut prefix = PathBuf::new();
+        if let Some(parent) = Path::new(path).parent() {
+            for comp in parent.components() {
+                prefix.push(comp);
+                if prefix != Path::new(".") && dirs.insert(prefix.clone()) {
+                    let mut dir = tar::Header::new_gnu();
+                    dir.set_size(0);
+                    dir.set_mode(0o755);
+                    dir.set_entry_type(tar::EntryType::Directory);
+                    builder.append_data(&mut dir, &prefix, &[][..]).unwrap();
+                }
+            }
+        }
         let mut header = tar::Header::new_gnu();
         if *mode == 0 {
             header.set_size(0);
@@ -197,13 +217,17 @@ impl StandIn {
     /// the beta beside it. With `said`, the index gives that SHA-256 in
     /// place of the package's own.
     fn publish(&self, version: &str, package: Vec<u8>, said: Option<&str>) {
+        self.publish_deb_version(&format!("{version}-1"), package, said);
+    }
+
+    fn publish_deb_version(&self, deb_version: &str, package: Vec<u8>, said: Option<&str>) {
         let arch = architecture();
-        let file = format!("pool/main/g/google-chrome-stable/google-chrome-stable_{version}-1_{arch}.deb");
+        let file = format!("pool/main/g/google-chrome-stable/google-chrome-stable_{deb_version}_{arch}.deb");
         let sha = hex(&Sha256::digest(&package));
         let index = format!(
             "Package: google-chrome-beta\nVersion: 999.0.0.0-1\nArchitecture: {arch}\n\
              Filename: pool/main/g/google-chrome-beta/beta.deb\nSHA256: {}\n\n\
-             Package: google-chrome-stable\nVersion: {version}-1\nArchitecture: {arch}\n\
+             Package: google-chrome-stable\nVersion: {deb_version}\nArchitecture: {arch}\n\
              Depends: ca-certificates,\n libasound2 (>= 1.0.17)\n\
              Filename: {file}\nSize: {}\nSHA256: {}\n",
             "0".repeat(64),
@@ -336,7 +360,7 @@ fn chrome_s_package_is_checked_against_the_index_unpacked_without_its_scripts_an
     assert!(out.contains("Using CrowbarOS's recipe"), "{out}");
     assert!(
         out.contains(&format!(
-            "Origin:  {}, stable/main, package google-chrome-stable, release 158.0.8127.88",
+            "Origin:  {}, stable/main, package google-chrome-stable, release 158.0.8127.88-1",
             person.stand_in.repository()
         )),
         "{out}"
@@ -415,7 +439,7 @@ fn update_installs_the_newer_version_the_index_names() {
     person.publish("158.0.8127.101");
     let out = person.ok(&["--update"]);
     assert!(
-        out.contains("google-chrome reports Google Chrome 158.0.8127.88; the latest release is 158.0.8127.101."),
+        out.contains("google-chrome reports Google Chrome 158.0.8127.88; the latest release is 158.0.8127.101-1."),
         "{out}"
     );
     assert!(
@@ -428,6 +452,51 @@ fn update_installs_the_newer_version_the_index_names() {
             .contains("google-chrome  Google Chrome 158.0.8127.101")
     );
     assert!(!person.mark().exists());
+}
+
+#[test]
+fn update_installs_a_new_debian_revision_with_the_same_version_output_and_skips_an_older_feed() {
+    let person = Person::new();
+    person.publish("158.0.8127.88");
+    person.ok(&["google-chrome"]);
+
+    // Revision -2 prints the exact same `--version` line, but carries a new file and SHA-256.
+    let rev2_program = b"#!/bin/sh\n# rev2\necho 'Google Chrome 158.0.8127.88 '\n";
+    let (logo_16, logo_48, logo_256) = (png(16), png(48), png(256));
+    let data = tar(&[
+        ("./opt/google/chrome/google-chrome", 0o755, rev2_program),
+        ("./opt/google/chrome/product_logo_16.png", 0o644, &logo_16),
+        ("./opt/google/chrome/product_logo_48.png", 0o644, &logo_48),
+        ("./opt/google/chrome/product_logo_256.png", 0o644, &logo_256),
+        (
+            "./usr/share/applications/google-chrome.desktop",
+            0o644,
+            ENTRY.as_bytes(),
+        ),
+    ]);
+    let rev2 = ar(&[("debian-binary", b"2.0\n"), ("data.tar.xz", &xz(&data))]);
+    person.stand_in.publish_deb_version("158.0.8127.88-2", rev2, None);
+
+    let out = person.ok(&["--update"]);
+    assert!(out.contains("the latest release is 158.0.8127.88-2."), "{out}");
+    assert!(
+        std::fs::read_to_string(person.at(PROGRAM)).unwrap().contains("# rev2"),
+        "revision -2 should replace revision -1"
+    );
+
+    // An older feed must not silently downgrade the installed newer revision.
+    person.publish("158.0.8127.80");
+    let out = person.ok(&["--update"]);
+    assert!(
+        out.contains(
+            "has 158.0.8127.88-2 installed, which is newer than the repository's 158.0.8127.80-1; leaving it."
+        ),
+        "{out}"
+    );
+    assert!(
+        std::fs::read_to_string(person.at(PROGRAM)).unwrap().contains("# rev2"),
+        "installed newer revision must stay in place"
+    );
 }
 
 #[test]

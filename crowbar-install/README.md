@@ -368,22 +368,24 @@ icons = "opt/google/chrome/product_logo_{size}.png"
 pgp = "dists/stable/InRelease"
 ```
 
-- **The release.** The command reads the repository's index for this
-  machine's Debian architecture,
-  `<apt>/dists/<suite>/<component>/binary-<arch>/Packages`. The package's
-  entry gives its version, its file under the repository, and the file's
-  SHA-256. Where the index lists more than one version, the latest in
-  Debian's order is taken, or the one `origin.tag` names. The release's
-  version is the package's without its epoch or its Debian revision:
-  `158.0.8127.88` from `158.0.8127.88-1`, as Chrome itself says it. A file
-  that would leave the repository, or a version that is not one, is
-  refused. The repository's signature, `InRelease`, is not checked yet.
+- **The release.** The command reads the repository's plain uncompressed
+  index for this machine's Debian architecture,
+  `<apt>/dists/<suite>/<component>/binary-<arch>/Packages`, following
+  redirects only within the pinned origin and repository path. The
+  package's entry gives its version, its file under the repository, and the
+  file's SHA-256. Where the index lists more than one version, the latest
+  in Debian's order is taken, or the one `origin.tag` names (matching
+  either the full Debian version or its upstream version). A file that
+  would leave the repository, or a version that is not one, is refused.
+  The repository's signature, `InRelease`, is not checked yet.
 - **The files.** Only the package's `data.tar`, compressed with xz, gzip,
   or zstd, or not, is unpacked into the app's folder, under the tarball's
   rules below, so its tree stands there as it would at `/`: Chrome is at
   `opt/google/chrome/` in the app's folder. Nothing the package puts in
   `etc/` is kept: Chrome's is a daily job that adds Google's repository to
-  apt.
+  apt. Absolute symlinks inside the package (such as
+  `usr/bin/google-chrome-stable`) are left inert in the app's folder and
+  never followed during unpacking or launcher extraction.
 - **No script runs.** The package's `control.tar` is passed over, and with
   it the scripts dpkg would run as root. Chrome's would add its apt source,
   make `chrome-sandbox` setuid, and register it with `update-alternatives`.
@@ -399,11 +401,15 @@ pgp = "dists/stable/InRelease"
   names the one to take.
 - **The icons** are the package's own, for the icon its entry names: each
   size in its `usr/share/icons/hicolor`, PNG or, in `scalable`, SVG. With
-  none there, each size `desktop.icons` names, as Chrome keeps its icons
-  beside its program. They are written where an AppImage's are.
-- **Updates.** A package placed this way does not update itself: no apt
-  runs. `--update` reads the index, and installs the package again where
-  the version the app reports is not the index's.
+  none there (or when `Icon=` is absent or a file path), each size
+  `desktop.icons` names, as Chrome keeps its icons beside its program. They
+  are written where an AppImage's are.
+- **Updates.** A package placed this way does not update itself
+  (`updates_itself = false`): no apt runs. `--update` reads the index,
+  checks the package's file, SHA-256, and full Debian version (so Debian
+  revision and epoch bumps install even when the app's `--version` output
+  is unchanged), and leaves a newer installed version alone if the index
+  serves an older one.
 
 ## What it keeps
 
@@ -411,10 +417,12 @@ pgp = "dists/stable/InRelease"
 install: the recipe it came from, the origin, the file and its SHA-256, the
 links, what the vendor's install step made, and the version command, so the
 app can be listed and removed with no recipe at hand. For an AppImage it
-also records the AppImage's file and its launcher entry's name, and each
-launcher file it wrote, relative to the home. Removing the app removes only
-those, and only inside `~/.local/share/applications` and
-`~/.local/share/icons`. A tarball may not hold that name.
+also records the AppImage's file and its launcher entry's name; for a
+`.deb` it records the installed Debian version; and for either with
+`[desktop]` it records each launcher file it wrote, relative to the home.
+Removing the app removes only those, and only inside
+`~/.local/share/applications` and `~/.local/share/icons`. A tarball may not
+hold that name.
 
 The record is written last, and is the point of no return. Before an
 install changes anything outside `~/.local/share/crowbaros/apps`, it writes
@@ -455,12 +463,13 @@ at, never followed. A set-aside folder that cannot be removed beside a
 whole install is said, and the lock is still taken.
 
 A folder a tarball holds is made with mode 0755, whatever mode the tarball
-gives it, so what goes in it can be written and the app can be removed. It
-is made one part at a time inside the staging folder, with no link
-followed: a tarball that makes a link and then a folder through it is
-refused, and nothing outside the app's folder is made or changed. That
-holds for a link the tarball points inside the app's folder too: with
-`lib -> lib64`, a folder entry `lib/sub/` is refused.
+gives it, so what goes in it can be written and the app can be removed.
+Every entry (folder, file, or link) walks its parent folders one part at a
+time inside the staging folder, with no link followed: a tarball that makes
+a link and then an entry through it is refused, and nothing outside the
+app's folder or in an excluded path is made or changed. That holds for a
+link the tarball points inside the app's folder too: with `lib -> lib64`, an
+entry `lib/sub` is refused.
 
 ## Build and test
 

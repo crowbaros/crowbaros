@@ -33,17 +33,17 @@ pub fn number(text: &str) -> Option<&str> {
             }
         }
         if dots > 0 {
-            if end < bytes.len() && (bytes[end] == b'-' || bytes[end] == b'+') {
+            if end < bytes.len() && matches!(bytes[end], b'-' | b'+' | b'~') {
                 let tail = end + 1;
                 let mut more = tail;
-                while more < bytes.len() && (bytes[more].is_ascii_alphanumeric() || b".-+".contains(&bytes[more])) {
+                while more < bytes.len() && (bytes[more].is_ascii_alphanumeric() || b".-+~".contains(&bytes[more])) {
                     more += 1;
                 }
                 if more > tail {
                     end = more;
                 }
             }
-            return Some(text[start..end].trim_end_matches(['.', '-', '+']));
+            return Some(text[start..end].trim_end_matches(['.', '-', '+', '~']));
         }
         start = end.max(start + 1);
     }
@@ -122,6 +122,7 @@ mod tests {
         assert_eq!(number("codex-cli 0.172.0"), Some("0.172.0"));
         assert_eq!(number("rust-v0.172.0"), Some("0.172.0"));
         assert_eq!(number("v1.2.3-beta.1 (abc)"), Some("1.2.3-beta.1"));
+        assert_eq!(number("1.10.0~rc1"), Some("1.10.0~rc1"));
         assert_eq!(number("2.0.31 (Claude Code)"), Some("2.0.31"));
         assert_eq!(number("tool 3 build 4.5"), Some("4.5"));
         assert_eq!(number("release 7."), None);

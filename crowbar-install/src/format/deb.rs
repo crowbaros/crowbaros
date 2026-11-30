@@ -17,6 +17,10 @@ use super::tarball::{UNPACKED_LIMIT, unpack_tar};
 use crate::desktop_entry;
 
 const MAGIC: &[u8] = b"!<arch>\n";
+/// The most a `debian-binary` format marker (e.g. `2.0\n`) may take.
+const MAX_DEBIAN_BINARY_BYTES: u64 = 64;
+/// The most memory liblzma may use decoding `data.tar.xz` (well above `xz -9`).
+const XZ_MEMORY_LIMIT: u64 = 256 << 20;
 /// Where a package keeps its launcher entries.
 pub const APPLICATIONS: &str = "usr/share/applications";
 /// Where a package keeps its icons, in the hicolor theme.
@@ -43,10 +47,16 @@ fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String
         };
         let mut body = (&mut reader).take(size);
         if first {
-            let mut version = Vec::new();
+            if name != "debian-binary" || size > MAX_DEBIAN_BINARY_BYTES {
+                return Err("the Debian package is not of format 2, the one dpkg writes".into());
+            }
+            let mut version = Vec::with_capacity(size as usize);
             body.read_to_end(&mut version)
                 .map_err(|e| format!("the Debian package cannot be read: {e}"))?;
-            if name != "debian-binary" || !version.starts_with(b"2.") {
+            if body.limit() > 0 {
+                return Err("the Debian package ends partway through debian-binary".into());
+            }
+            if !version.starts_with(b"2.") {
                 return Err("the Debian package is not of format 2, the one dpkg writes".into());
             }
             first = false;
@@ -54,22 +64,43 @@ fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String
             // What the package puts in /etc, such as a job that adds the
             // vendor's repository to apt, is not the app's.
             let keep = |path: &Path| !path.starts_with("etc");
-            return match compression {
-                ".xz" => unpack_tar(liblzma::read::XzDecoder::new(body), into, limit, &keep),
-                ".gz" => unpack_tar(GzDecoder::new(body), into, limit, &keep),
-                ".zst" => {
-                    let decoder = ruzstd::decoding::StreamingDecoder::new(body)
-                        .map_err(|e| format!("the Debian package's data.tar.zst cannot be read: {e}"))?;
-                    unpack_tar(decoder, into, limit, &keep)
+            match compression {
+                ".xz" => {
+                    let stream =
+                        liblzma::stream::Stream::new_stream_decoder(XZ_MEMORY_LIMIT, liblzma::stream::CONCATENATED)
+                            .map_err(|e| format!("the Debian package's data.tar.xz cannot be decoded: {e}"))?;
+                    unpack_tar(
+                        liblzma::read::XzDecoder::new_stream(&mut body, stream),
+                        into,
+                        limit,
+                        &keep,
+                    )?;
                 }
-                "" => unpack_tar(body, into, limit, &keep),
-                other => Err(format!(
-                    "the Debian package's data.tar{other} is compressed in a way not read"
-                )),
-            };
+                ".gz" => unpack_tar(GzDecoder::new(&mut body), into, limit, &keep)?,
+                ".zst" => {
+                    let decoder = ruzstd::decoding::StreamingDecoder::new(&mut body)
+                        .map_err(|e| format!("the Debian package's data.tar.zst cannot be read: {e}"))?;
+                    unpack_tar(decoder, into, limit, &keep)?;
+                }
+                "" => unpack_tar(&mut body, into, limit, &keep)?,
+                other => {
+                    return Err(format!(
+                        "the Debian package's data.tar{other} is compressed in a way not read"
+                    ));
+                }
+            }
+            std::io::copy(&mut body, &mut std::io::sink())
+                .map_err(|e| format!("the Debian package cannot be read: {e}"))?;
+            if body.limit() > 0 {
+                return Err("the Debian package ends partway through data.tar".into());
+            }
+            return Ok(());
         } else {
             std::io::copy(&mut body, &mut std::io::sink())
                 .map_err(|e| format!("the Debian package cannot be read: {e}"))?;
+            if body.limit() > 0 {
+                return Err("the Debian package ends partway through a member".into());
+            }
         }
         // Each member starts on an even byte.
         if size % 2 == 1 {
@@ -91,6 +122,7 @@ fn member(reader: &mut impl Read) -> Result<Option<(String, u64)>, String> {
             Ok(0) if got == 0 => return Ok(None),
             Ok(0) => return Err("the Debian package ends partway through a member's header".into()),
             Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(format!("the Debian package cannot be read: {e}")),
         }
     }
@@ -109,15 +141,14 @@ fn member(reader: &mut impl Read) -> Result<Option<(String, u64)>, String> {
 /// The launcher entry the package holds in `usr/share/applications`: the
 /// one `named`, or its only one. Its name and its text.
 pub fn entry(app: &Path, named: Option<&str>) -> Result<(String, String), String> {
-    let folder = app.join(APPLICATIONS);
     let name = match named {
         Some(name) => name.to_string(),
         None => {
-            let mut names: Vec<String> = std::fs::read_dir(&folder)
+            let mut names: Vec<String> = crate::beneath::dir(app, Path::new(APPLICATIONS), false)?
+                .map(|dir| dir.entry_names())
+                .transpose()?
+                .unwrap_or_default()
                 .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|entry| entry.file_name().into_string().ok())
                 .filter(|name| name.ends_with(".desktop"))
                 .collect();
             names.sort();
@@ -140,26 +171,29 @@ pub fn entry(app: &Path, named: Option<&str>) -> Result<(String, String), String
 }
 
 /// The icons the package holds for the icon its entry names: each size in
-/// its hicolor theme, or else each size `pattern` names, where `{size}`
-/// stands for the edge.
-pub fn icons(app: &Path, icon: &str, pattern: Option<&str>) -> Vec<Icon> {
-    if icon.is_empty() || icon.contains('/') || icon.starts_with('.') {
-        return Vec::new();
-    }
+/// its hicolor theme (when `icon` is a plain theme name), or else each size
+/// `pattern` names, where `{size}` stands for the edge.
+pub fn icons(app: &Path, icon: Option<&str>, pattern: Option<&str>) -> Vec<Icon> {
     let mut icons = Vec::new();
-    for edge in HICOLOR_SIZES {
-        let path = PathBuf::from(format!("{HICOLOR}/{edge}x{edge}/apps/{icon}.png"));
-        if let Some(bytes) = read_inside(app, &path, MAX_ICON_BYTES).filter(|b| is_kind(b, "png")) {
-            icons.push(png_at_its_size(Some(*edge), bytes));
+    if let Some(icon) = icon
+        && !icon.is_empty()
+        && !icon.contains('/')
+        && !icon.starts_with('.')
+    {
+        for edge in HICOLOR_SIZES {
+            let path = PathBuf::from(format!("{HICOLOR}/{edge}x{edge}/apps/{icon}.png"));
+            if let Some(bytes) = read_inside(app, &path, MAX_ICON_BYTES).filter(|b| is_kind(b, "png")) {
+                icons.push(png_at_its_size(Some(*edge), bytes));
+            }
         }
-    }
-    let scalable = PathBuf::from(format!("{HICOLOR}/scalable/apps/{icon}.svg"));
-    if let Some(bytes) = read_inside(app, &scalable, MAX_ICON_BYTES).filter(|b| is_kind(b, "svg")) {
-        icons.push(Icon {
-            folder: "hicolor/scalable/apps".into(),
-            extension: "svg",
-            bytes,
-        });
+        let scalable = PathBuf::from(format!("{HICOLOR}/scalable/apps/{icon}.svg"));
+        if let Some(bytes) = read_inside(app, &scalable, MAX_ICON_BYTES).filter(|b| is_kind(b, "svg")) {
+            icons.push(Icon {
+                folder: "hicolor/scalable/apps".into(),
+                extension: "svg",
+                bytes,
+            });
+        }
     }
     if icons.is_empty()
         && let Some(pattern) = pattern
@@ -387,20 +421,57 @@ pub mod tests {
             std::fs::write(logos.join(format!("logo_{edge}.png")), png(edge)).unwrap();
         }
         let pattern = Some("opt/vendor/logo_{size}.png");
-        let found = icons(app, "vendor-app", pattern);
-        let folders: Vec<&str> = found.iter().map(|i| i.folder.as_str()).collect();
-        assert_eq!(
-            folders,
-            ["hicolor/16x16/apps", "hicolor/48x48/apps", "hicolor/256x256/apps"]
-        );
-        assert!(icons(app, "vendor-app", None).is_empty());
-        assert!(icons(app, "../x", pattern).is_empty());
+        for icon in [Some("vendor-app"), Some("/opt/vendor/logo.png"), None] {
+            let found = icons(app, icon, pattern);
+            let folders: Vec<&str> = found.iter().map(|i| i.folder.as_str()).collect();
+            assert_eq!(
+                folders,
+                ["hicolor/16x16/apps", "hicolor/48x48/apps", "hicolor/256x256/apps"],
+                "icon={icon:?}"
+            );
+        }
+        assert!(icons(app, Some("vendor-app"), None).is_empty());
+        assert!(icons(app, Some("../x"), None).is_empty());
 
         let themed = app.join(HICOLOR).join("64x64/apps");
         std::fs::create_dir_all(&themed).unwrap();
         std::fs::write(themed.join("vendor-app.png"), png(64)).unwrap();
-        let found = icons(app, "vendor-app", pattern);
+        let found = icons(app, Some("vendor-app"), pattern);
         assert_eq!(found.len(), 1, "hicolor's own come first, and alone");
         assert_eq!(found[0].folder, "hicolor/64x64/apps");
+    }
+
+    #[test]
+    fn oversized_debian_binary_and_etc_bomb_and_symlinked_applications_are_refused() {
+        let dir = TestDir::new();
+        // First member claims 100 MiB; refused before reading body.
+        let mut fake = MAGIC.to_vec();
+        fake.extend(
+            format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                "debian-binary", 0, 0, 0, 100644, 100_000_000u64
+            )
+            .bytes(),
+        );
+        let download = dir.path().join("huge-marker.deb");
+        std::fs::write(&download, fake).unwrap();
+        assert!(
+            unpack(&download, &dir.path().join("out1"))
+                .unwrap_err()
+                .contains("format 2")
+        );
+
+        // Skipped ./etc/bomb still counts against the unpacked byte limit.
+        let bomb_deb = deb(&[("./etc/bomb", 0o644, &[0u8; 2000])]);
+        let bomb_path = dir.path().join("bomb.deb");
+        std::fs::write(&bomb_path, bomb_deb).unwrap();
+        let err = unpack_at_most(&bomb_path, &dir.path().join("out2"), 1000).unwrap_err();
+        assert!(err.contains("more than 1000 bytes"), "{err}");
+
+        // Symlinked usr/share/applications is refused without scanning outside.
+        let app = dir.path().join("symlinked-app");
+        std::fs::create_dir_all(app.join("usr/share")).unwrap();
+        std::os::unix::fs::symlink("/etc", app.join(APPLICATIONS)).unwrap();
+        assert!(entry(&app, None).unwrap_err().contains("is a symbolic link"));
     }
 }

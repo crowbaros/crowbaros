@@ -18,7 +18,7 @@ These are the facts as seen on November 30, 2026:
 - **A `.deb` comes only from an apt repository.** A vendor that publishes a `.deb` keeps an index beside it with its checksum, and a `.deb` from anywhere else would have none to check. A package from a plain address gets its own record when an app someone wants needs it.
 - **Only the package's files are unpacked, into the app's folder.** Its `data.tar` is unpacked under the tarball's rules, with no setuid bit kept. Nothing the package puts in `etc/` is kept. None of its scripts run, and a `.deb`'s recipe names no install step. What the package says it depends on is not read.
 - **A `.deb` may have a window.** Its recipe's `[desktop]` takes the launcher entry from the package's `usr/share/applications`, made to start the program `version` names in the app's folder, and its icons from the package's hicolor theme, or from the files the recipe names.
-- **A `.deb` does not update itself.** `crowbar-install --update` reads the index and installs the newer version.
+- **A `.deb` does not update itself.** Its recipe must set `updates_itself = false`. `crowbar-install --update` reads the index, compares the package's file, SHA-256, and full Debian version (including epoch and revision), installs newer versions and revisions, and leaves a newer installed version alone if the index serves an older one.
 - **CrowbarOS ships a recipe for Google Chrome**, from Google's stable channel, as it ships the other three. Chrome is downloaded from Google on the person's machine when they install it, as Claude Code is from Anthropic.
 
 ## Considered Options
@@ -34,4 +34,5 @@ These are the facts as seen on November 30, 2026:
 - A package that needs a library Base lacks installs and fails when it starts. The command does not read `Depends`, so it does not say which.
 - An app whose package relies on its scripts, such as one that needs a setuid helper, a system service, or files in `/etc`, may not work as installed. Its recipe is for someone to write, and to test.
 - Chrome runs without its setuid sandbox. Its user-namespace sandbox needs the kernel to let an unprivileged account make user namespaces, as Base's does.
+- An app installed this way — including a web browser such as Google Chrome — stays at its installed version until someone runs `crowbar-install --update`. Because its vendor updater is not installed and CrowbarOS does not yet run updates on a schedule, security updates wait on that run.
 - `crowbar-install` links liblzma to read `data.tar.xz`. backhand already built it in, for an AppImage compressed with xz.

@@ -239,6 +239,86 @@ impl Dir {
             })
     }
 
+    /// Creates a new regular file `name` here, replacing any non-folder
+    /// already there, never following a link, with owner read/write so the
+    /// caller can write its contents before setting its final mode.
+    pub fn create_file(&self, name: &OsStr) -> Result<std::fs::File, String> {
+        let shown = self.path.join(name);
+        self.remove_file(name)?;
+        let c = c_name(name)?;
+        // SAFETY: openat(2) with a valid descriptor, NUL-ended name, and a mode.
+        let fd = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                c.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(format!(
+                "cannot create {}: {}",
+                shown.display(),
+                io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: fd is a new descriptor that nothing else owns.
+        Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    /// Sets `file`'s mode via `fchmod(2)`, stripping special and group/other
+    /// write bits.
+    pub fn finish_file_mode(file: &std::fs::File, mode: u32, shown: &str) -> Result<(), String> {
+        let safe_mode = mode & 0o755;
+        // SAFETY: fchmod(2) on an open file descriptor owned by the caller.
+        check(unsafe { libc::fchmod(file.as_raw_fd(), safe_mode as libc::mode_t) })
+            .map_err(|e| format!("cannot set the mode of {shown}: {e}"))
+    }
+
+    /// Makes `name` a hard link to the regular file `target_name` in
+    /// `target_dir`, replacing any non-folder already at `name`, never
+    /// following a link on either side.
+    pub fn hard_link(&self, name: &OsStr, target_dir: &Dir, target_name: &OsStr) -> Result<(), String> {
+        let shown = self.path.join(name);
+        if target_dir.kind(target_name) != Some(Kind::File) {
+            return Err(format!(
+                "{} cannot be hard-linked: {} is not a regular file",
+                shown.display(),
+                target_dir.path.join(target_name).display()
+            ));
+        }
+        self.remove_file(name)?;
+        let (target_c, name_c) = (c_name(target_name)?, c_name(name)?);
+        // SAFETY: linkat(2) with valid descriptors, NUL-ended names, and flags 0
+        // (which does not follow symlinks).
+        check(unsafe {
+            libc::linkat(
+                target_dir.fd.as_raw_fd(),
+                target_c.as_ptr(),
+                self.fd.as_raw_fd(),
+                name_c.as_ptr(),
+                0,
+            )
+        })
+        .map_err(|e| format!("cannot hard-link {}: {e}", shown.display()))
+    }
+
+    /// The names of entries directly inside this open folder, read through
+    /// its own descriptor so nothing above it is followed again.
+    pub fn entry_names(&self) -> Result<Vec<String>, String> {
+        let through = PathBuf::from(format!("/proc/self/fd/{}", self.fd.as_raw_fd()));
+        let entries =
+            std::fs::read_dir(&through).map_err(|e| format!("cannot read the folder {}: {e}", self.path.display()))?;
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            if let Ok(name) = entry.file_name().into_string() {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
     /// Sets this folder's mode, on the folder opened, never through a path.
     pub fn set_mode(&self, mode: u32) -> Result<(), String> {
         // SAFETY: fchmod(2) on a descriptor this folder owns.

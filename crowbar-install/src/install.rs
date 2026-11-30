@@ -95,9 +95,7 @@ fn stage_deb_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<laun
     };
     let name = &found.name;
     let (entry, text) = format::deb::entry(staged, desktop.entry.as_deref())?;
-    let icons = desktop_entry::value(&text, "Icon").map_or_else(Vec::new, |icon| {
-        format::deb::icons(staged, icon, desktop.icons.as_deref())
-    });
+    let icons = format::deb::icons(staged, desktop_entry::value(&text, "Icon"), desktop.icons.as_deref());
     let icon = (!icons.is_empty()).then_some(name.as_str());
     let rewritten = desktop_entry::rewrite(&text, &kept_program(cx, found)?, icon)
         .map_err(|e| format!("the package's launcher entry {entry} is refused: {e}"))?;
@@ -271,6 +269,7 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
             .unwrap_or_default(),
         appimage,
         desktop: desktop_paths.clone(),
+        deb_version: (recipe.format == Format::Deb).then(|| release.tag.clone()),
         install_id: String::new(),
     };
 
@@ -442,26 +441,49 @@ fn update_one(cx: &Context, name: &str, record: &Record) -> Result<(), String> {
     check_home(cx, &found)?;
     let machine = found.recipe.machine(cx.arch, cx.musl)?;
     let release = origin::release(&found.recipe, &machine)?;
-    let latest = version::number(&release.tag);
-    let reported = reported_version(cx, name, record);
-    if let Ok(line) = &reported
-        && latest.is_some()
-        && version::number(line) == latest
-    {
-        println!("{name} is up to date: {line}");
-        return Ok(());
-    }
-    // A tag with no version number, or one the app writes another way, is
-    // not installed again when its file is the one installed.
     let asset = release.asset(&found.recipe.asset_of(&machine, &release.tag)?)?;
-    if asset.name == record.asset
-        && checksum::expected(&found.recipe.checksum, &release, asset, &machine)?.sha256 == record.sha256
-    {
-        println!(
-            "{name} is up to date: the release {} is the one installed.",
-            release.tag
-        );
-        return Ok(());
+    let reported = reported_version(cx, name, record);
+    if found.recipe.format == Format::Deb {
+        let expected = checksum::expected(&found.recipe.checksum, &release, asset, &machine)?;
+        if asset.name == record.asset && expected.sha256 == record.sha256 {
+            match &reported {
+                Ok(line) => println!("{name} is up to date: {line}"),
+                Err(_) => println!(
+                    "{name} is up to date: the release {} is the one installed.",
+                    release.tag
+                ),
+            }
+            return Ok(());
+        }
+        if let Some(installed) = &record.deb_version
+            && crate::origin::apt::compare(&release.tag, installed) == std::cmp::Ordering::Less
+        {
+            println!(
+                "{name} has {installed} installed, which is newer than the repository's {}; leaving it.",
+                release.tag
+            );
+            return Ok(());
+        }
+    } else {
+        let latest = version::number(&release.tag);
+        if let Ok(line) = &reported
+            && latest.is_some()
+            && version::number(line) == latest
+        {
+            println!("{name} is up to date: {line}");
+            return Ok(());
+        }
+        // A tag with no version number, or one the app writes another way, is
+        // not installed again when its file is the one installed.
+        if asset.name == record.asset
+            && checksum::expected(&found.recipe.checksum, &release, asset, &machine)?.sha256 == record.sha256
+        {
+            println!(
+                "{name} is up to date: the release {} is the one installed.",
+                release.tag
+            );
+            return Ok(());
+        }
     }
     match reported {
         Ok(line) => println!("{name} reports {line}; the latest release is {}.", release.tag),

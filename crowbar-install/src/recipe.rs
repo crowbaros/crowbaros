@@ -326,6 +326,17 @@ impl Recipe {
                 "an apt repository's package is checked against its index (`checksum.source = \"apt\"`), and only such a package is".into(),
             );
         }
+        if self.format == Format::Deb && self.updates_itself {
+            return Err("a `.deb` does not update itself (`updates_itself = false`)".into());
+        }
+        if self.format == Format::Deb && self.install.is_some() {
+            return Err(
+                "a `.deb`'s recipe names no install step (`[install]`): none of a package's scripts run".into(),
+            );
+        }
+        if self.desktop.as_ref().is_some_and(|d| d.icons.is_some()) && self.format != Format::Deb {
+            return Err("`desktop.icons` is for a `.deb`, whose icons are files in the app's folder".into());
+        }
         if origin.github.is_some() && origin.latest.is_some() {
             return Err("`origin.latest` is for a vendor's site (`origin.url`)".into());
         }
@@ -422,9 +433,6 @@ impl Recipe {
     /// left is named, so the person knows the recipe is not at fault.
     pub fn check_supported(&self) -> Result<(), String> {
         let not_yet = |what: String| Err(format!("{what} is not supported yet"));
-        if self.desktop.as_ref().is_some_and(|d| d.icons.is_some()) && self.format != Format::Deb {
-            return Err("`desktop.icons` is for a `.deb`, whose icons are files in the app's folder".into());
-        }
         if self.format == Format::Appimage {
             if !self.links.is_empty() {
                 return Err("an AppImage's recipe links no program: the app starts from its launcher entry".into());
@@ -435,11 +443,6 @@ impl Recipe {
                 );
             }
             return Ok(());
-        }
-        if self.format == Format::Deb && self.install.is_some() {
-            return Err(
-                "a `.deb`'s recipe names no install step (`[install]`): none of a package's scripts run".into(),
-            );
         }
         if self.desktop.is_some() && self.format != Format::Deb {
             return not_yet("a launcher entry and icons for a tarball or a bare binary (`[desktop]`)".into());
@@ -462,6 +465,11 @@ impl Recipe {
     /// The machine this one is, as `assets` names it: `<arch>-musl` with
     /// musl's libc where the recipe names a file for that, else `<arch>`.
     pub fn machine(&self, arch: &str, musl: bool) -> Result<String, String> {
+        if musl && self.format == Format::Deb {
+            return Err(
+                "a Debian package is built for glibc, not musl, so it is not installed on a musl system".into(),
+            );
+        }
         let musl_key = format!("{arch}{MUSL}");
         if musl && self.assets.contains_key(&musl_key) {
             Ok(musl_key)
@@ -693,6 +701,11 @@ mod tests {
                 "icons = \"../{size}.png\"",
                 "`desktop.icons`",
             ),
+            (
+                "updates_itself = false",
+                "updates_itself = true",
+                "does not update itself",
+            ),
         ] {
             assert!(GOOGLE_CHROME.contains(from), "{from}");
             let error = parse(&GOOGLE_CHROME.replace(from, to)).unwrap_err();
@@ -709,13 +722,16 @@ mod tests {
     }
 
     #[test]
-    fn a_deb_s_recipe_names_no_install_step_and_only_a_deb_names_icons() {
+    fn a_deb_s_recipe_names_no_install_step_only_a_deb_names_icons_and_musl_is_refused() {
         let step = format!("{GOOGLE_CHROME}\n[install]\nrun = [\"x\"]\ncreates = [\".local/bin/x\"]\n");
-        let error = parse(&step).unwrap().check_supported().unwrap_err();
+        let error = parse(&step).unwrap_err();
         assert!(error.contains("names no install step"), "{error}");
         let icons = T3_CODE.replace("[desktop]", "[desktop]\nicons = \"x_{size}.png\"");
-        let error = parse(&icons).unwrap().check_supported().unwrap_err();
+        let error = parse(&icons).unwrap_err();
         assert!(error.contains("`desktop.icons` is for a `.deb`"), "{error}");
+        let chrome = parse(GOOGLE_CHROME).unwrap();
+        assert!(chrome.machine("x86_64", false).is_ok());
+        assert!(chrome.machine("x86_64", true).unwrap_err().contains("glibc"));
     }
 
     #[test]
