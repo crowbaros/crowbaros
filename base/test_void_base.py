@@ -1158,23 +1158,35 @@ class SessionBusChecks(unittest.TestCase):
         self.assertIn('install -D -m 644 "$DESKTOP/crowbar-session.sh" "$R/etc/profile.d/crowbar-session.sh"', script)
         self.assertIn('s/@PERSON_UID@/$PERSON_UID/g', script)
         self.assertIn('Match User %s', script)
-        self.assertIn('SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus',
-                      script)
+        self.assertIn('SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus'
+                      f' PATH=%s/.local/bin:{boot_checks.SYSTEM_PATH}', script)
         pipewire = (rootfs.HERE / 'desktop/pipewire-run').read_text()
         self.assertIn('DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS"', pipewire)
 
-    def login(self, uid, **env):
+    def login(self, uid, path=False, **env):
         """What a login shell gets from the profile script, with the person's
-        user ID set to `uid`."""
+        user ID set to `uid`: its runtime directory and bus, or with `path`,
+        its PATH, as an exported variable a command it runs would see."""
         text = (rootfs.HERE / 'desktop/crowbar-session.sh').read_text().replace('@PERSON_UID@', str(uid))
+        show = ('sh -c \'echo "$PATH"\'' if path
+                else 'echo "$XDG_RUNTIME_DIR"; echo "$DBUS_SESSION_BUS_ADDRESS"')
+        env = {'PATH': '/usr/bin:/bin', 'HOME': '/home/alex', **env}
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / 'crowbar-session.sh'
             script.write_text(text)
             out = subprocess.run(
-                ['env', '-i', 'PATH=/usr/bin:/bin', *(f'{k}={v}' for k, v in env.items()), 'sh', '-c',
-                 f'. {script}; echo "$XDG_RUNTIME_DIR"; echo "$DBUS_SESSION_BUS_ADDRESS"'],
+                ['/usr/bin/env', '-i', *(f'{k}={v}' for k, v in env.items()), '/bin/sh', '-c',
+                 f'. {script}; {show}'],
                 text=True, capture_output=True, check=True).stdout
         return out.splitlines()
+
+    def test_the_profile_script_puts_the_persons_local_bin_first_once(self):
+        me = os.getuid()
+        void = boot_checks.SYSTEM_PATH
+        self.assertEqual(self.login(me, path=True, PATH=void), [boot_checks.person_path('/home/alex')])
+        self.assertEqual(self.login(me, path=True, PATH=boot_checks.person_path('/home/alex')),
+                         [boot_checks.person_path('/home/alex')])
+        self.assertEqual(self.login(me + 1, path=True, PATH=void), [void])
 
     def test_the_profile_script_gives_the_person_alone_their_runtime_directory_and_bus(self):
         me = os.getuid()

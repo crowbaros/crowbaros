@@ -122,13 +122,16 @@ install -d -m 700 "$R/home/$PERSON/.ssh"
 { cat "$PUBKEY"; printf '%s' "$PERSON_SSH_KEYS"; } > "$R/home/$PERSON/.ssh/authorized_keys"
 chmod 600 "$R/home/$PERSON/.ssh/authorized_keys"
 chroot "$R" chown -R "$PERSON:$PERSON" "/home/$PERSON/.ssh"
-# A login as the person finds their runtime directory and the session bus
-# the launcher starts there: a login shell from profile.d, and a command over
-# SSH, which reads no profile, from sshd.
+# A login as the person finds their runtime directory, the session bus the
+# launcher starts there, and the PATH the launcher gives an app, with their
+# ~/.local/bin first: a login shell from profile.d, and a command over SSH,
+# which reads no profile, from sshd. sshd takes no home in SetEnv, so this
+# writes the person's in.
 install -D -m 644 "$DESKTOP/crowbar-session.sh" "$R/etc/profile.d/crowbar-session.sh"
 sed -i "s/@PERSON_UID@/$PERSON_UID/g" "$R/etc/profile.d/crowbar-session.sh"
-printf 'Match User %s\n    SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus\n' \
-  "$PERSON" "$PERSON_UID" "$PERSON_UID" > "$R/etc/ssh/sshd_config.d/20-crowbaros-person.conf"
+PERSON_HOME=$(chroot "$R" getent passwd "$PERSON" | cut -d: -f6)
+printf 'Match User %s\n    SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus PATH=%s/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin\n' \
+  "$PERSON" "$PERSON_UID" "$PERSON_UID" "$PERSON_HOME" > "$R/etc/ssh/sshd_config.d/20-crowbaros-person.conf"
 # The portal (ADR 0041): GTK's backend opens file pickers, and ours reports
 # the person's appearance, as the portals file for the CrowbarOS desktop says.
 # The session bus starts each when an app first asks.

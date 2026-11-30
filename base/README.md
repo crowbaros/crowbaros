@@ -223,7 +223,11 @@ says. Nothing in the desktop runs as root to start an app.
   root owns, so no app can take its place, and then becomes the person's
   account with its groups. It starts a desktop entry when the shell asks, and
   takes requests from the shell's UID alone. Apps get what a login gives the
-  person: their home, `~/.local/bin` on `PATH`, and the system's locale. They
+  person: their home, the system's locale, and a `PATH` with their
+  `~/.local/bin` first, where `crowbar-install` links a vendor app's command.
+  A login shell at a console gets that `PATH` from
+  `/etc/profile.d/crowbar-session.sh`, and a command over SSH from sshd, so
+  such a command is found the same way everywhere. Apps
   may gain privileges, so `sudo` and `su` work from the terminal.
 - Before it serves, the launcher starts the person's session bus
   ([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)),
