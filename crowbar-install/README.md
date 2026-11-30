@@ -41,8 +41,10 @@ crowbar-install --remove codex     # remove the app, and keep its settings and d
 - **A name with no recipe.** It says so, and whether Void's repositories
   carry the name, from `xbps-query -R <name>`, so the person uses xbps for
   what Void has.
-- **Never as root.** Run as root, it refuses: nothing a vendor ships is
-  installed or run as root.
+- **Never as root.** Run as the system's root, it refuses: nothing a vendor
+  ships is installed or run as root. Root inside a user namespace of its
+  own, as Base's build root runs the tests, is an ordinary account outside
+  it, read from `/proc/self/uid_map`, and is not refused.
 
 Only `https` is fetched, at every step of a redirect. The one exception is
 the loopback address, `127.0.0.1`, `localhost`, or `[::1]`, over `http`, which

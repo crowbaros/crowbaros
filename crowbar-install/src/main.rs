@@ -53,8 +53,7 @@ fn run(command: Command) -> Result<(), String> {
         println!("{USAGE}");
         return Ok(());
     }
-    // SAFETY: geteuid(2) takes nothing and cannot fail.
-    if unsafe { libc::geteuid() } == 0 {
+    if is_systems_root() {
         return Err(
             "crowbar-install runs as the person, never as root: nothing a vendor ships is installed as root".into(),
         );
@@ -67,6 +66,31 @@ fn run(command: Command) -> Result<(), String> {
         Command::Update(names) => install::update(&cx, &names),
         Command::Remove(name) => install::remove(&cx, &name),
     }
+}
+
+/// Whether this process is the system's root: user ID 0, which is 0 outside
+/// any user namespace too. Root inside a namespace of its own, as Base's
+/// build root runs its tests, is an ordinary account outside it and can
+/// change nothing root owns. A mapping that cannot be read counts as root.
+fn is_systems_root() -> bool {
+    // SAFETY: geteuid(2) takes nothing and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    uid == 0
+        && std::fs::read_to_string("/proc/self/uid_map")
+            .map(|map| outside_id(&map, uid) == Some(0))
+            .unwrap_or(true)
+}
+
+/// The user ID outside this namespace that `uid` inside it is, from the
+/// lines of `/proc/self/uid_map`: `<inside> <outside> <count>`. None when
+/// no line maps it.
+fn outside_id(map: &str, uid: u32) -> Option<u32> {
+    map.lines().find_map(|line| {
+        let mut words = line.split_whitespace().map(|w| w.parse::<u64>().ok());
+        let (inside, outside, count) = (words.next()??, words.next()??, words.next()??);
+        let uid = u64::from(uid);
+        (inside <= uid && uid < inside + count).then(|| (outside + uid - inside) as u32)
+    })
 }
 
 fn main() -> ExitCode {
@@ -87,6 +111,19 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn root_is_the_system_s_only_where_it_maps_to_root_outside() {
+        // The system's own namespace, and a container that shares its IDs.
+        assert_eq!(outside_id("         0          0 4294967295\n", 0), Some(0));
+        // `unshare -r`, as Base's build root runs its tests, and a namespace
+        // with subordinate IDs besides.
+        assert_eq!(outside_id("         0       1000          1\n", 0), Some(1000));
+        assert_eq!(outside_id("0 1000 1\n1 100000 65536\n", 0), Some(1000));
+        assert_eq!(outside_id("0 1000 1\n1 100000 65536\n", 5), Some(100004));
+        assert_eq!(outside_id("1 100000 65536\n", 0), None);
+        assert_eq!(outside_id("garbage\n", 0), None);
     }
 
     #[test]
