@@ -61,6 +61,11 @@ sides hold.
   `cargo test --locked` in `lever/`. `CI passed` needs it.
 - CI runs a `crowbar-install` job for any change to `crowbar-install/`: the
   same three commands in `crowbar-install/`. `CI passed` needs it.
+- CI's `Interface` jobs run `cargo fmt --check` and
+  `cargo clippy --locked --all-targets -- -D warnings` before the tests for
+  `apps/shell`, `apps/editor`, `apps/monitor`, `apps/viewer`, and
+  `libs/crowbar-calc`: those with `lint: true` in the job's matrix. Add a
+  project there once it passes both.
 - CI boots Base. Its `Base boots` job runs `base/void_base.py check` on
   GitHub's runner, with KVM, for any change to `base/`, `compositor/`,
   `lever/`, `crowbar-install/`, `libs/`, `apps/shell/`, `apps/files/`, `apps/editor/`, `apps/monitor/`, `apps/viewer/`, `apps/calc/`, `apps/theme-studio/`, or `apps/studio-settings/`. Its logs are the run's
