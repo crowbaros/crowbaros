@@ -68,7 +68,12 @@ the place of a shipped one of the same name, and the command says so. A
 key the command does not know, or one a recipe must have and lacks, is
 refused, and the message names it.
 
-CrowbarOS ships [`recipes/codex.toml`](recipes/codex.toml):
+CrowbarOS ships [`recipes/codex.toml`](recipes/codex.toml). It takes the
+package Codex's own installer takes, not the bare program beside it: the
+program looks for what it needs, such as its `rg` and its sandbox, around
+itself, and without them only `--version` and `--no-daemon` work. The
+package unpacks at its root into the app's folder, and `codex` is linked to
+its `bin/codex`:
 
 ```toml
 description = "Codex, OpenAI's coding agent for the terminal"
@@ -80,14 +85,14 @@ version = ["codex", "--version"]
 github = "openai/codex"
 
 [assets]
-x86_64 = "codex-x86_64-unknown-linux-musl.tar.gz"
-aarch64 = "codex-aarch64-unknown-linux-musl.tar.gz"
+x86_64 = "codex-package-x86_64-unknown-linux-musl.tar.gz"
+aarch64 = "codex-package-aarch64-unknown-linux-musl.tar.gz"
 
 [checksum]
 source = "github-digest"
 
 [links]
-codex = "codex-{arch}-unknown-linux-musl"
+codex = "bin/codex"
 ```
 
 Every key:

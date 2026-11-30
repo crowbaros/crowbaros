@@ -18,12 +18,37 @@ use sha2::{Digest, Sha256};
 const CODEX: &str = include_str!("../recipes/codex.toml");
 const ARCH: &str = std::env::consts::ARCH;
 
+/// The program, in Codex's package, that `codex` is linked to.
 fn program() -> String {
-    format!("codex-{ARCH}-unknown-linux-musl")
+    "bin/codex".to_string()
 }
 
 fn asset() -> String {
-    format!("codex-{ARCH}-unknown-linux-musl.tar.gz")
+    format!("codex-package-{ARCH}-unknown-linux-musl.tar.gz")
+}
+
+/// A stand-in for Codex's package, laid out as the real one is, at its
+/// root: its description, its programs in bin/, the `rg` it puts on its
+/// PATH, and resources, some read-only, as its voice libraries are.
+fn package(script: &[u8]) -> Vec<u8> {
+    let manifest = br#"{"entrypoint":"bin/codex","pathDir":"codex-path","resourcesDir":"codex-resources"}"#;
+    let files: [(&str, u32, &[u8]); 6] = [
+        ("./codex-package.json", 0o644, manifest),
+        ("./bin/codex", 0o755, script),
+        ("./bin/codex-exec-server", 0o755, b"#!/bin/sh\n"),
+        ("./codex-path/rg", 0o755, b"#!/bin/sh\n"),
+        ("./codex-resources/bwrap", 0o755, b"#!/bin/sh\n"),
+        ("./codex-resources/voice/libvoice.so", 0o555, b"\x7fELF"),
+    ];
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    for (path, mode, contents) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(mode);
+        header.set_entry_type(tar::EntryType::Regular);
+        builder.append_data(&mut header, path, contents).unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
 }
 
 /// A stand-in for a GitHub release, on 127.0.0.1.
@@ -98,7 +123,7 @@ impl StandIn {
     fn publish(&self, version: &str, digest: Option<&str>, sums: Option<Option<&str>>) {
         let tag = format!("rust-v{version}");
         let script = format!("#!/bin/sh\necho 'codex-cli {version}'\n");
-        let tarball = tarball(&program(), script.as_bytes());
+        let tarball = package(script.as_bytes());
         let sha = hex(&Sha256::digest(&tarball));
         let base = format!("{}/download/{tag}", self.api());
         let mut assets = vec![serde_json::json!({
@@ -325,14 +350,22 @@ fn installing_shows_the_origin_and_the_hash_checks_it_and_links_codex() {
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
     let mut files = person.files_in_local();
     files.sort();
-    assert_eq!(
-        files,
-        [
-            ".local/bin/codex".to_string(),
-            ".local/share/crowbaros/apps/codex/.crowbar-install.json".to_string(),
-            format!(".local/share/crowbaros/apps/codex/{}", program()),
-        ]
-    );
+    let app = ".local/share/crowbaros/apps/codex";
+    let mut expected: Vec<String> = [
+        "bin/codex",
+        "bin/codex-exec-server",
+        "codex-package.json",
+        "codex-path/rg",
+        "codex-resources/bwrap",
+        "codex-resources/voice/libvoice.so",
+        ".crowbar-install.json",
+    ]
+    .iter()
+    .map(|f| format!("{app}/{f}"))
+    .collect();
+    expected.push(".local/bin/codex".into());
+    expected.sort();
+    assert_eq!(files, expected);
 }
 
 #[test]
@@ -618,7 +651,7 @@ fn an_update_stopped_partway_is_put_right_by_the_next_run() {
     // installed folder moved aside, and the new one in place with no record.
     let backup = person.app().with_file_name(".backup-codex");
     std::fs::rename(person.app(), &backup).unwrap();
-    std::fs::create_dir_all(person.app()).unwrap();
+    std::fs::create_dir_all(person.app().join("bin")).unwrap();
     std::fs::write(person.app().join(program()), "#!/bin/sh\necho half\n").unwrap();
     let out = person.ok(&["--list"]);
     assert!(out.contains("codex's last install was stopped partway"), "{out}");
@@ -662,7 +695,11 @@ fn run_stopped_at(person: &Person, args: &[&str], point: &str) -> Output {
 #[test]
 fn an_update_stopped_after_its_link_moved_to_a_renamed_program_is_put_back_by_the_next_run() {
     let person = Person::new();
-    let recipe = |file: &str| person.recipe().replace("codex-{arch}-unknown-linux-musl", file);
+    let recipe = |file: &str| {
+        person
+            .recipe()
+            .replace("codex = \"bin/codex\"", &format!("codex = {file:?}"))
+    };
     person.write_recipe(&person.person_recipes(), &recipe("codex-one"));
     person.stand_in.publish_named("1.0.0", "codex-one");
     person.ok(&["codex"]);
@@ -697,7 +734,11 @@ fn a_first_install_stopped_before_its_record_leaves_nothing_and_installs_next_ti
 #[test]
 fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
     let person = Person::new();
-    let recipe = |file: &str| person.recipe().replace("codex-{arch}-unknown-linux-musl", file);
+    let recipe = |file: &str| {
+        person
+            .recipe()
+            .replace("codex = \"bin/codex\"", &format!("codex = {file:?}"))
+    };
     person.write_recipe(&person.person_recipes(), &recipe("codex-one"));
     person.stand_in.publish_named("1.0.0", "codex-one");
     person.ok(&["codex"]);
@@ -738,10 +779,7 @@ fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
 #[test]
 fn a_command_of_the_person_s_own_where_a_dropped_link_was_stays_on_reinstall() {
     let person = Person::new();
-    let with_extra = format!(
-        "{}codex-extra = \"codex-{{arch}}-unknown-linux-musl\"\n",
-        person.recipe()
-    );
+    let with_extra = format!("{}codex-extra = \"bin/codex\"\n", person.recipe());
     person.write_recipe(&person.person_recipes(), &with_extra);
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["codex"]);
@@ -846,4 +884,28 @@ fn an_update_whose_old_release_cannot_be_cleared_is_not_brought_back_by_remove()
     let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o755));
     let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755));
     assert!(!out.contains("codex-cli 0.1.0"), "the release before came back: {out}");
+}
+
+#[test]
+fn codex_s_package_is_unpacked_whole_at_its_root_and_codex_is_its_bin_codex() {
+    use std::os::unix::fs::PermissionsExt;
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    // The link leads into the package, where the program finds what it needs.
+    let resolved = std::fs::canonicalize(person.link()).unwrap();
+    assert_eq!(resolved, std::fs::canonicalize(person.app().join("bin/codex")).unwrap());
+    for beside in ["codex-package.json", "codex-path/rg", "codex-resources/bwrap"] {
+        assert!(person.app().join(beside).is_file(), "{beside}");
+    }
+    let voice = person.app().join("codex-resources/voice/libvoice.so");
+    assert_eq!(std::fs::metadata(&voice).unwrap().permissions().mode() & 0o777, 0o555);
+    assert_eq!(person.codex_says(), "codex-cli 0.1.0");
+    // Read-only files in it do not stand in the way of an update or removal.
+    person.stand_in.publish("0.2.0", None, None);
+    person.ok(&["--update"]);
+    assert_eq!(person.codex_says(), "codex-cli 0.2.0");
+    person.ok(&["--remove", "codex"]);
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
 }

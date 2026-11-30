@@ -325,13 +325,13 @@ mod tests {
         assert!(!recipe.updates_itself);
         assert_eq!(
             recipe.asset("x86_64").unwrap(),
-            "codex-x86_64-unknown-linux-musl.tar.gz"
+            "codex-package-x86_64-unknown-linux-musl.tar.gz"
         );
         assert_eq!(
             recipe.asset("aarch64").unwrap(),
-            "codex-aarch64-unknown-linux-musl.tar.gz"
+            "codex-package-aarch64-unknown-linux-musl.tar.gz"
         );
-        assert_eq!(recipe.links_for("x86_64")["codex"], "codex-x86_64-unknown-linux-musl");
+        assert_eq!(recipe.links_for("x86_64")["codex"], "bin/codex");
         assert_eq!(recipe.version, ["codex", "--version"]);
     }
 
@@ -423,10 +423,7 @@ mod tests {
     #[test]
     fn a_link_out_of_the_apps_folder_is_refused() {
         for target in ["../../.bashrc", "/usr/bin/sh", ""] {
-            let text = CODEX.replace(
-                "codex = \"codex-{arch}-unknown-linux-musl\"",
-                &format!("codex = {target:?}"),
-            );
+            let text = CODEX.replace("codex = \"bin/codex\"", &format!("codex = {target:?}"));
             assert!(parse(&text).unwrap_err().contains("`links.codex`"), "{target}");
         }
     }
