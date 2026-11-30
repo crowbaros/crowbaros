@@ -1,0 +1,23 @@
+[package]
+name = "crowbar-install"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "crowbar-install, which installs a vendor app from its vendor's own release for the person. Part of Base."
+
+[[bin]]
+name = "crowbar-install"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+# std cannot read the effective user ID, which tells the command it runs as root.
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+

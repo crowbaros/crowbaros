@@ -34,6 +34,7 @@ jobs:
       code: ${{ steps.classify.outputs.code }}
       compositor: ${{ steps.classify.outputs.compositor }}
       lever: ${{ steps.classify.outputs.lever }}
+      install: ${{ steps.classify.outputs.install }}
       boot: ${{ steps.classify.outputs.boot }}
     steps:
       - name: Checkout
@@ -44,8 +45,8 @@ jobs:
 
       # Docs are any Markdown file, docs/, compositor/docs/, .impeccable/, and
       # LICENSE. Everything else is code. The boot check covers what goes into
-      # Base's image: base/, the compositor, Lever, the shell, Files, and Studio
-      # Settings.
+      # Base's image: base/, the compositor, Lever, crowbar-install, the shell,
+      # Files, and Studio Settings.
       # A moved file counts at both its paths (`--no-renames`): Git names a
       # move by where the file went, and code moved into docs/ is still a
       # change to the code. Each path is read as it is, ended by a NUL
@@ -72,7 +73,7 @@ jobs:
           else
             git ls-files -z > "$files"
           fi
-          code=false compositor=false lever=false boot=false
+          code=false compositor=false lever=false install=false boot=false
           while IFS= read -r -d '' f; do
             case "$f" in
               *.md|docs/*|compositor/docs/*|.impeccable/*|LICENSE) continue ;;
@@ -90,10 +91,13 @@ jobs:
               lever/*|libs/crowbar-ipc/*|.github/workflows/ci.yml) lever=true ;;
             esac
             case "$f" in
-              base/*|compositor/*|lever/*|libs/*|apps/shell/*|apps/files/*|apps/editor/*|apps/monitor/*|apps/viewer/*|apps/calc/*|apps/theme-studio/*|apps/studio-settings/*|.github/workflows/ci.yml) boot=true ;;
+              crowbar-install/*|.github/workflows/ci.yml) install=true ;;
+            esac
+            case "$f" in
+              base/*|compositor/*|lever/*|crowbar-install/*|libs/*|apps/shell/*|apps/files/*|apps/editor/*|apps/monitor/*|apps/viewer/*|apps/calc/*|apps/theme-studio/*|apps/studio-settings/*|.github/workflows/ci.yml) boot=true ;;
             esac
           done < "$files"
-          printf 'code=%s\ncompositor=%s\nlever=%s\nboot=%s\n' "$code" "$compositor" "$lever" "$boot" | tee -a "$GITHUB_OUTPUT"
+          printf 'code=%s\ncompositor=%s\nlever=%s\ninstall=%s\nboot=%s\n' "$code" "$compositor" "$lever" "$install" "$boot" | tee -a "$GITHUB_OUTPUT"
 
   check:
     name: Lab scripts
@@ -111,6 +115,7 @@ jobs:
         run: |
           python3 -m py_compile base/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py apps/shell/packaging/*.py
           sh -n base/checks/opencode_stub_check.sh
+          sh -n base/checks/crowbar_install_check.sh
           sh -n base/checks/keyring_check.sh
           python3 -m unittest discover -s base -p "test_*.py"
           python3 -m unittest discover -s lab/void -p "test_*.py"
@@ -337,6 +342,35 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
 
+  # crowbar-install, which installs a vendor app from its vendor's own
+  # release (ADR 0040). Its tests serve a stand-in release on the loopback
+  # address, and download nothing from a vendor.
+  install:
+    name: crowbar-install
+    needs: changes
+    if: needs.changes.outputs.install == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: crowbar-install
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - name: Test
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
   # The compositor's own workflow (ADR 0031), run when its code changes.
   compositor:
     name: Compositor
@@ -460,9 +494,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .lab/base/target
-          key: base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock', 'base/notify/Cargo.lock') }}-${{ github.sha }}
+          key: base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock', 'base/notify/Cargo.lock', 'crowbar-install/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock', 'base/notify/Cargo.lock') }}-
+            base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock', 'base/notify/Cargo.lock', 'crowbar-install/Cargo.lock') }}-
             base-build-
 
       # Cargo rebuilds a crate whose files are newer than its last build, and
@@ -584,7 +618,7 @@ jobs:
   gate:
     name: CI passed
     if: always()
-    needs: [changes, check, theme, ipc, fs, shell, helpers, notify, lever, compositor, boot]
+    needs: [changes, check, theme, ipc, fs, shell, helpers, notify, lever, install, compositor, boot]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -1,0 +1,248 @@
+//! What the command does: install, list, update, and remove.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::origin::{self, Release};
+use crate::recipe::{Found, Places};
+use crate::store::{Home, Lock, Record};
+use crate::{checksum, fetch, format, version, void};
+
+pub struct Context {
+    pub home: Home,
+    pub places: Places,
+    pub arch: &'static str,
+}
+
+impl Context {
+    pub fn from_env() -> Result<Context, String> {
+        let home = Home::from_env()?;
+        let places = Places::new(home.recipes());
+        Ok(Context {
+            home,
+            places,
+            arch: std::env::consts::ARCH,
+        })
+    }
+
+    /// The recipe of this name, saying where it came from, or why there is
+    /// none, with whether Void carries the name.
+    fn recipe(&self, name: &str) -> Result<Found, String> {
+        if let Some(found) = self.places.find(name)? {
+            println!("{}", found.describe());
+            return Ok(found);
+        }
+        let void = match void::carries(name) {
+            void::Carried::Yes => {
+                format!("Void's repositories carry {name}: install it with `sudo xbps-install {name}`.")
+            }
+            void::Carried::No => format!("Void's repositories do not carry {name} either."),
+            void::Carried::Unknown(why) => format!("Whether Void's repositories carry {name} is not known: {why}."),
+        };
+        Err(format!(
+            "there is no recipe for {name} in {} or {}.\n{void}",
+            self.home.show(&self.places.person),
+            self.places.shipped.display()
+        ))
+    }
+}
+
+/// `crowbar-install <name>`.
+pub fn install(cx: &Context, name: &str) -> Result<(), String> {
+    let found = cx.recipe(name)?;
+    found.recipe.check_supported()?;
+    let release = origin::release(&found.recipe)?;
+    let lock = cx.home.lock()?;
+    put_in_place(cx, &found, &release, &lock)
+}
+
+/// Downloads the recipe's file from this release, checks it, and puts the
+/// app in place. Nothing of a file that does not match is kept.
+fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> Result<(), String> {
+    let recipe = &found.recipe;
+    let name = &found.name;
+    let asset = release.asset(recipe.asset(cx.arch)?)?;
+    let expected = checksum::expected(&recipe.checksum, release, asset)?;
+    let replacing = cx.home.record(name)?;
+    println!("{}", recipe.description);
+    println!("  Origin:  {}, release {}", release.origin, release.tag);
+    println!("  File:    {}", asset.name);
+    println!("  SHA-256: {} ({})", expected.sha256, expected.source);
+    if replacing.is_some() {
+        println!("{name} is installed already: this release takes its place.");
+    }
+
+    let staging = cx.home.staging(name, lock)?;
+    let download = staging.path.join("download");
+    println!("Downloading {}", asset.url);
+    let got = fetch::download(&asset.url, &download)?;
+    if got != expected.sha256 {
+        return Err(format!(
+            "the download does not match its SHA-256, so it is refused and deleted.\n  Expected: {}\n  Got:      {got}",
+            expected.sha256
+        ));
+    }
+    println!("The download matches its SHA-256.");
+    println!("No signature was checked: crowbar-install checks none yet.");
+
+    let staged = staging.path.join("app");
+    format::unpack(recipe.format, &download, &staged)?;
+    std::fs::remove_file(&download).map_err(|e| format!("cannot remove the download: {e}"))?;
+    let links = recipe.links_for(cx.arch);
+    for (link, target) in &links {
+        check_program(&staged, target).map_err(|e| format!("cannot link {link}: {e}"))?;
+        cx.home.link_is_free(link, name)?;
+    }
+    Record {
+        recipe: found.path.clone(),
+        origin: release.origin.clone(),
+        asset: asset.name.clone(),
+        sha256: expected.sha256,
+        links: links.clone(),
+        version: recipe.version.clone(),
+    }
+    .write(&staged)?;
+
+    cx.home.place(name, &staged, &staging)?;
+    println!("Installed {name} in {}.", cx.home.show(&cx.home.app(name)));
+    if let Some(old) = replacing {
+        for link in old.links.keys().filter(|link| !links.contains_key(*link)) {
+            cx.home.unlink(link, name)?;
+        }
+    }
+    for (link, target) in &links {
+        let path = cx.home.link(link, name, target)?;
+        println!("Linked {}.", cx.home.show(&path));
+    }
+    if !on_path(&cx.home.bin()) {
+        println!(
+            "{} is not on this shell's PATH, though it is on the desktop's.",
+            cx.home.show(&cx.home.bin())
+        );
+    }
+    Ok(())
+}
+
+/// A file the recipe links must be in the app's folder and runnable.
+fn check_program(folder: &Path, target: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let not_there = || format!("the release has no program {target}");
+    let path = folder.join(target).canonicalize().map_err(|_| not_there())?;
+    let folder = folder.canonicalize().map_err(|e| e.to_string())?;
+    if !path.starts_with(&folder) {
+        return Err(format!("{target} points outside the app's folder"));
+    }
+    let metadata = std::fs::metadata(&path).map_err(|_| not_there())?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err(format!("{target} in the release is not a program"));
+    }
+    Ok(())
+}
+
+fn on_path(bin: &Path) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|p| p == bin))
+}
+
+/// What the app says its version is.
+fn reported_version(cx: &Context, name: &str, record: &Record) -> Result<String, String> {
+    let (program, args) = record
+        .version
+        .split_first()
+        .ok_or("its record names no version command")?;
+    let target = record
+        .links
+        .get(program)
+        .ok_or_else(|| format!("its version command names {program}, which it does not link"))?;
+    version::reported(&cx.home.app(name).join(target), args)
+}
+
+/// `crowbar-install --list`.
+pub fn list(cx: &Context) -> Result<(), String> {
+    let installed = cx.home.installed()?;
+    if installed.is_empty() {
+        println!("No vendor apps are installed.");
+    }
+    let width = installed.keys().map(String::len).max().unwrap_or(0);
+    for (name, record) in &installed {
+        let version = reported_version(cx, name, record).unwrap_or_else(|e| format!("(no version: {e})"));
+        println!("{name:width$}  {version}");
+    }
+    Ok(())
+}
+
+/// `crowbar-install --update [name ...]`: each app that does not update
+/// itself, or those named, gets its latest release where the version it
+/// reports is not that release's.
+pub fn update(cx: &Context, names: &[String]) -> Result<(), String> {
+    let mut installed = cx.home.installed()?;
+    if !names.is_empty() {
+        let mut chosen = BTreeMap::new();
+        for name in names {
+            let record = installed
+                .remove(name)
+                .ok_or_else(|| format!("{name} is not installed"))?;
+            chosen.insert(name.clone(), record);
+        }
+        installed = chosen;
+    }
+    if installed.is_empty() {
+        println!("No vendor apps are installed.");
+    }
+    let mut failed = Vec::new();
+    for (name, record) in &installed {
+        if let Err(e) = update_one(cx, name, record) {
+            eprintln!("crowbar-install: {name}: {e}");
+            failed.push(name.as_str());
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not updated: {}", failed.join(", ")))
+    }
+}
+
+fn update_one(cx: &Context, name: &str, record: &Record) -> Result<(), String> {
+    let Some(found) = cx.places.find(name)? else {
+        return Err("its recipe is gone, so it cannot be updated".into());
+    };
+    if found.recipe.updates_itself {
+        println!("{name} updates itself, so it is left to.");
+        return Ok(());
+    }
+    found.recipe.check_supported()?;
+    let release = origin::release(&found.recipe)?;
+    let latest = version::number(&release.tag);
+    match reported_version(cx, name, record) {
+        Ok(line) if latest.is_some() && version::number(&line) == latest => {
+            println!("{name} is up to date: {line}");
+            return Ok(());
+        }
+        Ok(line) => println!("{name} reports {line}; the latest release is {}.", release.tag),
+        Err(e) => println!("{name} gives no version ({e}); the latest release is {}.", release.tag),
+    }
+    println!("{}", found.describe());
+    let lock = cx.home.lock()?;
+    put_in_place(cx, &found, &release, &lock)
+}
+
+/// `crowbar-install --remove <name>`: the app's folder and its links go,
+/// and what the app keeps in the home of its own stays.
+pub fn remove(cx: &Context, name: &str) -> Result<(), String> {
+    crate::recipe::check_name(name)?;
+    let _lock = cx.home.lock()?;
+    let record = cx
+        .home
+        .record(name)?
+        .ok_or_else(|| format!("{name} is not installed"))?;
+    for link in record.links.keys() {
+        if cx.home.unlink(link, name)? {
+            println!("Removed the link {}.", cx.home.show(&cx.home.bin().join(link)));
+        }
+    }
+    let folder = cx.home.app(name);
+    std::fs::remove_dir_all(&folder).map_err(|e| format!("cannot remove {}: {e}", folder.display()))?;
+    println!("Removed {}.", cx.home.show(&folder));
+    println!("{name}'s own settings and data in your home are kept.");
+    Ok(())
+}

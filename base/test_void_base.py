@@ -1841,5 +1841,101 @@ class SharedVmHelpers(unittest.TestCase):
         self.assertIn('Could not hash', str(error.exception))
 
 
+class CrowbarInstallChecks(unittest.TestCase):
+    """crowbar-install in Base (ADR 0040): the image ships the program and
+    its recipes, and the boot checks run it as the person and as root."""
+    NAME = 'crowbar-install installs, lists, and removes a tool as the person, from a stand-in release'
+    ROOT = 'crowbar-install refuses to run as root'
+    HOME = '/home/crowbar'
+    GOOD = (f'uid {image.PERSON_UID}\n'
+            'found \n'
+            'shipped root 644\n'
+            'install-rc 0\n'
+            f'install-out Using your recipe {HOME}/.config/crowbaros/recipes/crowbar-check-tool.toml.\n'
+            "install-out A stand-in tool for Base's boot check\n"
+            'install-out   Origin:  http://127.0.0.1:40123/repos/stand-in/tool, release v1.0.0\n'
+            'install-out   File:    tool.tar.gz\n'
+            f"install-out   SHA-256: {'3' * 64} (GitHub's digest of the file)\n"
+            'install-out Downloading http://127.0.0.1:40123/download/tool.tar.gz\n'
+            'install-out The download matches its SHA-256.\n'
+            'install-out No signature was checked: crowbar-install checks none yet.\n'
+            'install-out Installed crowbar-check-tool in ~/.local/share/crowbaros/apps/crowbar-check-tool.\n'
+            'install-out Linked ~/.local/bin/crowbar-check-tool.\n'
+            'run crowbar-check-tool 1.0.0\n'
+            f'link {HOME}/.local/share/crowbaros/apps/crowbar-check-tool/tool\n'
+            f'home {HOME}\n'
+            'list crowbar-check-tool  crowbar-check-tool 1.0.0\n'
+            'remove-rc 0\n'
+            'data kept\n'
+            "void Void's repositories carry ripgrep: install it with `sudo xbps-install ripgrep`.\n"
+            'done\n')
+
+    def setUp(self):
+        self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
+
+    def test_the_image_ships_the_program_and_the_recipes_as_root_s(self):
+        self.assertIn(('crowbar-install', 'install'), image.PROJECTS)
+        self.assertEqual(image.PROGRAMS['crowbar-install'], 'crowbar-install')
+        self.assertTrue((rootfs.ROOT / 'crowbar-install/recipes/codex.toml').is_file())
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('install -d "$R/usr/share/crowbaros/recipes"', script)
+        self.assertIn('install -m 644 "$REPO_ROOT"/crowbar-install/recipes/*.toml "$R/usr/share/crowbaros/recipes/"',
+                      script)
+
+    def test_the_check_runs_as_the_person_and_the_root_check_as_root(self):
+        command, _, as_person = self.checks[self.NAME]
+        self.assertEqual(as_person, ['person'])
+        self.assertEqual(command, (rootfs.HERE / 'checks/crowbar_install_check.sh').read_text())
+        self.assertIn('</dev/null', command)
+        self.assertNotIn('sudo', command.replace('sudo xbps-install', ''))
+        command, _, as_person = self.checks[self.ROOT]
+        self.assertEqual(as_person, [])
+        self.assertIn('/usr/local/bin/crowbar-install', command)
+
+    def test_the_check_script_is_valid_sh_and_ci_checks_it(self):
+        subprocess.run(['sh', '-n', str(rootfs.HERE / 'checks/crowbar_install_check.sh')], check=True)
+        ci = (rootfs.ROOT / '.github/workflows/ci.yml').read_text()
+        self.assertIn('sh -n base/checks/crowbar_install_check.sh', ci)
+
+    def test_what_the_person_s_install_should_show_passes(self):
+        _, ok, _ = self.checks[self.NAME]
+        self.assertTrue(ok(self.GOOD))
+
+    def test_a_step_that_went_wrong_fails(self):
+        _, ok, _ = self.checks[self.NAME]
+        for before, after in (
+                (f'uid {image.PERSON_UID}', 'uid 0'),
+                ('shipped root 644', 'shipped crowbar 644'),
+                ('shipped root 644', 'shipped root 666'),
+                ('install-rc 0', 'install-rc 1'),
+                ('Using your recipe', 'Using the recipe'),
+                ("(GitHub's digest of the file)", '(nowhere)'),
+                ('The download matches its SHA-256.', 'The download was not checked.'),
+                ('install-out No signature was checked', 'install-out A signature was checked'),
+                ('install-out Linked', 'install-out Password: \ninstall-out Linked'),
+                ('run crowbar-check-tool 1.0.0', 'run '),
+                (f'link {self.HOME}/.local/share/crowbaros/apps/', 'link /opt/'),
+                ('list crowbar-check-tool  crowbar-check-tool 1.0.0', 'list '),
+                ('remove-rc 0', 'remove-rc 1'),
+                ('data kept', 'data '),
+                ('data kept', 'left link\ndata kept'),
+                ('data kept', 'left folder\ndata kept'),
+                ("void Void's repositories carry ripgrep", "void Void's repositories do not carry ripgrep"),
+                ('done\n', '')):
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, self.GOOD)
+                self.assertFalse(ok(self.GOOD.replace(before, after, 1)))
+        self.assertFalse(ok(''))
+
+    def test_root_is_refused(self):
+        _, ok, _ = self.checks[self.ROOT]
+        refused = ('crowbar-install: crowbar-install runs as the person, never as root: '
+                   'nothing a vendor ships is installed as root\nrc 1\n')
+        self.assertTrue(ok(refused))
+        self.assertFalse(ok('No vendor apps are installed.\nrc 0\n'))
+        self.assertFalse(ok(refused.replace('rc 1', 'rc 0')))
+        self.assertFalse(ok(''))
+
+
 if __name__ == '__main__':
     unittest.main()

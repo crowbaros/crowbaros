@@ -1,0 +1,524 @@
+//! `crowbar-install` as a person runs it, against a stand-in for Codex's
+//! release on GitHub served on the loopback address. Nothing is downloaded
+//! from a vendor. Each test has a home of its own, and the command gets a
+//! clean environment: no XDG variable reaches it.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use sha2::{Digest, Sha256};
+
+const CODEX: &str = include_str!("../recipes/codex.toml");
+const ARCH: &str = std::env::consts::ARCH;
+
+fn program() -> String {
+    format!("codex-{ARCH}-unknown-linux-musl")
+}
+
+fn asset() -> String {
+    format!("codex-{ARCH}-unknown-linux-musl.tar.gz")
+}
+
+/// A stand-in for a GitHub release, on 127.0.0.1.
+struct StandIn {
+    port: u16,
+    routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+}
+
+impl StandIn {
+    fn new() -> StandIn {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let routes: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
+        let served = routes.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                if reader.read_line(&mut first).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+                let body = served.lock().unwrap().get(&path).cloned();
+                let (status, body) = match body {
+                    Some(body) => ("200 OK", body),
+                    None => ("404 Not Found", b"not found".to_vec()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        StandIn { port, routes }
+    }
+
+    fn api(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// Publishes a release of a Codex that reports this version, as the
+    /// latest. With `digest`, GitHub's digest says that in place of the
+    /// file's own; with `sums`, the release has a file of checksums, which
+    /// says that if given.
+    fn publish(&self, version: &str, digest: Option<&str>, sums: Option<Option<&str>>) {
+        let tag = format!("rust-v{version}");
+        let script = format!("#!/bin/sh\necho 'codex-cli {version}'\n");
+        let tarball = tarball(&program(), script.as_bytes());
+        let sha = hex(&Sha256::digest(&tarball));
+        let base = format!("{}/download/{tag}", self.api());
+        let mut assets = vec![serde_json::json!({
+            "name": asset(),
+            "browser_download_url": format!("{base}/{}", asset()),
+            "digest": format!("sha256:{}", digest.unwrap_or(&sha)),
+        })];
+        let mut routes = self.routes.lock().unwrap();
+        if let Some(said) = sums {
+            let text = format!(
+                "{}  {}\n{}  other.tar.gz\n",
+                said.unwrap_or(&sha),
+                asset(),
+                "0".repeat(64)
+            );
+            assets.push(serde_json::json!({
+                "name": "codex_SHA256SUMS",
+                "browser_download_url": format!("{base}/codex_SHA256SUMS"),
+                "digest": null,
+            }));
+            routes.insert(format!("/download/{tag}/codex_SHA256SUMS"), text.into_bytes());
+        }
+        let release = serde_json::json!({ "tag_name": tag, "assets": assets });
+        routes.insert(format!("/download/{tag}/{}", asset()), tarball);
+        routes.insert(
+            "/repos/openai/codex/releases/latest".into(),
+            serde_json::to_vec(&release).unwrap(),
+        );
+    }
+}
+
+fn tarball(name: &str, contents: &[u8]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let mut header = tar::Header::new_gnu();
+    header.set_size(contents.len() as u64);
+    header.set_mode(0o755);
+    builder.append_data(&mut header, name, contents).unwrap();
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A person's home, a folder standing for /usr/share/crowbaros/recipes, and
+/// a folder of stand-in commands put first on PATH.
+struct Person {
+    root: PathBuf,
+    stand_in: StandIn,
+}
+
+impl Person {
+    fn new() -> Person {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("crowbar-install-test-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["home", "shipped", "commands"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        Person {
+            root,
+            stand_in: StandIn::new(),
+        }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    fn shipped(&self) -> PathBuf {
+        self.root.join("shipped")
+    }
+
+    /// The shipped Codex recipe, pointed at the stand-in.
+    fn recipe(&self) -> String {
+        CODEX.replace(
+            "github = \"openai/codex\"",
+            &format!("github = \"openai/codex\"\napi = \"{}\"", self.stand_in.api()),
+        )
+    }
+
+    fn write_recipe(&self, folder: &Path, text: &str) {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("codex.toml"), text).unwrap();
+    }
+
+    fn person_recipes(&self) -> PathBuf {
+        self.home().join(".config/crowbaros/recipes")
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let path = format!("{}:/usr/bin:/bin", self.root.join("commands").display());
+        Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
+            .args(args)
+            .env_clear()
+            .env("HOME", self.home())
+            .env("PATH", path)
+            .env("CROWBAR_INSTALL_SHIPPED_RECIPES", self.shipped())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// Runs the command and returns what it printed, failing if it failed.
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{args:?} failed:\n{text}");
+        text
+    }
+
+    /// Runs the command, which must fail, and returns what it printed.
+    fn fails(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.status.success(), "{args:?} passed:\n{text}");
+        text
+    }
+
+    fn link(&self) -> PathBuf {
+        self.home().join(".local/bin/codex")
+    }
+
+    fn app(&self) -> PathBuf {
+        self.home().join(".local/share/crowbaros/apps/codex")
+    }
+
+    /// Every file under `~/.local`, as paths from the home.
+    fn files_in_local(&self) -> Vec<String> {
+        fn walk(dir: &Path, home: &Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    walk(&path, home, found);
+                } else if path.file_name().unwrap() != ".lock" {
+                    found.push(path.strip_prefix(home).unwrap().display().to_string());
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(&self.home().join(".local"), &self.home(), &mut found);
+        found
+    }
+
+    fn codex_says(&self) -> String {
+        let out = Command::new(self.link()).arg("--version").output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+}
+
+impl Drop for Person {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn installing_shows_the_origin_and_the_hash_checks_it_and_links_codex() {
+    let person = Person::new();
+    person.write_recipe(&person.shipped(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    let out = person.ok(&["codex"]);
+    let sha = {
+        let routes = person.stand_in.routes.lock().unwrap();
+        hex(&Sha256::digest(&routes[&format!("/download/rust-v0.1.0/{}", asset())]))
+    };
+    assert!(
+        out.contains(&format!(
+            "Using CrowbarOS's recipe {}/codex.toml.",
+            person.shipped().display()
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "Origin:  {}/repos/openai/codex, release rust-v0.1.0",
+            person.stand_in.api()
+        )),
+        "{out}"
+    );
+    assert!(out.contains(&format!("File:    {}", asset())), "{out}");
+    assert!(
+        out.contains(&format!("SHA-256: {sha} (GitHub's digest of the file)")),
+        "{out}"
+    );
+    assert!(out.contains("The download matches its SHA-256."), "{out}");
+    assert!(out.contains("No signature was checked"), "{out}");
+    assert!(out.contains("Linked ~/.local/bin/codex."), "{out}");
+    // The origin and the hash are shown before the download starts.
+    assert!(out.find("SHA-256:").unwrap() < out.find("Downloading").unwrap());
+
+    assert_eq!(std::fs::read_link(person.link()).unwrap(), person.app().join(program()));
+    assert_eq!(person.codex_says(), "codex-cli 0.1.0");
+    let mut files = person.files_in_local();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            ".local/bin/codex".to_string(),
+            ".local/share/crowbaros/apps/codex/.crowbar-install.json".to_string(),
+            format!(".local/share/crowbaros/apps/codex/{}", program()),
+        ]
+    );
+}
+
+#[test]
+fn a_person_s_recipe_takes_the_place_of_the_shipped_one_and_the_command_says_so() {
+    let person = Person::new();
+    // The shipped recipe points at GitHub itself; were it read, the test
+    // would reach for the network and fail.
+    person.write_recipe(&person.shipped(), CODEX);
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    let out = person.ok(&["codex"]);
+    assert!(
+        out.contains(&format!(
+            "Using your recipe {}/codex.toml, which takes the place of CrowbarOS's {}/codex.toml.",
+            person.person_recipes().display(),
+            person.shipped().display()
+        )),
+        "{out}"
+    );
+    assert_eq!(person.codex_says(), "codex-cli 0.1.0");
+}
+
+#[test]
+fn a_download_that_does_not_match_is_refused_and_nothing_of_it_is_left() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", Some(&"ab".repeat(32)), None);
+    let out = person.fails(&["codex"]);
+    assert!(out.contains("does not match its SHA-256, so it is refused"), "{out}");
+    assert!(out.contains(&format!("Expected: {}", "ab".repeat(32))), "{out}");
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+    assert!(std::fs::symlink_metadata(person.link()).is_err());
+}
+
+#[test]
+fn a_file_of_checksums_in_the_release_checks_the_download() {
+    let person = Person::new();
+    let recipe = person.recipe().replace(
+        "source = \"github-digest\"",
+        "source = \"sums\"\nfile = \"codex_SHA256SUMS\"",
+    );
+    person.write_recipe(&person.person_recipes(), &recipe);
+    // GitHub's digest is wrong, so only the file of checksums can pass it.
+    person.stand_in.publish("0.1.0", Some(&"ab".repeat(32)), Some(None));
+    let out = person.ok(&["codex"]);
+    assert!(
+        out.contains("(the release's file of checksums, codex_SHA256SUMS)"),
+        "{out}"
+    );
+    assert_eq!(person.codex_says(), "codex-cli 0.1.0");
+
+    person.ok(&["--remove", "codex"]);
+    person.stand_in.publish("0.1.0", None, Some(Some(&"cd".repeat(32))));
+    let out = person.fails(&["codex"]);
+    assert!(out.contains("does not match its SHA-256"), "{out}");
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+}
+
+#[test]
+fn list_shows_the_version_the_app_reports_and_update_installs_a_newer_release() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    assert!(person.ok(&["--list"]).contains("codex  codex-cli 0.1.0"));
+
+    let out = person.ok(&["--update"]);
+    assert!(out.contains("codex is up to date: codex-cli 0.1.0"), "{out}");
+    assert!(!out.contains("Downloading"), "{out}");
+
+    person.stand_in.publish("0.2.0", None, None);
+    let out = person.ok(&["--update"]);
+    assert!(
+        out.contains("codex reports codex-cli 0.1.0; the latest release is rust-v0.2.0."),
+        "{out}"
+    );
+    assert!(out.contains("No signature was checked"), "{out}");
+    assert_eq!(person.codex_says(), "codex-cli 0.2.0");
+    assert!(person.ok(&["--list"]).contains("codex  codex-cli 0.2.0"));
+    // The old release went with its staging folder.
+    let apps: Vec<_> = std::fs::read_dir(person.app().parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(apps.iter().filter(|n| !n.starts_with(".lock")).count(), 1, "{apps:?}");
+}
+
+#[test]
+fn update_leaves_an_app_that_updates_itself() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    let recipe = person
+        .recipe()
+        .replace("updates_itself = false", "updates_itself = true");
+    person.write_recipe(&person.person_recipes(), &recipe);
+    person.stand_in.publish("0.2.0", None, None);
+    let out = person.ok(&["--update"]);
+    assert!(out.contains("codex updates itself, so it is left to."), "{out}");
+    assert_eq!(person.codex_says(), "codex-cli 0.1.0");
+}
+
+#[test]
+fn remove_deletes_the_files_and_the_link_and_keeps_the_app_s_own_data() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    let data = person.home().join(".codex");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("auth.json"), "{\"signed-in\":true}").unwrap();
+    let out = person.ok(&["--remove", "codex"]);
+    assert!(out.contains("Removed the link ~/.local/bin/codex."), "{out}");
+    assert!(out.contains("Removed ~/.local/share/crowbaros/apps/codex."), "{out}");
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+    assert!(std::fs::symlink_metadata(person.link()).is_err());
+    assert_eq!(
+        std::fs::read_to_string(data.join("auth.json")).unwrap(),
+        "{\"signed-in\":true}"
+    );
+    assert!(person.fails(&["--remove", "codex"]).contains("codex is not installed"));
+    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+}
+
+#[test]
+fn a_program_of_the_person_s_own_in_the_link_s_place_is_left_and_nothing_installed() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    std::fs::create_dir_all(person.link().parent().unwrap()).unwrap();
+    std::fs::write(person.link(), "#!/bin/sh\necho mine\n").unwrap();
+    let out = person.fails(&["codex"]);
+    assert!(
+        out.contains("~/.local/bin/codex is there already and is not codex's link"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(person.link()).unwrap(),
+        "#!/bin/sh\necho mine\n"
+    );
+    assert_eq!(person.files_in_local(), [".local/bin/codex"]);
+}
+
+#[test]
+fn a_name_with_no_recipe_says_whether_void_carries_it() {
+    let person = Person::new();
+    let query = person.root.join("commands/xbps-query");
+    std::fs::write(
+        &query,
+        "#!/bin/sh\n[ \"$1\" = -R ] || exit 1\ncase \"$2\" in ripgrep) echo ripgrep-15.1.0_1;; *) exit 2;; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&query, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let out = person.fails(&["ripgrep"]);
+    assert!(
+        out.contains("there is no recipe for ripgrep in ~/.config/crowbaros/recipes or"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Void's repositories carry ripgrep: install it with `sudo xbps-install ripgrep`."),
+        "{out}"
+    );
+    let out = person.fails(&["nothing-like-it"]);
+    assert!(
+        out.contains("Void's repositories do not carry nothing-like-it either."),
+        "{out}"
+    );
+
+    // Void's build root has a real xbps-query after the stand-in on PATH, so
+    // the stand-in fails, as xbps-query does with no repository index.
+    std::fs::write(&query, "#!/bin/sh\necho 'no repository index' >&2\nexit 1\n").unwrap();
+    let out = person.fails(&["ripgrep"]);
+    assert!(out.contains("no repository index"), "{out}");
+    assert!(
+        out.contains("Whether Void's repositories carry ripgrep is not known"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_recipe_with_an_unknown_or_missing_key_is_refused_by_the_key_s_name() {
+    let person = Person::new();
+    person.write_recipe(
+        &person.person_recipes(),
+        &format!("mirror = \"x\"\n{}", person.recipe()),
+    );
+    let out = person.fails(&["codex"]);
+    assert!(out.contains("is refused") && out.contains("`mirror`"), "{out}");
+    person.write_recipe(
+        &person.person_recipes(),
+        &person.recipe().replace("updates_itself = false\n", ""),
+    );
+    let out = person.fails(&["codex"]);
+    assert!(out.contains("is refused") && out.contains("`updates_itself`"), "{out}");
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+}
+
+#[test]
+fn a_format_not_supported_yet_is_refused_before_anything_is_fetched() {
+    let person = Person::new();
+    person.write_recipe(
+        &person.person_recipes(),
+        &person.recipe().replace("format = \"tarball\"", "format = \"appimage\""),
+    );
+    let out = person.fails(&["codex"]);
+    assert!(out.contains("the format `appimage` is not supported yet"), "{out}");
+    assert!(!out.contains("Origin:"), "{out}");
+}
+
+#[test]
+fn an_origin_that_is_not_https_is_refused() {
+    let person = Person::new();
+    person.write_recipe(
+        &person.person_recipes(),
+        &CODEX.replace(
+            "github = \"openai/codex\"",
+            "github = \"openai/codex\"\napi = \"http://example.org\"",
+        ),
+    );
+    let out = person.fails(&["codex"]);
+    assert!(
+        out.contains("http://example.org/repos/openai/codex/releases/latest is not an https address"),
+        "{out}"
+    );
+}

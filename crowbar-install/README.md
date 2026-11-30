@@ -1,0 +1,138 @@
+# crowbar-install
+
+`crowbar-install` installs a vendor app, one that Void's repositories do not
+carry, from its vendor's own release
+([ADR 0040](../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
+It runs as the person, asks for no password, and puts nothing outside the
+person's home. It works at a console and over SSH, with no desktop running.
+It is part of Base, at `/usr/local/bin/crowbar-install`.
+
+```sh
+crowbar-install codex              # install the app this recipe names
+crowbar-install --list             # each installed app and the version it reports
+crowbar-install --update [codex]   # a newer release of each app that does not update itself
+crowbar-install --remove codex     # remove the app, and keep its settings and data
+```
+
+## What it does
+
+- **Install.** It reads the recipe of that name, finds the release the
+  recipe's origin names, and shows the origin, the release, the file it
+  takes for this machine, and the SHA-256 that file must have, before it
+  downloads anything. It downloads into a staging folder, checks the file,
+  and only then unpacks it and puts it in place. A file that does not match
+  is refused and deleted, and nothing of it is left. Each install says that
+  no signature was checked: this version checks none.
+- **Where things go.** Every path comes from `HOME`, never from an XDG
+  variable. The app's files go in `~/.local/share/crowbaros/apps/<name>/`, and
+  each program the recipe names is linked into `~/.local/bin`. The desktop's
+  apps and terminals have `~/.local/bin` on `PATH`; a login at a console does
+  not, and the command says so. A file in `~/.local/bin` that is not the
+  app's own link is left alone, and the install is refused.
+- **List.** Each installed app, and the version the app itself prints, from
+  the command its recipe names. The command keeps no count of versions,
+  since an app that updates itself would make it wrong.
+- **Update.** For each installed app that does not update itself, it reads
+  the latest release and compares the version number in its tag with the one
+  the app reports. Where they differ, the release is installed as above. An
+  app that updates itself is left to, and the command says so.
+- **Remove.** The app's folder and its links go. What the app keeps in the
+  home of its own, such as `~/.codex`, stays.
+- **A name with no recipe.** It says so, and whether Void's repositories
+  carry the name, from `xbps-query -R <name>`, so the person uses xbps for
+  what Void has.
+- **Never as root.** Run as root, it refuses: nothing a vendor ships is
+  installed or run as root.
+
+Only `https` is fetched, at every step of a redirect. The one exception is
+the loopback address, `127.0.0.1`, `localhost`, or `[::1]`, over `http`, which
+is how the tests serve a stand-in release.
+
+## Recipes
+
+A recipe is a TOML file named for the app, `<name>.toml`. A name is
+lowercase letters, digits, `.`, `_`, and `-`. The command looks for it in
+the person's `~/.config/crowbaros/recipes/` first, then in CrowbarOS's
+`/usr/share/crowbaros/recipes/`, which root owns. A person's recipe takes
+the place of a shipped one of the same name, and the command says so. A
+key the command does not know, or one a recipe must have and lacks, is
+refused, and the message names it.
+
+CrowbarOS ships [`recipes/codex.toml`](recipes/codex.toml):
+
+```toml
+description = "Codex, OpenAI's coding agent for the terminal"
+format = "tarball"
+updates_itself = false
+version = ["codex", "--version"]
+
+[origin]
+github = "openai/codex"
+
+[assets]
+x86_64 = "codex-x86_64-unknown-linux-musl.tar.gz"
+aarch64 = "codex-aarch64-unknown-linux-musl.tar.gz"
+
+[checksum]
+source = "github-digest"
+
+[links]
+codex = "codex-{arch}-unknown-linux-musl"
+```
+
+Every key:
+
+| Key | Must have | What it says |
+| --- | --- | --- |
+| `description` | yes | One line: what the app is. |
+| `format` | yes | `tarball`: a tar archive compressed with gzip, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd. |
+| `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
+| `version` | yes | The command that prints the app's version, as a list. Its first word is one of the programs in `links`. |
+| `origin.github` | one of these two | The GitHub repository the releases come from, `owner/name`. |
+| `origin.url` | | A vendor's own site, for an app not released on GitHub. |
+| `origin.tag` | no | One release, by its tag, in place of the latest. |
+| `origin.api` | no | Where GitHub's API answers. Only the tests name another. |
+| `assets.<arch>` | at least one | The file to take from the release, for `x86_64` or `aarch64`. |
+| `checksum.source` | yes | `github-digest`: GitHub's own SHA-256 of the file, which its API gives with each release file. `sums`: a file of checksums in the same release, `<sha256>  <file>` a line, named by `checksum.file`. `manifest`: the field `checksum.field` of the JSON manifest at `checksum.url`. |
+| `links.<program>` | for a tarball | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. |
+| `[install]` | no | The vendor's own install step, run after the download is checked: `run`, the program and its arguments, and `creates`, what it makes in the home, so removing the app undoes it. |
+| `[desktop]` | no | What the app's launcher entry and icons are made from, for an app with a window. |
+| `[signature]` | no | Kept for a signature the release carries. |
+
+### What this version installs
+
+This version installs a tarball from a release on GitHub, checked against
+GitHub's digest or a file of checksums. A recipe that asks for the rest, an
+AppImage, a bare binary, an origin other than GitHub, a checksum from a
+manifest, an install step, a launcher entry, or a signature, is refused as
+not supported yet, naming the part. A shipped recipe exists only for what
+this version installs.
+
+## What it keeps
+
+`~/.local/share/crowbaros/apps/<name>/.crowbar-install.json` records the
+install: the recipe it came from, the origin, the file and its SHA-256, the
+links, and the version command, so the app can be listed and removed with no
+recipe at hand. A tarball may not hold that name. While it works, the
+command holds `~/.local/share/crowbaros/apps/.lock`, so two runs never
+change the same folder at once, and it clears any staging folder a run that
+was stopped left behind.
+
+## Build and test
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+The tests serve a stand-in for Codex's release on GitHub on the loopback
+address, from a thread of their own, and run the command in a home of their
+own with a clean environment. They download nothing from a vendor. They put
+a stand-in `xbps-query` first on `PATH`, and point the shipped recipes'
+folder elsewhere with `CROWBAR_INSTALL_SHIPPED_RECIPES`, which nothing else
+sets.
+
+Base builds it in its Void build root, offline, from `Cargo.lock`. TLS is
+rustls, with Mozilla's roots built in, so the build needs no OpenSSL and the
+command reads no certificate store.
