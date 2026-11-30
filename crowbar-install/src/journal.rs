@@ -270,7 +270,7 @@ impl Drop for Journal<'_> {
             }
             let problems = undo(self.home, &self.app, &self.entries);
             if problems.is_empty() && self.entries.iter().any(|entry| entry.by_step) {
-                println!("What was there before {}'s install step ran is put back.", self.app);
+                println!("What was there before this install of {} began is put back.", self.app);
             }
             report_undone(&self.app, problems, false);
         }

@@ -198,8 +198,8 @@ pub fn run(
     }
     let failed = match wait_in_own_group(command, TIMEOUT, STOP_WAIT, started) {
         Ok(status) if status.success() => None,
-        Ok(status) => Some(format!("{name}'s install step failed ({status})")),
-        Err(e) => Some(format!("{name}'s install step did not run to its end: {e}")),
+        Ok(status) => Some(format!("{name} {version}'s install step failed ({status})")),
+        Err(e) => Some(format!("{name} {version}'s install step did not run to its end: {e}")),
     };
     // Whether what was there before is put back is the journal's to say:
     // not while anything the step left still runs.
@@ -391,7 +391,7 @@ mod tests {
             &mut |_| Ok(()),
         )
         .unwrap_err();
-        assert!(error.starts_with("tool's install step failed"), "{error}");
+        assert!(error.starts_with("tool 1.2.3's install step failed"), "{error}");
         // Whether anything is put back is not the step's to say.
         assert!(!error.contains("put back"), "{error}");
     }
