@@ -894,7 +894,8 @@ CHECKS = [
     ("OpenCode answers through Lever against the stub Model, asks before a command, and runs it as the person once answered",
      OPENCODE_STUB_CHECK,
      lambda out: opencode_stub_turn_ok(out)),
-    # su -l starts a login shell with a clean environment and the same
+    # `su -l` stands in for a console login, which a check over SSH cannot
+    # make: it starts a login shell with a clean environment and the same
     # default PATH as a console's `login`, and /etc/profile.d adds to it.
     # Lever is an app the launcher started (desktop/lever-run).
     ("a console login and an app the launcher started have the person's ~/.local/bin first on one PATH",

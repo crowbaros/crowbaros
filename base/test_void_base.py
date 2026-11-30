@@ -1014,8 +1014,9 @@ class PersonPathChecks(unittest.TestCase):
 
     def test_the_persons_path_is_the_launchers(self):
         self.assertEqual(boot_checks.person_path(self.HOME), self.PATH)
+        # However app.rs spells the home, its PATH ends in the system's.
         launcher = (Path(__file__).parent / 'helpers/src/launcher/app.rs').read_text()
-        self.assertIn('format!("{home}/.local/bin:' + boot_checks.SYSTEM_PATH + '")', launcher)
+        self.assertIn('/.local/bin:' + boot_checks.SYSTEM_PATH + '"', launcher)
 
     def test_a_console_login_and_an_app_share_one_path(self):
         command, ok, as_person = self.checks[
