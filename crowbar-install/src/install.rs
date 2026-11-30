@@ -441,9 +441,9 @@ fn update_one(cx: &Context, name: &str, record: &Record) -> Result<(), String> {
     check_home(cx, &found)?;
     let machine = found.recipe.machine(cx.arch, cx.musl)?;
     let release = origin::release(&found.recipe, &machine)?;
-    let asset = release.asset(&found.recipe.asset_of(&machine, &release.tag)?)?;
     let reported = reported_version(cx, name, record);
     if found.recipe.format == Format::Deb {
+        let asset = release.asset(&found.recipe.asset_of(&machine, &release.tag)?)?;
         let expected = checksum::expected(&found.recipe.checksum, &release, asset, &machine)?;
         if asset.name == record.asset && expected.sha256 == record.sha256 {
             match &reported {
@@ -475,6 +475,7 @@ fn update_one(cx: &Context, name: &str, record: &Record) -> Result<(), String> {
         }
         // A tag with no version number, or one the app writes another way, is
         // not installed again when its file is the one installed.
+        let asset = release.asset(&found.recipe.asset_of(&machine, &release.tag)?)?;
         if asset.name == record.asset
             && checksum::expected(&found.recipe.checksum, &release, asset, &machine)?.sha256 == record.sha256
         {

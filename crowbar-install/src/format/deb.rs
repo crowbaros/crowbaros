@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 
 use super::appimage::{HICOLOR_SIZES, Icon, MAX_ICON_BYTES, MAX_ICONS, is_kind, png_at_its_size};
 use super::tarball::{UNPACKED_LIMIT, unpack_tar};
@@ -19,9 +19,9 @@ use crate::desktop_entry;
 const MAGIC: &[u8] = b"!<arch>\n";
 /// The most a `debian-binary` format marker (e.g. `2.0\n`) may take.
 const MAX_DEBIAN_BINARY_BYTES: u64 = 64;
-/// The most memory liblzma may use decoding `data.tar.xz`: covers xz's
-/// maximum 1.5 GiB dictionary (Google Chrome uses a 256 MiB dictionary,
-/// needing 257 MiB) without allocating up front.
+/// The most memory liblzma may use decoding `data.tar.xz`: acts as a ceiling
+/// covering xz's maximum 1.5 GiB dictionary (Google Chrome uses a 256 MiB
+/// dictionary, needing 257 MiB).
 const XZ_MEMORY_LIMIT: u64 = 2 << 30;
 /// The largest zstd window accepted when decoding `data.tar.zst` (128 MiB,
 /// matching zstd's standard maximum window size), checked before `ruzstd`
@@ -99,7 +99,7 @@ fn unpack_with_limits(
                         }
                     })?;
                 }
-                ".gz" => unpack_tar(GzDecoder::new(&mut body), into, limit, &keep)?,
+                ".gz" => unpack_tar(MultiGzDecoder::new(&mut body), into, limit, &keep)?,
                 ".zst" => {
                     let header = peek_zstd_window(&mut body, zstd_window_limit)?;
                     let chained = std::io::Cursor::new(header).chain(&mut body);

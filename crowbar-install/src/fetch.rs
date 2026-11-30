@@ -184,7 +184,9 @@ fn normalize_path(raw: &str, preserve_trailing_slash: bool) -> Option<String> {
             other => parts.push(other),
         }
     }
-    let trailing = preserve_trailing_slash && raw.ends_with('/') && !parts.is_empty();
+    let trailing = preserve_trailing_slash
+        && !parts.is_empty()
+        && (raw.ends_with('/') || raw == "." || raw == ".." || raw.ends_with("/.") || raw.ends_with("/.."));
     let mut out = format!("/{}", parts.join("/"));
     if trailing {
         out.push('/');
@@ -439,6 +441,10 @@ mod tests {
         assert_eq!(
             resolve_redirect("https://dl.example/repo/dists/a", "b?from=https://other").as_deref(),
             Some("https://dl.example/repo/dists/b?from=https://other")
+        );
+        assert_eq!(
+            resolve_redirect("https://dl.example/repo/dists/sub/a", "..").as_deref(),
+            Some("https://dl.example/repo/dists/")
         );
     }
 }

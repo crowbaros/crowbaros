@@ -147,37 +147,26 @@ fn choose(text: &str, package: &str, architecture: &str, tag: Option<&str>) -> R
     {
         candidates.retain(|s| s.version == tag);
     }
-    // Check for conflicting duplicates across all matching stanzas,
-    // regardless of the order they appear in the index.
-    for (i, a) in candidates.iter().enumerate() {
-        for b in &candidates[i + 1..] {
-            if compare(&a.version, &b.version) == Ordering::Equal
-                && a.architecture == b.architecture
-                && (a.filename != b.filename || a.sha256 != b.sha256)
-            {
-                return Err(format!(
-                    "it lists {package} {} more than once with conflicting files or SHA-256",
-                    a.version
-                ));
-            }
+    // Sort by Debian version, then `"all"` before exact architecture, so
+    // equal-(version, arch) duplicates are adjacent and the last item wins.
+    candidates.sort_by(|a, b| {
+        compare(&a.version, &b.version)
+            .then_with(|| (a.architecture != "all").cmp(&(b.architecture != "all")))
+            .then_with(|| a.architecture.cmp(&b.architecture))
+    });
+    for pair in candidates.windows(2) {
+        let [a, b] = pair else { unreachable!() };
+        if compare(&a.version, &b.version) == Ordering::Equal
+            && a.architecture == b.architecture
+            && (a.filename != b.filename || a.sha256 != b.sha256)
+        {
+            return Err(format!(
+                "it lists {package} {} more than once with conflicting files or SHA-256",
+                a.version
+            ));
         }
     }
-    let mut best: Option<Stanza> = None;
-    for candidate in candidates {
-        match &best {
-            None => best = Some(candidate),
-            Some(had) => match compare(&candidate.version, &had.version) {
-                Ordering::Greater => best = Some(candidate),
-                Ordering::Less => {}
-                Ordering::Equal => {
-                    if had.architecture == "all" && candidate.architecture != "all" {
-                        best = Some(candidate);
-                    }
-                }
-            },
-        }
-    }
-    best.ok_or_else(|| match tag {
+    candidates.pop().ok_or_else(|| match tag {
         Some(tag) => format!("it lists no {package} {tag} for {architecture}"),
         None => format!("it lists no {package} for {architecture}"),
     })
@@ -243,20 +232,16 @@ fn check_filename(filename: &str) -> Result<(), String> {
 /// Two versions in Debian's order: by epoch, then upstream version, then
 /// revision, each compared as dpkg does.
 pub(crate) fn compare(a: &str, b: &str) -> Ordering {
-    let split = |v: &str| {
+    fn split(v: &str) -> (u64, &str, &str) {
         let (epoch, rest) = v.split_once(':').unwrap_or(("0", v));
         let (upstream, revision) = rest.rsplit_once('-').unwrap_or((rest, ""));
-        (
-            epoch.parse::<u64>().unwrap_or(0),
-            upstream.to_string(),
-            revision.to_string(),
-        )
-    };
+        (epoch.parse::<u64>().unwrap_or(0), upstream, revision)
+    }
     let (ea, ua, ra) = split(a);
     let (eb, ub, rb) = split(b);
     ea.cmp(&eb)
-        .then_with(|| compare_part(&ua, &ub))
-        .then_with(|| compare_part(&ra, &rb))
+        .then_with(|| compare_part(ua, ub))
+        .then_with(|| compare_part(ra, rb))
 }
 
 /// dpkg's comparison of one part: runs of non-digits by character, where

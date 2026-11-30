@@ -1662,3 +1662,21 @@ fn an_install_started_to_ignore_a_hang_up_keeps_ignoring_it() {
     assert!(child.wait().unwrap().success());
     assert!(person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"));
 }
+
+#[test]
+fn update_reports_existing_app_up_to_date_even_if_the_current_release_dropped_its_asset() {
+    let person = Person::new();
+    person.write_recipe(&person.shipped(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    let release = serde_json::json!({
+        "tag_name": "rust-v0.1.0",
+        "assets": [],
+    });
+    person.stand_in.routes.lock().unwrap().insert(
+        "/repos/openai/codex/releases/latest".into(),
+        release.to_string().into_bytes(),
+    );
+    let out = person.ok(&["--update"]);
+    assert!(out.contains("codex is up to date: codex-cli 0.1.0"), "{out}");
+}
