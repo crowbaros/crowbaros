@@ -100,7 +100,7 @@ def _in_theme(session, theme):
     if client:
         time.sleep(1)
         session.capture(f'launcher-entries-{theme}-started')
-        session.run(f'pkill -u 1003 -f {shlex.quote("--app-id=" + APP_ID)} || true')
+        session.run(f'pkill -u 1003 -f -- {shlex.quote("--app-id=" + APP_ID)} || true')
         session.wait('the entry\'s window closes', lambda: _client(session) is None)
     else:
         session.key('escape')
