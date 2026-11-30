@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Where the Agent's surface shows and how wide: the drawer at the width the
-//! person dragged it to, or a window of its own. The shell keeps both beside
-//! the active thread in its runtime directory, so they outlast the shell and
-//! not a restart of the machine.
+//! person dragged it to, or a window of its own. On Base the launcher service
+//! keeps both with the person's other preferences, so they outlast a restart
+//! of the machine. With no launcher service, as in a same-user session, the
+//! shell keeps them beside the active thread in its runtime directory.
 
 use std::path::{Path, PathBuf};
+
+use crate::launcher_client::LauncherClient;
 
 /// The narrowest the person can drag the drawer.
 pub const MIN_WIDTH: f32 = 360.;
@@ -79,6 +82,59 @@ pub fn path() -> Option<PathBuf> {
         .map(|dir| PathBuf::from(dir).join("crowbaros-shell").join("drawer-place"))
 }
 
+/// Where the place is kept between one summon and the next.
+#[derive(Clone, Default)]
+pub enum Keeper {
+    /// Nowhere: each start is at the default.
+    #[default]
+    Nowhere,
+    /// A file of the shell's own.
+    File(PathBuf),
+    /// The launcher service, with the person's other preferences.
+    Launcher(LauncherClient),
+}
+
+impl Keeper {
+    /// Where the shell keeps the place: with the launcher service where
+    /// there is one, and in its runtime directory otherwise.
+    pub fn for_shell(launcher: &LauncherClient) -> Self {
+        if launcher.is_configured() {
+            Keeper::Launcher(launcher.clone())
+        } else {
+            path().map_or(Keeper::Nowhere, Keeper::File)
+        }
+    }
+
+    /// The place as it was last kept, or the default.
+    pub fn read(&self) -> DrawerPlace {
+        match self {
+            Keeper::Nowhere => DrawerPlace::default(),
+            Keeper::File(path) => read(Some(path)),
+            Keeper::Launcher(launcher) => launcher
+                .drawer_place()
+                .map(|value| from_value(&value))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Keeps the place. The launcher service is asked on a thread of its
+    /// own, so a slow answer holds up nothing the person sees.
+    pub fn keep(&self, place: DrawerPlace) {
+        match self {
+            Keeper::Nowhere => {}
+            Keeper::File(path) => write(Some(path), place),
+            Keeper::Launcher(launcher) => {
+                let launcher = launcher.clone();
+                std::thread::spawn(move || {
+                    if let Err(error) = launcher.save_drawer_place(place.fraction, place.popped) {
+                        log::warn!("SHELL agent-surface place not kept: {error}");
+                    }
+                });
+            }
+        }
+    }
+}
+
 pub fn read(path: Option<&Path>) -> DrawerPlace {
     let Some(value) = path
         .and_then(|path| crowbar_fs::read_regular_bounded(path, 4096).ok())
@@ -86,6 +142,12 @@ pub fn read(path: Option<&Path>) -> DrawerPlace {
     else {
         return DrawerPlace::default();
     };
+    from_value(&value)
+}
+
+/// The place a saved value says, with anything it says wrongly left at the
+/// default.
+pub fn from_value(value: &serde_json::Value) -> DrawerPlace {
     DrawerPlace {
         fraction: value
             .get("fraction")
@@ -163,6 +225,33 @@ mod tests {
         assert_eq!(fraction_for(0., 640.), None);
         // On another display the same part gives the same share.
         assert_eq!(drawer_width(2560., fraction_for(1280., 640.)), 1280.);
+    }
+
+    #[test]
+    fn a_saved_value_is_taken_where_it_is_right_and_left_at_the_default_where_not() {
+        let place = from_value(&serde_json::json!({"fraction": 0.5, "popped": true}));
+        assert_eq!(
+            place,
+            DrawerPlace {
+                fraction: Some(0.5),
+                popped: true
+            }
+        );
+        // Nothing saved, as the launcher service says it.
+        assert_eq!(from_value(&serde_json::Value::Null), DrawerPlace::default());
+        // A width that is no part of a display is dropped; the rest stands.
+        let place = from_value(&serde_json::json!({"fraction": 7, "popped": true}));
+        assert_eq!(
+            place,
+            DrawerPlace {
+                fraction: None,
+                popped: true
+            }
+        );
+        // With no launcher service and no file, nothing is kept or read.
+        let nowhere = Keeper::Nowhere;
+        nowhere.keep(place);
+        assert_eq!(nowhere.read(), DrawerPlace::default());
     }
 
     #[test]

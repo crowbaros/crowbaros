@@ -96,6 +96,11 @@ enum Request {
     },
     InputPreferences {},
     PowerPreferences {},
+    DrawerPlace {},
+    SaveDrawerPlace {
+        fraction: Option<f64>,
+        popped: bool,
+    },
     LauncherEntries {},
     Launch {
         desktop: String,
@@ -149,6 +154,10 @@ fn dispatch(
         Request::PowerPreferences {} => {
             Ok(json!({"ok": true, "preferences": person_state::preferences(&person.dir, person.uid, "power.json")?}))
         }
+        Request::DrawerPlace {} => {
+            Ok(json!({"ok": true, "place": person_state::drawer_place(&person.dir, person.uid)?}))
+        }
+        Request::SaveDrawerPlace { fraction, popped } => person_state::save_drawer_place(person, fraction, popped),
         Request::LauncherEntries {} => {
             launcher_entries::reply(&launcher_entries::Places::for_person(person), &app::app_path(person))
         }
@@ -659,6 +668,73 @@ mod tests {
             bytes
         );
         assert!(ran.is_empty());
+    }
+
+    #[test]
+    fn the_shell_saves_where_the_agents_surface_was_left_and_reads_it_back() {
+        let home = Home::new();
+        let person = person(home.path());
+        let (none, _) = ask(b"{\"op\":\"drawer_place\"}\n", SHELL_UID, &person);
+        assert_eq!(none, json!({"ok": true, "place": null}));
+
+        let save = json!({"op":"save_drawer_place","fraction":0.5,"popped":true});
+        let (saved, ran) = ask(format!("{save}\n").as_bytes(), SHELL_UID, &person);
+        assert_eq!(saved, json!({"ok": true}));
+        assert!(ran.is_empty());
+        let (read, _) = ask(b"{\"op\":\"drawer_place\"}\n", SHELL_UID, &person);
+        assert_eq!(read, json!({"ok": true, "place": {"fraction": 0.5, "popped": true}}));
+        let file = home.folder().join("drawer.json");
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // A width of none is the third the drawer starts at.
+        let save = json!({"op":"save_drawer_place","fraction":null,"popped":false});
+        assert_eq!(
+            ask(format!("{save}\n").as_bytes(), SHELL_UID, &person).0,
+            json!({"ok": true})
+        );
+        let (read, _) = ask(b"{\"op\":\"drawer_place\"}\n", SHELL_UID, &person);
+        assert_eq!(read["place"], json!({"fraction": null, "popped": false}));
+
+        // Only the shell, only these two values, and only a width that is a
+        // part of a display. What was saved stays as it was.
+        for (peer, request) in [
+            (
+                SHELL_UID + 1,
+                json!({"op":"save_drawer_place","fraction":0.4,"popped":true}),
+            ),
+            (SHELL_UID + 1, json!({"op":"drawer_place"})),
+            (SHELL_UID, json!({"op":"save_drawer_place","fraction":40,"popped":true})),
+            (
+                SHELL_UID,
+                json!({"op":"save_drawer_place","fraction":0.0,"popped":true}),
+            ),
+            (SHELL_UID, json!({"op":"save_drawer_place","fraction":0.4})),
+            (
+                SHELL_UID,
+                json!({"op":"save_drawer_place","fraction":0.4,"popped":true,"path":"/etc/shadow"}),
+            ),
+            (
+                SHELL_UID,
+                json!({"op":"save_drawer_place","fraction":"wide","popped":true}),
+            ),
+            (SHELL_UID, json!({"op":"drawer_place","path":"/etc/shadow"})),
+        ] {
+            let (reply, ran) = ask(format!("{request}\n").as_bytes(), peer, &person);
+            assert_eq!(reply["ok"], false, "{request}");
+            assert!(ran.is_empty());
+        }
+        let (read, _) = ask(b"{\"op\":\"drawer_place\"}\n", SHELL_UID, &person);
+        assert_eq!(read["place"], json!({"fraction": null, "popped": false}));
+
+        // A link in the place of the file is not written through.
+        let elsewhere = home.path().join("elsewhere.json");
+        std::fs::write(&elsewhere, "untouched").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        let save = json!({"op":"save_drawer_place","fraction":0.7,"popped":true});
+        let _ = ask(format!("{save}\n").as_bytes(), SHELL_UID, &person);
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "untouched");
     }
 
     #[test]

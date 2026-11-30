@@ -324,8 +324,8 @@ fn main() -> anyhow::Result<()> {
         });
 
         model.update(cx, |m, _| {
-            m.drawer_place_file = drawer::place_path();
-            m.drawer_place = drawer::read_place(m.drawer_place_file.as_deref());
+            m.drawer_place_keeper = drawer::PlaceKeeper::for_shell(&m.launcher_client);
+            m.drawer_place = m.drawer_place_keeper.read();
         });
 
         cx.open_window(

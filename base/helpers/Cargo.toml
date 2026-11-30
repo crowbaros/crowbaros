@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22"
+crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
 # The PNG decoder for an icon a launcher entry names.

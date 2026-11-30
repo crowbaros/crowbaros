@@ -11,7 +11,7 @@ mod place;
 mod render;
 mod style;
 
-pub use place::{DrawerPlace, path as place_path, read as read_place};
+pub use place::{DrawerPlace, Keeper as PlaceKeeper};
 
 use gpui::{layer_shell::*, prelude::*, *};
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -878,7 +878,7 @@ impl AgentSurface {
             self.display_width,
             m.drawer_place.fraction
         );
-        place::write(m.drawer_place_file.as_deref(), m.drawer_place);
+        m.drawer_place_keeper.keep(m.drawer_place);
         let model = self.model.clone();
         cx.defer(move |cx| crate::notifications::follow_agent(&model, cx));
     }
@@ -906,7 +906,7 @@ impl AgentSurface {
                 let _ = cx.update(|cx| {
                     model.update(cx, |m, _| {
                         m.drawer_place.popped = popped;
-                        place::write(m.drawer_place_file.as_deref(), m.drawer_place);
+                        m.drawer_place_keeper.keep(m.drawer_place);
                     });
                     if model.read(cx).agent_window.is_none() {
                         show_agent_surface(&model, &summon, cx);

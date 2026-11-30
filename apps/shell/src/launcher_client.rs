@@ -208,6 +208,21 @@ impl LauncherClient {
         self.request(json!({ "op": "launch", "desktop": desktop })).map(drop)
     }
 
+    /// Where the person left the Agent's surface, as the launcher service
+    /// has it saved: null when nothing is.
+    pub fn drawer_place(&self) -> Result<Value> {
+        let reply = self.request(json!({ "op": "drawer_place" }))?;
+        Ok(reply["place"].clone())
+    }
+
+    /// Saves where the person left the Agent's surface with their other
+    /// preferences: the drawer's width as a part of its display's, or none
+    /// for a third, and whether the surface is a window.
+    pub fn save_drawer_place(&self, fraction: Option<f32>, popped: bool) -> Result<()> {
+        self.request(json!({ "op": "save_drawer_place", "fraction": fraction, "popped": popped }))
+            .map(drop)
+    }
+
     /// Reads a saved preference document (`"input"` or `"power"`).
     pub fn saved_preferences(&self, kind: &str) -> Result<Value> {
         let reply = self.request(json!({ "op": format!("{kind}_preferences") }))?;

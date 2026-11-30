@@ -89,6 +89,7 @@ name = "crowbar-helpers"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "crowbar-fs",
  "crowbar-ipc",
  "crowbar-theme",
  "image",
