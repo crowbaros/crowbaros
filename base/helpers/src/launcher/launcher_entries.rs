@@ -152,7 +152,12 @@ impl Places {
     /// end is read, not followed, and the program it names is looked for the
     /// same way, once. Anything else that would lead elsewhere is not known.
     fn look_for(&self, program: &Path, links_left: u8) -> Found {
-        if names_a_folder(program) || !self.quick_to_look_at(program) {
+        // A path only a folder answers to is never a program, wherever it
+        // is, and saying so takes no look.
+        if names_a_folder(program) {
+            return Found::Missing;
+        }
+        if !self.quick_to_look_at(program) {
             return Found::NotKnown;
         }
         let parts: Vec<_> = program.components().skip(1).collect();
@@ -175,7 +180,7 @@ impl Places {
                     return Found::NotKnown;
                 };
                 if names_a_folder(&target) {
-                    return Found::NotKnown;
+                    return Found::Missing;
                 }
                 let target = match prefix.parent() {
                     Some(folder) if target.is_relative() => match beside(folder, &target) {
@@ -1896,10 +1901,21 @@ mod tests {
         for name in ["app", "gone", "out", "twisty", "slash", "dot"] {
             home.entry(&format!("bare-{name}.desktop"), &format!("TryExec={name}\n"));
         }
+        // The same by full path: only a path to a program counts, and one only a
+        // folder answers to is hidden, wherever it is, with no look.
+        let full = |name: &str, try_exec: String| {
+            home.entry(&format!("full-{name}.desktop"), &format!("TryExec={try_exec}\n"))
+        };
+        full("app", bin.join("app").display().to_string());
+        full("slash", bin.join("slash").display().to_string());
+        full("dot", bin.join("dot").display().to_string());
+        full("bin", format!("{}/", bin.display()));
+        full("app-slash", format!("{}/", bin.join("app").display()));
+        full("out-slash", "/mnt/crowbar-stalls/tool/".to_string());
         let mut places = home.places();
         places.lstat = stalled_lstat;
         let reply = quick_reply_with(&places, &bin.display().to_string());
-        assert_eq!(listed_ids(&reply), ["bare-app.desktop"]);
+        assert_eq!(listed_ids(&reply), ["bare-app.desktop", "full-app.desktop"]);
         assert_eq!(STALLED_LOOKS.load(Ordering::Acquire), 0);
         assert_eq!(
             beside(Path::new("/usr/bin"), Path::new("../lib/foo/foo")),
