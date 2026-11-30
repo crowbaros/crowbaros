@@ -69,6 +69,17 @@ const MAX_REMEMBERED: usize = 1024;
 
 /// Draws a PNG, or an SVG when the flag says so, into the icon square.
 pub type Draw = fn(&[u8], bool) -> Option<Vec<u8>>;
+/// Reads an icon file, as `read_owned` does.
+pub type ReadIcon = fn(File, Owners, Owner, u64) -> Result<Vec<u8>, String>;
+
+/// Who owns what is read: the person, and the system.
+#[derive(Clone, Copy)]
+pub struct Owners {
+    /// The person's user ID.
+    pub person: u32,
+    /// The system's: root's.
+    pub system: u32,
+}
 
 /// The folders the launcher service reads, and how it draws. Tests give
 /// their own.
@@ -87,6 +98,11 @@ pub struct Places {
     pub pixmaps: PathBuf,
     /// How long one reply waits for icons to be drawn, in all.
     pub draw_budget: Duration,
+    /// How many icons are still drawing after the replies that asked for
+    /// them stopped waiting: `LATE`, counted across every reply.
+    pub late: &'static AtomicUsize,
+    /// What reads an icon file.
+    pub read: ReadIcon,
     /// What draws an icon.
     pub draw: Draw,
 }
@@ -102,8 +118,26 @@ impl Places {
             system_icons: vec!["/usr/local/share/icons".into(), "/usr/share/icons".into()],
             pixmaps: "/usr/share/pixmaps".into(),
             draw_budget: DRAW_BUDGET,
+            late: &LATE,
+            read: read_owned,
             draw,
         }
+    }
+
+    fn owners(&self) -> Owners {
+        Owners {
+            person: self.uid,
+            system: self.system_uid,
+        }
+    }
+
+    /// Whether a full path an `Icon=` gives is in the person's home or one
+    /// of the system's icon folders, the only places one is read from.
+    fn may_hold_icons(&self, path: &Path) -> bool {
+        std::iter::once(&self.home)
+            .chain(&self.system_icons)
+            .chain([&self.pixmaps])
+            .any(|folder| path.starts_with(folder))
     }
 
     /// The icon folders, each with whether only root may change it.
@@ -290,7 +324,7 @@ fn open_systems(path: &Path) -> io::Result<File> {
 
 /// Who may own a file that is read.
 #[derive(Clone, Copy)]
-enum Owner {
+pub enum Owner {
     /// The person, with the file's one link.
     Person,
     /// The system.
@@ -300,10 +334,10 @@ enum Owner {
 }
 
 /// Reads at most `max` bytes of a regular file the `owner` owns.
-fn read_owned(mut file: File, places: &Places, owner: Owner, max: u64) -> Result<Vec<u8>, String> {
+pub fn read_owned(mut file: File, owners: Owners, owner: Owner, max: u64) -> Result<Vec<u8>, String> {
     let info = file.metadata().map_err(|e| e.to_string())?;
-    let persons = info.uid() == places.uid && info.nlink() == 1;
-    let systems = info.uid() == places.system_uid;
+    let persons = info.uid() == owners.person && info.nlink() == 1;
+    let systems = info.uid() == owners.system;
     let owned = match owner {
         Owner::Person => persons,
         Owner::System => systems,
@@ -361,7 +395,7 @@ fn person_entry_names(places: &Places) -> Vec<String> {
 /// with one link, of at most 64 KiB of UTF-8.
 fn person_entry(places: &Places, name: &str) -> Option<String> {
     let file = open_beneath(&places.home, &Path::new(APPLICATIONS).join(name)).ok()?;
-    String::from_utf8(read_owned(file, places, Owner::Person, MAX_ENTRY_BYTES).ok()?).ok()
+    String::from_utf8(read_owned(file, places.owners(), Owner::Person, MAX_ENTRY_BYTES).ok()?).ok()
 }
 
 /// The person's folder of launcher entries, in their home.
@@ -399,7 +433,7 @@ fn system_icon_names(places: &Places) -> BTreeSet<String> {
         let Ok(file) = open_systems(&path) else {
             continue;
         };
-        let Ok(data) = read_owned(file, places, Owner::System, MAX_ENTRY_BYTES) else {
+        let Ok(data) = read_owned(file, places.owners(), Owner::System, MAX_ENTRY_BYTES) else {
             continue;
         };
         let Ok(text) = std::str::from_utf8(&data) else {
@@ -415,7 +449,8 @@ fn system_icon_names(places: &Places) -> BTreeSet<String> {
 
 /// Where an icon named by `Icon=` may be, in the order it is looked for, as
 /// `(folder, path beneath it, whether only root may change the folder)`. A
-/// full path is the one file it names. A name is looked for in the person's
+/// full path is the one file it names, if it is in the person's home or one
+/// of the system's icon folders. A name is looked for in the person's
 /// icon folder, then the system's, in the hicolor theme, then as a file of
 /// its own, then among the system's unthemed icons.
 fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, PathBuf, bool)> {
@@ -429,7 +464,8 @@ fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, PathBuf, bool)
         return Vec::new();
     }
     if let Some(relative) = value.strip_prefix('/') {
-        if !image(value) {
+        // Not from anywhere a full path might lead, as a mount that hangs.
+        if !image(value) || !places.may_hold_icons(Path::new(value)) {
             return Vec::new();
         }
         return vec![("/".into(), relative.into(), false)];
@@ -559,7 +595,7 @@ fn record(key: PathBuf, stamp: Stamp, known: Known) {
 static MISSING: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 /// Icons still drawing, on threads of their own, after the replies that
 /// asked for them stopped waiting.
-static LATE: AtomicUsize = AtomicUsize::new(0);
+pub static LATE: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(test)]
 thread_local! {
@@ -656,16 +692,7 @@ impl<'a> Lookup<'a> {
             }
             let svg = relative.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
             let owner = if system { Owner::System } else { Owner::Either };
-            let Ok(bytes) = read_owned(
-                file,
-                self.places,
-                owner,
-                if svg { MAX_SVG_BYTES } else { MAX_PNG_BYTES },
-            ) else {
-                record(key, stamp, Known::Drawn(None));
-                continue;
-            };
-            match self.draw(key, stamp, bytes, svg) {
+            match self.draw(key, stamp, file, owner, svg) {
                 Drawing::Done(Some(pixels)) => return Some(pixels),
                 Drawing::Done(None) => continue,
                 Drawing::Late | Drawing::NotStarted => {
@@ -680,13 +707,16 @@ impl<'a> Lookup<'a> {
         None
     }
 
-    /// Draws on a thread of its own, and waits for it only as long as the
-    /// reply's time for drawing lasts. The thread records what it drew for
-    /// this version of the file, however long it takes: pixels, or nothing
-    /// if the file cannot be drawn or took longer than one reply waits in all.
-    fn draw(&mut self, key: PathBuf, stamp: Stamp, bytes: Vec<u8>, svg: bool) -> Drawing {
+    /// Reads the file and draws it on a thread of its own, and waits for it
+    /// only as long as the reply's time for drawing lasts, so a read that
+    /// stalls costs that thread and not the launcher service. The thread
+    /// records what it drew for this version of the file, however long it
+    /// takes: pixels, or nothing if the file cannot be read or drawn, took
+    /// longer than one reply waits in all, or the thread ended in a panic.
+    fn draw(&mut self, key: PathBuf, stamp: Stamp, file: File, owner: Owner, svg: bool) -> Drawing {
         let left = self.deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || LATE.load(Ordering::Acquire) >= MAX_LATE {
+        let late = self.places.late;
+        if left.is_zero() || late.load(Ordering::Acquire) >= MAX_LATE {
             return Drawing::NotStarted;
         }
         // Waiting, given up on, or finished: whichever of the reply and the
@@ -694,28 +724,48 @@ impl<'a> Lookup<'a> {
         const WAITING: u8 = 0;
         const GIVEN_UP: u8 = 1;
         const FINISHED: u8 = 2;
-        /// Marks the drawing finished however its thread ends, and counts a late one ended.
-        struct Ends(Arc<AtomicU8>);
+        /// However the drawing's thread ends: records the file as one that
+        /// does not draw if nothing was recorded, marks the drawing
+        /// finished, and counts a late one ended.
+        struct Ends {
+            state: Arc<AtomicU8>,
+            late: &'static AtomicUsize,
+            key: PathBuf,
+            stamp: Stamp,
+            recorded: bool,
+        }
         impl Drop for Ends {
             fn drop(&mut self) {
-                if self.0.swap(FINISHED, Ordering::AcqRel) == GIVEN_UP {
-                    LATE.fetch_sub(1, Ordering::AcqRel);
+                if !self.recorded {
+                    record(std::mem::take(&mut self.key), self.stamp, Known::Drawn(None));
+                }
+                if self.state.swap(FINISHED, Ordering::AcqRel) == GIVEN_UP {
+                    self.late.fetch_sub(1, Ordering::AcqRel);
                 }
             }
         }
         let state = Arc::new(AtomicU8::new(WAITING));
-        let ends = Ends(state.clone());
+        let mut ends = Ends {
+            state: state.clone(),
+            late,
+            key: key.clone(),
+            stamp,
+            recorded: false,
+        };
         let (tx, rx) = mpsc::channel();
-        let draw = self.places.draw;
+        let (read, draw, owners) = (self.places.read, self.places.draw, self.places.owners());
         let budget = self.places.draw_budget;
+        let max = if svg { MAX_SVG_BYTES } else { MAX_PNG_BYTES };
         // Marked before the thread starts, so the thread's own record comes after it.
         record(key.clone(), stamp, Known::Drawing);
-        let thread_key = key.clone();
         let started = std::thread::Builder::new().name("icon".into()).spawn(move || {
-            let ends = ends;
             let began = Instant::now();
-            let drawn = draw(&bytes, svg).filter(|_| began.elapsed() <= budget);
-            record(thread_key, stamp, Known::Drawn(drawn.clone()));
+            let drawn = read(file, owners, owner, max)
+                .ok()
+                .and_then(|bytes| draw(&bytes, svg))
+                .filter(|_| began.elapsed() <= budget);
+            record(ends.key.clone(), stamp, Known::Drawn(drawn.clone()));
+            ends.recorded = true;
             let _ = tx.send(drawn);
             drop(ends);
         });
@@ -729,13 +779,13 @@ impl<'a> Lookup<'a> {
             Ok(drawn) => Drawing::Done(drawn),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // Counted before it is marked, so the thread never counts it ended first.
-                LATE.fetch_add(1, Ordering::AcqRel);
+                late.fetch_add(1, Ordering::AcqRel);
                 if state
                     .compare_exchange(WAITING, GIVEN_UP, Ordering::AcqRel, Ordering::Acquire)
                     .is_err()
                 {
                     // It was drawn just now, after all.
-                    LATE.fetch_sub(1, Ordering::AcqRel);
+                    late.fetch_sub(1, Ordering::AcqRel);
                     return rx.try_recv().map_or(Drawing::Done(None), Drawing::Done);
                 }
                 self.deadline = Instant::now();
@@ -849,6 +899,9 @@ mod tests {
                 pixmaps: self.dir.0.join("pixmaps"),
                 // Long enough that no test but the one about time runs out of it.
                 draw_budget: Duration::from_secs(60),
+                // Each fixture its own, so one test's late drawings hold up no other's.
+                late: Box::leak(Box::new(AtomicUsize::new(0))),
+                read: read_owned,
                 draw,
             }
         }
@@ -943,7 +996,8 @@ mod tests {
     #[test]
     fn an_icon_is_found_by_full_path_in_the_systems_folders_and_among_pixmaps() {
         let home = Fixture::new();
-        let full = home.write("elsewhere/full.svg", RED_SVG);
+        let full = home.write("home/pictures/full.svg", RED_SVG);
+        let elsewhere = home.write("elsewhere/outside.svg", RED_SVG);
         home.write(
             "system/icons/hicolor/48x48/apps/system.png",
             png(48, 48, [1, 2, 3, 255]),
@@ -954,11 +1008,14 @@ mod tests {
         home.entry("b.desktop", "Icon=system\n");
         home.entry("c.desktop", "Icon=legacy\n");
         home.entry("d.desktop", "Icon=named.svg\n");
+        home.entry("e.desktop", &format!("Icon={}\n", elsewhere.display()));
         let reply = home.reply();
         assert_eq!(centre(&pixels(&reply, full.to_str().unwrap())), [255, 0, 0, 255]);
         assert_eq!(centre(&pixels(&reply, "system")), [1, 2, 3, 255]);
         assert_eq!(centre(&pixels(&reply, "legacy")), [4, 5, 6, 255]);
         assert_eq!(centre(&pixels(&reply, "named.svg")), [255, 0, 0, 255]);
+        // A full path outside the person's home and the system's icon folders is not read.
+        assert_eq!(reply["icons"].get(elsewhere.to_str().unwrap()), None);
     }
 
     #[test]
@@ -1512,5 +1569,66 @@ mod tests {
             png(8, 8, [2, 2, 2, 255]),
         );
         assert_eq!(centre(&pixels(&home.reply(), "c")), [2, 2, 2, 255]);
+    }
+
+    /// Draws as usual, but panics over an icon marked so.
+    fn panics(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
+        if bytes.windows(5).any(|w| w == b"PANIC") {
+            panic!("a drawing that panics, for a test");
+        }
+        draw(bytes, svg)
+    }
+
+    #[test]
+    fn a_drawing_that_panics_is_recorded_as_one_that_does_not_draw() {
+        let home = Fixture::new();
+        home.entry("a.desktop", "Icon=breaks\n");
+        home.write(
+            "home/.local/share/icons/hicolor/scalable/apps/breaks.svg",
+            RED_SVG.replace("<rect", "<!-- PANIC --><rect"),
+        );
+        // A second file of the same name, which a failed one falls back to.
+        home.write("pixmaps/breaks.png", png(8, 8, [6, 6, 6, 255]));
+        let mut places = home.places();
+        places.draw = panics;
+        let first = reply(&places, PATH).unwrap();
+        assert_eq!(centre(&pixels(&first, "breaks")), [6, 6, 6, 255]);
+        let key = home.home().join(".local/share/icons/hicolor/scalable/apps/breaks.svg");
+        let known = DRAWN.lock().unwrap().get_or_insert_default().get(&key).cloned();
+        assert!(matches!(known, Some((_, Known::Drawn(None)))), "not recorded as failed");
+        // Not in flight: nothing is deferred, and the fallback still comes.
+        let second = reply(&places, PATH).unwrap();
+        assert_eq!(second["deferred"], 0);
+        assert_eq!(centre(&pixels(&second, "breaks")), [6, 6, 6, 255]);
+    }
+
+    /// Reads as usual, but first stalls for two seconds over a file whose
+    /// name says so, as a read from a mount that hangs would.
+    fn stalls(file: File, owners: Owners, owner: Owner, max: u64) -> Result<Vec<u8>, String> {
+        let path = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap_or_default();
+        if path.to_string_lossy().contains("stalls") {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        read_owned(file, owners, owner, max)
+    }
+
+    #[test]
+    fn an_icon_whose_read_stalls_holds_no_reply_past_its_time() {
+        let home = Fixture::new();
+        let stalled = home.write("home/mount/stalls.svg", RED_SVG);
+        home.entry("a.desktop", &format!("Icon={}\n", stalled.display()));
+        home.entry("b.desktop", "Icon=fine\n");
+        home.write("pixmaps/fine.svg", RED_SVG);
+        let mut places = home.places();
+        places.draw_budget = Duration::from_millis(200);
+        places.read = stalls;
+        let first = quick_reply(&places);
+        assert_eq!(first["icons"], json!({}));
+        assert_eq!(first["deferred"], 2);
+        // The next request is answered at once, and the stalled read is not started again.
+        let second = quick_reply(&places);
+        assert_eq!(second["icons"].get(stalled.to_str().unwrap()), None);
+        assert_eq!(centre(&pixels(&second, "fine")), [255, 0, 0, 255]);
+        assert_eq!(second["deferred"], 1);
     }
 }

@@ -55,7 +55,8 @@ name but for hidden ones, it looks for a PNG or an SVG in the person's
 `~/.local/share/icons`, then `/usr/local/share/icons` and `/usr/share/icons`:
 in the hicolor theme's `scalable/apps`, then each of its PNG sizes, from 48
 up to 1024 and then down to 16, then as a file of its own; then in
-`/usr/share/pixmaps`. Or it takes the full path `Icon=` gives. A PNG file may
+`/usr/share/pixmaps`. Or it takes the full path `Icon=` gives, if that is in
+the person's home or one of those icon folders, and nowhere else. A PNG file may
 be at most 1 MiB and 1024 pixels on a side, and an SVG file at most 256 KiB.
 In the system's folders, which only root may change, a symlink is followed
 to a file root owns. In the person's folder and on a full path no symlink is
@@ -67,15 +68,20 @@ RGBA, base64, by its `Icon=` value, at most 128 of them.
 The request never holds the launcher service for long. It looks up at most
 512 icon names. A name found in no icon folder is remembered, and costs no
 lookup until a file is added to or removed from one of the folders it is
-looked for in. Each icon is drawn on a thread of its own, and one reply waits
-for drawing 300 ms in all. An icon not drawn by then is left out and counted
-in `deferred`; its drawing goes on, is not started again while it runs, and
-records what it drew, so a later reply has it. What is drawn is remembered for
-that version of its file. A file that cannot be drawn, or whose drawing took
-longer than 300 ms itself, is remembered as such, and not tried again. At
-most four drawings run on after their replies stopped waiting; past that,
-none is started until one ends. The whole reply is at most 4 MiB. What does not fit is left
-out, and `omitted` counts the entries left out for the reply's bounds.
+looked for in. Each icon file is read and drawn on a thread of its own, so a
+read that stalls holds that thread and not the launcher service, and one
+reply waits for reading and drawing 300 ms in all. An icon not drawn by then
+is left out and counted in `deferred`; its drawing goes on, is not started
+again while it runs, and records what it drew, so a later reply has it. What
+is drawn is remembered for that version of its file. A file that cannot be
+read or drawn, whose reading and drawing took longer than 300 ms themselves,
+or whose thread ended in a panic, is remembered as such, and not tried
+again. At most four drawings run on after their replies stopped waiting;
+past that, none is started until one ends. The person's entries and the
+icon folders are still read on the launcher service's own thread, so a home
+on a file system that stalls can still hold it. The whole reply is at most
+4 MiB. What does not fit is left out, and `omitted` counts the entries left
+out for the reply's bounds.
 
 ## Build and test
 
