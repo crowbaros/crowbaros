@@ -3,15 +3,12 @@
 
 use crate::Settings;
 use crate::async_state::AsyncState;
-use crate::bluetooth::{
-    BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState,
-};
+use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
 use crate::pages::SettingsPage;
 use crate::pages::common::{message_card, page_button, page_header, tab_focus, unavailable_card};
 use crate::theme::Palette;
 use crowbar_ui::{
-    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_TECHNICAL, action_chip, badge, card,
-    divider, section_header,
+    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
 };
 use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
@@ -141,13 +138,7 @@ impl BluetoothPage {
         .detach();
     }
 
-    fn adapter_card(
-        &self,
-        adapter: &BluetoothAdapter,
-        p: Palette,
-        window: &Window,
-        cx: &Context<Settings>,
-    ) -> Div {
+    fn adapter_card(&self, adapter: &BluetoothAdapter, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let adapter_path_power = adapter.path.clone();
         let next_power = !adapter.powered;
         let adapter_path_scan = adapter.path.clone();
@@ -179,11 +170,7 @@ impl BluetoothPage {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(adapter.alias.clone()),
                                 )
-                                .child(badge(
-                                    if adapter.powered { "On" } else { "Off" },
-                                    p,
-                                    adapter.powered,
-                                )),
+                                .child(badge(if adapter.powered { "On" } else { "Off" }, p, adapter.powered)),
                         )
                         .child(
                             div()
@@ -202,11 +189,7 @@ impl BluetoothPage {
                             page_button(
                                 "bluetooth-scan",
                                 &self.scan_focus,
-                                if adapter.discovering {
-                                    "Stop scan"
-                                } else {
-                                    "Scan"
-                                },
+                                if adapter.discovering { "Stop scan" } else { "Scan" },
                                 p,
                                 window,
                                 adapter.discovering,
@@ -259,13 +242,11 @@ impl BluetoothPage {
                                 .bg(rgb(if adapter.powered { p.accent } else { p.line }))
                                 .when(adapter.powered, |d| d.justify_end())
                                 .cursor_pointer()
-                                .child(div().size(px(18.)).rounded_full().bg(rgb(
-                                    if adapter.powered {
-                                        p.on_accent
-                                    } else {
-                                        p.text
-                                    },
-                                )))
+                                .child(div().size(px(18.)).rounded_full().bg(rgb(if adapter.powered {
+                                    p.on_accent
+                                } else {
+                                    p.text
+                                })))
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     w.focus(&power_focus_click);
                                     let path = adapter_path_power.clone();
@@ -371,26 +352,24 @@ impl BluetoothPage {
                             .items_center()
                             .gap_2()
                             .when(device.paired, |d| {
-                                d.child(
-                                    action_chip(("bt-forget", i), "Forget", p, false).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            let ap = adapter_path.clone();
-                                            let dp = dev_path_forget.clone();
-                                            let name = dev_name_forget.clone();
-                                            this.pages.bluetooth.mutate_bluetooth(
-                                                "forget",
-                                                format!("Forgetting {name}…"),
-                                                format!("Forgot {name}."),
-                                                move |b| b.forget(&ap, &dp),
-                                                cx,
-                                            );
-                                        }),
-                                    ),
-                                )
+                                d.child(action_chip(("bt-forget", i), "Forget", p, false).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        let ap = adapter_path.clone();
+                                        let dp = dev_path_forget.clone();
+                                        let name = dev_name_forget.clone();
+                                        this.pages.bluetooth.mutate_bluetooth(
+                                            "forget",
+                                            format!("Forgetting {name}…"),
+                                            format!("Forgot {name}."),
+                                            move |b| b.forget(&ap, &dp),
+                                            cx,
+                                        );
+                                    },
+                                )))
                             })
                             .child(if device.connected {
-                                action_chip(("bt-disconnect", i), "Disconnect", p, false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                action_chip(("bt-disconnect", i), "Disconnect", p, false).on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         let dp = dev_path.clone();
                                         let name = dev_name.clone();
                                         this.pages.bluetooth.mutate_bluetooth(
@@ -400,11 +379,11 @@ impl BluetoothPage {
                                             move |b| b.disconnect(&dp),
                                             cx,
                                         );
-                                    }),
-                                )
+                                    },
+                                ))
                             } else if device.paired {
-                                action_chip(("bt-connect", i), "Connect", p, true).on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                action_chip(("bt-connect", i), "Connect", p, true).on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         let dp = dev_path.clone();
                                         let name = dev_name.clone();
                                         this.pages.bluetooth.mutate_bluetooth(
@@ -414,8 +393,8 @@ impl BluetoothPage {
                                             move |b| b.connect(&dp),
                                             cx,
                                         );
-                                    }),
-                                )
+                                    },
+                                ))
                             } else {
                                 action_chip(("bt-pair", i), "Pair", p, true).on_click(cx.listener(
                                     move |this, _, _, cx| {

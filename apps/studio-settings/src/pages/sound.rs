@@ -8,8 +8,7 @@ use crate::pages::common::{message_card, page_header, tab_focus, unavailable_car
 use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
 use crate::theme::Palette;
 use crowbar_ui::{
-    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, action_chip, badge, card, divider,
-    section_header,
+    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, action_chip, badge, card, divider, section_header,
 };
 use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
 use std::sync::{Arc, mpsc};
@@ -122,15 +121,10 @@ impl SoundState {
         self.async_state.begin_mutation(self.async_state.status.clone())
     }
 
-    pub fn finish_mutation(
-        &mut self,
-        op: AudioOp,
-        result: Result<SoundSnapshot, SoundError>,
-    ) -> Result<(), String> {
+    pub fn finish_mutation(&mut self, op: AudioOp, result: Result<SoundSnapshot, SoundError>) -> Result<(), String> {
         match result {
             Ok(snapshot) => {
-                self.async_state
-                    .finish_mutation_ok(snapshot, op.done_status());
+                self.async_state.finish_mutation_ok(snapshot, op.done_status());
                 Ok(())
             }
             Err(err) => {
@@ -243,10 +237,7 @@ impl SoundPage {
             let _ = this.update(cx, |this, cx| {
                 match this.pages.sound.state.finish_mutation(op, result) {
                     Ok(()) => log::info!("STUDIO event=sound-updated id={id} op={}", op.log_name()),
-                    Err(msg) => log::warn!(
-                        "STUDIO event=sound-update-failed id={id} op={} {msg}",
-                        op.log_name()
-                    ),
+                    Err(msg) => log::warn!("STUDIO event=sound-update-failed id={id} op={} {msg}", op.log_name()),
                 }
                 cx.notify();
             });
@@ -292,12 +283,9 @@ impl SoundPage {
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.85))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.sound.mutate_sound(
-                            id,
-                            AudioOp::Volume,
-                            move |b| b.set_volume(id, step_vol),
-                            cx,
-                        );
+                        this.pages
+                            .sound
+                            .mutate_sound(id, AudioOp::Volume, move |b| b.set_volume(id, step_vol), cx);
                     })),
             );
         }
@@ -338,12 +326,9 @@ impl SoundPage {
                     } else {
                         action_chip((kind.default_id(), index), "Set default", p, false)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages.sound.mutate_sound(
-                                    id,
-                                    AudioOp::Default,
-                                    move |b| b.set_default(id),
-                                    cx,
-                                );
+                                this.pages
+                                    .sound
+                                    .mutate_sound(id, AudioOp::Default, move |b| b.set_default(id), cx);
                             }))
                             .into_any_element()
                     }),
@@ -390,27 +375,16 @@ impl SoundPage {
                             .font_family(FONT_MONO)
                             .text_size(px(TEXT_SUPPORTING))
                             .text_color(rgb(if muted { p.muted } else { p.text }))
-                            .child(if muted {
-                                "Muted".to_string()
-                            } else {
-                                format!("{pct}%")
-                            }),
+                            .child(if muted { "Muted".to_string() } else { format!("{pct}%") }),
                     )
                     .child(
-                        action_chip(
-                            (kind.mute_id(), index),
-                            if muted { "Unmute" } else { "Mute" },
-                            p,
-                            muted,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pages.sound.mutate_sound(
-                                id,
-                                AudioOp::Mute,
-                                move |b| b.set_mute(id, !muted),
-                                cx,
-                            );
-                        })),
+                        action_chip((kind.mute_id(), index), if muted { "Unmute" } else { "Mute" }, p, muted).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.pages
+                                    .sound
+                                    .mutate_sound(id, AudioOp::Mute, move |b| b.set_mute(id, !muted), cx);
+                            }),
+                        ),
                     ),
             )
     }
@@ -543,12 +517,10 @@ impl SettingsPage for SoundPage {
                 in_card = in_card.child(self.audio_endpoint_row(EndpointKind::Source, i, source, p, cx));
             }
         }
-        page.child(in_card).child(
-            div()
-                .text_size(px(TEXT_SUPPORTING))
-                .text_color(rgb(p.muted))
-                .child("Volume and mute changes apply immediately and stay in sync with keyboard media keys and the shell."),
-        )
+        page.child(in_card)
+            .child(div().text_size(px(TEXT_SUPPORTING)).text_color(rgb(p.muted)).child(
+                "Volume and mute changes apply immediately and stay in sync with keyboard media keys and the shell.",
+            ))
     }
 }
 

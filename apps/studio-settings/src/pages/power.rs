@@ -6,9 +6,7 @@ use crate::async_state::AsyncState;
 use crate::fulcrum::FulcrumControl;
 use crate::pages::SettingsPage;
 use crate::pages::common::{message_card, page_header, tab_focus};
-use crate::power_config::{
-    self, LOCK_TIMEOUTS, PowerSettings, SUSPEND_TIMEOUTS, format_timeout,
-};
+use crate::power_config::{self, LOCK_TIMEOUTS, PowerSettings, SUSPEND_TIMEOUTS, format_timeout};
 use crate::theme::Palette;
 use crowbar_ui::{action_chip, badge, card, divider, section_header};
 use gpui::{Context, Div, FocusHandle, Window, div, prelude::*};
@@ -33,10 +31,7 @@ impl PowerState {
     }
 
     pub fn current(&self) -> PowerSettings {
-        self.async_state
-            .value()
-            .map(|d| d.settings.clone())
-            .unwrap_or_default()
+        self.async_state.value().map(|d| d.settings.clone()).unwrap_or_default()
     }
 
     pub fn is_live(&self) -> bool {
@@ -136,8 +131,7 @@ impl PowerPage {
         let fulcrum = Arc::clone(&self.fulcrum);
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            power_config::apply_and_save_with(fulcrum.as_ref(), None, &clean)
-                .map(|live| (clean, live))
+            power_config::apply_and_save_with(fulcrum.as_ref(), None, &clean).map(|live| (clean, live))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -296,20 +290,24 @@ impl SettingsPage for PowerPage {
                     )),
             )
             .child(divider(p))
-            .child(div().flex().flex_wrap().gap_2().children(
-                SUSPEND_TIMEOUTS.into_iter().enumerate().map(|(i, (secs, label))| {
-                    let selected = current.suspend_after_secs == secs;
-                    let next_cfg = PowerSettings {
-                        suspend_after_secs: secs,
-                        ..current.clone()
-                    };
-                    action_chip(("power-suspend", i), label, p, selected).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.pages.power.apply_settings(next_cfg.clone(), cx);
-                        },
-                    ))
-                }),
-            ));
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(SUSPEND_TIMEOUTS.into_iter().enumerate().map(|(i, (secs, label))| {
+                        let selected = current.suspend_after_secs == secs;
+                        let next_cfg = PowerSettings {
+                            suspend_after_secs: secs,
+                            ..current.clone()
+                        };
+                        action_chip(("power-suspend", i), label, p, selected).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.pages.power.apply_settings(next_cfg.clone(), cx);
+                            },
+                        ))
+                    })),
+            );
 
         page.child(lock_card).child(suspend_card)
     }
@@ -332,10 +330,7 @@ mod tests {
         fn new(label: &str) -> Self {
             static SEQ: AtomicUsize = AtomicUsize::new(0);
             let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "cb-power-page-{}-{label}-{id}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir().join(format!("cb-power-page-{}-{label}-{id}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             Self(dir)
         }
@@ -407,8 +402,7 @@ mod tests {
             suspend_after_secs: 3600,
         };
         let clean = state.begin_apply(next).unwrap();
-        let res = power_config::apply_and_save_with(&fulcrum, Some(&cfg_path), &clean)
-            .map(|l| (clean, l));
+        let res = power_config::apply_and_save_with(&fulcrum, Some(&cfg_path), &clean).map(|l| (clean, l));
         assert_eq!(
             state.finish_apply(res),
             Ok(power_config::ApplyOutcome {
@@ -418,7 +412,10 @@ mod tests {
         );
         assert_eq!(state.footer_status(), "Power & lock timers updated live.");
         assert_eq!(state.current().lock_after_secs, 900);
-        assert_eq!(power_config::load_from(&cfg_path).unwrap().unwrap().lock_after_secs, 900);
+        assert_eq!(
+            power_config::load_from(&cfg_path).unwrap().unwrap().lock_after_secs,
+            900
+        );
 
         // Bridge error surfaces cleanly without overwriting committed state.
         let failing = LiveFulcrum {
@@ -426,8 +423,7 @@ mod tests {
             fail_configure: true,
         };
         let clean2 = state.begin_apply(PowerSettings::default()).unwrap();
-        let err = power_config::apply_and_save_with(&failing, Some(&cfg_path), &clean2)
-            .map(|l| (clean2, l));
+        let err = power_config::apply_and_save_with(&failing, Some(&cfg_path), &clean2).map(|l| (clean2, l));
         assert!(state.finish_apply(err).is_err());
         assert_eq!(state.async_state.error(), Some("bridge refused timer"));
         assert_eq!(
@@ -451,17 +447,13 @@ mod tests {
             ..state.current()
         };
         let clean3 = state.begin_apply(live_next).unwrap();
-        let partial = power_config::apply_and_save_with(&fulcrum, Some(&bad_cfg), &clean3)
-            .map(|o| (clean3, o));
+        let partial = power_config::apply_and_save_with(&fulcrum, Some(&bad_cfg), &clean3).map(|o| (clean3, o));
         let outcome = state.finish_apply(partial).unwrap();
         assert!(outcome.live);
         assert!(outcome.save_error.is_some());
         assert_eq!(state.current().lock_after_secs, 1800);
         assert_eq!(state.current().suspend_after_secs, 3600);
         assert!(state.async_state.error().is_some());
-        assert_eq!(
-            state.footer_status(),
-            "Power timers applied live; could not save."
-        );
+        assert_eq!(state.footer_status(), "Power timers applied live; could not save.");
     }
 }

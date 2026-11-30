@@ -8,8 +8,7 @@ use crate::pages::SettingsPage;
 use crate::pages::common::{message_card, page_header, tab_focus};
 use crate::theme::Palette;
 use crowbar_ui::{
-    FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card, divider,
-    section_header,
+    FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
 };
 use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
 
@@ -50,10 +49,8 @@ impl DefaultAppsState {
     ) -> Result<(), String> {
         match result {
             Ok(categories) => {
-                self.async_state.finish_mutation_ok(
-                    categories,
-                    format!("Default {} set to {app_name}.", category.label()),
-                );
+                self.async_state
+                    .finish_mutation_ok(categories, format!("Default {} set to {app_name}.", category.label()));
                 Ok(())
             }
             Err(err) => {
@@ -113,15 +110,8 @@ impl DefaultAppsPage {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                match this
-                    .pages
-                    .default_apps
-                    .state
-                    .finish_update(category, &app_name, result)
-                {
-                    Ok(()) => log::info!(
-                        "STUDIO event=default-app-saved category={category:?} desktop={desktop_id}"
-                    ),
+                match this.pages.default_apps.state.finish_update(category, &app_name, result) {
+                    Ok(()) => log::info!("STUDIO event=default-app-saved category={category:?} desktop={desktop_id}"),
                     Err(err) => {
                         log::warn!("STUDIO event=default-app-failed category={category:?} {err}")
                     }
@@ -222,10 +212,7 @@ impl SettingsPage for DefaultAppsPage {
         );
 
         for (ci, cat) in self.state.categories().iter().enumerate() {
-            let current_badge = cat
-                .current
-                .clone()
-                .unwrap_or_else(|| "Not set".to_string());
+            let current_badge = cat.current.clone().unwrap_or_else(|| "Not set".to_string());
             let mut chips = div().flex().flex_wrap().gap_2();
             if cat.candidates.is_empty() {
                 chips = chips.child(
@@ -241,20 +228,13 @@ impl SettingsPage for DefaultAppsPage {
                     let id = candidate.desktop_id.clone();
                     let name = candidate.name.clone();
                     chips = chips.child(
-                        action_chip(
-                            ("default-app", ci * 100 + ai),
-                            candidate.name.clone(),
-                            p,
-                            selected,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pages.default_apps.update_default_app(
-                                category,
-                                id.clone(),
-                                name.clone(),
-                                cx,
-                            );
-                        })),
+                        action_chip(("default-app", ci * 100 + ai), candidate.name.clone(), p, selected).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.pages
+                                    .default_apps
+                                    .update_default_app(category, id.clone(), name.clone(), cx);
+                            }),
+                        ),
                     );
                 }
             }
@@ -312,10 +292,7 @@ mod tests {
         fn new(label: &str) -> Self {
             static SEQ: AtomicUsize = AtomicUsize::new(0);
             let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "cb-defaults-page-{}-{label}-{id}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir().join(format!("cb-defaults-page-{}-{label}-{id}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             Self(dir)
         }
@@ -353,8 +330,7 @@ mod tests {
 
         assert!(state.begin_update(AppCategory::Browser, "Firefox"));
         assert!(!state.begin_update(AppCategory::Browser, "Other"));
-        default_apps::set_category_default_at(&user_mime, AppCategory::Browser, "firefox.desktop")
-            .unwrap();
+        default_apps::set_category_default_at(&user_mime, AppCategory::Browser, "firefox.desktop").unwrap();
         let reloaded = default_apps::load_default_apps_from(&paths);
         assert!(
             state
@@ -362,9 +338,6 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(state.footer_status(), "Default Web Browser set to Firefox.");
-        assert_eq!(
-            state.categories()[0].current.as_deref(),
-            Some("firefox.desktop")
-        );
+        assert_eq!(state.categories()[0].current.as_deref(), Some("firefox.desktop"));
     }
 }

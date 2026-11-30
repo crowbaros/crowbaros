@@ -2446,7 +2446,11 @@ mod tests {
             MockLauncher::ok(),
         );
         assert!(blocked_ctrl.error.is_some());
-        assert!(blocked_ctrl.toggle_pin_current(Some(dir.path().to_path_buf())).is_none());
+        assert!(
+            blocked_ctrl
+                .toggle_pin_current(Some(dir.path().to_path_buf()))
+                .is_none()
+        );
         assert!(blocked_ctrl.saved.pinned.is_empty());
         assert!(blocked_ctrl.status.is_none());
 
@@ -2471,7 +2475,10 @@ mod tests {
         assert!(ctrl.status.is_none());
 
         assert!(ctrl.toggle_pin_current(Some(first_pin)).is_some());
-        assert!(ctrl.error.is_none(), "successful unpin must clear prior pin-limit error");
+        assert!(
+            ctrl.error.is_none(),
+            "successful unpin must clear prior pin-limit error"
+        );
         assert!(ctrl.status.as_deref().is_some_and(|s| s.starts_with("Unpinned")));
     }
 }

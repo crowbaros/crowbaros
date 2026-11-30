@@ -25,9 +25,7 @@ pub enum ButtonVariant {
 /// Key-repeat events (`is_held == true`) are ignored so holding Enter/Space cannot fire a button
 /// repeatedly or activate a second button after focus moves.
 pub fn is_activate_key(event: &KeyDownEvent) -> bool {
-    !event.is_held
-        && !event.keystroke.modifiers.modified()
-        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+    !event.is_held && !event.keystroke.modifiers.modified() && matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 
 /// Attach pointer click and keyboard (`Enter`/`Space`) activation to any stateful GPUI element.

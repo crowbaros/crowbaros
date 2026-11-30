@@ -35,10 +35,7 @@ pub struct SoundSnapshot {
 
 impl SoundSnapshot {
     pub fn default_sink(&self) -> Option<&AudioEndpoint> {
-        self.sinks
-            .iter()
-            .find(|s| s.is_default)
-            .or_else(|| self.sinks.first())
+        self.sinks.iter().find(|s| s.is_default).or_else(|| self.sinks.first())
     }
 }
 
@@ -100,9 +97,7 @@ enum Section {
 }
 
 fn strip_tree_prefix(line: &str) -> &str {
-    line.trim_start_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '│' | '├' | '└' | '─' | '|' | '-' | '`')
-    })
+    line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '├' | '└' | '─' | '|' | '-' | '`'))
 }
 
 fn parse_endpoint_line(line: &str) -> Option<AudioEndpoint> {
@@ -154,9 +149,7 @@ pub fn format_wpctl_volume(volume: f32) -> String {
 
 pub fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError> {
     if !raw.contains("PipeWire") && !raw.contains("Audio") {
-        return Err(SoundError::Unavailable(
-            "PipeWire audio service is not running.".into(),
-        ));
+        return Err(SoundError::Unavailable("PipeWire audio service is not running.".into()));
     }
 
     let mut section = Section::None;
@@ -185,10 +178,7 @@ pub fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError> {
             section = Section::Sources;
             continue;
         }
-        if stripped.starts_with("Devices:")
-            || stripped.starts_with("Filters:")
-            || stripped.starts_with("Streams:")
-        {
+        if stripped.starts_with("Devices:") || stripped.starts_with("Filters:") || stripped.starts_with("Streams:") {
             section = Section::Audio;
             continue;
         }
@@ -221,13 +211,8 @@ pub fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
     })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("Could not connect")
-            || stderr.contains("No such file")
-            || stderr.trim().is_empty()
-        {
-            return Err(SoundError::Unavailable(
-                "PipeWire audio service is not running.".into(),
-            ));
+        if stderr.contains("Could not connect") || stderr.contains("No such file") || stderr.trim().is_empty() {
+            return Err(SoundError::Unavailable("PipeWire audio service is not running.".into()));
         }
         return Err(SoundError::Failed(format!(
             "Could not query PipeWire audio state: {}",

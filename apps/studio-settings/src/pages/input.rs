@@ -4,16 +4,11 @@
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::fulcrum::FulcrumControl;
-use crate::input_config::{
-    self, InputSettings, LAYOUTS, POINTER_SPEEDS, REPEAT_DELAYS, REPEAT_RATES,
-};
+use crate::input_config::{self, InputSettings, LAYOUTS, POINTER_SPEEDS, REPEAT_DELAYS, REPEAT_RATES};
 use crate::pages::SettingsPage;
 use crate::pages::common::{message_card, page_header, tab_focus, toggle_pill};
 use crate::theme::Palette;
-use crowbar_ui::{
-    FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, card, divider,
-    section_header,
-};
+use crowbar_ui::{FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, card, divider, section_header};
 use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
@@ -36,10 +31,7 @@ impl InputState {
     }
 
     pub fn current(&self) -> InputSettings {
-        self.async_state
-            .value()
-            .map(|d| d.settings.clone())
-            .unwrap_or_default()
+        self.async_state.value().map(|d| d.settings.clone()).unwrap_or_default()
     }
 
     pub fn is_live(&self) -> bool {
@@ -142,8 +134,7 @@ impl InputPage {
         let fulcrum = Arc::clone(&self.fulcrum);
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            input_config::apply_and_save_with(fulcrum.as_ref(), None, &clean)
-                .map(|live| (clean, live))
+            input_config::apply_and_save_with(fulcrum.as_ref(), None, &clean).map(|live| (clean, live))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -284,20 +275,24 @@ impl SettingsPage for InputPage {
                                     .child(format!("xkb: {}", current.layout)),
                             ),
                     )
-                    .child(div().flex().flex_wrap().gap_2().children(
-                        LAYOUTS.into_iter().enumerate().map(|(i, (code, label))| {
-                            let selected = current.layout == code;
-                            let next_cfg = InputSettings {
-                                layout: code.to_string(),
-                                ..current.clone()
-                            };
-                            action_chip(("input-layout", i), label, p, selected).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.pages.input.apply_settings(next_cfg.clone(), cx);
-                                }),
-                            )
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(LAYOUTS.into_iter().enumerate().map(|(i, (code, label))| {
+                                let selected = current.layout == code;
+                                let next_cfg = InputSettings {
+                                    layout: code.to_string(),
+                                    ..current.clone()
+                                };
+                                action_chip(("input-layout", i), label, p, selected).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.pages.input.apply_settings(next_cfg.clone(), cx);
+                                    },
+                                ))
+                            })),
+                    ),
             )
             .child(divider(p))
             .child(
@@ -325,19 +320,24 @@ impl SettingsPage for InputPage {
                                     .child(format!("{} keys / sec", current.repeat_rate)),
                             ),
                     )
-                    .child(div().flex().flex_wrap().gap_2().children(
-                        REPEAT_RATES.into_iter().enumerate().map(|(i, rate)| {
-                            let selected = current.repeat_rate == rate;
-                            let next_cfg = InputSettings {
-                                repeat_rate: rate,
-                                ..current.clone()
-                            };
-                            action_chip(("input-rate", i), format!("{rate}/s"), p, selected)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pages.input.apply_settings(next_cfg.clone(), cx);
-                                }))
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(REPEAT_RATES.into_iter().enumerate().map(|(i, rate)| {
+                                let selected = current.repeat_rate == rate;
+                                let next_cfg = InputSettings {
+                                    repeat_rate: rate,
+                                    ..current.clone()
+                                };
+                                action_chip(("input-rate", i), format!("{rate}/s"), p, selected).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.pages.input.apply_settings(next_cfg.clone(), cx);
+                                    },
+                                ))
+                            })),
+                    ),
             )
             .child(divider(p))
             .child(
@@ -365,19 +365,24 @@ impl SettingsPage for InputPage {
                                     .child(format!("{} ms before repeating", current.repeat_delay)),
                             ),
                     )
-                    .child(div().flex().flex_wrap().gap_2().children(
-                        REPEAT_DELAYS.into_iter().enumerate().map(|(i, delay)| {
-                            let selected = current.repeat_delay == delay;
-                            let next_cfg = InputSettings {
-                                repeat_delay: delay,
-                                ..current.clone()
-                            };
-                            action_chip(("input-delay", i), format!("{delay} ms"), p, selected)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pages.input.apply_settings(next_cfg.clone(), cx);
-                                }))
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(REPEAT_DELAYS.into_iter().enumerate().map(|(i, delay)| {
+                                let selected = current.repeat_delay == delay;
+                                let next_cfg = InputSettings {
+                                    repeat_delay: delay,
+                                    ..current.clone()
+                                };
+                                action_chip(("input-delay", i), format!("{delay} ms"), p, selected).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.pages.input.apply_settings(next_cfg.clone(), cx);
+                                    }),
+                                )
+                            })),
+                    ),
             );
 
         let nat = current.natural_scroll;
@@ -422,20 +427,24 @@ impl SettingsPage for InputPage {
                                     .child(format!("Offset {:+}", current.pointer_speed)),
                             ),
                     )
-                    .child(div().flex().flex_wrap().gap_2().children(
-                        POINTER_SPEEDS.into_iter().enumerate().map(|(i, (speed, label))| {
-                            let selected = current.pointer_speed == speed;
-                            let next_cfg = InputSettings {
-                                pointer_speed: speed,
-                                ..current.clone()
-                            };
-                            action_chip(("input-speed", i), label, p, selected).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.pages.input.apply_settings(next_cfg.clone(), cx);
-                                }),
-                            )
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(POINTER_SPEEDS.into_iter().enumerate().map(|(i, (speed, label))| {
+                                let selected = current.pointer_speed == speed;
+                                let next_cfg = InputSettings {
+                                    pointer_speed: speed,
+                                    ..current.clone()
+                                };
+                                action_chip(("input-speed", i), label, p, selected).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.pages.input.apply_settings(next_cfg.clone(), cx);
+                                    },
+                                ))
+                            })),
+                    ),
             )
             .child(divider(p))
             .child(
@@ -505,10 +514,7 @@ mod tests {
         fn new(label: &str) -> Self {
             static SEQ: AtomicUsize = AtomicUsize::new(0);
             let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "cb-input-page-{}-{label}-{id}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir().join(format!("cb-input-page-{}-{label}-{id}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             Self(dir)
         }
@@ -577,8 +583,7 @@ mod tests {
             ..InputSettings::default()
         };
         let clean = state.begin_apply(next).unwrap();
-        let res = input_config::apply_and_save_with(&offline, Some(&cfg_path), &clean)
-            .map(|l| (clean, l));
+        let res = input_config::apply_and_save_with(&offline, Some(&cfg_path), &clean).map(|l| (clean, l));
         assert_eq!(
             state.finish_apply(res),
             Ok(input_config::ApplyOutcome {
@@ -600,8 +605,7 @@ mod tests {
             ..state.current()
         };
         let clean2 = state.begin_apply(rejected).unwrap();
-        let err = input_config::apply_and_save_with(&rejecting, Some(&cfg_path), &clean2)
-            .map(|l| (clean2, l));
+        let err = input_config::apply_and_save_with(&rejecting, Some(&cfg_path), &clean2).map(|l| (clean2, l));
         assert!(state.finish_apply(err).is_err());
         assert_eq!(state.async_state.error(), Some("bridge rejected layout"));
         assert_eq!(
@@ -624,16 +628,12 @@ mod tests {
             ..state.current()
         };
         let clean3 = state.begin_apply(live_next).unwrap();
-        let partial = input_config::apply_and_save_with(&live_ok, Some(&bad_cfg), &clean3)
-            .map(|o| (clean3, o));
+        let partial = input_config::apply_and_save_with(&live_ok, Some(&bad_cfg), &clean3).map(|o| (clean3, o));
         let outcome = state.finish_apply(partial).unwrap();
         assert!(outcome.live);
         assert!(outcome.save_error.is_some());
         assert_eq!(state.current().layout, "gb");
         assert!(state.async_state.error().is_some());
-        assert_eq!(
-            state.footer_status(),
-            "Input settings applied live; could not save."
-        );
+        assert_eq!(state.footer_status(), "Input settings applied live; could not save.");
     }
 }

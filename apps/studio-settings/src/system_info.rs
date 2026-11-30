@@ -58,11 +58,7 @@ pub fn parse_meminfo(text: &str) -> String {
     match (total_kb, avail_kb) {
         (Some(total), Some(avail)) => {
             let used = total.saturating_sub(avail);
-            format!(
-                "{} / {} used",
-                format_bytes(used * 1024),
-                format_bytes(total * 1024)
-            )
+            format!("{} / {} used", format_bytes(used * 1024), format_bytes(total * 1024))
         }
         (Some(total), None) => format_bytes(total * 1024),
         _ => "Unknown".into(),
@@ -93,10 +89,7 @@ fn detect_gpu() -> String {
         let dev = entry.path().join("device");
         let driver = fs::read_to_string(dev.join("uevent"))
             .ok()
-            .and_then(|text| {
-                text.lines()
-                    .find_map(|l| l.strip_prefix("DRIVER=").map(str::to_string))
-            });
+            .and_then(|text| text.lines().find_map(|l| l.strip_prefix("DRIVER=").map(str::to_string)));
         let vendor = fs::read_to_string(dev.join("vendor"))
             .ok()
             .map(|s| s.trim().to_ascii_lowercase());
@@ -135,11 +128,7 @@ fn detect_root_disk() -> String {
         && let (Ok(total), Ok(used)) = (cols[2].parse::<u64>(), cols[3].parse::<u64>())
     {
         let fstype = cols[1];
-        return format!(
-            "{} / {} ({fstype})",
-            format_bytes(used),
-            format_bytes(total)
-        );
+        return format!("{} / {} ({fstype})", format_bytes(used), format_bytes(total));
     }
     "Unknown".into()
 }

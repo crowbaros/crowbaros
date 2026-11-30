@@ -123,10 +123,7 @@ impl SettingsPage for AboutPage {
                 ("Graphics", info.gpu.clone()),
                 ("Root Storage", info.disk.clone()),
             ];
-            let mut c = card(p)
-                .p_4()
-                .gap_2()
-                .child(section_header("This Machine", None, p));
+            let mut c = card(p).p_4().gap_2().child(section_header("This Machine", None, p));
             for (label, value) in rows {
                 c = c.child(divider(p)).child(
                     div()
@@ -135,12 +132,7 @@ impl SettingsPage for AboutPage {
                         .items_center()
                         .justify_between()
                         .gap_4()
-                        .child(
-                            div()
-                                .text_size(px(TEXT_LABEL))
-                                .text_color(rgb(p.muted))
-                                .child(label),
-                        )
+                        .child(div().text_size(px(TEXT_LABEL)).text_color(rgb(p.muted)).child(label))
                         .child(
                             div()
                                 .font_family(FONT_MONO)
