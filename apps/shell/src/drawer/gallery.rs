@@ -46,7 +46,7 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 14] = [
+pub const SCENES: [&str; 16] = [
     "thread",
     "request",
     "list",
@@ -59,6 +59,8 @@ pub const SCENES: [&str; 14] = [
     "failed",
     "offline",
     "project",
+    "project-name",
+    "project-folder",
     "delete",
     "long",
 ];
@@ -72,6 +74,8 @@ enum Then {
     Draft(&'static str),
     /// Bring up the picker of Model, effort, and mode.
     Picker,
+    /// Take one of the project popup's ways.
+    ProjectSource(&'static str),
     ProjectName(&'static str),
 }
 
@@ -226,6 +230,9 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
                 }
                 Then::Picker => {
                     let _ = window.update(cx, |view, window, cx| view.toggle_picker(window, cx));
+                }
+                Then::ProjectSource(source) => {
+                    let _ = window.update(cx, |view, window, cx| view.project_pick(source, window, cx));
                 }
                 Then::ProjectName(text) => {
                     let _ = window.update(cx, |view, _, cx| {
@@ -839,10 +846,21 @@ fn scene(name: &str) -> Scene {
         },
         "project" => Scene {
             events: with(settled()),
+            then: vec![action(ThreadAction::AskMakeProject)],
+        },
+        "project-name" => Scene {
+            events: with(settled()),
             then: vec![
                 action(ThreadAction::AskMakeProject),
+                Then::ProjectSource("new"),
                 Then::ProjectName("browser-defaults"),
-                action(ThreadAction::ToggleProjectBrowse),
+            ],
+        },
+        "project-folder" => Scene {
+            events: with(settled()),
+            then: vec![
+                action(ThreadAction::AskMakeProject),
+                Then::ProjectSource("folder"),
                 Then::Event(Box::new(dirs())),
             ],
         },
@@ -861,7 +879,7 @@ fn scene(name: &str) -> Scene {
 mod tests {
     use super::{SCENES, Then, options, scene};
     use crate::{
-        agent::{AgentController, AgentIntent},
+        agent::{AgentController, AgentIntent, ThreadAction},
         appearance::Theme,
     };
 
@@ -883,6 +901,10 @@ mod tests {
                     Then::Intent(intent) => intent,
                     Then::Draft(text) => AgentIntent::DraftChanged(text.into()),
                     Then::Picker => AgentIntent::PickerOpened,
+                    Then::ProjectSource("new") => {
+                        AgentIntent::Action(ThreadAction::PickProjectPlace("~/Projects".into()))
+                    }
+                    Then::ProjectSource(_) => AgentIntent::Action(ThreadAction::ToggleProjectBrowse),
                     Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
                 };
                 let _ = controller.handle_intent(intent);
@@ -895,7 +917,9 @@ mod tests {
                 "offline" => assert!(!state.connected, "{name}"),
                 "commands" | "models" => assert!(controller.menu().is_some(), "{name}"),
                 "picker" => assert_eq!(state.shown_mode().as_deref(), Some("full-access"), "{name}"),
-                "project" => assert!(controller.project_form_open(), "{name}"),
+                "project" | "project-name" | "project-folder" => {
+                    assert!(controller.project_form_open(), "{name}")
+                }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),
                 _ => assert!(!state.turns.is_empty(), "{name}"),
             }

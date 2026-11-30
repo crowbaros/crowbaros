@@ -7,14 +7,14 @@
 use gpui::{prelude::*, *};
 
 use super::{
-    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, code, controls_on_display, place, should_answer_with_alt_digit,
-    should_take_composer_enter,
+    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, code, controls_on_display, place, project_sources,
+    should_answer_with_alt_digit, should_take_composer_enter,
     style::{self, Layout},
     tracked,
 };
 use crate::{
     agent::{
-        self, AgentIntent, AgentRenderSnapshot, ThreadAction, display_folder_path, place_suggestions,
+        self, AgentIntent, AgentRenderSnapshot, ThreadAction, display_folder_path, join_project_place,
         validate_project_form,
     },
     appearance::Palette,
@@ -93,20 +93,6 @@ fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Acts(turn) => format!("acts:{turn}"),
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
         ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
-    }
-}
-
-/// A control that reads as words until the pointer or the keyboard is on
-/// it: for what shows or hides more of the same view.
-pub(crate) fn ghost_colors(p: Palette) -> ButtonColors {
-    ButtonColors {
-        bg: None,
-        border: p.canvas,
-        text: p.muted,
-        focus_bg: None,
-        focus_border: p.focus,
-        hover_bg: Some(style::hover_fill(p)),
-        hover_opacity: None,
     }
 }
 
@@ -243,51 +229,6 @@ impl AgentSurface {
                 if enabled {
                     this.action(action.clone(), w, cx);
                 }
-            }))
-    }
-
-    /// A place the project form offers for the folder: a small pill, apart
-    /// from the buttons that act.
-    fn chip(
-        &self,
-        id: SharedString,
-        label: String,
-        action: ThreadAction,
-        active: bool,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let click = action.clone();
-        let control = control_id(&action);
-        let fill = style::hover_fill(p);
-        div()
-            .id(id)
-            .relative()
-            .tab_index(0)
-            .h(px(24.))
-            .px(px(10.))
-            .rounded_full()
-            .bg(rgb(fill))
-            .border_1()
-            .border_color(if active {
-                rgb(p.focus).into()
-            } else {
-                transparent_black()
-            })
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .font_family("IBM Plex Mono")
-            .text_size(px(style::SMALL))
-            .text_color(rgb(p.text))
-            .focus(move |s| s.border_color(rgb(p.focus)))
-            .when(!active, |chip| chip.hover(move |s| s.border_color(rgb(p.line))))
-            .child(label)
-            .child(tracked(&self.frame, control, true))
-            .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                this.action(action.clone(), w, cx);
             }))
     }
 
@@ -2813,6 +2754,341 @@ impl AgentSurface {
             .child(list)
     }
 
+    /// The popup that makes the thread a project: the ways to do it, then
+    /// the one taken. A new project is named and goes in ~/Projects; a local
+    /// folder is looked for and used as it is.
+    fn project_popup(
+        &self,
+        controller: &AgentRenderSnapshot,
+        column: f32,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = &controller.state;
+        let proj = &controller.project;
+        let home = proj.browse_home.as_deref();
+        let step = self.project_step;
+        let query = self.project_search.read(cx).text().trim().to_lowercase();
+        let rule = style::hairline(p);
+        let busy = state.loading;
+        let heading = |text: String| {
+            div()
+                .px(px(12.))
+                .pt(px(10.))
+                .pb(px(4.))
+                .text_size(px(style::META))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+
+        let (field, field_control) = match step {
+            ProjectStep::Name => (self.project_name_input.clone(), "project-name"),
+            _ => (self.project_search.clone(), "project-search"),
+        };
+        let mut card = div()
+            .id("agent-project")
+            .w(px((column - 2. * style::GUTTER).min(520.)))
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow_md()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, w, cx| {
+                this.action(ThreadAction::CancelMakeProject, w, cx);
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(48.))
+                    .pl(px(6.))
+                    .pr(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .border_b_1()
+                    .border_color(rgb(rule))
+                    .child(
+                        style::icon_button(
+                            "agent-project-back",
+                            "chevron-left",
+                            if step == ProjectStep::Sources { "Close" } else { "Back" },
+                            true,
+                            p,
+                        )
+                        .child(tracked(&self.frame, "project-back".into(), false))
+                        .on_click(cx.listener(|this, _, w, cx| this.project_back(w, cx))),
+                    )
+                    .child(div().relative().flex_1().min_w_0().child(field).child(tracked(
+                        &self.frame,
+                        field_control.into(),
+                        false,
+                    ))),
+            );
+
+        match step {
+            ProjectStep::Sources => {
+                let sources = project_sources(&query);
+                let on = self.project_row.min(sources.len().saturating_sub(1));
+                let mut rows = div().w_full().p(px(6.)).flex().flex_col().gap(px(2.));
+                if sources.is_empty() {
+                    rows = rows.child(
+                        div()
+                            .px(px(8.))
+                            .py(px(6.))
+                            .text_size(px(style::UI))
+                            .text_color(rgb(p.muted))
+                            .child("Nothing by that name. A project starts from a name, or from a folder."),
+                    );
+                }
+                for (at, (key, glyph, name, says)) in sources.into_iter().enumerate() {
+                    rows = rows.child(
+                        div()
+                            .id(SharedString::from(format!("project-source-{key}")))
+                            .relative()
+                            .w_full()
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(px(style::RADIUS_M))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .cursor_pointer()
+                            .when(at == on, |r| r.bg(rgb(p.surface)))
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .child(div().flex_none().child(icon(glyph, p.text, 18.)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(style::BODY))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.text))
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(style::SMALL))
+                                            .text_color(rgb(p.muted))
+                                            .text_ellipsis()
+                                            .child(says),
+                                    ),
+                            )
+                            .child(tracked(&self.frame, format!("project-source:{key}"), false))
+                            .on_click(cx.listener(move |this, _, w, cx| this.project_pick(key, w, cx))),
+                    );
+                }
+                card = card.child(heading("Make this thread a project".into())).child(rows);
+            }
+            ProjectStep::Name => {
+                let name = proj.name.trim();
+                let checked = validate_project_form(&proj.name, &proj.folder, proj.place.as_deref());
+                let can_confirm = state.connected && !busy && !state.mode_locked() && checked.is_ok();
+                let says = match (&checked, name.is_empty()) {
+                    (_, true) => "Type a name. The project is made in ~/Projects.".to_string(),
+                    (Ok(_), _) => format!("Will be made at {}", join_project_place("~/Projects", name)),
+                    (Err(why), _) => why.clone(),
+                };
+                card = card.child(heading("New project".into())).child(
+                    div()
+                        .w_full()
+                        .px(px(12.))
+                        .pb(px(12.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(px(style::UI))
+                                .line_height(px(20.))
+                                .text_color(rgb(if checked.is_err() && !name.is_empty() {
+                                    p.danger()
+                                } else {
+                                    p.muted
+                                }))
+                                .child(says),
+                        )
+                        .child(self.button_styled(
+                            "confirm-make-project-btn",
+                            if busy { "Making project…" } else { "Make project" },
+                            ThreadAction::ConfirmMakeProject,
+                            can_confirm,
+                            true,
+                            p,
+                            cx,
+                        )),
+                );
+            }
+            ProjectStep::Folder => {
+                let mut rows = div()
+                    .id("agent-project-folders")
+                    .w_full()
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .px(px(6.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.));
+                let shown_dir = proj.browse_dir.as_deref().map(|dir| display_folder_path(dir, home));
+                if let Some(dir) = proj.browse_dir.clone() {
+                    if let Some(parent) = proj.browse_parent.clone() {
+                        rows = rows.child(self.folder_row(
+                            "project-dir-parent".into(),
+                            "..".into(),
+                            Some("up one folder"),
+                            ThreadAction::BrowseProjectDir(parent),
+                            p,
+                            cx,
+                        ));
+                    }
+                    let mut listed = 0;
+                    for (ix, entry) in proj.browse_entries.iter().enumerate() {
+                        if !query.is_empty() && !entry.name.to_lowercase().contains(&query) {
+                            continue;
+                        }
+                        listed += 1;
+                        rows = rows.child(self.folder_row(
+                            SharedString::from(format!("project-dir-entry-{ix}")),
+                            format!("{}/", entry.name),
+                            None,
+                            ThreadAction::BrowseProjectDir(entry.path.clone()),
+                            p,
+                            cx,
+                        ));
+                    }
+                    if listed == 0 {
+                        rows = rows.child(
+                            div()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .child(if query.is_empty() {
+                                    "No folders in here."
+                                } else {
+                                    "No folder here has that in its name."
+                                }),
+                        );
+                    }
+                    let can_use = state.connected && !busy && !state.mode_locked();
+                    card = card
+                        .child(heading(format!("Folders in {}", shown_dir.clone().unwrap_or_default())))
+                        .child(rows)
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(12.))
+                                .py(px(10.))
+                                .mt(px(6.))
+                                .border_t_1()
+                                .border_color(rgb(rule))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .id("project-use-folder")
+                                        .relative()
+                                        .flex_none()
+                                        .tab_index(0)
+                                        .h(px(style::CONTROL))
+                                        .px(px(12.))
+                                        .rounded(px(style::RADIUS_S))
+                                        .bg(rgb(p.accent))
+                                        .border_1()
+                                        .border_color(rgb(p.accent))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(style::UI))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.on_accent))
+                                        .focus(move |s| s.border_color(rgb(p.text)))
+                                        .when(can_use, |b| b.cursor_pointer().hover(|s| s.opacity(0.9)))
+                                        .when(!can_use, |b| b.opacity(0.5))
+                                        .child(if busy { "Making project…" } else { "Use this folder" })
+                                        .child(tracked(&self.frame, "project-use-folder".into(), false))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            if can_use {
+                                                // The folder as it is, with nothing in it changed.
+                                                this.action(ThreadAction::UseProjectFolder(dir.clone()), w, cx);
+                                                this.action(ThreadAction::ConfirmMakeProject, w, cx);
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(style::SMALL))
+                                        .text_color(rgb(p.muted))
+                                        .text_ellipsis()
+                                        .child(shown_dir.unwrap_or_default()),
+                                ),
+                        );
+                } else {
+                    card = card.child(heading("Local folder".into())).child(
+                        div()
+                            .px(px(12.))
+                            .pb(px(12.))
+                            .text_size(px(style::UI))
+                            .text_color(rgb(p.muted))
+                            .child(if proj.browse_loading {
+                                "Reading folders…".to_string()
+                            } else if busy {
+                                format!("Making {} a project…", display_folder_path(&proj.folder, home))
+                            } else {
+                                display_folder_path(&proj.folder, home)
+                            }),
+                    );
+                }
+            }
+        }
+        if let Some(err) = proj.error.clone().or_else(|| state.error.clone()) {
+            card = card.child(div().w_full().px(px(12.)).pb(px(12.)).child(failure_card(err, p)));
+        }
+        card = card.child(
+            div()
+                .w_full()
+                .px(px(12.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(rgb(rule))
+                .font_family("IBM Plex Mono")
+                .text_size(px(style::META))
+                .text_color(rgb(p.muted))
+                .child(match step {
+                    ProjectStep::Sources => "↑↓ move   Enter pick   Esc close",
+                    ProjectStep::Name => "Enter make project   Esc back",
+                    ProjectStep::Folder => "Esc back",
+                }),
+        );
+        let _ = window;
+        // A veil over the thread, which stays where it was underneath.
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(rgba((p.canvas << 8) | 0xb0))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(AGENT_HEADER_HEIGHT + 24.))
+            .child(card)
+    }
+
     /// What a block of code needs to draw its controls.
     fn code_view(&self, cx: &Context<Self>) -> CodeView<'_> {
         CodeView {
@@ -3329,7 +3605,7 @@ impl Render for AgentSurface {
         let layout = style::layout_for(window.viewport_size().width.into());
         let split = layout == Layout::Split;
         let showing_project_form = controller.project_form_open;
-        let view = if controller.confirm_delete || showing_project_form {
+        let view = if controller.confirm_delete {
             View::Form
         } else if needs_choice {
             View::Choice
@@ -3403,242 +3679,6 @@ impl Render for AgentSurface {
                             cx,
                         )),
                 );
-        } else if showing_project_form {
-            let proj = &controller.project;
-            let can_confirm = state.connected
-                && !state.loading
-                && !state.mode_locked()
-                && validate_project_form(&proj.name, &proj.folder, proj.place.as_deref()).is_ok();
-            let known_home = proj.browse_home.as_deref();
-            let places = place_suggestions(state, known_home);
-            let mut place_row = div().flex().flex_wrap().gap(px(6.));
-            for place in places {
-                let id = SharedString::from(format!("project-place-btn-{}", place.value));
-                let active = proj.place.as_deref() == Some(place.value.as_str());
-                place_row = place_row.child(self.chip(
-                    id,
-                    place.label,
-                    ThreadAction::PickProjectPlace(place.value),
-                    active,
-                    p,
-                    cx,
-                ));
-            }
-            let label = |text: &'static str| {
-                div()
-                    .text_size(px(style::SMALL))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
-                    .child(text)
-            };
-            let field = |focused: bool| {
-                div()
-                    .relative()
-                    .w_full()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(style::RADIUS_M))
-                    .bg(rgb(field_fill(p)))
-                    .border_1()
-                    .border_color(rgb(if focused { p.focus } else { p.line }))
-            };
-            let name_focused = self.project_name_input.focus_handle(cx).is_focused(window);
-            let folder_focused = self.project_folder_input.focus_handle(cx).is_focused(window);
-            body = body
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(style::TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Make this a project"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(style::UI))
-                                .line_height(px(20.))
-                                .text_color(rgb(p.muted))
-                                .child("Creates the folder if missing, or uses an existing folder without changing anything inside it."),
-                        ),
-                )
-                .child(
-                    div().flex().flex_col().gap(px(6.)).child(label("Name")).child(
-                        field(name_focused)
-                            .child(self.project_name_input.clone())
-                            .child(tracked(&self.frame, "project-name".into(), true)),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(label("Folder"))
-                                .child(self.button_with(
-                                    "toggle-project-browse",
-                                    if proj.browse_open {
-                                        "Hide folders"
-                                    } else {
-                                        "Browse folders"
-                                    },
-                                    ThreadAction::ToggleProjectBrowse,
-                                    state.connected,
-                                    ghost_colors(p),
-                                    false,
-                                    cx,
-                                )
-                                .gap(px(4.))
-                                .child(icon(
-                                    if proj.browse_open { "chevron-down" } else { "chevron-right" },
-                                    p.muted,
-                                    14.,
-                                ))),
-                        )
-                        .child(
-                            field(folder_focused)
-                                .child(self.project_folder_input.clone())
-                                .child(tracked(&self.frame, "project-folder".into(), true)),
-                        )
-                        .child(place_row),
-                );
-            if proj.browse_open {
-                let mut picker = div()
-                    .w_full()
-                    .p(px(8.))
-                    .rounded(px(style::RADIUS_M))
-                    .bg(rgb(style::block_fill(p)))
-                    .border_1()
-                    .border_color(rgb(style::hairline(p)))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.));
-                if let Some(browse_dir) = proj.browse_dir.clone() {
-                    let shown_dir = display_folder_path(&browse_dir, known_home);
-                    picker = picker.child(
-                        div()
-                            .px(px(8.))
-                            .pt(px(2.))
-                            .pb(px(6.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(style::META))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.muted))
-                                    .child("Folders in"),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_family("IBM Plex Mono")
-                                    .text_size(px(style::SMALL))
-                                    .text_color(rgb(p.text))
-                                    .text_ellipsis()
-                                    .child(shown_dir.clone()),
-                            ),
-                    );
-                    if let Some(parent) = proj.browse_parent.clone() {
-                        picker = picker.child(self.folder_row(
-                            "project-dir-parent".into(),
-                            "..".into(),
-                            Some("up one folder"),
-                            ThreadAction::BrowseProjectDir(parent),
-                            p,
-                            cx,
-                        ));
-                    }
-                    for (ix, entry) in proj.browse_entries.iter().enumerate() {
-                        picker = picker.child(self.folder_row(
-                            SharedString::from(format!("project-dir-entry-{ix}")),
-                            format!("{}/", entry.name),
-                            None,
-                            ThreadAction::BrowseProjectDir(entry.path.clone()),
-                            p,
-                            cx,
-                        ));
-                    }
-                    // One act: the project goes in the folder shown, under its
-                    // name where it has one, and is that folder where not.
-                    let named = !proj.name.trim().is_empty();
-                    picker = picker.child(
-                        div()
-                            .pt(px(8.))
-                            .mt(px(6.))
-                            .border_t_1()
-                            .border_color(rgb(style::hairline(p)))
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .child(self.button(
-                                "project-use-folder",
-                                if named {
-                                    "Put the project in this folder"
-                                } else {
-                                    "Use this folder"
-                                },
-                                if named {
-                                    ThreadAction::PickProjectPlace(browse_dir)
-                                } else {
-                                    ThreadAction::UseProjectFolder(browse_dir)
-                                },
-                                true,
-                                p,
-                                cx,
-                            )),
-                    );
-                } else if proj.browse_loading {
-                    picker = picker.child(
-                        div()
-                            .px(px(8.))
-                            .py(px(4.))
-                            .text_size(px(style::SMALL))
-                            .text_color(rgb(p.muted))
-                            .child("Loading folders…"),
-                    );
-                }
-                body = body.child(picker);
-            }
-            if let Some(err) = proj.error.clone().or_else(|| state.error.clone()) {
-                body = body.child(failure_card(err, p));
-            }
-            body = body.child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(self.button(
-                        "cancel-make-project-btn",
-                        "Cancel",
-                        ThreadAction::CancelMakeProject,
-                        true,
-                        p,
-                        cx,
-                    ))
-                    .child(self.button_styled(
-                        "confirm-make-project-btn",
-                        if state.loading {
-                            "Making project…"
-                        } else {
-                            "Make project"
-                        },
-                        ThreadAction::ConfirmMakeProject,
-                        can_confirm,
-                        true,
-                        p,
-                        cx,
-                    )),
-            );
         } else if needs_choice {
             let ready = state.connected && !state.no_harness;
             let choice = |title: &'static str, says: &'static str, button: Stateful<Div>| {
@@ -3923,6 +3963,7 @@ impl Render for AgentSurface {
         let this = cx.entity().downgrade();
 
         let main = div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -4040,6 +4081,9 @@ impl Render for AgentSurface {
             })
             .when(in_thread, |main| {
                 main.child(self.composer_area(&controller, column, composer_focused, p, window, cx))
+            })
+            .when(showing_project_form, |main| {
+                main.child(self.project_popup(&controller, column, p, window, cx))
             });
 
         div()
@@ -4097,20 +4141,36 @@ impl Render for AgentSurface {
                     return;
                 }
                 if form_open {
-                    if key == "escape" {
-                        cx.stop_propagation();
-                        this.action(ThreadAction::CancelMakeProject, w, cx);
-                        return;
+                    let plain = should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true);
+                    // A key the popup takes goes no further. Any other is
+                    // the field's: a letter typed, or a move of its caret.
+                    let mut taken = true;
+                    match (this.project_step, key) {
+                        // Escape is a step back, and out of the popup from its first.
+                        (_, "escape") => this.project_back(w, cx),
+                        (ProjectStep::Sources, "up" | "down") => {
+                            let rows = project_sources(this.project_search.read(cx).text()).len();
+                            if rows > 0 {
+                                let step = if key == "up" { rows - 1 } else { 1 };
+                                this.project_row = (this.project_row.min(rows - 1) + step) % rows;
+                                cx.notify();
+                            }
+                        }
+                        (ProjectStep::Sources, "enter") if plain => {
+                            let sources = project_sources(this.project_search.read(cx).text());
+                            if let Some((source, ..)) =
+                                sources.get(this.project_row.min(sources.len().saturating_sub(1)))
+                            {
+                                this.project_pick(source, w, cx);
+                            }
+                        }
+                        (ProjectStep::Name, "enter") if plain => this.action(ThreadAction::ConfirmMakeProject, w, cx),
+                        _ => taken = false,
                     }
-                    let in_project_input = this.project_name_input.focus_handle(cx).is_focused(w)
-                        || this.project_folder_input.focus_handle(cx).is_focused(w);
-                    if key == "enter"
-                        && should_take_composer_enter(event.is_held, &event.keystroke.modifiers, in_project_input)
-                    {
+                    if taken {
                         cx.stop_propagation();
-                        this.action(ThreadAction::ConfirmMakeProject, w, cx);
-                        return;
                     }
+                    return;
                 }
                 if key == "enter"
                     && should_take_composer_enter(

@@ -1581,10 +1581,17 @@ def _make_project(stub):
     s.capture('31f-before-make-project')
     stub.click_control('make-project')
     s.wait(
-        'Make this a project form opens in drawer',
+        'Make this a project popup opens in drawer with its two ways',
+        lambda: (v := s.agent_view())
+        and stub.control(v, 'project-source:new')
+        and stub.control(v, 'project-source:folder'),
+        timeout=15,
+    )
+    stub.click_control('project-source:new')
+    s.wait(
+        'the popup asks for the new project\'s name',
         lambda: (v := s.agent_view())
         and stub.control(v, 'project-name')
-        and stub.control(v, 'project-folder')
         and stub.control(v, 'confirm-make-project'),
         timeout=15,
     )
