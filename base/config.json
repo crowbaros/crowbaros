@@ -6,6 +6,8 @@
   "opencode_version": "2.4.1",
   "opencode_url": "https://github.com/anomalyco/opencode/releases/download/v2.4.1/opencode-linux-x64.tar.gz",
   "opencode_sha256": "9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47",
+  "appimage_runtime_url": "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
+  "appimage_runtime_sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
   "packages": [
     "base-minimal",
     "linux",
@@ -67,9 +69,10 @@
     "xdg-desktop-portal-gtk",
     "gnome-keyring",
     "libsecret",
-    "libnotify"
+    "libnotify",
+    "fuse"
   ],
-  "lab_packages": ["python3", "wl-clipboard", "libadwaita-demo"],
+  "lab_packages": ["python3", "wl-clipboard", "libadwaita-demo", "squashfs-tools"],
   "build_packages": [
     "base-minimal",
     "gcc",

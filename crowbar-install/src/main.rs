@@ -3,11 +3,13 @@
 
 mod beneath;
 mod checksum;
+mod desktop_entry;
 mod exec;
 mod fetch;
 mod format;
 mod install;
 mod journal;
+mod launcher;
 mod machine;
 mod origin;
 mod recipe;

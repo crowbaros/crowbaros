@@ -47,6 +47,8 @@ enum Taken {
     /// A path an install step makes, under `check_creates`: a file or a
     /// folder.
     Made,
+    /// A launcher's entry or icon: a file, never a folder.
+    Launcher,
 }
 
 /// The parts of a path from the home, if it is written plainly: joined by
@@ -69,6 +71,9 @@ fn taken(path: &str, by_step: bool) -> Option<Taken> {
     }
     match plain_parts(path)?.as_slice() {
         [".local", "bin", _] => Some(Taken::Link),
+        [".local", "share", "applications", _]
+        | [".local", "share", "icons", _]
+        | [".local", "share", "icons", "hicolor", _, "apps", _] => Some(Taken::Launcher),
         _ => None,
     }
 }
@@ -400,7 +405,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
             }
         };
         let backup = backup_name(name);
-        if dir.kind(name) == Some(beneath::Kind::Dir) && kind == Taken::Link {
+        if dir.kind(name) == Some(beneath::Kind::Dir) && kind != Taken::Made {
             problems.push(format!(
                 "{shown} is a folder, which no install makes there, so it is left"
             ));
@@ -510,6 +515,8 @@ pub mod tests {
             version: vec!["codex".into()],
             creates: Vec::new(),
             install_id: String::new(),
+            appimage: None,
+            desktop: Vec::new(),
         }
     }
 

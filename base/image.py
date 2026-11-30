@@ -98,6 +98,13 @@ def opencode():
                          "opencode") / "opencode"
 
 
+def appimage_runtime():
+    """Where the pinned AppImage runtime is kept. Only the lab's image holds
+    it: its boot check makes a small AppImage with it, to run as the person
+    through FUSE. Each AppImage brings its own runtime, so Base ships none."""
+    return rootfs.pinned_file(rootfs.CFG["appimage_runtime_url"], rootfs.CFG["appimage_runtime_sha256"])
+
+
 def binaries():
     """The desktop's programs, and where the build leaves each."""
     parts = dict(PROJECTS)
@@ -213,6 +220,7 @@ def build(force=False, lab_account=False):
     # it matches what the root was installed with.
     lab_packages = rootfs.CFG["lab_packages"] if lab_account else []
     stub_model = str(rootfs.ROOT / "lab/void/stub_model.py") if lab_account else ""
+    runtime = str(appimage_runtime()) if lab_account else ""
     xbps = rootfs.fetch() if lab_packages else None
     opencode_bin = opencode()
     if not KEY.exists():
@@ -229,7 +237,7 @@ def build(force=False, lab_account=False):
                KVER=rootfs.image_kernel(rootfs.ROOTFS), KERNEL_ARGS=" ".join(rootfs.CFG["kernel_args"]),
                NVIDIA_OPTIONS=" ".join(rootfs.CFG["nvidia_options"]),
                DESKTOP=str(rootfs.HERE / "desktop"), REPO_ROOT=str(rootfs.ROOT),
-               OPENCODE=str(opencode_bin), STUB_MODEL=stub_model,
+               OPENCODE=str(opencode_bin), STUB_MODEL=stub_model, APPIMAGE_RUNTIME=runtime,
                PERSON_UID=str(PERSON_UID),
                PERSON=account["name"], PERSON_FULL_NAME=account["full_name"],
                PERSON_PASSWORD_HASH=account["password_hash"], PERSON_PASSWORD=account["password"],

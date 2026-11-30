@@ -64,6 +64,26 @@ impl Home {
         self.home.join(BIN)
     }
 
+    /// `~/.local/share/applications`, where an app's launcher entry goes.
+    pub fn applications(&self) -> PathBuf {
+        self.home.join(".local/share/applications")
+    }
+
+    /// `~/.local/share/icons`, where an app's icons go.
+    pub fn icons(&self) -> PathBuf {
+        self.home.join(".local/share/icons")
+    }
+
+    /// A path inside the home, given relative to it.
+    pub fn join(&self, relative: &Path) -> PathBuf {
+        self.home.join(relative)
+    }
+
+    /// A path relative to the home, or None when it is outside it.
+    pub fn relative(&self, path: &Path) -> Option<PathBuf> {
+        path.strip_prefix(&self.home).ok().map(Path::to_path_buf)
+    }
+
     /// `~/.config/crowbaros/recipes`, where the person's own recipes are.
     pub fn recipes(&self) -> PathBuf {
         self.home.join(".config/crowbaros/recipes")
@@ -378,7 +398,8 @@ pub struct Record {
     /// Each program linked into `~/.local/bin`, and its file in the folder.
     pub links: BTreeMap<String, String>,
     /// The command that prints the app's version, its first word a link or
-    /// a program in `~/.local/bin` the vendor's install step made.
+    /// a program in `~/.local/bin` the vendor's install step made. An
+    /// AppImage names none: its version is read from the AppImage.
     pub version: Vec<String>,
     /// What the vendor's install step made, as paths from the home.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -387,6 +408,21 @@ pub struct Record {
     /// record of an install that was stopped is told from the one before.
     #[serde(default)]
     pub install_id: String,
+    /// For an AppImage, the file in the app's folder and its launcher entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appimage: Option<AppImageRecord>,
+    /// The launcher entry and icons written for the app, each relative to
+    /// the home, so removing the app takes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub desktop: Vec<PathBuf>,
+}
+
+/// An AppImage as installed: its file name in the app's folder, and the
+/// name of the launcher entry inside it that gives its version.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppImageRecord {
+    pub file: String,
+    pub entry: String,
 }
 
 #[cfg(test)]

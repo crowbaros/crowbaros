@@ -22,7 +22,7 @@ base/void_base.py root key       # name what installs the Void root, as CI's cac
 
 | Part | What it is |
 | --- | --- |
-| Packages | `base-minimal`, `linux`, and NVIDIA's driver (`nvidia`, with `linux-headers`, `dkms`, and `pahole` to build its kernel module), `btrfs-progs`, `grub-x86_64-efi`, `mtools`, `openssh`, `sudo`, `dhcpcd`, `iproute2`, `ripgrep`, `git`; for real machines, Intel's microcode (`intel-ucode`), `iwd` for Wi-Fi, `wireless-regdb`, `bluez` for Bluetooth, and Mesa's Vulkan drivers for Intel and AMD GPUs, beside the firmware and AMD's microcode `linux` already brings; and what the desktop needs: `seatd`, Mesa with lavapipe, Wayland, `pipewire` (`wireplumber`, `alsa-pipewire`, `libspa-bluetooth`), `mpv`, `poppler` for Viewer’s PDF tools, `xdg-utils`, `foot`, Chromium, `xdg-desktop-portal` and its GTK backend, and others, from Void's `current` repository and, for NVIDIA's driver, its `nonfree` repository ([`config.json`](config.json)) |
+| Packages | `base-minimal`, `linux`, and NVIDIA's driver (`nvidia`, with `linux-headers`, `dkms`, and `pahole` to build its kernel module), `btrfs-progs`, `grub-x86_64-efi`, `mtools`, `openssh`, `sudo`, `dhcpcd`, `iproute2`, `ripgrep`, `git`; for real machines, Intel's microcode (`intel-ucode`), `iwd` for Wi-Fi, `wireless-regdb`, `bluez` for Bluetooth, and Mesa's Vulkan drivers for Intel and AMD GPUs, beside the firmware and AMD's microcode `linux` already brings; and what the desktop needs: `seatd`, Mesa with lavapipe, Wayland, `pipewire` (`wireplumber`, `alsa-pipewire`, `libspa-bluetooth`), `mpv`, `poppler` for Viewer’s PDF tools, `xdg-utils`, `foot`, Chromium, `xdg-desktop-portal` and its GTK backend, `fuse`, whose setuid `fusermount` lets the person run an AppImage, and others, from Void's `current` repository and, for NVIDIA's driver, its `nonfree` repository ([`config.json`](config.json)) |
 | Desktop | Fulcrum (`compositor/`), the shell, Files, Editor, Monitor, Viewer, Studio Settings, Lever (`lever/`), the desktop's helpers ([`helpers/`](helpers/README.md)), the portal's appearance backend ([`portal/`](portal/README.md)), the person's notification service ([`notify/`](notify/README.md)), and [`crowbar-install`](../crowbar-install/README.md), with its recipes in `/usr/share/crowbaros/recipes`, built and tested in a Void build root of their own so they link Void's libraries, plus the pinned official OpenCode 2.x binary (`opencode`, verified by SHA-256), in `/usr/local/bin`. Their runit services are in [`desktop/`](desktop/) |
 | Disk | GPT. An ESP holds a standalone GRUB at `\EFI\BOOT\BOOTX64.EFI`, the path any UEFI firmware boots without a boot entry. The root is Btrfs, labelled `crowbaros-root` |
 | Boot | GRUB finds the root by label and reads `/boot/grub/grub.cfg` there. The kernel and initramfs are the ones xbps built. The kernel's command line adds `nvidia-drm.modeset=1 nvidia-drm.fbdev=1` |
@@ -196,7 +196,10 @@ person, installs a stand-in tool from a release served on the guest's
 loopback address, shows its origin and SHA-256, checks it, says no
 signature was checked, links it into `~/.local/bin`, lists the version it
 reports, and removes it and leaves its data, that it finds Void carries
-`ripgrep`, and that it refuses to run as root, that the image
+`ripgrep`, and that it refuses to run as root, that the person runs an
+AppImage made in the guest with the lab's pinned AppImage runtime, its
+squashfs mounted through FUSE with the setuid `fusermount` and unmounted
+after, with no password asked (`checks/appimage_check.sh`), that the image
 holds no retired Harness, no Node.js, and no `crowbar-agent` service, and that
 the kernel logged nothing critical.
 
@@ -369,10 +372,12 @@ says. Base's check and the lab's checks build that way, so they type a
 password they know. Either way the build prints a warning: that password is in
 this repository, so such an image is for the lab alone.
 
-`--lab-account` also adds `python3` (`lab_packages` in
-[`config.json`](config.json)) and the lab's Python stub Model
-(`/usr/local/lib/crowbar-lab/stub-model.py`), which the checks use inside the
-guest. An image built without it has neither.
+`--lab-account` also adds `python3` and `squashfs-tools` (`lab_packages` in
+[`config.json`](config.json)), the lab's Python stub Model
+(`/usr/local/lib/crowbar-lab/stub-model.py`), and the pinned AppImage runtime
+(`/usr/local/lib/crowbar-lab/appimage-runtime`, `appimage_runtime_url` and its
+SHA-256 in `config.json`), which the checks use inside the guest. An image
+built without it has none of them: each AppImage brings its own runtime.
 
 The checks write the same image, `.lab/base/base.raw`, that `build` writes. So
 after a check, build again before you write the image to a disk. The build's

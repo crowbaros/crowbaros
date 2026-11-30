@@ -10,6 +10,7 @@ It is part of Base, at `/usr/local/bin/crowbar-install`.
 ```sh
 crowbar-install codex              # install the app this recipe names
 crowbar-install claude-code        # the same, for Claude Code
+crowbar-install t3-code            # an app with a window, from its AppImage
 crowbar-install --list             # each installed app and the version it reports
 crowbar-install --update [codex]   # a newer release of each app that does not update itself
 crowbar-install --remove codex     # remove the app, and keep its settings and data
@@ -38,8 +39,13 @@ crowbar-install --remove codex     # remove the app, and keep its settings and d
   or removes from, such as `~/.local/bin`, is reached from the home one
   folder at a time, and a folder on the way that is a symbolic link is
   refused: it may lead to storage that is not the app's to change.
+- **An app with a window.** An AppImage gets a launcher entry and icons in
+  the home, which the shell's launcher lists, with the app's own icon, through
+  the launcher service's `launcher_entries` request (#459). See
+  [An AppImage](#an-appimage).
 - **List.** Each installed app, and the version the app itself prints, from
-  the command its recipe names. The command keeps no count of versions,
+  the command its recipe names. An AppImage's is the `X-AppImage-Version` its
+  launcher entry gives, read from the AppImage as it is now. The command keeps no count of versions,
   since an app that updates itself would make it wrong.
 - **Update.** For each installed app that does not update itself, it reads
   the latest release and compares the version number in its tag with the one
@@ -48,8 +54,16 @@ crowbar-install --remove codex     # remove the app, and keep its settings and d
   removed, or installed again, by another run while its release was looked
   up is left as it then is.
 - **Remove.** The app's folder and its links go, with what its vendor's
-  install step made. What the app keeps in the home of its own, such as
-  `~/.codex`, or `~/.claude` and `~/.claude.json`, stays.
+  install step made, and its launcher entry and icons. What the app keeps in
+  the home of its own, such as `~/.codex`, `~/.claude` and `~/.claude.json`,
+  or `~/.t3` and `~/.config/T3 Code`, stays.
+  So do the files an app writes for itself as it runs. T3 Code, when it
+  first starts, registers itself for its `t3code:` links: it writes
+  `~/.local/share/applications/com.t3tools.T3Code.desktop`, an entry with
+  `NoDisplay=true` that no launcher lists, its icon in
+  `~/.local/share/icons`, the folder's `mimeinfo.cache` and
+  `intent.cache`, and `~/.config/mimeapps.list`. The command never made
+  them, so it leaves them; installing the app again makes them work again.
 - **A name with no recipe.** It says so, and whether Void's repositories
   carry the name, from `xbps-query -R <name>`, so the person uses xbps for
   what Void has.
@@ -72,7 +86,7 @@ the place of a shipped one of the same name, and the command says so. A
 key the command does not know, or one a recipe must have and lacks, is
 refused, and the message names it.
 
-CrowbarOS ships two. [`recipes/codex.toml`](recipes/codex.toml) takes the
+CrowbarOS ships three. [`recipes/codex.toml`](recipes/codex.toml) takes the
 package Codex's own installer takes, from its release on GitHub, not the
 bare program beside it: the program looks for what it needs, such as its
 `rg` and its sandbox, around itself, and without them only `--version` and
@@ -144,6 +158,10 @@ CrowbarOS ships only this recipe, and the recipe downloads Claude Code from
 Anthropic, on the person's machine, when the person runs
 `crowbar-install claude-code`.
 
+[`recipes/t3-code.toml`](recipes/t3-code.toml) takes an AppImage from a
+release on GitHub and puts it in the launcher; see
+[An AppImage](#an-appimage).
+
 Every key:
 
 | Key | Must have | What it says |
@@ -151,7 +169,7 @@ Every key:
 | `description` | yes | One line: what the app is. |
 | `format` | yes | `tarball`: a tar archive compressed with gzip, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. |
 | `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
-| `version` | yes | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. |
+| `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. An AppImage's recipe names none: its version is read from its launcher entry. |
 | `origin.github` | one of these two | The GitHub repository the releases come from, `owner/name`. |
 | `origin.url` | | A vendor's own site, for an app not released on GitHub. The release's files are paths under it. |
 | `origin.latest` | with `origin.url` | The file on the site, a path under `origin.url`, that holds the latest version and nothing else. What it holds must be a version, `2.1.30` or `2.1.30-beta.1`; anything else, such as a page from a site that is down, is refused. |
@@ -160,9 +178,9 @@ Every key:
 | `assets.<machine>` | at least one | The file to take from the release, for `x86_64` or `aarch64`, or for either with musl's libc, `x86_64-musl` or `aarch64-musl`. A machine with musl takes the `-musl` file where the recipe names one, and its architecture's otherwise. On a vendor's site it is a path under `origin.url`. |
 | `checksum.source` | yes | `github-digest`: GitHub's own SHA-256 of the file, which its API gives with each release file. `sums`: a file of checksums in the same release, `<sha256>  <file>` a line, named by `checksum.file`. `manifest`: the field `checksum.field` of the JSON manifest `checksum.file` in the same release. |
 | `checksum.field` | for `manifest` | Where the SHA-256 is in the manifest, as keys joined by `.`: one for every machine, or a table with one for each machine `assets` names. |
-| `links.<program>` | without `[install]` | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. |
-| `[install]` | no | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. |
-| `[desktop]` | no | What the app's launcher entry and icons are made from, for an app with a window. |
+| `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. |
+| `[install]` | no | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
+| `[desktop]` | no | What the app's launcher entry and icons are made from, for an app with a window. `desktop.entry`: for an AppImage, the launcher entry at its top to take, such as `t3code.desktop`, which it needs only when the AppImage holds more than one. |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
 `{version}` stands for the release's version, its tag on GitHub, in the
@@ -229,30 +247,104 @@ what the step makes.
 
 ### What this version installs
 
-This version installs a tarball or a bare binary, from a release on GitHub
-or on a vendor's own site, checked against GitHub's digest, a file of
-checksums, or a field of a JSON manifest, and hands over to a vendor's
-install step. A recipe that asks for the rest, an AppImage or a launcher
-entry, is refused as not supported yet, naming the part. A signature it
+This version installs a tarball, a bare binary, or an AppImage, from a
+release on GitHub or on a vendor's own site, checked against GitHub's
+digest, a file of checksums, or a field of a JSON manifest, and hands over
+to a vendor's install step. A recipe that asks for a launcher entry for a
+tarball or a bare binary is refused as not supported yet. A signature it
 names is not checked, and the install says so. A shipped recipe exists only
 for what this version installs.
+
+## An AppImage
+
+T3 Code's recipe:
+
+```toml
+description = "T3 Code, a desktop app for coding agents"
+format = "appimage"
+updates_itself = true
+
+[origin]
+github = "pingdotgg/t3code"
+
+[assets]
+x86_64 = "T3-Code-x86_64.AppImage"
+aarch64 = "T3-Code-arm64.AppImage"
+
+[checksum]
+source = "github-digest"
+
+[desktop]
+entry = "t3code.desktop"
+```
+
+- **The file.** Once it matches its SHA-256, the AppImage is kept whole and
+  runnable at `~/.local/share/crowbaros/apps/<name>/<name>.AppImage`. The
+  name has no version, and the person can write the folder, so an app that
+  updates itself, as T3 Code does, replaces that file in place and the
+  launcher entry still finds it. `--update` leaves such an app to itself.
+- **The launcher entry** is the AppImage's own, at the top of its squashfs.
+  Every `Exec` line starts the kept AppImage with the arguments the vendor
+  gave, and `TryExec` names it, added where the vendor wrote none, so a
+  launcher passes over the entry if the file is gone. A quoted program with
+  text straight after its closing quote, as in `"AppRun"--foo`, is
+  refused, since that text would join the AppImage's path. `Icon` names the
+  icons below; with none taken, the vendor's `Icon` is kept.
+  `DBusActivatable` is dropped, so the entry starts the app by its `Exec`
+  line alone. It is written to `~/.local/share/applications/<name>.desktop`.
+- **The icons** are the AppImage's own, for the icon its entry names: each
+  size in its `usr/share/icons/hicolor`, PNG or, in `scalable`, SVG. With
+  none there, the icon at its top or its `.DirIcon` is taken at its own
+  size. They are written to
+  `~/.local/share/icons/hicolor/<size>/apps/<name>.<png|svg>`, where the
+  launcher service looks for the icon an entry names (#459). A PNG of a
+  size hicolor has no folder for (16, 22, 24, 32, 36, 48, 64, 72, 96, 128,
+  192, 256, 512, and 1024 have one) goes at the top instead, as
+  `~/.local/share/icons/<name>.png`, the largest such one if there are
+  several.
+- **Named for the app.** The entry and icons are named for the recipe, not
+  as the vendor names them, so two apps' files never meet. A file already at
+  one of those paths that is not this app's is left as it is, and the
+  install is refused before anything is put in place.
+- **A path the entry cannot hold.** `Exec` names the AppImage by its full
+  path. A path with a space or another character the Desktop Entry
+  Specification reserves is put in double quotes. A path that would need an
+  escape inside them, `"`, `` ` ``, `$`, or `\`, or that holds `%`, which
+  `Exec` reads as a field code, or a control character such as a newline, is
+  refused before anything is fetched or written: launchers read those in
+  different ways, and a wrong reading starts something other than the app.
+- **Nothing runs.** The command reads the entry and icons out of the
+  AppImage's squashfs itself, in this process, past the runtime's ELF
+  header, as the AppImage runtime finds it. It never runs the AppImage, nor
+  `--appimage-extract`, so nothing the vendor wrote runs before the person
+  starts the app. It needs no FUSE to install, so it works at a console and
+  over SSH, and in Base's build root. Only type 2 AppImages, with a squashfs
+  compressed with gzip, xz, or zstd, are read.
+- **Starting it** needs FUSE: the AppImage's runtime mounts its squashfs with
+  the setuid `fusermount` that Base's `fuse` package installs, as the person,
+  with no password. No root is asked at any step.
 
 ## What it keeps
 
 `~/.local/share/crowbaros/apps/<name>/.crowbar-install.json` records the
 install: the recipe it came from, the origin, the file and its SHA-256, the
 links, what the vendor's install step made, and the version command, so the
-app can be listed and removed with no recipe at hand. A tarball may not hold
-that name.
+app can be listed and removed with no recipe at hand. For an AppImage it
+also records the AppImage's file and its launcher entry's name, and each
+launcher file it wrote, relative to the home. Removing the app removes only
+those, and only inside `~/.local/share/applications` and
+`~/.local/share/icons`. A tarball may not hold that name.
 
 The record is written last, and is the point of no return. Before an
 install changes anything outside `~/.local/share/crowbaros/apps`, it writes
 a journal there, `.journal-<name>.json`, naming each path from the home it
-takes over, such as a link in `~/.local/bin` or a path a vendor's install
-step makes, and whether anything was there. Whatever was there is set aside beside it, in the same folder, as
+takes over, such as a link in `~/.local/bin`, a path a vendor's install
+step makes, or a launcher's entry or icon, and whether anything was there.
+Whatever was there is set aside beside it, in the same folder, as
 `.<name>.crowbar-install-backup`; the app's old folder waits at
 `apps/.backup-<name>`. Then the new folder takes the app's place, the links
-are made, and links the release no longer has, still the app's, are set aside. Only then is
+and the launcher's files are made, and links still the app's and launcher
+files the release no longer has are set aside. Only then is
 the record written, carrying the journal's id; after it, what was set aside
 is deleted, and a part that cannot be is said and left to the next run.
 If anything fails before the record, everything is put back as it was. A
@@ -294,12 +386,17 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The tests serve a stand-in for Codex's release on GitHub, and for Claude
-Code's own site, on the loopback address, from a thread of their own, and
-run the command in a home of their own with a clean environment. They
-download nothing from a vendor. They put a stand-in `xbps-query` first on
-`PATH`, and point the shipped recipes' folder elsewhere with
-`CROWBAR_INSTALL_SHIPPED_RECIPES`, which nothing else sets.
+The tests serve a stand-in for Codex's and T3 Code's releases on GitHub,
+and for Claude Code's own site, on the loopback address, from a thread of
+their own, and run the command in a home of their own with a clean
+environment. They download nothing from a vendor. They put a stand-in
+`xbps-query` first on `PATH`, and point the shipped recipes' folder
+elsewhere with `CROWBAR_INSTALL_SHIPPED_RECIPES`, which nothing else sets.
+The AppImages they install are small ones the tests build: 64 bytes of ELF
+header with the AppImage's mark, then a squashfs written with
+[backhand](https://crates.io/crates/backhand), the same crate the command
+reads it with. So no test needs `mksquashfs`, FUSE, or a download, in CI or
+in Base's build root.
 
 Base builds it in its Void build root, offline, from `Cargo.lock`. TLS is
 rustls, with Mozilla's roots built in, so the build needs no OpenSSL and the

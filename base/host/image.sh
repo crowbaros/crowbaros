@@ -17,8 +17,8 @@
 # PERSON_PASSWORD, and PERSON_SSH_KEYS, its public keys from the account file,
 # one per line. Its arguments are the desktop's programs. For the lab's image,
 # LAB_PACKAGES are installed with the static xbps in XBPS, from REPOS, through
-# the package cache PKGCACHE, and STUB_MODEL (if set) is installed for checks
-# and omitted from every person's image.
+# the package cache PKGCACHE, and STUB_MODEL and APPIMAGE_RUNTIME (if set) are
+# installed for checks and omitted from every person's image.
 set -eu
 # Do not leak a host-only TMPDIR into guest chroots (e.g. grub-mkstandalone).
 unset TMPDIR
@@ -216,6 +216,9 @@ if [ -n "$LAB_PACKAGES" ]; then
 fi
 if [ -n "${STUB_MODEL:-}" ]; then
   install -D -m 755 "$STUB_MODEL" "$R/usr/local/lib/crowbar-lab/stub-model.py"
+fi
+if [ -n "${APPIMAGE_RUNTIME:-}" ]; then
+  install -D -m 644 "$APPIMAGE_RUNTIME" "$R/usr/local/lib/crowbar-lab/appimage-runtime"
 fi
 
 # The boot menu, on the root.
