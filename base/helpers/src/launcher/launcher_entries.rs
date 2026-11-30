@@ -69,6 +69,8 @@ const MAX_REMEMBERED: usize = 1024;
 
 /// Draws a PNG, or an SVG when the flag says so, into the icon square.
 pub type Draw = fn(&[u8], bool) -> Option<Vec<u8>>;
+/// Whether a program is an executable file, as `runs` says.
+pub type Probe = fn(&Path) -> bool;
 /// Reads an icon file, as `read_owned` does.
 pub type ReadIcon = fn(File, Owners, Owner, u64) -> Result<Vec<u8>, String>;
 
@@ -101,6 +103,8 @@ pub struct Places {
     /// How many icons are still drawing after the replies that asked for
     /// them stopped waiting: `LATE`, counted across every reply.
     pub late: &'static AtomicUsize,
+    /// What says whether a `TryExec` program is there.
+    pub probe: Probe,
     /// What reads an icon file.
     pub read: ReadIcon,
     /// What draws an icon.
@@ -119,9 +123,20 @@ impl Places {
             pixmaps: "/usr/share/pixmaps".into(),
             draw_budget: DRAW_BUDGET,
             late: &LATE,
+            probe: runs,
             read: read_owned,
             draw,
         }
+    }
+
+    /// Whether a program's path is in the person's home or the system's own
+    /// folders of programs, which answer at once. A path anywhere else, as
+    /// on a mount that may hang, is never looked at.
+    fn quick_to_look_at(&self, program: &Path) -> bool {
+        program.starts_with(&self.home)
+            || ["/usr", "/bin", "/sbin"]
+                .iter()
+                .any(|folder| program.starts_with(folder))
     }
 
     fn owners(&self) -> Owners {
@@ -171,7 +186,7 @@ pub fn reply(places: &Places, path: &str) -> Result<Value, String> {
             continue;
         };
         let keys = desktop_keys(&text);
-        let shown = keys.listed(path);
+        let shown = keys.listed(path, places);
         if shown && listed == MAX_ENTRIES {
             omitted += 1;
             continue;
@@ -238,13 +253,13 @@ impl Keys<'_> {
     /// Whether the launcher would list the entry: an application, neither
     /// hidden nor kept from display, with a name and a way to start it, and
     /// its `TryExec` program on the person's `PATH`.
-    fn listed(&self, path: &str) -> bool {
+    fn listed(&self, path: &str, places: &Places) -> bool {
         self.kind == Some("Application")
             && !self.hidden
             && !self.no_display
             && self.name.is_some()
             && (self.exec.is_some() || self.dbus_activatable)
-            && self.try_exec.is_none_or(|program| executable(program, path))
+            && self.try_exec.is_none_or(|program| executable(program, path, places))
     }
 }
 
@@ -276,13 +291,22 @@ fn desktop_keys(text: &str) -> Keys<'_> {
 }
 
 /// Whether `program` is an executable file, by its full path or on the
-/// person's `PATH`, as the launcher sees it.
-fn executable(program: &str, path: &str) -> bool {
-    let runs = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+/// person's `PATH`, as the launcher sees it. Only a path in the person's
+/// home or the system's own folders of programs is looked at. A full path
+/// anywhere else is taken to be there, so a mount that hangs holds nothing
+/// up, and a folder on the `PATH` anywhere else is passed over.
+fn executable(program: &str, path: &str, places: &Places) -> bool {
     if program.contains('/') {
-        return Path::new(program).is_absolute() && runs(Path::new(program));
+        let program = Path::new(program);
+        return program.is_absolute() && (!places.quick_to_look_at(program) || (places.probe)(program));
     }
-    std::env::split_paths(path).any(|dir| dir.is_absolute() && runs(&dir.join(program)))
+    std::env::split_paths(path)
+        .any(|dir| dir.is_absolute() && places.quick_to_look_at(&dir) && (places.probe)(&dir.join(program)))
+}
+
+/// Whether a path is an executable file.
+pub fn runs(program: &Path) -> bool {
+    std::fs::metadata(program).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// Opens a directory, then each part of `relative` beneath it with no
@@ -901,6 +925,7 @@ mod tests {
                 draw_budget: Duration::from_secs(60),
                 // Each fixture its own, so one test's late drawings hold up no other's.
                 late: Box::leak(Box::new(AtomicUsize::new(0))),
+                probe: runs,
                 read: read_owned,
                 draw,
             }
@@ -1261,13 +1286,13 @@ mod tests {
     #[test]
     fn an_entry_whose_try_exec_program_is_missing_comes_back_as_hidden() {
         let home = Fixture::new();
-        let program = home.write("bin/tool", "#!/bin/sh\n");
+        let program = home.write("home/bin/tool", "#!/bin/sh\n");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         home.entry("a.desktop", &format!("TryExec={}\n", program.display()));
         home.entry("b.desktop", "TryExec=tool\n");
         home.entry("c.desktop", "TryExec=no-such-crowbar-tool\n");
         home.entry("d.desktop", "TryExec=bin/tool\n");
-        let path = format!("{}:/usr/bin", home.dir.0.join("bin").display());
+        let path = format!("{}:/usr/bin", home.home().join("bin").display());
         let reply = reply(&home.places(), &path).unwrap();
         let entries = reply["entries"].as_array().unwrap();
         assert_eq!(entries[0]["id"], "a.desktop");
@@ -1630,5 +1655,44 @@ mod tests {
         assert_eq!(second["icons"].get(stalled.to_str().unwrap()), None);
         assert_eq!(centre(&pixels(&second, "fine")), [255, 0, 0, 255]);
         assert_eq!(second["deferred"], 1);
+    }
+
+    /// Looks as usual, but first stalls for two seconds over a path that says
+    /// so, as a look at a mount that hangs would.
+    fn stalled_probe(program: &Path) -> bool {
+        if program.to_string_lossy().contains("stalls") {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        runs(program)
+    }
+
+    #[test]
+    fn a_try_exec_program_where_a_look_may_hang_holds_no_reply_and_is_taken_to_be_there() {
+        let home = Fixture::new();
+        home.entry("mounted.desktop", "TryExec=/mnt/crowbar-stalls/tool\n");
+        // In the home a program is looked for, and missing, hides its entry.
+        home.entry(
+            "missing.desktop",
+            &format!("TryExec={}\n", home.home().join("bin/none").display()),
+        );
+        let mut places = home.places();
+        places.probe = stalled_probe;
+        for _ in 0..2 {
+            let reply = quick_reply(&places);
+            let entries = reply["entries"].as_array().unwrap();
+            assert_eq!(entries[0], json!({"id": "missing.desktop", "hidden": true}));
+            assert_eq!(entries[1]["id"], "mounted.desktop");
+            assert!(entries[1]["text"].is_string(), "{}", entries[1]);
+        }
+        // A folder on the PATH elsewhere is passed over, not looked in.
+        home.entry("bare.desktop", "TryExec=tool\n");
+        let started = Instant::now();
+        let reply = reply(&places, "/mnt/crowbar-stalls/bin").unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(reply["entries"][0], json!({"id": "bare.desktop", "hidden": true}));
     }
 }

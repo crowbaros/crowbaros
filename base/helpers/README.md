@@ -77,11 +77,14 @@ is drawn is remembered for that version of its file. A file that cannot be
 read or drawn, whose reading and drawing took longer than 300 ms themselves,
 or whose thread ended in a panic, is remembered as such, and not tried
 again. At most four drawings run on after their replies stopped waiting;
-past that, none is started until one ends. The person's entries and the
-icon folders are still read on the launcher service's own thread, so a home
-on a file system that stalls can still hold it. The whole reply is at most
-4 MiB. What does not fit is left out, and `omitted` counts the entries left
-out for the reply's bounds.
+past that, none is started until one ends. A `TryExec` program is looked
+for only in the person's home and the system's `/usr`, `/bin`, and `/sbin`,
+which answer at once: a full path anywhere else is taken to be there, so its
+entry is listed, and a folder on the `PATH` anywhere else is passed over. The
+person's entries and the icon folders are still read on the launcher
+service's own thread, so a home on a file system that stalls can still hold
+it. The whole reply is at most 4 MiB. What does not fit is left out, and
+`omitted` counts the entries left out for the reply's bounds.
 
 ## Build and test
 
