@@ -1,5 +1,6 @@
 //! `crowbar-install` as a person runs it, against a stand-in for Codex's
-//! release on GitHub served on the loopback address. Nothing is downloaded
+//! release on GitHub, and for Claude Code's own site, served on the
+//! loopback address. Nothing is downloaded
 //! from a vendor. Each test has a home of its own, and the command gets a
 //! clean environment: no XDG variable reaches it.
 
@@ -16,6 +17,7 @@ use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
 
 const CODEX: &str = include_str!("../recipes/codex.toml");
+const CLAUDE_CODE: &str = include_str!("../recipes/claude-code.toml");
 const ARCH: &str = std::env::consts::ARCH;
 
 /// The program, in Codex's package, that `codex` is linked to.
@@ -238,6 +240,11 @@ impl Person {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with(args, &[])
+    }
+
+    /// Runs the command with these variables besides.
+    fn run_with(&self, args: &[&str], env: &[(&str, &Path)]) -> Output {
         let path = format!("{}:/usr/bin:/bin", self.root.join("commands").display());
         Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
             .args(args)
@@ -245,6 +252,7 @@ impl Person {
             .env("HOME", self.home())
             .env("PATH", path)
             .env("CROWBAR_INSTALL_SHIPPED_RECIPES", self.shipped())
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .output()
             .unwrap()
@@ -677,6 +685,587 @@ fn remove_refuses_a_bin_that_is_a_link_to_storage_elsewhere() {
     assert!(person.app().exists());
 }
 
+// Claude Code: one program from the vendor's own site, compressed with
+// zstd, checked against a field of its manifest, and handed over to its
+// own install step.
+
+/// The vendor's name for this machine, as Claude Code's site has it.
+fn platform() -> String {
+    let arch = match ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => panic!("no stand-in for {other}"),
+    };
+    let musl = if cfg!(target_env = "musl") { "-musl" } else { "" };
+    format!("linux-{arch}{musl}")
+}
+
+/// What the stand-in Claude Code does after its install step's own work:
+/// nothing more, fail, or stop the crowbar-install that ran it.
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Ends,
+    Fails,
+    StopsTheCommand,
+    /// Writes its process ID to `~/step-pid`, and waits.
+    Hangs,
+    /// Installs nothing and ends well, as a step with updates turned off does.
+    DoesNothing,
+}
+
+/// A stand-in for Claude Code of this version. Its install step does what
+/// the real one does, in the same places: it copies itself into
+/// `versions`, links `~/.local/bin/claude`, and makes its state and cache
+/// folders and its settings.
+fn claude(version: &str, step: Step) -> Vec<u8> {
+    let before = if step == Step::DoesNothing {
+        "echo 'Updates are disabled; nothing is installed.'; exit 0"
+    } else {
+        ""
+    };
+    let after = match step {
+        Step::Ends | Step::DoesNothing => "",
+        Step::Fails => "echo 'cannot finish' >&2; exit 3",
+        Step::StopsTheCommand => "exec >/dev/null 2>&1; kill -KILL $PPID",
+        Step::Hangs => "exec >/dev/null 2>&1; sleep 60 & echo $! > \"$HOME/step-pid\"; wait",
+    };
+    format!(
+        r#"#!/bin/sh
+set -e
+case "$1" in
+--version) echo '{version} (Claude Code)' ;;
+install)
+    [ "$2" = '{version}' ] || {{ echo "asked to install $2" >&2; exit 9; }}
+    {before}
+    d="${{XDG_DATA_HOME:-$HOME/.local/share}}/claude/versions"
+    mkdir -p "$d" "$HOME/.local/bin" "$HOME/.claude"
+    mkdir -p "${{XDG_STATE_HOME:-$HOME/.local/state}}/claude/locks" "${{XDG_CACHE_HOME:-$HOME/.cache}}/claude/staging"
+    cp "$0" "$d/$2"
+    ln -sf "$d/$2" "$HOME/.local/bin/claude"
+    [ -f "$HOME/.claude.json" ] || echo '{{}}' > "$HOME/.claude.json"
+    {after}
+    echo 'Claude Code successfully installed!'
+    ;;
+*) exit 2 ;;
+esac
+"#
+    )
+    .into_bytes()
+}
+
+impl StandIn {
+    /// Publishes Claude Code of this version on the stand-in site, as the
+    /// latest, compressed with zstd and plain, with both manifests. With
+    /// `said`, the manifests say that in place of the files' own SHA-256.
+    fn publish_claude(&self, version: &str, step: Step, said: Option<&str>) {
+        let program = claude(version, step);
+        let compressed = ruzstd::encoding::compress_to_vec(&program[..], ruzstd::encoding::CompressionLevel::Fastest);
+        let manifest = |file: &[u8]| {
+            let sha = hex(&Sha256::digest(file));
+            let mut platforms = serde_json::Map::new();
+            platforms.insert(
+                platform(),
+                serde_json::json!({ "checksum": said.unwrap_or(&sha), "size": file.len() }),
+            );
+            platforms.insert(
+                "win32-x64".into(),
+                serde_json::json!({ "checksum": "0".repeat(64), "size": 1 }),
+            );
+            serde_json::to_vec(&serde_json::json!({ "version": version, "platforms": platforms })).unwrap()
+        };
+        let base = "/claude-code-releases";
+        let mut routes = self.routes.lock().unwrap();
+        routes.insert(format!("{base}/{version}/manifest.json"), manifest(&program));
+        routes.insert(format!("{base}/{version}/manifest.zst.json"), manifest(&compressed));
+        routes.insert(format!("{base}/{version}/{}/claude", platform()), program);
+        routes.insert(format!("{base}/{version}/{}/claude.zst", platform()), compressed);
+        routes.insert(format!("{base}/latest"), format!("{version}\n").into_bytes());
+    }
+
+    fn site(&self) -> String {
+        format!("{}/claude-code-releases", self.api())
+    }
+}
+
+impl Person {
+    /// The shipped Claude Code recipe, pointed at the stand-in site.
+    fn claude_recipe(&self) -> String {
+        CLAUDE_CODE.replace(
+            "https://downloads.claude.ai/claude-code-releases",
+            &self.stand_in.site(),
+        )
+    }
+
+    fn ship_claude_recipe(&self) {
+        std::fs::write(self.shipped().join("claude-code.toml"), self.claude_recipe()).unwrap();
+    }
+
+    fn claude(&self) -> PathBuf {
+        self.home().join(".local/bin/claude")
+    }
+
+    fn claude_says(&self) -> String {
+        let out = Command::new(self.claude()).arg("--version").output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// Every file under `~/.local`, sorted.
+    fn sorted_local(&self) -> Vec<String> {
+        let mut files = self.files_in_local();
+        files.sort();
+        files
+    }
+}
+
+#[test]
+fn claude_code_compressed_with_zstd_is_checked_against_its_manifest_and_placed_by_its_own_install_step() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    let out = person.ok(&["claude-code"]);
+    let zst_sha = {
+        let routes = person.stand_in.routes.lock().unwrap();
+        hex(&Sha256::digest(
+            &routes[&format!("/claude-code-releases/2.1.0/{}/claude.zst", platform())],
+        ))
+    };
+    assert!(out.contains("Using CrowbarOS's recipe"), "{out}");
+    assert!(
+        out.contains(&format!("Origin:  {}, release 2.1.0", person.stand_in.site())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("File:    2.1.0/{}/claude.zst", platform())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "SHA-256: {zst_sha} (the field platforms.{}.checksum of the manifest 2.1.0/manifest.zst.json)",
+            platform()
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "Then:    claude install 2.1.0, the vendor's own install step, which makes ~/.local/bin/claude, \
+             ~/.local/share/claude, ~/.local/state/claude, ~/.cache/claude"
+        ),
+        "{out}"
+    );
+    assert!(out.find("Then:").unwrap() < out.find("Downloading").unwrap());
+    assert!(out.contains("The download matches its SHA-256."), "{out}");
+    assert!(
+        out.contains("No signature was checked: the recipe names one, and crowbar-install checks none yet."),
+        "{out}"
+    );
+    assert!(
+        out.contains("Running claude-code's own install step: claude install 2.1.0"),
+        "{out}"
+    );
+    assert!(out.contains("Claude Code successfully installed!"), "{out}");
+
+    assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
+    // What the step placed is the program that was checked, decompressed.
+    assert_eq!(
+        std::fs::read(person.home().join(".local/share/claude/versions/2.1.0")).unwrap(),
+        claude("2.1.0", Step::Ends)
+    );
+    // The app's folder keeps the record alone: the program is not kept twice.
+    assert_eq!(
+        person.sorted_local(),
+        [
+            ".local/bin/claude",
+            ".local/share/claude/versions/2.1.0",
+            ".local/share/crowbaros/apps/claude-code/.crowbar-install.json",
+        ]
+    );
+    assert!(person.home().join(".cache/claude/staging").is_dir());
+
+    assert!(
+        person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"),
+        "{}",
+        person.ok(&["--list"])
+    );
+    person.stand_in.publish_claude("2.2.0", Step::Ends, None);
+    let out = person.ok(&["--update"]);
+    assert!(out.contains("claude-code updates itself, so it is left to."), "{out}");
+    assert!(!out.contains("Downloading"), "{out}");
+    assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
+}
+
+#[test]
+fn a_plain_program_from_a_vendor_s_site_checked_by_its_manifest_is_linked_and_updated() {
+    let person = Person::new();
+    let recipe = format!(
+        r#"description = "A tool from its vendor's site"
+format = "binary"
+updates_itself = false
+version = ["claude", "--version"]
+
+[origin]
+url = "{}"
+latest = "latest"
+
+[assets]
+{ARCH} = "{{version}}/{}/claude"
+
+[checksum]
+source = "manifest"
+file = "{{version}}/manifest.json"
+field = "platforms.{}.checksum"
+
+[links]
+claude = "claude"
+"#,
+        person.stand_in.site(),
+        platform(),
+        platform()
+    );
+    std::fs::create_dir_all(person.person_recipes()).unwrap();
+    std::fs::write(person.person_recipes().join("tool.toml"), recipe).unwrap();
+    person.stand_in.publish_claude("1.0.0", Step::Ends, None);
+    let out = person.ok(&["tool"]);
+    assert!(
+        out.contains(&format!(
+            "(the field platforms.{}.checksum of the manifest 1.0.0/manifest.json)",
+            platform()
+        )),
+        "{out}"
+    );
+    assert!(out.contains("Linked ~/.local/bin/claude."), "{out}");
+    assert!(!out.contains("install step"), "{out}");
+    assert_eq!(
+        std::fs::read_link(person.claude()).unwrap(),
+        person.home().join(".local/share/crowbaros/apps/tool/claude")
+    );
+    assert_eq!(person.claude_says(), "1.0.0 (Claude Code)");
+
+    assert!(
+        person
+            .ok(&["--update"])
+            .contains("tool is up to date: 1.0.0 (Claude Code)")
+    );
+    person.stand_in.publish_claude("1.1.0", Step::Ends, None);
+    let out = person.ok(&["--update"]);
+    assert!(
+        out.contains("tool reports 1.0.0 (Claude Code); the latest release is 1.1.0."),
+        "{out}"
+    );
+    assert_eq!(person.claude_says(), "1.1.0 (Claude Code)");
+    person.ok(&["--remove", "tool"]);
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+}
+
+#[test]
+fn a_download_that_does_not_match_its_manifest_is_refused_and_its_step_never_runs() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person
+        .stand_in
+        .publish_claude("2.1.0", Step::Ends, Some(&"ab".repeat(32)));
+    let out = person.fails(&["claude-code"]);
+    assert!(out.contains("does not match its SHA-256, so it is refused"), "{out}");
+    assert!(!out.contains("Running"), "{out}");
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+    assert!(!person.home().join(".claude.json").exists());
+}
+
+#[test]
+fn an_install_step_that_fails_partway_leaves_nothing_it_made_and_the_app_not_installed() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Fails, None);
+    let out = person.fails(&["claude-code"]);
+    assert!(out.contains("cannot finish"), "{out}");
+    assert!(
+        out.contains(
+            "claude-code's install step failed (exit status: 3), so claude-code is not installed, \
+             and what was there before it ran is put back"
+        ),
+        "{out}"
+    );
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+    assert!(!person.home().join(".cache/claude").exists());
+    assert!(!person.home().join(".local/state/claude").exists());
+    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    // What the recipe does not list, the app's own settings, stays.
+    assert!(person.home().join(".claude.json").is_file());
+
+    // Nothing left in the way, the next release installs.
+    person.stand_in.publish_claude("2.1.1", Step::Ends, None);
+    person.ok(&["claude-code"]);
+    assert_eq!(person.claude_says(), "2.1.1 (Claude Code)");
+}
+
+#[test]
+fn a_run_stopped_while_its_install_step_ran_has_what_the_step_made_removed_by_the_next_run() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.0.0", Step::StopsTheCommand, None);
+    let out = person.run(&["claude-code"]);
+    assert!(!out.status.success());
+    assert!(person.home().join(".local/share/claude/versions/2.0.0").is_file());
+
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    person.ok(&["claude-code"]);
+    assert_eq!(
+        person.sorted_local(),
+        [
+            ".local/bin/claude",
+            ".local/share/claude/versions/2.1.0",
+            ".local/share/crowbaros/apps/claude-code/.crowbar-install.json",
+        ]
+    );
+}
+
+#[test]
+fn removing_claude_code_deletes_what_its_step_made_and_keeps_its_settings_and_sign_in() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    person.ok(&["claude-code"]);
+    std::fs::write(person.home().join(".claude/settings.json"), "{\"theme\":\"dark\"}").unwrap();
+    std::fs::write(person.home().join(".claude.json"), "{\"signed-in\":true}").unwrap();
+    let out = person.ok(&["--remove", "claude-code"]);
+    for path in [
+        ".local/bin/claude",
+        ".local/share/claude",
+        ".local/state/claude",
+        ".cache/claude",
+    ] {
+        assert!(
+            out.contains(&format!("Removed ~/{path}, which claude-code's install step made.")),
+            "{out}"
+        );
+    }
+    assert!(
+        out.contains("claude-code's own settings and data in your home are kept."),
+        "{out}"
+    );
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+    assert!(!person.home().join(".cache/claude").exists());
+    assert_eq!(
+        std::fs::read_to_string(person.home().join(".claude/settings.json")).unwrap(),
+        "{\"theme\":\"dark\"}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(person.home().join(".claude.json")).unwrap(),
+        "{\"signed-in\":true}"
+    );
+    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+}
+
+#[test]
+fn a_claude_of_the_person_s_own_is_left_and_nothing_downloaded() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    std::fs::create_dir_all(person.claude().parent().unwrap()).unwrap();
+    std::fs::write(person.claude(), "#!/bin/sh\necho mine\n").unwrap();
+    let out = person.fails(&["claude-code"]);
+    assert!(
+        out.contains("~/.local/bin/claude is there already, and crowbar-install did not make it"),
+        "{out}"
+    );
+    assert!(!out.contains("Downloading"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(person.claude()).unwrap(),
+        "#!/bin/sh\necho mine\n"
+    );
+    assert_eq!(person.files_in_local(), [".local/bin/claude"]);
+}
+
+#[test]
+fn the_install_step_makes_its_files_under_the_home_whatever_the_xdg_variables_say() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    let elsewhere = person.root.join("elsewhere");
+    let (data, state, cache) = (elsewhere.join("data"), elsewhere.join("state"), elsewhere.join("cache"));
+    let out = person.run_with(
+        &["claude-code"],
+        &[
+            ("XDG_DATA_HOME", &data),
+            ("XDG_STATE_HOME", &state),
+            ("XDG_CACHE_HOME", &cache),
+        ],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!elsewhere.exists());
+    assert!(person.home().join(".local/share/claude/versions/2.1.0").is_file());
+    assert!(person.home().join(".local/state/claude/locks").is_dir());
+    assert!(person.home().join(".cache/claude/staging").is_dir());
+}
+
+#[test]
+fn ctrl_c_while_the_install_step_runs_stops_it_with_what_it_started_and_the_next_run_undoes_it() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.0.0", Step::Hangs, None);
+    let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
+        .arg("claude-code")
+        .env_clear()
+        .env("HOME", person.home())
+        .env("PATH", path)
+        .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.shipped())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid_file = person.home().join("step-pid");
+    let start = std::time::Instant::now();
+    while !pid_file.is_file() || std::fs::read_to_string(&pid_file).unwrap().trim().is_empty() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "the step never ran"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let step_pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
+    let killed = Command::new("kill")
+        .arg("-INT")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = child.wait().unwrap();
+    assert!(!status.success());
+    let stat = PathBuf::from("/proc").join(&step_pid).join("stat");
+    let stopped = (0..250).any(|_| {
+        let running = std::fs::read_to_string(&stat)
+            .is_ok_and(|text| !text.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'));
+        if running {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        !running
+    });
+    assert!(stopped, "what the step started, {step_pid}, still runs");
+    assert!(person.home().join(".local/share/claude/versions/2.0.0").is_file());
+
+    std::fs::remove_file(&pid_file).unwrap();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    person.ok(&["claude-code"]);
+    assert_eq!(
+        person.sorted_local(),
+        [
+            ".local/bin/claude",
+            ".local/share/claude/versions/2.1.0",
+            ".local/share/crowbaros/apps/claude-code/.crowbar-install.json",
+        ]
+    );
+}
+
+#[test]
+fn a_step_that_ends_well_but_installs_nothing_leaves_the_release_installed_before() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    person.ok(&["claude-code"]);
+    let record = std::fs::read_to_string(
+        person
+            .home()
+            .join(".local/share/crowbaros/apps/claude-code/.crowbar-install.json"),
+    )
+    .unwrap();
+    person.stand_in.publish_claude("2.2.0", Step::DoesNothing, None);
+    // With what it would replace set aside, a step that installs nothing
+    // leaves no program at all; either way, the release before comes back.
+    let out = person.fails(&["claude-code"]);
+    assert!(out.contains("so claude-code is not installed"), "{out}");
+    assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
+    assert!(person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"));
+    assert_eq!(
+        std::fs::read_to_string(
+            person
+                .home()
+                .join(".local/share/crowbaros/apps/claude-code/.crowbar-install.json")
+        )
+        .unwrap(),
+        record
+    );
+}
+
+#[test]
+fn a_record_whose_paths_reach_past_what_a_step_may_make_is_not_followed_on_remove() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    person.ok(&["claude-code"]);
+    std::fs::create_dir_all(person.home().join(".cache/other-app")).unwrap();
+    std::fs::write(person.home().join(".local/bin/other"), "mine").unwrap();
+    let path = person
+        .home()
+        .join(".local/share/crowbaros/apps/claude-code/.crowbar-install.json");
+    let mut record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    record["creates"] = serde_json::json!([
+        ".local/bin/claude",
+        ".local//bin",
+        ".local/./bin",
+        ".cache/.",
+        ".local/."
+    ]);
+    std::fs::write(&path, record.to_string()).unwrap();
+    let out = person.ok(&["--remove", "claude-code"]);
+    assert_eq!(out.matches("is not followed here").count(), 4, "{out}");
+    assert!(!person.claude().exists());
+    assert_eq!(
+        std::fs::read_to_string(person.home().join(".local/bin/other")).unwrap(),
+        "mine"
+    );
+    assert!(person.home().join(".cache/other-app").is_dir());
+}
+
+#[test]
+fn remove_refuses_a_step_s_folder_reached_through_a_link() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    person.ok(&["claude-code"]);
+    // ~/.cache moved to shared storage after the install, a link in its place.
+    let shared = person.root.join("shared-cache");
+    std::fs::rename(person.home().join(".cache"), &shared).unwrap();
+    std::os::unix::fs::symlink(&shared, person.home().join(".cache")).unwrap();
+    let out = person.fails(&["--remove", "claude-code"]);
+    assert!(out.contains("is a symbolic link"), "{out}");
+    assert!(shared.join("claude/staging").is_dir());
+}
+
+#[test]
+fn a_path_the_step_no_longer_makes_goes_when_it_is_installed_again() {
+    let person = Person::new();
+    let with_extra = person.claude_recipe().replace(
+        "\".cache/claude\"]",
+        "\".cache/claude\", \".local/share/claude-extra\"]",
+    );
+    std::fs::write(person.shipped().join("claude-code.toml"), &with_extra).unwrap();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    std::fs::create_dir_all(person.home().join(".local/share")).unwrap();
+    person.ok(&["claude-code"]);
+    // The step made it, as far as the record knows.
+    std::fs::create_dir_all(person.home().join(".local/share/claude-extra")).unwrap();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.2.0", Step::Ends, None);
+    let out = person.ok(&["claude-code"]);
+    assert!(
+        out.contains(
+            "Removed ~/.local/share/claude-extra, which claude-code's install step made before and no longer does."
+        ),
+        "{out}"
+    );
+    assert!(!person.home().join(".local/share/claude-extra").exists());
+}
+
+#[test]
+fn an_app_whose_step_makes_its_program_in_local_bin_is_told_when_local_bin_is_not_on_path() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    let out = person.ok(&["claude-code"]);
+    assert!(out.contains("~/.local/bin is not on this shell's PATH"), "{out}");
+}
+
 /// Runs the command, stopping it as a kill would at `point`.
 fn run_stopped_at(person: &Person, args: &[&str], point: &str) -> Output {
     let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
@@ -908,4 +1497,43 @@ fn codex_s_package_is_unpacked_whole_at_its_root_and_codex_is_its_bin_codex() {
     assert_eq!(person.codex_says(), "codex-cli 0.2.0");
     person.ok(&["--remove", "codex"]);
     assert_eq!(person.files_in_local(), Vec::<String>::new());
+}
+
+#[test]
+fn a_reinstall_whose_step_overwrites_the_program_and_then_fails_puts_back_the_one_before() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    person.ok(&["claude-code"]);
+    std::fs::write(person.home().join(".cache/claude/kept"), "the cache before").unwrap();
+    // This step links ~/.local/bin/claude to 2.2.0, then exits 3.
+    person.stand_in.publish_claude("2.2.0", Step::Fails, None);
+    let out = person.fails(&["claude-code"]);
+    assert!(out.contains("install step failed (exit status: 3)"), "{out}");
+    assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
+    assert!(person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"));
+    assert!(!person.home().join(".local/share/claude/versions/2.2.0").exists());
+    assert_eq!(
+        std::fs::read_to_string(person.home().join(".cache/claude/kept")).unwrap(),
+        "the cache before"
+    );
+    let left: Vec<_> = person
+        .sorted_local()
+        .into_iter()
+        .filter(|p| p.contains("crowbar-install-backup") || p.contains(".journal-"))
+        .collect();
+    assert_eq!(left, Vec::<String>::new());
+}
+
+#[test]
+fn a_run_stopped_after_its_step_replaced_the_program_is_put_back_by_the_next_run() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    person.ok(&["claude-code"]);
+    person.stand_in.publish_claude("2.2.0", Step::Ends, None);
+    let out = run_stopped_at(&person, &["claude-code"], "before-record");
+    assert_eq!(out.status.code(), Some(137));
+    assert!(person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"));
+    assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
 }

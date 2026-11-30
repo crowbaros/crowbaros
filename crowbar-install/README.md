@@ -9,6 +9,7 @@ It is part of Base, at `/usr/local/bin/crowbar-install`.
 
 ```sh
 crowbar-install codex              # install the app this recipe names
+crowbar-install claude-code        # the same, for Claude Code
 crowbar-install --list             # each installed app and the version it reports
 crowbar-install --update [codex]   # a newer release of each app that does not update itself
 crowbar-install --remove codex     # remove the app, and keep its settings and data
@@ -23,7 +24,9 @@ crowbar-install --remove codex     # remove the app, and keep its settings and d
   and only then unpacks it and puts it in place. A file that does not match
   is refused and deleted, and nothing of it is left. So is a download larger
   than 2 GiB, or a tarball that unpacks to more than 4 GiB. Each install says
-  that no signature was checked: this version checks none.
+  that no signature was checked: this version checks none. A recipe with an
+  install step of the vendor's hands over to it once the file is checked
+  ([below](#the-vendors-install-step)).
 - **Where things go.** Every path comes from `HOME`, never from an XDG
   variable. The app's files go in `~/.local/share/crowbaros/apps/<name>/`, and
   each program the recipe names is linked into `~/.local/bin`. Base puts
@@ -44,8 +47,9 @@ crowbar-install --remove codex     # remove the app, and keep its settings and d
   app that updates itself is left to, and the command says so. An app
   removed, or installed again, by another run while its release was looked
   up is left as it then is.
-- **Remove.** The app's folder and its links go. What the app keeps in the
-  home of its own, such as `~/.codex`, stays.
+- **Remove.** The app's folder and its links go, with what its vendor's
+  install step made. What the app keeps in the home of its own, such as
+  `~/.codex`, or `~/.claude` and `~/.claude.json`, stays.
 - **A name with no recipe.** It says so, and whether Void's repositories
   carry the name, from `xbps-query -R <name>`, so the person uses xbps for
   what Void has.
@@ -68,12 +72,12 @@ the place of a shipped one of the same name, and the command says so. A
 key the command does not know, or one a recipe must have and lacks, is
 refused, and the message names it.
 
-CrowbarOS ships [`recipes/codex.toml`](recipes/codex.toml). It takes the
-package Codex's own installer takes, not the bare program beside it: the
-program looks for what it needs, such as its `rg` and its sandbox, around
-itself, and without them only `--version` and `--no-daemon` work. The
-package unpacks at its root into the app's folder, and `codex` is linked to
-its `bin/codex`:
+CrowbarOS ships two. [`recipes/codex.toml`](recipes/codex.toml) takes the
+package Codex's own installer takes, from its release on GitHub, not the
+bare program beside it: the program looks for what it needs, such as its
+`rg` and its sandbox, around itself, and without them only `--version` and
+`--no-daemon` work. The package unpacks at its root into the app's folder,
+and `codex` is linked to its `bin/codex`:
 
 ```toml
 description = "Codex, OpenAI's coding agent for the terminal"
@@ -95,47 +99,145 @@ source = "github-digest"
 codex = "bin/codex"
 ```
 
+[`recipes/claude-code.toml`](recipes/claude-code.toml) takes one program,
+compressed with zstd, from Anthropic's own site, checks it against a field
+of the manifest beside it, and hands over to the program's own install
+step, which places it and from then on updates it:
+
+```toml
+description = "Claude Code, Anthropic's coding agent for the terminal"
+format = "binary"
+updates_itself = true
+version = ["claude", "--version"]
+
+[origin]
+url = "https://downloads.claude.ai/claude-code-releases"
+latest = "latest"
+
+[assets]
+x86_64 = "{version}/linux-x64/claude.zst"
+aarch64 = "{version}/linux-arm64/claude.zst"
+x86_64-musl = "{version}/linux-x64-musl/claude.zst"
+aarch64-musl = "{version}/linux-arm64-musl/claude.zst"
+
+[checksum]
+source = "manifest"
+file = "{version}/manifest.zst.json"
+
+[checksum.field]
+x86_64 = "platforms.linux-x64.checksum"
+aarch64 = "platforms.linux-arm64.checksum"
+x86_64-musl = "platforms.linux-x64-musl.checksum"
+aarch64-musl = "platforms.linux-arm64-musl.checksum"
+
+[install]
+run = ["claude", "install", "{version}"]
+creates = [".local/bin/claude", ".local/share/claude", ".local/state/claude", ".cache/claude"]
+
+[signature]
+pgp = "{version}/manifest.zst.json.sig"
+```
+
+**Base never bundles Claude Code.** Its licence does not let an OS pass it
+on ([ADR 0036](../docs/adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md)).
+CrowbarOS ships only this recipe, and the recipe downloads Claude Code from
+Anthropic, on the person's machine, when the person runs
+`crowbar-install claude-code`.
+
 Every key:
 
 | Key | Must have | What it says |
 | --- | --- | --- |
 | `description` | yes | One line: what the app is. |
-| `format` | yes | `tarball`: a tar archive compressed with gzip, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd. |
+| `format` | yes | `tarball`: a tar archive compressed with gzip, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. |
 | `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
-| `version` | yes | The command that prints the app's version, as a list. Its first word is one of the programs in `links`. |
+| `version` | yes | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. |
 | `origin.github` | one of these two | The GitHub repository the releases come from, `owner/name`. |
-| `origin.url` | | A vendor's own site, for an app not released on GitHub. |
-| `origin.tag` | no | One release, by its tag, in place of the latest. |
+| `origin.url` | | A vendor's own site, for an app not released on GitHub. The release's files are paths under it. |
+| `origin.latest` | with `origin.url` | The file on the site, a path under `origin.url`, that holds the latest version and nothing else. What it holds must be a version, `2.1.30` or `2.1.30-beta.1`; anything else, such as a page from a site that is down, is refused. |
+| `origin.tag` | no | One release, by its tag, in place of the latest. On a vendor's site, its version. |
 | `origin.api` | no | Where GitHub's API answers. Only the tests name another. |
-| `assets.<arch>` | at least one | The file to take from the release, for `x86_64` or `aarch64`. |
-| `checksum.source` | yes | `github-digest`: GitHub's own SHA-256 of the file, which its API gives with each release file. `sums`: a file of checksums in the same release, `<sha256>  <file>` a line, named by `checksum.file`. `manifest`: the field `checksum.field` of the JSON manifest at `checksum.url`. |
-| `links.<program>` | for a tarball | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. |
-| `[install]` | no | The vendor's own install step, run after the download is checked: `run`, the program and its arguments, and `creates`, what it makes in the home, so removing the app undoes it. |
+| `assets.<machine>` | at least one | The file to take from the release, for `x86_64` or `aarch64`, or for either with musl's libc, `x86_64-musl` or `aarch64-musl`. A machine with musl takes the `-musl` file where the recipe names one, and its architecture's otherwise. On a vendor's site it is a path under `origin.url`. |
+| `checksum.source` | yes | `github-digest`: GitHub's own SHA-256 of the file, which its API gives with each release file. `sums`: a file of checksums in the same release, `<sha256>  <file>` a line, named by `checksum.file`. `manifest`: the field `checksum.field` of the JSON manifest `checksum.file` in the same release. |
+| `checksum.field` | for `manifest` | Where the SHA-256 is in the manifest, as keys joined by `.`: one for every machine, or a table with one for each machine `assets` names. |
+| `links.<program>` | without `[install]` | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. |
+| `[install]` | no | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. |
 | `[desktop]` | no | What the app's launcher entry and icons are made from, for an app with a window. |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
+`{version}` stands for the release's version, its tag on GitHub, in the
+paths under a vendor's site, in `checksum.file`, and in `install.run`.
+
+### The vendor's install step
+
+Some vendors' programs place themselves where their own updater expects.
+After the download is checked, the command runs the program `install.run`
+names, from the app's staging folder, as the person, with no input, and
+shows what it prints. Before anything is downloaded, it shows the step and
+what the step makes.
+
+- The step runs without `XDG_DATA_HOME`, `XDG_CONFIG_HOME`,
+  `XDG_CACHE_HOME`, and `XDG_STATE_HOME`, so that it makes its files under
+  the home, where the recipe lists them. A program that reads those
+  variables would put its files elsewhere.
+- What `creates` lists must not be there before the step runs: a
+  `~/.local/bin/claude` from an install by other means is left as it is,
+  and the install is refused. What the step of an install before made, as
+  the app's record lists it, is the app's own.
+- The step must end, within ten minutes, with success, and must make the
+  program `version` names in `~/.local/bin` where the recipe does not link
+  it. That program must then report the release just checked: a step can
+  end well and install nothing, as one with its updates turned off does.
+  Otherwise the app is not installed, and the paths `creates` lists are
+  put back as they were: each is taken into the install's journal, and
+  what an install before had there set aside, before the step runs, so
+  even what the step overwrote comes back. What it made that `creates`
+  does not list, such as the app's settings, stays.
+- The step runs in a process group of its own. At its time limit, or when
+  crowbar-install is stopped with Ctrl-C, a hang-up, or `SIGTERM`, the step
+  and every process it started are stopped.
+- A run that is stopped while its step runs, or after it and before the
+  record, is put right by the next run, from the journal: what the step
+  made goes, and what was there before comes back.
+- Each path in `creates` is written one way: parts joined by single `/`,
+  none `.` or `..`, and no `/` at either end, so `.local//bin` or
+  `.cache/.` cannot stand for a folder other apps share. The same rule is
+  kept when a record's paths are removed, so a record changed by hand
+  cannot reach further, and no folder on the way that is a symbolic link is
+  followed.
+- Installed again with a recipe that no longer lists a path, the command
+  removes what the step of the install before made there.
+- A program compressed with zstd that decompresses to more than 4 GiB is
+  refused, and nothing of it is kept.
+- A bare program its step has placed is not kept twice: the app's folder
+  holds only the record, as the vendor's own installer deletes its
+  download.
+- Claude Code's step is given the version, so it installs the program that
+  was checked and fetches no other.
+
 ### What this version installs
 
-This version installs a tarball from a release on GitHub, checked against
-GitHub's digest or a file of checksums. A recipe that asks for the rest, an
-AppImage, a bare binary, an origin other than GitHub, a checksum from a
-manifest, an install step, or a launcher entry, is refused as not supported
-yet, naming the part. A signature it names is not checked, and the install
-says so. A shipped recipe exists only for what
-this version installs.
+This version installs a tarball or a bare binary, from a release on GitHub
+or on a vendor's own site, checked against GitHub's digest, a file of
+checksums, or a field of a JSON manifest, and hands over to a vendor's
+install step. A recipe that asks for the rest, an AppImage or a launcher
+entry, is refused as not supported yet, naming the part. A signature it
+names is not checked, and the install says so. A shipped recipe exists only
+for what this version installs.
 
 ## What it keeps
 
 `~/.local/share/crowbaros/apps/<name>/.crowbar-install.json` records the
 install: the recipe it came from, the origin, the file and its SHA-256, the
-links, and the version command, so the app can be listed and removed with no
-recipe at hand. A tarball may not hold that name.
+links, what the vendor's install step made, and the version command, so the
+app can be listed and removed with no recipe at hand. A tarball may not hold
+that name.
 
 The record is written last, and is the point of no return. Before an
 install changes anything outside `~/.local/share/crowbaros/apps`, it writes
 a journal there, `.journal-<name>.json`, naming each path from the home it
-takes over, such as a link in `~/.local/bin`, and whether anything was
-there. Whatever was there is set aside beside it, in the same folder, as
+takes over, such as a link in `~/.local/bin` or a path a vendor's install
+step makes, and whether anything was there. Whatever was there is set aside beside it, in the same folder, as
 `.<name>.crowbar-install-backup`; the app's old folder waits at
 `apps/.backup-<name>`. Then the new folder takes the app's place, the links
 are made, and links the release no longer has, still the app's, are set aside. Only then is
@@ -180,13 +282,15 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The tests serve a stand-in for Codex's release on GitHub on the loopback
-address, from a thread of their own, and run the command in a home of their
-own with a clean environment. They download nothing from a vendor. They put
-a stand-in `xbps-query` first on `PATH`, and point the shipped recipes'
-folder elsewhere with `CROWBAR_INSTALL_SHIPPED_RECIPES`, which nothing else
-sets.
+The tests serve a stand-in for Codex's release on GitHub, and for Claude
+Code's own site, on the loopback address, from a thread of their own, and
+run the command in a home of their own with a clean environment. They
+download nothing from a vendor. They put a stand-in `xbps-query` first on
+`PATH`, and point the shipped recipes' folder elsewhere with
+`CROWBAR_INSTALL_SHIPPED_RECIPES`, which nothing else sets.
 
 Base builds it in its Void build root, offline, from `Cargo.lock`. TLS is
 rustls, with Mozilla's roots built in, so the build needs no OpenSSL and the
-command reads no certificate store.
+command reads no certificate store. zstd is decoded by `ruzstd`, written in
+Rust, so the build needs no C library, and the image needs no `zstd`
+command.

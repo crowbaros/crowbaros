@@ -5,14 +5,16 @@ use std::path::Path;
 
 use crate::journal::Journal;
 use crate::origin::{self, Release};
-use crate::recipe::{Found, Places};
-use crate::store::{Home, Lock, Record};
-use crate::{checksum, fetch, format, version, void};
+use crate::recipe::{Format, Found, Places, with_version};
+use crate::store::{Home, Lock, Record, STAGED};
+use crate::{checksum, fetch, format, machine, step, version, void};
 
 pub struct Context {
     pub home: Home,
     pub places: Places,
     pub arch: &'static str,
+    /// Whether the system's libc is musl's.
+    pub musl: bool,
 }
 
 impl Context {
@@ -23,6 +25,7 @@ impl Context {
             home,
             places,
             arch: std::env::consts::ARCH,
+            musl: machine::is_musl(),
         })
     }
 
@@ -62,13 +65,25 @@ pub fn install(cx: &Context, name: &str) -> Result<(), String> {
 fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> Result<(), String> {
     let recipe = &found.recipe;
     let name = &found.name;
-    let asset = release.asset(recipe.asset(cx.arch)?)?;
-    let expected = checksum::expected(&recipe.checksum, release, asset)?;
+    let machine = recipe.machine(cx.arch, cx.musl)?;
+    let asset = release.asset(&recipe.asset_of(&machine, &release.tag)?)?;
+    let expected = checksum::expected(&recipe.checksum, release, asset, &machine)?;
     let replacing = cx.home.record(name)?;
     println!("{}", recipe.description);
     println!("  Origin:  {}, release {}", release.origin, release.tag);
     println!("  File:    {}", asset.name);
     println!("  SHA-256: {} ({})", expected.sha256, expected.source);
+    if let Some(step) = &recipe.install {
+        let run: Vec<String> = step.run.iter().map(|arg| with_version(arg, &release.tag)).collect();
+        let creates: Vec<String> = step.creates.iter().map(|path| format!("~/{path}")).collect();
+        println!(
+            "  Then:    {}, the vendor's own install step, which makes {}",
+            run.join(" "),
+            creates.join(", ")
+        );
+        let made_before = replacing.as_ref().map(|old| old.creates.as_slice()).unwrap_or_default();
+        step::check_free(&cx.home, name, step, made_before)?;
+    }
     if replacing.is_some() {
         println!("{name} is installed already: this release takes its place.");
     }
@@ -93,13 +108,56 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
         println!("No signature was checked: crowbar-install checks none yet.");
     }
 
-    let staged = staging.path.join("app");
-    format::unpack(recipe.format, &download, &staged)?;
-    std::fs::remove_file(&download).map_err(|e| format!("cannot remove the download: {e}"))?;
+    let staged = staging.path.join(STAGED);
+    format::unpack(recipe.format, &download, &asset.name, &staged)?;
+    match std::fs::remove_file(&download) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot remove the download: {e}")),
+        _ => {}
+    }
     let links = recipe.links_for(cx.arch);
     for (link, target) in &links {
         check_program(&staged, target).map_err(|e| format!("cannot link {link}: {e}"))?;
         cx.home.link_is_free(link, name)?;
+    }
+    if let Some(step) = &recipe.install {
+        let program = &step.run[0];
+        check_program(&staged, program).map_err(|e| format!("cannot run the install step: {e}"))?;
+        // Each path the step makes is in the journal, and what is there is
+        // set aside, before it runs: a step that fails, or a stop, puts back
+        // what an install before had there, even what the step overwrote.
+        for path in &step.creates {
+            journal.take_for_step(path)?;
+        }
+        step::run(name, step, &staged, &staging.path, &release.tag)?;
+        let version = &recipe.version[0];
+        if !links.contains_key(version) && !cx.home.exists(&format!(".local/bin/{version}"))? {
+            return Err(format!(
+                "{name}'s install step did not make ~/.local/bin/{version}, so {name} is not installed"
+            ));
+        }
+        // A step can end well and install nothing, as one with updates
+        // turned off does, leaving the program an earlier install placed.
+        // The program must report the release just checked.
+        if let Some(wanted) = version::number(&release.tag) {
+            let program = match links.get(version) {
+                Some(target) => staged.join(target),
+                None => cx.home.bin().join(version),
+            };
+            let reported = version::reported(&program, &recipe.version[1..])
+                .map_err(|e| format!("{name}'s install step ran, but {e}, so {name} is not installed"))?;
+            if version::number(&reported) != Some(wanted) {
+                return Err(format!(
+                    "{name}'s install step ended, but {version} reports {reported}, not the release {} just \
+                     checked, so this release of {name} is not installed",
+                    release.tag
+                ));
+            }
+        }
+        // A bare program its step has placed is not kept twice, as the
+        // vendor's own installer deletes its download.
+        if recipe.format == Format::Binary && links.is_empty() {
+            let _ = std::fs::remove_file(staged.join(program));
+        }
     }
     let mut record = Record {
         recipe: found.path.clone(),
@@ -108,6 +166,11 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
         sha256: expected.sha256,
         links: links.clone(),
         version: recipe.version.clone(),
+        creates: recipe
+            .install
+            .as_ref()
+            .map(|step| step.creates.clone())
+            .unwrap_or_default(),
         install_id: String::new(),
     };
 
@@ -128,13 +191,28 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
                 journal.take(&format!(".local/bin/{link}"))?;
             }
         }
+        // What the step of the install before made, and this recipe no
+        // longer lists, is set aside, and goes with the commit.
+        for path in old.creates.iter().filter(|path| !record.creates.contains(path)) {
+            journal.take_for_step(path)?;
+        }
     }
     journal.commit(&mut record)?;
     println!("Installed {name} in {}.", cx.home.show(&cx.home.app(name)));
     for path in &linked {
         println!("Linked {}.", cx.home.show(path));
     }
-    if !on_path(&cx.home.bin()) {
+    if let Some(old) = &replacing {
+        for path in old.creates.iter().filter(|path| !record.creates.contains(path)) {
+            println!("Removed ~/{path}, which {name}'s install step made before and no longer does.");
+        }
+    }
+    let program_on_path = !links.is_empty()
+        || recipe
+            .install
+            .as_ref()
+            .is_some_and(|step| step.makes_program(&recipe.version[0]));
+    if program_on_path && !on_path(&cx.home.bin()) {
         println!(
             "{} is not on this shell's PATH, though it is on the desktop's.",
             cx.home.show(&cx.home.bin())
@@ -169,11 +247,12 @@ fn reported_version(cx: &Context, name: &str, record: &Record) -> Result<String,
         .version
         .split_first()
         .ok_or("its record names no version command")?;
-    let target = record
-        .links
-        .get(program)
-        .ok_or_else(|| format!("its version command names {program}, which it does not link"))?;
-    version::reported(&cx.home.app(name).join(target), args)
+    let path = match record.links.get(program) {
+        Some(target) => cx.home.app(name).join(target),
+        None if crate::recipe::makes_program(&record.creates, program) => cx.home.bin().join(program),
+        None => return Err(format!("its version command names {program}, which it does not link")),
+    };
+    version::reported(&path, args)
 }
 
 /// `crowbar-install --list`.
@@ -248,9 +327,10 @@ fn update_one(cx: &Context, name: &str, record: &Record) -> Result<(), String> {
     }
     // A tag with no version number, or one the app writes another way, is
     // not installed again when its file is the one installed.
-    let asset = release.asset(found.recipe.asset(cx.arch)?)?;
+    let machine = found.recipe.machine(cx.arch, cx.musl)?;
+    let asset = release.asset(&found.recipe.asset_of(&machine, &release.tag)?)?;
     if asset.name == record.asset
-        && checksum::expected(&found.recipe.checksum, &release, asset)?.sha256 == record.sha256
+        && checksum::expected(&found.recipe.checksum, &release, asset, &machine)?.sha256 == record.sha256
     {
         println!(
             "{name} is up to date: the release {} is the one installed.",
@@ -293,6 +373,16 @@ pub fn remove(cx: &Context, name: &str) -> Result<(), String> {
     for link in record.links.keys() {
         if cx.home.unlink(link, name)? {
             println!("Removed the link {}.", cx.home.show(&cx.home.bin().join(link)));
+        }
+    }
+    for path in &record.creates {
+        // A record that names more than a step may make is not followed.
+        if let Err(e) = crate::recipe::check_creates(path) {
+            eprintln!("crowbar-install: {name}'s record is not followed here, and the path is left: {e}");
+            continue;
+        }
+        if cx.home.remove(path)? {
+            println!("Removed ~/{path}, which {name}'s install step made.");
         }
     }
     let folder = cx.home.app(name);

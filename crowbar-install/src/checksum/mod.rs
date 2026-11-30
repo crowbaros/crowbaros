@@ -2,10 +2,11 @@
 //! Each source is published by the origin the recipe pins.
 
 pub mod github;
+pub mod manifest;
 pub mod sums;
 
 use crate::origin::{Asset, Release};
-use crate::recipe::Checksum;
+use crate::recipe::{Checksum, with_version};
 
 /// The SHA-256 a file must have, and where it was read.
 pub struct Expected {
@@ -13,12 +14,19 @@ pub struct Expected {
     pub source: String,
 }
 
-pub fn expected(checksum: &Checksum, release: &Release, asset: &Asset) -> Result<Expected, String> {
+/// The SHA-256 `asset`, this machine's file, must have. `machine` is the
+/// key the recipe's `assets` names it by.
+pub fn expected(checksum: &Checksum, release: &Release, asset: &Asset, machine: &str) -> Result<Expected, String> {
     match checksum {
         Checksum::GithubDigest {} => github::expected(asset),
-        Checksum::Sums { file } => sums::expected(release, file, &asset.name),
-        Checksum::Manifest { .. } => {
-            Err("a checksum from a JSON manifest (`checksum.source = \"manifest\"`) is not supported yet".into())
+        Checksum::Sums { file } => {
+            // A file of checksums names each file without the folder a
+            // vendor's site keeps it in.
+            let name = asset.name.rsplit('/').next().unwrap_or(&asset.name);
+            sums::expected(release, &with_version(file, &release.tag), name)
+        }
+        Checksum::Manifest { file, field } => {
+            manifest::expected(release, &with_version(file, &release.tag), field.for_machine(machine)?)
         }
     }
 }

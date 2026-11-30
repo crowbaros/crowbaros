@@ -24,6 +24,10 @@ const APPS: &str = ".local/share/crowbaros/apps";
 /// `~/.local/bin`, from the home.
 const BIN: &str = ".local/bin";
 
+/// The app's folder, as it is made in a staging folder before it is put in
+/// place.
+pub const STAGED: &str = "app";
+
 pub struct Home {
     home: PathBuf,
 }
@@ -65,6 +69,39 @@ impl Home {
         self.home.join(".config/crowbaros/recipes")
     }
 
+    /// A path from the home, which must stay in it: its folder, and its name.
+    fn in_home<'a>(&self, path: &'a str) -> Result<(&'a Path, &'a std::ffi::OsStr), String> {
+        let relative = Path::new(path);
+        let plain = relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        match relative.file_name() {
+            Some(name) if plain && !path.is_empty() => Ok((relative.parent().unwrap_or(Path::new("")), name)),
+            _ => Err(format!("{path:?} is not a path in the home")),
+        }
+    }
+
+    /// Whether anything, even a link that leads nowhere, is at this path
+    /// from the home. A folder on the way that is a link is refused.
+    pub fn exists(&self, path: &str) -> Result<bool, String> {
+        let (folder, name) = self.in_home(path)?;
+        Ok(beneath::dir(&self.home, folder, false)?.is_some_and(|dir| dir.kind(name).is_some()))
+    }
+
+    /// Removes what an install step made, at this path from the home: a
+    /// folder with all it holds, or a file or a link, never what a link
+    /// leads to, and nothing beneath a folder on the way that is a link.
+    /// The path must be one a step may make (`check_creates`), whatever a
+    /// record says. Whether there was anything.
+    pub fn remove(&self, path: &str) -> Result<bool, String> {
+        crate::recipe::check_creates(path)?;
+        let (folder, name) = self.in_home(path)?;
+        let Some(dir) = beneath::dir(&self.home, folder, false)? else {
+            return Ok(false);
+        };
+        dir.remove_all(name)
+    }
+
     /// A path as the person reads it, with `~` for their home.
     pub fn show(&self, path: &Path) -> String {
         match path.strip_prefix(&self.home) {
@@ -76,9 +113,10 @@ impl Home {
 
     /// Holds the apps' folder for this process alone until it is dropped,
     /// and puts right what an install that was stopped partway left: its
-    /// staging folder goes; an app whose new folder was not finished gets
-    /// back the folder it had; and a folder with no record and no earlier
-    /// one to go back to goes.
+    /// staging folder goes, with what its vendor's install step had made;
+    /// an app whose new folder was not finished gets back the folder it
+    /// had; and a folder with no record and no earlier one to go back to
+    /// goes.
     pub fn lock(&self) -> Result<Lock, String> {
         // Made, and opened, with no link followed on the way, the lock too.
         let file = self.apps_dir()?.open_file(".lock".as_ref())?;
@@ -339,8 +377,12 @@ pub struct Record {
     pub sha256: String,
     /// Each program linked into `~/.local/bin`, and its file in the folder.
     pub links: BTreeMap<String, String>,
-    /// The command that prints the app's version, its first word a link.
+    /// The command that prints the app's version, its first word a link or
+    /// a program in `~/.local/bin` the vendor's install step made.
     pub version: Vec<String>,
+    /// What the vendor's install step made, as paths from the home.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creates: Vec<String>,
     /// The install that wrote this record, as its journal names it: the
     /// record of an install that was stopped is told from the one before.
     #[serde(default)]
@@ -405,6 +447,28 @@ mod tests {
         fs::create_dir_all(&left).unwrap();
         let _lock = home.lock().unwrap();
         assert!(!left.exists());
+    }
+
+    #[test]
+    fn removing_a_path_in_the_home_never_follows_a_link_or_leaves_the_home() {
+        let dir = TestDir::new();
+        let home = Home::at(&dir.path().join("home"));
+        let kept = dir.path().join("kept");
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("file"), "x").unwrap();
+        fs::create_dir_all(dir.path().join("home/.local/share/tool/versions")).unwrap();
+        fs::create_dir_all(dir.path().join("home/.local/bin")).unwrap();
+        std::os::unix::fs::symlink(&kept, dir.path().join("home/.local/bin/tool")).unwrap();
+        assert!(home.exists(".local/bin/tool").unwrap());
+        assert!(home.remove(".local/bin/tool").unwrap());
+        assert!(home.remove(".local/share/tool").unwrap());
+        assert!(!home.remove(".local/share/tool").unwrap());
+        assert!(!home.exists(".local/share/tool").unwrap());
+        assert!(kept.join("file").is_file());
+        for outside in ["../kept", "/tmp", "", ".local/../../kept"] {
+            assert!(home.remove(outside).is_err(), "{outside}");
+        }
+        assert!(kept.join("file").is_file());
     }
 
     #[test]

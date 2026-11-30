@@ -44,6 +44,9 @@ fn backup_name(name: &OsStr) -> std::ffi::OsString {
 enum Taken {
     /// A link in `~/.local/bin`: a file, never a folder.
     Link,
+    /// A path an install step makes, under `check_creates`: a file or a
+    /// folder.
+    Made,
 }
 
 /// The parts of a path from the home, if it is written plainly: joined by
@@ -60,15 +63,14 @@ fn plain_parts(path: &str) -> Option<Vec<&str>> {
 /// What an install may take over at this path from the home: one of the
 /// places an install writes, at its exact depth. A journal that names any
 /// other path is not followed.
-fn taken(path: &str) -> Option<Taken> {
+fn taken(path: &str, by_step: bool) -> Option<Taken> {
+    if by_step {
+        return crate::recipe::check_creates(path).is_ok().then_some(Taken::Made);
+    }
     match plain_parts(path)?.as_slice() {
         [".local", "bin", _] => Some(Taken::Link),
         _ => None,
     }
-}
-
-fn allowed(path: &str) -> bool {
-    taken(path).is_some()
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -76,6 +78,15 @@ struct Entry {
     path: String,
     /// Whether anything was there, and is set aside.
     had: bool,
+    /// Whether a vendor's install step makes it, as `install.creates` lists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_step: bool,
+}
+
+impl Entry {
+    fn taken(&self) -> Option<Taken> {
+        taken(&self.path, self.by_step)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,10 +162,19 @@ impl<'a> Journal<'a> {
     /// anything there. Undone, what the install put there goes and what was
     /// set aside comes back. A folder on the way that is a link is refused.
     pub fn take(&mut self, path: &str) -> Result<(), String> {
+        self.take_as(path, false)
+    }
+
+    /// Takes over a path a vendor's install step makes, as `take` does.
+    pub fn take_for_step(&mut self, path: &str) -> Result<(), String> {
+        self.take_as(path, true)
+    }
+
+    fn take_as(&mut self, path: &str, by_step: bool) -> Result<(), String> {
         if self.entries.iter().any(|entry| entry.path == path) {
             return Ok(());
         }
-        if !allowed(path) {
+        if taken(path, by_step).is_none() {
             return Err(format!("~/{path} is not a path an install may take over"));
         }
         let (folder, name) = split(path);
@@ -169,6 +189,7 @@ impl<'a> Journal<'a> {
         self.entries.push(Entry {
             path: path.to_string(),
             had,
+            by_step,
         });
         self.save()?;
         #[cfg(test)]
@@ -273,7 +294,7 @@ fn split(path: &str) -> (&Path, &OsStr) {
 /// What cannot be removed is said, and the journal kept.
 fn clean_up(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
     let mut problems = Vec::new();
-    for entry in entries.iter().filter(|e| e.had && allowed(&e.path)) {
+    for entry in entries.iter().filter(|e| e.had && e.taken().is_some()) {
         let (folder, name) = split(&entry.path);
         if let Err(e) = beneath::dir(home.root(), folder, false).and_then(|dir| match dir {
             Some(dir) => dir.remove_all(&backup_name(name)).map(|_| ()),
@@ -302,7 +323,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
     let mut problems = Vec::new();
     for entry in entries.iter().rev() {
         let shown = format!("~/{}", entry.path);
-        let Some(kind) = taken(&entry.path) else {
+        let Some(kind) = entry.taken() else {
             problems.push(format!(
                 "{shown} is not a path an install takes over, so it is left as it is"
             ));
@@ -421,6 +442,7 @@ pub mod tests {
             sha256: "0".repeat(64),
             links: BTreeMap::from([("codex".to_string(), format!("codex-{version}"))]),
             version: vec!["codex".into()],
+            creates: Vec::new(),
             install_id: String::new(),
         }
     }
@@ -544,6 +566,7 @@ pub mod tests {
             entries: vec![Entry {
                 path: ".bashrc".into(),
                 had: false,
+                by_step: false,
             }],
         };
         fs::write(
@@ -565,6 +588,7 @@ pub mod tests {
                 .map(|(path, had)| Entry {
                     path: path.to_string(),
                     had: *had,
+                    by_step: false,
                 })
                 .collect(),
         };
@@ -586,9 +610,9 @@ pub mod tests {
             ".local/bin/x/y",
             ".local/./bin/x",
         ] {
-            assert!(!allowed(path), "{path}");
+            assert!(taken(path, false).is_none(), "{path}");
         }
-        assert!(allowed(".local/bin/codex"));
+        assert!(taken(".local/bin/codex", false).is_some());
         let dir = TestDir::new();
         let home = Home::at(dir.path());
         fs::create_dir_all(home.bin()).unwrap();

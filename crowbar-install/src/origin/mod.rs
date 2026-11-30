@@ -1,13 +1,15 @@
 //! Where a recipe's releases come from: the release to take, and the files
-//! it holds. Only GitHub for now; a vendor's own site follows.
+//! it holds: a release on GitHub, or on a vendor's own site.
 
 pub mod github;
+pub mod url;
 
 use crate::recipe::Recipe;
 
 /// One release of an app.
 #[derive(Debug)]
 pub struct Release {
+    /// The release's tag on GitHub, or the version a vendor's site names.
     pub tag: String,
     /// The origin, as the command shows it before a first install.
     pub origin: String,
@@ -36,6 +38,9 @@ impl Release {
 pub fn release(recipe: &Recipe) -> Result<Release, String> {
     match &recipe.origin.github {
         Some(repository) => github::release(recipe.origin.api.as_deref(), repository, recipe.origin.tag.as_deref()),
-        None => Err("an origin other than GitHub (`origin.url`) is not supported yet".into()),
+        None => match &recipe.origin.url {
+            Some(site) => url::release(recipe, site),
+            None => Err("the recipe names no origin".into()),
+        },
     }
 }
