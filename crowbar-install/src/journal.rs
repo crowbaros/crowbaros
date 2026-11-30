@@ -11,7 +11,9 @@
 //! The record, written last with the journal's id in it, is the point of
 //! no return. Before it, a failure in this run, or the next run's lock
 //! after a stop, removes what the install added and puts back what it set
-//! aside. After it, what was set aside is deleted.
+//! aside. After it, what was set aside is deleted. A part that cannot be
+//! put back, or deleted, is said, and the journal is kept, so the next run
+//! that takes the lock tries again.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -19,6 +21,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::beneath;
+use crate::recipe::check_name;
 use crate::store::{Home, Lock, Record};
 
 /// Where in the apps' folder an app's journal is.
@@ -34,17 +37,36 @@ fn backup_name(name: &OsStr) -> std::ffi::OsString {
     backup
 }
 
-/// Whether an install may take over this path from the home: one of the
-/// places an install writes, reached plainly. A journal that names any
-/// other is not followed.
+/// What a path an install takes over is.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Taken {
+    /// A link in `~/.local/bin`: a file, never a folder.
+    Link,
+}
+
+/// The parts of a path from the home, if it is written plainly: joined by
+/// single `/`, none empty, `.`, or `..`, and no control character.
+fn plain_parts(path: &str) -> Option<Vec<&str>> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let plain = !path.chars().any(char::is_control)
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && *part != "." && *part != "..");
+    plain.then_some(parts)
+}
+
+/// What an install may take over at this path from the home: one of the
+/// places an install writes, at its exact depth. A journal that names any
+/// other path is not followed.
+fn taken(path: &str) -> Option<Taken> {
+    match plain_parts(path)?.as_slice() {
+        [".local", "bin", _] => Some(Taken::Link),
+        _ => None,
+    }
+}
+
 fn allowed(path: &str) -> bool {
-    let plain = Path::new(path)
-        .components()
-        .all(|c| matches!(c, std::path::Component::Normal(_)));
-    let link = path
-        .strip_prefix(".local/bin/")
-        .is_some_and(|name| !name.is_empty() && !name.contains('/'));
-    plain && link
+    taken(path).is_some()
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -70,6 +92,10 @@ pub struct Journal<'a> {
     /// For a test: what removing what was set aside reports.
     #[cfg(test)]
     pub clean_up_fails: bool,
+    /// For a test: `take` stops once the journal names the path, as a kill
+    /// there would.
+    #[cfg(test)]
+    pub stop_after_naming: bool,
 }
 
 /// Stops the process here, as a kill would, when a test asks: no
@@ -84,6 +110,7 @@ fn stop_point(point: &str) {
 impl<'a> Journal<'a> {
     /// Begins an install of `app`, writing its journal before anything else.
     pub fn begin(home: &'a Home, app: &str, _lock: &Lock) -> Result<Journal<'a>, String> {
+        check_name(app)?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -96,6 +123,8 @@ impl<'a> Journal<'a> {
             done: false,
             #[cfg(test)]
             clean_up_fails: false,
+            #[cfg(test)]
+            stop_after_naming: false,
         };
         journal.save()?;
         Ok(journal)
@@ -125,14 +154,22 @@ impl<'a> Journal<'a> {
         let (folder, name) = split(path);
         let dir = beneath::dir(self.home.root(), folder, false)?;
         let had = dir.as_ref().is_some_and(|dir| dir.kind(name).is_some());
+        let backup = backup_name(name);
+        if let Some(dir) = dir.as_ref().filter(|_| had) {
+            // What an earlier run left set aside goes first, so the journal
+            // never names a path whose set-aside copy is not this run's.
+            dir.remove_all(&backup)?;
+        }
         self.entries.push(Entry {
             path: path.to_string(),
             had,
         });
         self.save()?;
+        #[cfg(test)]
+        if self.stop_after_naming {
+            return Err("stopped once the journal named the path".into());
+        }
         if let Some(dir) = dir.filter(|_| had) {
-            let backup = backup_name(name);
-            dir.remove_all(&backup)?;
             dir.rename(name, &backup)?;
         }
         Ok(())
@@ -169,18 +206,31 @@ impl<'a> Journal<'a> {
         }
         clean_up(self.home, &self.app, &self.entries)
     }
-
-    fn undo(&mut self) {
-        undo(self.home, &self.app, &self.entries);
-        self.done = true;
-    }
 }
 
 impl Drop for Journal<'_> {
     fn drop(&mut self) {
         if !self.done {
-            self.undo();
+            self.done = true;
+            report_undone(&self.app, undo(self.home, &self.app, &self.entries), false);
         }
+    }
+}
+
+/// Says whether an install was put back whole, or what could not be.
+fn report_undone(app: &str, problems: Vec<String>, stopped: bool) {
+    if problems.is_empty() {
+        if stopped {
+            println!("{app}'s last install was stopped partway, so what was there before is back in place.");
+        }
+        return;
+    }
+    eprintln!(
+        "crowbar-install: {app}'s last install could not all be put back, and its journal is kept, so the \
+         next run tries again:"
+    );
+    for problem in problems {
+        eprintln!("  {problem}");
     }
 }
 
@@ -193,7 +243,7 @@ fn split(path: &str) -> (&Path, &OsStr) {
 }
 
 /// Removes what was set aside, the app's old folder, and the journal.
-/// What cannot be removed is said.
+/// What cannot be removed is said, and the journal kept.
 fn clean_up(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
     let mut problems = Vec::new();
     for entry in entries.iter().filter(|e| e.had && allowed(&e.path)) {
@@ -219,33 +269,70 @@ fn clean_up(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
 }
 
 /// Removes what the install added and puts back what it set aside, the
-/// app's folder too, then the journal.
-fn undo(home: &Home, app: &str, entries: &[Entry]) {
-    for entry in entries.iter().rev().filter(|e| allowed(&e.path)) {
-        let (folder, name) = split(&entry.path);
-        let Ok(Some(dir)) = beneath::dir(home.root(), folder, false) else {
+/// app's folder too, then the journal. Each part that cannot be is
+/// returned, and the journal is then kept for the next run.
+fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for entry in entries.iter().rev() {
+        let shown = format!("~/{}", entry.path);
+        let Some(kind) = taken(&entry.path) else {
+            problems.push(format!(
+                "{shown} is not a path an install takes over, so it is left as it is"
+            ));
             continue;
         };
+        let (folder, name) = split(&entry.path);
+        let dir = match beneath::dir(home.root(), folder, false) {
+            Ok(Some(dir)) => dir,
+            // Nothing was made there, and nothing set aside.
+            Ok(None) => continue,
+            Err(e) => {
+                problems.push(e);
+                continue;
+            }
+        };
         let backup = backup_name(name);
-        if entry.had {
+        if dir.kind(name) == Some(beneath::Kind::Dir) && kind == Taken::Link {
+            problems.push(format!(
+                "{shown} is a folder, which no install makes there, so it is left"
+            ));
+            continue;
+        }
+        let result = if entry.had {
             // Not set aside yet, it is still the one that was there.
             if dir.kind(&backup).is_some() {
-                let _ = dir.remove_all(name);
-                let _ = dir.rename(&backup, name);
+                dir.remove_all(name).and_then(|_| dir.rename(&backup, name))
+            } else {
+                Ok(())
             }
+        } else if kind == Taken::Link && !home.link_is_ours(&dir, name, app) {
+            // Not this install's link: someone's own, put there since.
+            Ok(())
         } else {
-            let _ = dir.remove_all(name);
+            dir.remove_all(name).map(|_| ())
+        };
+        if let Err(e) = result {
+            problems.push(e);
         }
     }
-    home.put_back(app);
-    if let Ok(apps) = home.apps_dir() {
-        let _ = apps.remove_file(file_name(app).as_ref());
+    if let Err(e) = home.put_back(app) {
+        problems.push(e);
     }
+    if problems.is_empty()
+        && let Err(e) = home
+            .apps_dir()
+            .and_then(|apps| apps.remove_file(file_name(app).as_ref()))
+    {
+        problems.push(e);
+    }
+    problems
 }
 
 /// Puts right an install of `app` that was stopped partway, from its
-/// journal: undone if its record was not written, else cleaned up.
+/// journal: undone if its record was not written with the journal's id,
+/// else cleaned up. What cannot be put right is said, and the journal kept.
 pub fn recover(home: &Home, app: &str) -> Result<(), String> {
+    check_name(app)?;
     let apps = home.apps_dir()?;
     let path = home.apps().join(file_name(app));
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -253,31 +340,38 @@ pub fn recover(home: &Home, app: &str) -> Result<(), String> {
     };
     let Ok(written) = serde_json::from_str::<Written>(&text) else {
         // A journal cut short was written before anything it would name.
-        home.put_back(app);
+        home.put_back(app)?;
         return apps.remove_file(file_name(app).as_ref()).map(|_| ());
     };
-    let committed = home
-        .record(app)
-        .ok()
-        .flatten()
-        .is_some_and(|r| r.install_id == written.id);
+    let committed = !written.id.is_empty()
+        && home
+            .record(app)
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.install_id == written.id);
     if committed {
         for problem in clean_up(home, app, &written.entries) {
-            eprintln!("crowbar-install: {problem}");
+            eprintln!("crowbar-install: {app} is installed, but {problem}; the next run tries again");
         }
     } else {
-        undo(home, app, &written.entries);
-        println!("{app}'s last install was stopped partway, so what was there before is back in place.");
+        report_undone(app, undo(home, app, &written.entries), true);
     }
     Ok(())
 }
 
-/// The names of the apps with a journal in the apps' folder.
+/// The names of the apps with a journal in the apps' folder. A name that is
+/// not an app's is said, and its file left for the person to look at.
 pub fn journals(names: &[String]) -> Vec<String> {
     names
         .iter()
-        .filter_map(|n| n.strip_prefix(".journal-")?.strip_suffix(".json"))
-        .map(String::from)
+        .filter_map(|n| Some((n, n.strip_prefix(".journal-")?.strip_suffix(".json")?)))
+        .filter_map(|(file, app)| match check_name(app) {
+            Ok(()) => Some(app.to_string()),
+            Err(_) => {
+                eprintln!("crowbar-install: {file} is not an app's journal, so it is left as it is");
+                None
+            }
+        })
         .collect()
 }
 
@@ -429,5 +523,133 @@ pub mod tests {
         drop(lock);
         drop(home.lock().unwrap());
         assert_eq!(fs::read_to_string(dir.path().join(".bashrc")).unwrap(), "mine");
+    }
+
+    /// Writes a journal by hand, as a run stopped partway would leave it.
+    fn left(home: &Home, id: &str, entries: &[(&str, bool)]) {
+        let written = Written {
+            id: id.into(),
+            entries: entries
+                .iter()
+                .map(|(path, had)| Entry {
+                    path: path.to_string(),
+                    had: *had,
+                })
+                .collect(),
+        };
+        fs::create_dir_all(home.apps()).unwrap();
+        fs::write(
+            home.apps().join(".journal-codex.json"),
+            serde_json::to_string(&written).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_path_with_a_dot_part_or_at_another_depth_is_not_taken() {
+        for path in [
+            ".local/bin/.",
+            ".local/bin/..",
+            ".local/bin",
+            ".local//bin/x",
+            ".local/bin/x/y",
+            ".local/./bin/x",
+        ] {
+            assert!(!allowed(path), "{path}");
+        }
+        assert!(allowed(".local/bin/codex"));
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        fs::create_dir_all(home.bin()).unwrap();
+        fs::write(home.bin().join("other"), "someone's").unwrap();
+        left(&home, "x", &[(".local/bin/.", false), (".local/bin/..", false)]);
+        drop(home.lock().unwrap());
+        assert_eq!(fs::read_to_string(home.bin().join("other")).unwrap(), "someone's");
+    }
+
+    #[test]
+    fn a_stale_set_aside_copy_goes_before_the_journal_names_the_path() {
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        fs::create_dir_all(home.bin()).unwrap();
+        fs::write(home.bin().join("codex"), "current").unwrap();
+        fs::write(home.bin().join(".codex.crowbar-install-backup"), "stale").unwrap();
+        {
+            let lock = home.lock().unwrap();
+            let mut journal = Journal::begin(&home, "codex", &lock).unwrap();
+            journal.stop_after_naming = true;
+            assert!(journal.take(".local/bin/codex").is_err());
+            // Stopped there.
+            std::mem::forget(journal);
+        }
+        drop(home.lock().unwrap());
+        assert_eq!(fs::read_to_string(home.bin().join("codex")).unwrap(), "current");
+        assert!(!home.bin().join(".codex.crowbar-install-backup").exists());
+    }
+
+    #[test]
+    fn a_journal_with_no_id_is_undone_even_beside_a_record_with_none() {
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        {
+            let lock = home.lock().unwrap();
+            install(&home, &lock, "1").commit(&mut record("1")).unwrap();
+        }
+        // A record from before records had ids, and a journal with none.
+        let mut old = record("1");
+        old.install_id = String::new();
+        home.write_record("codex", &old).unwrap();
+        std::os::unix::fs::symlink(
+            home.app("codex").join("codex-1"),
+            home.bin().join(".codex.crowbar-install-backup"),
+        )
+        .unwrap();
+        fs::remove_file(home.bin().join("codex")).unwrap();
+        std::os::unix::fs::symlink(home.app("codex").join("codex-2"), home.bin().join("codex")).unwrap();
+        left(&home, "", &[(".local/bin/codex", true)]);
+        drop(home.lock().unwrap());
+        assert_eq!(
+            fs::read_link(home.bin().join("codex")).unwrap(),
+            home.app("codex").join("codex-1")
+        );
+    }
+
+    #[test]
+    fn a_command_of_the_person_s_own_put_where_a_stopped_install_linked_stays() {
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        fs::create_dir_all(home.bin()).unwrap();
+        fs::write(home.bin().join("codex"), "the person's own").unwrap();
+        left(&home, "x", &[(".local/bin/codex", false)]);
+        drop(home.lock().unwrap());
+        assert_eq!(
+            fs::read_to_string(home.bin().join("codex")).unwrap(),
+            "the person's own"
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_put_back_keeps_the_journal_and_the_next_lock_finishes() {
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        {
+            let lock = home.lock().unwrap();
+            install(&home, &lock, "1").commit(&mut record("1")).unwrap();
+            std::mem::forget(install(&home, &lock, "2"));
+        }
+        // ~/.local/bin is out of reach for now: a link in its place.
+        let away = dir.path().join("bin-away");
+        fs::rename(home.bin(), &away).unwrap();
+        std::os::unix::fs::symlink(&away, home.bin()).unwrap();
+        drop(home.lock().unwrap());
+        assert!(home.apps().join(".journal-codex.json").exists());
+        assert_eq!(home.record("codex").unwrap().unwrap().asset, "codex-1");
+        // Back within reach, the next lock finishes.
+        fs::remove_file(home.bin()).unwrap();
+        fs::rename(&away, home.bin()).unwrap();
+        drop(home.lock().unwrap());
+        assert!(!home.apps().join(".journal-codex.json").exists());
+        assert_eq!(installed(&home), ("codex-1".into(), home.app("codex").join("codex-1")));
+        assert!(!home.bin().join(".codex.crowbar-install-backup").exists());
     }
 }

@@ -122,7 +122,11 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
     }
     if let Some(old) = &replacing {
         for link in old.links.keys().filter(|link| !links.contains_key(*link)) {
-            journal.take(&format!(".local/bin/{link}"))?;
+            // Only a link still the app's goes; a person's own command put
+            // at that path since stays, as `--remove` leaves it.
+            if cx.home.owns_link(link, name)? {
+                journal.take(&format!(".local/bin/{link}"))?;
+            }
         }
     }
     journal.commit(&mut record)?;

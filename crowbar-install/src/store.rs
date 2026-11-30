@@ -98,15 +98,23 @@ impl Home {
             crate::journal::recover(self, &app)?;
         }
         for name in &names {
-            if let Some(app) = name.strip_prefix(BACKUP)
-                && self.backup(app).exists()
-            {
+            let Some(app) = name.strip_prefix(BACKUP) else {
+                continue;
+            };
+            if crate::recipe::check_name(app).is_err() {
+                eprintln!("crowbar-install: {name} is not an app's set-aside folder, so it is left as it is");
+            } else if self.backup(app).exists() {
                 self.recover(app)?;
             }
         }
         for name in &names {
-            if !name.starts_with('.') && apps.join(name).is_dir() && !apps.join(name).join(RECORD).exists() {
-                let _ = fs::remove_dir_all(apps.join(name));
+            if name.starts_with('.') || !apps.join(name).is_dir() || apps.join(name).join(RECORD).exists() {
+                continue;
+            }
+            if crate::recipe::check_name(name).is_err() {
+                eprintln!("crowbar-install: {name} is not an app's folder, so it is left as it is");
+            } else if let Err(e) = self.remove_app(name) {
+                eprintln!("crowbar-install: {e}");
             }
         }
         Ok(Lock { _file: file })
@@ -115,9 +123,15 @@ impl Home {
     /// After a swap that was stopped: the new folder, if it has its record,
     /// stays, and the old one goes; else the old one comes back.
     fn recover(&self, name: &str) -> Result<(), String> {
+        crate::recipe::check_name(name)?;
         let (app, backup) = (self.app(name), self.backup(name));
         if app.join(RECORD).exists() {
-            return fs::remove_dir_all(&backup).map_err(|e| format!("cannot remove {}: {e}", backup.display()));
+            // The install is whole; what it set aside going is tidying, and
+            // the next run tries again.
+            if let Err(e) = self.drop_backup(name) {
+                eprintln!("crowbar-install: {name} is installed, but {e}; the next run tries again");
+            }
+            return Ok(());
         }
         match fs::remove_dir_all(&app) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("cannot remove {}: {e}", app.display())),
@@ -140,6 +154,7 @@ impl Home {
     /// Puts an app's staged folder, which holds no record, where the app
     /// lives. The folder that was there waits at `apps/.backup-<name>`.
     pub fn swap_in(&self, name: &str, staged: &Path) -> Result<(), String> {
+        crate::recipe::check_name(name)?;
         let (app, backup) = (self.app(name), self.backup(name));
         let had_old = match fs::rename(&app, &backup) {
             Ok(()) => true,
@@ -157,18 +172,23 @@ impl Home {
 
     /// Undoes `swap_in`: the folder set aside comes back; with none, a
     /// folder that has no record goes.
-    pub fn put_back(&self, name: &str) {
-        let (app, backup) = (self.app(name), self.backup(name));
-        if backup.exists() {
-            let _ = fs::remove_dir_all(&app);
-            let _ = fs::rename(&backup, &app);
-        } else if !app.join(RECORD).exists() {
-            let _ = fs::remove_dir_all(&app);
+    pub fn put_back(&self, name: &str) -> Result<(), String> {
+        crate::recipe::check_name(name)?;
+        let apps = self.apps_dir()?;
+        let backup = format!("{BACKUP}{name}");
+        if apps.kind(backup.as_ref()).is_some() {
+            apps.remove_all(name.as_ref())?;
+            apps.rename(backup.as_ref(), name.as_ref())
+        } else if !self.app(name).join(RECORD).exists() {
+            apps.remove_all(name.as_ref()).map(|_| ())
+        } else {
+            Ok(())
         }
     }
 
     /// Removes the folder `swap_in` set aside.
     pub fn drop_backup(&self, name: &str) -> Result<(), String> {
+        crate::recipe::check_name(name)?;
         let backup = self.backup(name);
         match fs::remove_dir_all(&backup) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("cannot remove {}: {e}", backup.display())),
@@ -229,6 +249,7 @@ impl Home {
 
     /// Removes the app's folder, with no link followed on the way to it.
     pub fn remove_app(&self, name: &str) -> Result<(), String> {
+        crate::recipe::check_name(name)?;
         if let Some(apps) = beneath::dir(&self.home, Path::new(APPS), false)? {
             apps.remove_all(name.as_ref())?;
         }
@@ -269,6 +290,17 @@ impl Home {
             return Ok(false);
         }
         bin.remove_file(link.as_ref())
+    }
+
+    /// Whether the link `name` in `bin` is this app's: one into its folder.
+    pub fn link_is_ours(&self, bin: &beneath::Dir, name: &std::ffi::OsStr, app: &str) -> bool {
+        bin.read_link(name)
+            .is_some_and(|target| target.starts_with(self.app(app)))
+    }
+
+    /// Whether `~/.local/bin/<link>` is this app's link.
+    pub fn owns_link(&self, link: &str, app: &str) -> Result<bool, String> {
+        Ok(beneath::dir(&self.home, Path::new(BIN), false)?.is_some_and(|bin| self.is_ours(&bin, link, app)))
     }
 
     fn is_ours(&self, bin: &beneath::Dir, link: &str, app: &str) -> bool {
@@ -423,5 +455,51 @@ mod tests {
                 .contains("is a symbolic link")
         );
         assert!(fs::symlink_metadata(shared.join("codex")).is_ok());
+    }
+
+    #[test]
+    fn a_name_that_is_not_an_app_s_is_never_followed_out_of_the_apps_folder() {
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        drop(home.lock().unwrap());
+        let crowbaros = dir.path().join(".local/share/crowbaros");
+        fs::write(crowbaros.join("keep"), "kept").unwrap();
+        for file in [".journal-...json", ".journal-.json"] {
+            fs::write(home.apps().join(file), "{\"id\":\"x\",\"entries\":[]}").unwrap();
+        }
+        for folder in [".backup-..", ".backup-"] {
+            fs::create_dir_all(home.apps().join(folder)).unwrap();
+        }
+        drop(home.lock().unwrap());
+        assert_eq!(fs::read_to_string(crowbaros.join("keep")).unwrap(), "kept");
+        assert!(home.apps().join(".lock").exists());
+        for name in [".journal-...json", ".journal-.json", ".backup-..", ".backup-"] {
+            assert!(
+                home.apps().join(name).exists(),
+                "{name} is left for the person to look at"
+            );
+        }
+    }
+
+    #[test]
+    fn a_set_aside_folder_that_cannot_be_removed_does_not_stop_the_lock() {
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        drop(home.lock().unwrap());
+        fs::create_dir_all(home.app("codex")).unwrap();
+        fs::write(home.app("codex").join(RECORD), "{}").unwrap();
+        // Something at the set-aside name that removing a folder cannot take.
+        fs::write(home.backup("codex"), "not a folder").unwrap();
+        drop(home.lock().unwrap());
+        assert!(home.app("codex").join(RECORD).exists());
+        // And a folder with one of its own made read-only, for an account
+        // that is not root.
+        fs::remove_file(home.backup("codex")).unwrap();
+        fs::create_dir_all(home.backup("codex").join("sub/inner")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(home.backup("codex").join("sub"), fs::Permissions::from_mode(0o555)).unwrap();
+        let lock = home.lock();
+        let _ = fs::set_permissions(home.backup("codex").join("sub"), fs::Permissions::from_mode(0o755));
+        assert!(lock.is_ok());
     }
 }

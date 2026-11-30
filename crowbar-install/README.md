@@ -131,10 +131,16 @@ takes over, such as a link in `~/.local/bin`, and whether anything was
 there. Whatever was there is set aside beside it, in the same folder, as
 `.<name>.crowbar-install-backup`; the app's old folder waits at
 `apps/.backup-<name>`. Then the new folder takes the app's place, the links
-are made, and links the release no longer has are set aside. Only then is
+are made, and links the release no longer has, still the app's, are set aside. Only then is
 the record written, carrying the journal's id; after it, what was set aside
 is deleted, and a part that cannot be is said and left to the next run.
-If anything fails before the record, everything is put back as it was.
+If anything fails before the record, everything is put back as it was. A
+part that cannot be put back, such as a link in a `~/.local/bin` that is
+out of reach, is said plainly, and the journal is kept, so the next run
+that takes the lock finishes the job. A journal only names the places an
+install writes, each written plainly and at its own depth, such as
+`.local/bin/<name>`; a link it adds is removed again only if it is still
+the app's, and a path that is not one of those is never followed.
 
 While it works, the command holds `~/.local/share/crowbaros/apps/.lock`, so
 two runs never change the same folder at once; the lock is opened with no
@@ -142,10 +148,16 @@ link followed, and never emptied. Each run that takes it, `--list` too,
 puts right what a run that was stopped left: its staging folder goes; a
 journal whose id the app's record does not carry is undone, as a failure
 would be, and one whose id it does is cleaned up; and a folder with no
-record and nothing to go back to goes.
+record and nothing to go back to goes. A name in the apps' folder that is
+not an app's, such as `.backup-..`, is said and left for the person to look
+at, never followed. A set-aside folder that cannot be removed beside a
+whole install is said, and the lock is still taken.
 
 A folder a tarball holds is made with mode 0755, whatever mode the tarball
-gives it, so what goes in it can be written and the app can be removed.
+gives it, so what goes in it can be written and the app can be removed. It
+is made one part at a time inside the staging folder, with no link
+followed: a tarball that makes a link and then a folder through it is
+refused, and nothing outside the app's folder is made or changed.
 
 ## Build and test
 

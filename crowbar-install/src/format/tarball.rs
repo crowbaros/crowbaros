@@ -70,7 +70,7 @@ fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String
         if entry.header().entry_type() == EntryType::Directory {
             // Made with owner rwx whatever mode the tarball gives, so what
             // goes in it can be written, and it can be removed again.
-            make_folder(&into.join(&path)).map_err(|e| format!("cannot unpack {shown}: {e}"))?;
+            make_folder(into, &path).map_err(|e| format!("cannot unpack {shown}: {e}"))?;
             continue;
         }
         let unpacked = entry
@@ -85,11 +85,16 @@ fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String
     Ok(())
 }
 
-/// A folder with 0755, made if missing.
-fn make_folder(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+/// The folder `path` inside `into`, made if missing, with mode 0755. Each
+/// part is opened with no link followed, so a link the tarball made on the
+/// way is refused, and nothing outside the app's folder is made or changed.
+fn make_folder(into: &Path, path: &Path) -> Result<(), String> {
+    let plain: std::path::PathBuf = path
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .collect();
+    let folder = crate::beneath::dir(into, &plain, true)?.expect("made when missing");
+    folder.set_mode(0o755)
 }
 
 #[cfg(test)]
@@ -210,6 +215,35 @@ pub mod tests {
             assert_eq!(std::fs::read(into.join("ro/file")).unwrap(), b"hi");
             std::fs::remove_dir_all(&into).unwrap();
         }
+    }
+
+    #[test]
+    fn a_folder_entry_through_a_link_the_tarball_made_is_refused_and_nothing_outside_changed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let victim = dir.path().join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        let mut link = tar::Header::new_gnu();
+        link.set_size(0);
+        link.set_mode(0o777);
+        link.set_entry_type(EntryType::Symlink);
+        builder.append_link(&mut link, "escape", &victim).unwrap();
+        for folder in ["escape", "escape/created_outside"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(0);
+            header.set_mode(0o755);
+            header.set_entry_type(EntryType::Directory);
+            builder.append_data(&mut header, folder, &[][..]).unwrap();
+        }
+        let download = dir.path().join("download");
+        std::fs::write(&download, builder.into_inner().unwrap().finish().unwrap()).unwrap();
+        let error = unpack(&download, &dir.path().join("app")).unwrap_err();
+        assert!(error.contains("is a symbolic link"), "{error}");
+        let mode = std::fs::metadata(&victim).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0);
     }
 
     #[test]

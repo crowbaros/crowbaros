@@ -239,6 +239,13 @@ impl Dir {
             })
     }
 
+    /// Sets this folder's mode, on the folder opened, never through a path.
+    pub fn set_mode(&self, mode: u32) -> Result<(), String> {
+        // SAFETY: fchmod(2) on a descriptor this folder owns.
+        check(unsafe { libc::fchmod(self.fd.as_raw_fd(), mode as libc::mode_t) })
+            .map_err(|e| format!("cannot set the mode of {}: {e}", self.path.display()))
+    }
+
     /// Renames `from` to `to` in this folder, in one step, in place of
     /// what is at `to`.
     pub fn rename(&self, from: &OsStr, to: &OsStr) -> Result<(), String> {

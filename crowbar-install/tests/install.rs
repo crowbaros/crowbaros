@@ -675,3 +675,56 @@ fn a_first_install_stopped_before_its_record_leaves_nothing_and_installs_next_ti
     person.ok(&["codex"]);
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
 }
+
+#[test]
+fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
+    let person = Person::new();
+    let recipe = |file: &str| person.recipe().replace("codex-{arch}-unknown-linux-musl", file);
+    person.write_recipe(&person.person_recipes(), &recipe("codex-one"));
+    person.stand_in.publish_named("1.0.0", "codex-one");
+    person.ok(&["codex"]);
+    person.write_recipe(&person.person_recipes(), &recipe("codex-two"));
+    person.stand_in.publish_named("2.0.0", "codex-two");
+    assert_eq!(
+        run_stopped_at(&person, &["codex"], "before-record").status.code(),
+        Some(137)
+    );
+    // ~/.local/bin out of reach for now: moved, with a link in its place.
+    let bin = person.home().join(".local/bin");
+    let away = person.root.join("bin-away");
+    std::fs::rename(&bin, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &bin).unwrap();
+    let out = person.ok(&["--list"]);
+    assert!(out.contains("could not all be put back"), "{out}");
+    assert!(out.contains("is a symbolic link"), "{out}");
+    assert!(!out.contains("is back in place"), "{out}");
+    // Back within reach, the next run finishes.
+    std::fs::remove_file(&bin).unwrap();
+    std::fs::rename(&away, &bin).unwrap();
+    let out = person.ok(&["--list"]);
+    assert!(out.contains("codex's last install was stopped partway"), "{out}");
+    assert!(out.contains("codex  codex-cli 1.0.0"), "{out}");
+    assert_eq!(person.codex_says(), "codex-cli 1.0.0");
+    assert!(!person.app().with_file_name(".journal-codex.json").exists());
+}
+
+#[test]
+fn a_command_of_the_person_s_own_where_a_dropped_link_was_stays_on_reinstall() {
+    let person = Person::new();
+    let with_extra = format!(
+        "{}codex-extra = \"codex-{{arch}}-unknown-linux-musl\"\n",
+        person.recipe()
+    );
+    person.write_recipe(&person.person_recipes(), &with_extra);
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    // The person puts a command of their own where codex-extra was.
+    let extra = person.home().join(".local/bin/codex-extra");
+    std::fs::remove_file(&extra).unwrap();
+    std::fs::write(&extra, "#!/bin/sh\necho mine\n").unwrap();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.2.0", None, None);
+    person.ok(&["codex"]);
+    assert_eq!(std::fs::read_to_string(&extra).unwrap(), "#!/bin/sh\necho mine\n");
+    assert_eq!(person.codex_says(), "codex-cli 0.2.0");
+}
