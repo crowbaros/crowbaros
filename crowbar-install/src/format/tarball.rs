@@ -1,9 +1,11 @@
 //! A tar archive compressed with gzip, unpacked as the person. Every entry
 //! must stay inside the app's folder, and none may be a device or a pipe.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use flate2::read::GzDecoder;
 use tar::{Archive, EntryType};
@@ -17,6 +19,9 @@ pub const MAX_ENTRIES: usize = 65_536;
 /// The most decoded bytes allowed for tar headers, extension metadata,
 /// padding, and trailers beyond the entry body limit.
 const METADATA_LIMIT: u64 = 128 << 20;
+/// The most header/extension metadata bytes `tar::Archive::entries` may read
+/// and buffer before yielding a single entry (caps PAX/GNU long-name OOM).
+const HEADER_BUDGET: u64 = 1 << 20;
 
 pub fn unpack(download: &Path, into: &Path) -> Result<(), String> {
     unpack_at_most(download, into, UNPACKED_LIMIT)
@@ -29,20 +34,24 @@ fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String
     unpack_tar(GzDecoder::new(file), into, limit, &|_| true)
 }
 
-/// A reader wrapper that bounds total decoded bytes and tracks trailing
-/// zero bytes so truncated tar archives are caught even at 512-byte boundaries.
+/// A reader wrapper that bounds total decoded bytes, caps per-step reads
+/// (so tar extension headers cannot buffer unboundedly in RAM), and tracks
+/// trailing zero bytes so truncated tar archives are caught even at 512-byte
+/// boundaries.
 struct TarStream<R> {
     inner: R,
     limit: u64,
+    step_remaining: Rc<Cell<u64>>,
     bytes_read: u64,
     tail_zero_bytes: u64,
 }
 
 impl<R> TarStream<R> {
-    fn new(inner: R, limit: u64) -> Self {
+    fn new(inner: R, limit: u64, step_remaining: Rc<Cell<u64>>) -> Self {
         Self {
             inner,
             limit,
+            step_remaining,
             bytes_read: 0,
             tail_zero_bytes: 0,
         }
@@ -51,10 +60,25 @@ impl<R> TarStream<R> {
 
 impl<R: Read> Read for TarStream<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.inner.read(buf)?;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let step = self.step_remaining.get();
+        if step == 0 {
+            let mut probe = [0u8; 1];
+            if self.inner.read(&mut probe)? == 0 {
+                return Ok(0);
+            }
+            return Err(io::Error::other(
+                "the tarball's header metadata exceeds the allowed limit, so it is refused",
+            ));
+        }
+        let max_len = (buf.len() as u64).min(step) as usize;
+        let n = self.inner.read(&mut buf[..max_len])?;
         if n == 0 {
             return Ok(0);
         }
+        self.step_remaining.set(step - n as u64);
         self.bytes_read = self.bytes_read.saturating_add(n as u64);
         if self.bytes_read > self.limit {
             return Err(io::Error::other(format!(
@@ -75,7 +99,7 @@ impl<R: Read> Read for TarStream<R> {
 /// passing over each entry whose path, with no `./` before it, `keep`
 /// refuses, and what is under it.
 pub fn unpack_tar(tar: impl Read, into: &Path, limit: u64, keep: &dyn Fn(&Path) -> bool) -> Result<(), String> {
-    unpack_tar_with_limits(tar, into, limit, MAX_ENTRIES, METADATA_LIMIT, keep)
+    unpack_tar_with_limits(tar, into, limit, MAX_ENTRIES, METADATA_LIMIT, HEADER_BUDGET, keep)
 }
 
 fn unpack_tar_with_limits(
@@ -84,13 +108,15 @@ fn unpack_tar_with_limits(
     limit: u64,
     max_entries: usize,
     metadata_limit: u64,
+    header_budget: u64,
     keep: &dyn Fn(&Path) -> bool,
 ) -> Result<(), String> {
     let mut total: u64 = 0;
     let mut entry_count: usize = 0;
     let mut last_entry_end: u64 = 0;
     std::fs::create_dir_all(into).map_err(|e| format!("cannot make {}: {e}", into.display()))?;
-    let stream = TarStream::new(tar, limit.saturating_add(metadata_limit));
+    let step_remaining = Rc::new(Cell::new(header_budget));
+    let stream = TarStream::new(tar, limit.saturating_add(metadata_limit), Rc::clone(&step_remaining));
     let mut archive = Archive::new(stream);
     {
         let entries = archive
@@ -119,6 +145,7 @@ fn unpack_tar_with_limits(
             let entry_type = entry.header().entry_type();
             match entry_type {
                 EntryType::XGlobalHeader | EntryType::XHeader | EntryType::GNULongName | EntryType::GNULongLink => {
+                    step_remaining.set(padded.saturating_add(header_budget));
                     continue;
                 }
                 EntryType::Regular | EntryType::Directory | EntryType::Symlink | EntryType::Link => {}
@@ -139,6 +166,7 @@ fn unpack_tar_with_limits(
                 .into_owned();
             let plain = check_archive_path(&path, "the tarball's entry")?;
             if !keep(&plain) {
+                step_remaining.set(padded.saturating_add(header_budget));
                 continue;
             }
             let shown = path.display().to_string();
@@ -147,6 +175,7 @@ fn unpack_tar_with_limits(
                     // Made with owner rwx whatever mode the tarball gives, so what
                     // goes in it can be written, and it can be removed again.
                     make_folder(into, &plain).map_err(|e| format!("cannot unpack {shown}: {e}"))?;
+                    step_remaining.set(header_budget);
                 }
                 EntryType::Regular => {
                     let (parent, name) = split_parent_name(&plain, &shown)?;
@@ -160,12 +189,14 @@ fn unpack_tar_with_limits(
                     let mut file = dir
                         .create_file(name)
                         .map_err(|e| format!("cannot unpack {shown}: {e}"))?;
+                    step_remaining.set(padded);
                     let written = io::copy(&mut entry, &mut file).map_err(|e| format!("cannot unpack {shown}: {e}"))?;
                     if written != size {
                         return Err(format!("the tarball's entry {shown} ended partway through"));
                     }
                     crate::beneath::Dir::finish_file_mode(&file, mode, &shown)
                         .map_err(|e| format!("cannot unpack {shown}: {e}"))?;
+                    step_remaining.set(step_remaining.get().saturating_add(header_budget));
                 }
                 EntryType::Symlink => {
                     let (parent, name) = split_parent_name(&plain, &shown)?;
@@ -180,8 +211,9 @@ fn unpack_tar_with_limits(
                     let dir = crate::beneath::dir(into, parent, true)
                         .map_err(|e| format!("cannot unpack {shown}: {e}"))?
                         .expect("made when missing");
-                    dir.symlink(name, &target)
+                    dir.create_symlink(name, &target)
                         .map_err(|e| format!("cannot unpack {shown}: {e}"))?;
+                    step_remaining.set(header_budget);
                 }
                 EntryType::Link => {
                     let (parent, name) = split_parent_name(&plain, &shown)?;
@@ -206,6 +238,7 @@ fn unpack_tar_with_limits(
                         .expect("made when missing");
                     dir.hard_link(name, &target_dir, target_name)
                         .map_err(|e| format!("cannot unpack {shown}: {e}"))?;
+                    step_remaining.set(header_budget);
                 }
                 _ => unreachable!(),
             }
@@ -213,6 +246,7 @@ fn unpack_tar_with_limits(
     }
     // Drain the trailing zero blocks and compressed stream footer so truncated
     // or corrupt compressed streams are caught before staging succeeds.
+    step_remaining.set(header_budget);
     let mut stream = archive.into_inner();
     io::copy(&mut stream, &mut io::sink()).map_err(|e| format!("the tarball cannot be read: {e}"))?;
     if stream.bytes_read == 0
@@ -517,8 +551,16 @@ pub mod tests {
             builder.append_data(&mut h, format!("f{i}"), &[][..]).unwrap();
         }
         let raw = builder.into_inner().unwrap();
-        let err =
-            unpack_tar_with_limits(raw.as_slice(), &dir.path().join("many"), 1024, 5, 65536, &|_| true).unwrap_err();
+        let err = unpack_tar_with_limits(
+            raw.as_slice(),
+            &dir.path().join("many"),
+            1024,
+            5,
+            65536,
+            HEADER_BUDGET,
+            &|_| true,
+        )
+        .unwrap_err();
         assert!(err.contains("more than 5 entries"), "{err}");
 
         // Truncate right after the entry's data on a 512-byte boundary (removing zero trailer).
@@ -532,5 +574,65 @@ pub mod tests {
         raw.truncate(1024); // 512-byte header + 512-byte data block, no zero trailer.
         let err = unpack_tar(raw.as_slice(), &dir.path().join("trunc"), 1024, &|_| true).unwrap_err();
         assert!(err.contains("end-of-archive marker"), "{err}");
+    }
+
+    #[test]
+    fn oversized_pax_metadata_is_refused_and_staging_symlinks_preserve_sibling_files() {
+        let dir = TestDir::new();
+        // A PAX header larger than `header_budget` is stopped before tar buffers it.
+        let mut builder = tar::Builder::new(Vec::new());
+        let big_comment = vec![b'x'; 8192];
+        builder
+            .append_pax_extensions([("comment", big_comment.as_slice())])
+            .unwrap();
+        let mut h = tar::Header::new_gnu();
+        h.set_size(2);
+        h.set_mode(0o644);
+        h.set_entry_type(EntryType::Regular);
+        builder.append_data(&mut h, "a", &b"hi"[..]).unwrap();
+        let raw = builder.into_inner().unwrap();
+        let err = unpack_tar_with_limits(
+            raw.as_slice(),
+            &dir.path().join("pax"),
+            UNPACKED_LIMIT,
+            MAX_ENTRIES,
+            METADATA_LIMIT,
+            4096,
+            &|_| true,
+        )
+        .unwrap_err();
+        assert!(err.contains("header metadata exceeds"), "{err}");
+
+        // Unpacking a symlink `foo` does not touch a regular file `.foo.crowbar-install`,
+        // and a self-hard-link `a -> a` preserves `a`.
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut sibling = tar::Header::new_gnu();
+        sibling.set_size(4);
+        sibling.set_mode(0o644);
+        sibling.set_entry_type(EntryType::Regular);
+        builder
+            .append_data(&mut sibling, ".foo.crowbar-install", &b"keep"[..])
+            .unwrap();
+        let mut sym = tar::Header::new_gnu();
+        sym.set_size(0);
+        sym.set_mode(0o777);
+        sym.set_entry_type(EntryType::Symlink);
+        builder.append_link(&mut sym, "foo", "target").unwrap();
+        let mut file = tar::Header::new_gnu();
+        file.set_size(2);
+        file.set_mode(0o644);
+        file.set_entry_type(EntryType::Regular);
+        builder.append_data(&mut file, "a", &b"ok"[..]).unwrap();
+        let mut self_hl = tar::Header::new_gnu();
+        self_hl.set_size(0);
+        self_hl.set_mode(0o644);
+        self_hl.set_entry_type(EntryType::Link);
+        builder.append_link(&mut self_hl, "a", "a").unwrap();
+        let raw = builder.into_inner().unwrap();
+        let into = dir.path().join("preserve");
+        unpack_tar(raw.as_slice(), &into, UNPACKED_LIMIT, &|_| true).unwrap();
+        assert_eq!(std::fs::read(into.join(".foo.crowbar-install")).unwrap(), b"keep");
+        assert_eq!(std::fs::read_link(into.join("foo")).unwrap(), Path::new("target"));
+        assert_eq!(std::fs::read(into.join("a")).unwrap(), b"ok");
     }
 }

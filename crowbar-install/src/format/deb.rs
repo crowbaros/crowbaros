@@ -19,8 +19,14 @@ use crate::desktop_entry;
 const MAGIC: &[u8] = b"!<arch>\n";
 /// The most a `debian-binary` format marker (e.g. `2.0\n`) may take.
 const MAX_DEBIAN_BINARY_BYTES: u64 = 64;
-/// The most memory liblzma may use decoding `data.tar.xz` (well above `xz -9`).
-const XZ_MEMORY_LIMIT: u64 = 256 << 20;
+/// The most memory liblzma may use decoding `data.tar.xz`: covers xz's
+/// maximum 1.5 GiB dictionary (Google Chrome uses a 256 MiB dictionary,
+/// needing 257 MiB) without allocating up front.
+const XZ_MEMORY_LIMIT: u64 = 2 << 30;
+/// The largest zstd window accepted when decoding `data.tar.zst` (128 MiB,
+/// matching zstd's standard maximum window size), checked before `ruzstd`
+/// allocates its scratch buffer.
+const ZSTD_WINDOW_LIMIT: u64 = 128 << 20;
 /// Where a package keeps its launcher entries.
 pub const APPLICATIONS: &str = "usr/share/applications";
 /// Where a package keeps its icons, in the hicolor theme.
@@ -31,6 +37,16 @@ pub fn unpack(download: &Path, into: &Path) -> Result<(), String> {
 }
 
 fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String> {
+    unpack_with_limits(download, into, limit, XZ_MEMORY_LIMIT, ZSTD_WINDOW_LIMIT)
+}
+
+fn unpack_with_limits(
+    download: &Path,
+    into: &Path,
+    limit: u64,
+    xz_memory_limit: u64,
+    zstd_window_limit: u64,
+) -> Result<(), String> {
     let file = File::open(download).map_err(|e| format!("cannot open {}: {e}", download.display()))?;
     let mut reader = BufReader::new(file);
     let mut magic = [0u8; MAGIC.len()];
@@ -67,18 +83,27 @@ fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String
             match compression {
                 ".xz" => {
                     let stream =
-                        liblzma::stream::Stream::new_stream_decoder(XZ_MEMORY_LIMIT, liblzma::stream::CONCATENATED)
+                        liblzma::stream::Stream::new_stream_decoder(xz_memory_limit, liblzma::stream::CONCATENATED)
                             .map_err(|e| format!("the Debian package's data.tar.xz cannot be decoded: {e}"))?;
                     unpack_tar(
                         liblzma::read::XzDecoder::new_stream(&mut body, stream),
                         into,
                         limit,
                         &keep,
-                    )?;
+                    )
+                    .map_err(|e| {
+                        if e.contains("memory limit") {
+                            "the Debian package's data.tar.xz exceeds the decoder memory limit".into()
+                        } else {
+                            e
+                        }
+                    })?;
                 }
                 ".gz" => unpack_tar(GzDecoder::new(&mut body), into, limit, &keep)?,
                 ".zst" => {
-                    let decoder = ruzstd::decoding::StreamingDecoder::new(&mut body)
+                    let header = peek_zstd_window(&mut body, zstd_window_limit)?;
+                    let chained = std::io::Cursor::new(header).chain(&mut body);
+                    let decoder = ruzstd::decoding::StreamingDecoder::new(chained)
                         .map_err(|e| format!("the Debian package's data.tar.zst cannot be read: {e}"))?;
                     unpack_tar(decoder, into, limit, &keep)?;
                 }
@@ -110,6 +135,82 @@ fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String
                 .map_err(|e| format!("the Debian package cannot be read: {e}"))?;
         }
     }
+}
+
+/// Reads a zstd frame header (RFC 8878 §3.1.1.1) and refuses any frame whose
+/// window size exceeds `window_limit` before `ruzstd` allocates its scratch
+/// buffer. Returns the header bytes so the caller can chain them back into
+/// the decoder.
+fn peek_zstd_window(reader: &mut impl Read, window_limit: u64) -> Result<Vec<u8>, String> {
+    fn read_bytes<'a>(reader: &mut impl Read, header: &'a mut Vec<u8>, n: usize) -> Result<&'a [u8], String> {
+        let start = header.len();
+        header.resize(start + n, 0);
+        reader
+            .read_exact(&mut header[start..])
+            .map_err(|e| format!("the Debian package's data.tar.zst cannot be read: {e}"))?;
+        Ok(&header[start..])
+    }
+    let mut header = Vec::with_capacity(18);
+    let magic = u32::from_le_bytes(read_bytes(reader, &mut header, 4)?.try_into().unwrap());
+    if magic != 0xFD2F_B528 {
+        return Err("the Debian package's data.tar.zst is not a zstd frame".into());
+    }
+    let desc = read_bytes(reader, &mut header, 1)?[0];
+    if (desc & 0x08) != 0 {
+        return Err("the Debian package's data.tar.zst has a reserved frame header bit set".into());
+    }
+    let single_segment = (desc & 0x20) != 0;
+    let dict_id_len: usize = match desc & 0x03 {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    let fcs_len: usize = match (desc >> 6, single_segment) {
+        (0, true) => 1,
+        (0, false) => 0,
+        (1, _) => 2,
+        (2, _) => 4,
+        _ => 8,
+    };
+    let window_descriptor = if single_segment {
+        None
+    } else {
+        Some(read_bytes(reader, &mut header, 1)?[0])
+    };
+    if dict_id_len > 0 {
+        let _ = read_bytes(reader, &mut header, dict_id_len)?;
+    }
+    let fcs = if fcs_len > 0 {
+        let bytes = read_bytes(reader, &mut header, fcs_len)?;
+        let mut value = 0u64;
+        for (i, &b) in bytes.iter().enumerate() {
+            value |= u64::from(b) << (8 * i);
+        }
+        if fcs_len == 2 {
+            value += 256;
+        }
+        value
+    } else {
+        0
+    };
+    let window_size = match window_descriptor {
+        Some(wd) => {
+            let exp = u32::from(wd >> 3);
+            let mantissa = u64::from(wd & 0x07);
+            let base = 1u64
+                .checked_shl(10 + exp)
+                .ok_or_else(|| "the Debian package's data.tar.zst window size overflows".to_string())?;
+            base.saturating_add((base / 8).saturating_mul(mantissa))
+        }
+        None => fcs,
+    };
+    if window_size > window_limit {
+        return Err(format!(
+            "the Debian package's data.tar.zst asks for a {window_size}-byte window, past the {window_limit}-byte limit"
+        ));
+    }
+    Ok(header)
 }
 
 /// The next member's name and size, from its 60-byte header, or None at
@@ -473,5 +574,75 @@ pub mod tests {
         std::fs::create_dir_all(app.join("usr/share")).unwrap();
         std::os::unix::fs::symlink("/etc", app.join(APPLICATIONS)).unwrap();
         assert!(entry(&app, None).unwrap_err().contains("is a symbolic link"));
+    }
+
+    fn crc32_ieee(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn xz_256mib_dictionary_unpacks_and_tight_limit_reports_memory_limit() {
+        let dir = TestDir::new();
+        let mut compressed = xz(&tar(&[("./opt/app/bin", 0o755, b"ok")]));
+        // Patch the first block header's LZMA2 dictionary property byte (offset 16)
+        // to 32 (256 MiB, matching Google Chrome's data.tar.xz) and recompute CRC32.
+        let header_len = (usize::from(compressed[12]) + 1) * 4;
+        assert_eq!(compressed[14], 0x21, "expected LZMA2 filter id");
+        assert_eq!(compressed[15], 0x01, "expected 1-byte LZMA2 properties");
+        compressed[16] = 32; // (2 | 0) << (32/2 + 11) = 256 MiB
+        let crc = crc32_ieee(&compressed[12..12 + header_len - 4]);
+        compressed[12 + header_len - 4..12 + header_len].copy_from_slice(&crc.to_le_bytes());
+
+        let pkg = ar(&[("debian-binary", b"2.0\n"), ("data.tar.xz", &compressed)]);
+        let path = dir.path().join("chrome-dict.deb");
+        std::fs::write(&path, pkg).unwrap();
+
+        // A 256 MiB cap fails cleanly (256 MiB dict needs ~257 MiB).
+        let err = unpack_with_limits(
+            &path,
+            &dir.path().join("tight"),
+            UNPACKED_LIMIT,
+            256 << 20,
+            ZSTD_WINDOW_LIMIT,
+        )
+        .unwrap_err();
+        assert!(err.contains("decoder memory limit"), "{err}");
+
+        // The real XZ_MEMORY_LIMIT unpacks it cleanly.
+        let out = dir.path().join("ok");
+        unpack(&path, &out).unwrap();
+        assert_eq!(std::fs::read(out.join("opt/app/bin")).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn zstd_frames_declaring_oversized_windows_are_refused_before_decoding() {
+        let dir = TestDir::new();
+        // Non-single-segment zstd frame with Window_Descriptor = 0xF0 (exp=30 -> 1 TiB).
+        let huge_window = [0x28, 0xB5, 0x2F, 0xFD, 0x00, 0xF0];
+        let pkg1 = ar(&[("debian-binary", b"2.0\n"), ("data.tar.zst", &huge_window)]);
+        let p1 = dir.path().join("zst-win.deb");
+        std::fs::write(&p1, pkg1).unwrap();
+        let err = unpack(&p1, &dir.path().join("out1")).unwrap_err();
+        assert!(err.contains("window"), "{err}");
+
+        // Single-segment zstd frame declaring a 256 MiB frame content size.
+        let mut huge_fcs = vec![0x28, 0xB5, 0x2F, 0xFD, 0xA0];
+        huge_fcs.extend_from_slice(&(256u32 << 20).to_le_bytes());
+        let pkg2 = ar(&[("debian-binary", b"2.0\n"), ("data.tar.zst", &huge_fcs)]);
+        let p2 = dir.path().join("zst-fcs.deb");
+        std::fs::write(&p2, pkg2).unwrap();
+        let err = unpack(&p2, &dir.path().join("out2")).unwrap_err();
+        assert!(err.contains("window"), "{err}");
     }
 }

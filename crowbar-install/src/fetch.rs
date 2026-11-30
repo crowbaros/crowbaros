@@ -86,18 +86,18 @@ pub fn text_under(url: &str, accept: &str, prefix: &str) -> Result<String, Strin
         return Err(format!("{url} leaves the pinned origin {prefix}, so it is refused"));
     }
     let started_https = url.starts_with("https://");
+    let client = ureq::Agent::config_builder()
+        .https_only(started_https)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_recv_body(Some(Duration::from_secs(60 * 30)))
+        .user_agent(concat!("crowbar-install/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .new_agent();
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
-        let client = ureq::Agent::config_builder()
-            .https_only(started_https)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(30)))
-            .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_recv_body(Some(Duration::from_secs(60 * 30)))
-            .user_agent(concat!("crowbar-install/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .new_agent();
         let response = client
             .get(&current)
             .header("Accept", accept)
@@ -142,8 +142,8 @@ pub fn text_under(url: &str, accept: &str, prefix: &str) -> Result<String, Strin
     Err(format!("{url} redirected more than {MAX_REDIRECTS} times"))
 }
 
-/// Splits `url` into `(scheme://authority, normalized_path)`.
-fn split_origin_path(url: &str) -> Option<(&str, String)> {
+/// Splits `url` into `(scheme://authority, raw_path)`.
+fn split_origin_raw_path(url: &str) -> Option<(&str, &str)> {
     let scheme_end = url.find("://")?;
     let rest = &url[scheme_end + 3..];
     let path_start = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -154,11 +154,21 @@ fn split_origin_path(url: &str) -> Option<(&str, String)> {
     let origin = &url[..scheme_end + 3 + path_start];
     let after = &rest[path_start..];
     let raw_path = after.split(['?', '#']).next().unwrap_or("");
-    let normalized = normalize_path(raw_path)?;
-    Some((origin, normalized))
+    Some((origin, raw_path))
 }
 
-fn normalize_path(raw: &str) -> Option<String> {
+fn has_scheme(s: &str) -> bool {
+    let Some((scheme, _)) = s.split_once("://") else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic() && bytes.all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+}
+
+fn normalize_path(raw: &str, preserve_trailing_slash: bool) -> Option<String> {
     if raw.contains('\\') || raw.contains('%') {
         // Refuse backslash tricks and percent-encoded path segments (such as %2e%2e)
         // when checking origin/prefix containment.
@@ -174,14 +184,23 @@ fn normalize_path(raw: &str) -> Option<String> {
             other => parts.push(other),
         }
     }
-    Some(format!("/{}", parts.join("/")))
+    let trailing = preserve_trailing_slash && raw.ends_with('/') && !parts.is_empty();
+    let mut out = format!("/{}", parts.join("/"));
+    if trailing {
+        out.push('/');
+    }
+    Some(out)
 }
 
 fn is_under_prefix(url: &str, prefix: &str) -> bool {
-    let Some((url_origin, url_path)) = split_origin_path(url) else {
+    let Some((url_origin, url_raw)) = split_origin_raw_path(url) else {
         return false;
     };
-    let Some((prefix_origin, prefix_path)) = split_origin_path(prefix) else {
+    let Some((prefix_origin, prefix_raw)) = split_origin_raw_path(prefix) else {
+        return false;
+    };
+    let (Some(url_path), Some(prefix_path)) = (normalize_path(url_raw, false), normalize_path(prefix_raw, false))
+    else {
         return false;
     };
     if !url_origin.eq_ignore_ascii_case(prefix_origin) {
@@ -201,13 +220,17 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     if location.is_empty() {
         return None;
     }
-    if location.contains("://") {
+    if has_scheme(location) {
         return Some(location.to_string());
     }
-    let (origin, current_path) = split_origin_path(current)?;
+    let (origin, current_raw_path) = split_origin_raw_path(current)?;
     if let Some(rest) = location.strip_prefix("//") {
         let scheme = current.split("://").next()?;
         return Some(format!("{scheme}://{rest}"));
+    }
+    if location.starts_with(['?', '#']) {
+        let normalized = normalize_path(current_raw_path, true)?;
+        return Some(format!("{origin}{normalized}{location}"));
     }
     let (loc_path, suffix) = match location.find(['?', '#']) {
         Some(i) => (&location[..i], &location[i..]),
@@ -216,10 +239,10 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     let combined = if loc_path.starts_with('/') {
         loc_path.to_string()
     } else {
-        let base = current_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let base = current_raw_path.rsplit_once('/').map_or("", |(dir, _)| dir);
         format!("{base}/{loc_path}")
     };
-    let normalized = normalize_path(&combined)?;
+    let normalized = normalize_path(&combined, true)?;
     Some(format!("{origin}{normalized}{suffix}"))
 }
 
@@ -401,5 +424,21 @@ mod tests {
             let err = text_under(&format!("{prefix}/{bad}"), "text/plain", &prefix).unwrap_err();
             assert!(err.contains("outside the pinned origin"), "{bad}: {err}");
         }
+    }
+
+    #[test]
+    fn resolve_redirect_preserves_query_only_trailing_slash_and_non_scheme_queries() {
+        assert_eq!(
+            resolve_redirect("https://dl.example/repo/dists/Packages", "?v=2").as_deref(),
+            Some("https://dl.example/repo/dists/Packages?v=2")
+        );
+        assert_eq!(
+            resolve_redirect("https://dl.example/repo/dists/", "Packages").as_deref(),
+            Some("https://dl.example/repo/dists/Packages")
+        );
+        assert_eq!(
+            resolve_redirect("https://dl.example/repo/dists/a", "b?from=https://other").as_deref(),
+            Some("https://dl.example/repo/dists/b?from=https://other")
+        );
     }
 }

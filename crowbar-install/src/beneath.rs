@@ -239,6 +239,19 @@ impl Dir {
             })
     }
 
+    /// Creates a symbolic link `name -> target` directly in this folder,
+    /// replacing any non-folder at `name`, without touching any temporary
+    /// sibling name. Used when unpacking archives into staging.
+    pub fn create_symlink(&self, name: &OsStr, target: &Path) -> Result<(), String> {
+        let shown = self.path.join(name);
+        self.remove_file(name)?;
+        let name_c = c_name(name)?;
+        let target_c = c_name(target.as_os_str())?;
+        // SAFETY: symlinkat(2) with a valid descriptor and NUL-ended strings.
+        check(unsafe { libc::symlinkat(target_c.as_ptr(), self.fd.as_raw_fd(), name_c.as_ptr()) })
+            .map_err(|e| format!("cannot link {}: {e}", shown.display()))
+    }
+
     /// Creates a new regular file `name` here, replacing any non-folder
     /// already there, never following a link, with owner read/write so the
     /// caller can write its contents before setting its final mode.
@@ -287,6 +300,9 @@ impl Dir {
                 target_dir.path.join(target_name).display()
             ));
         }
+        if name == target_name && self.same_dir(target_dir) {
+            return Ok(());
+        }
         self.remove_file(name)?;
         let (target_c, name_c) = (c_name(target_name)?, c_name(name)?);
         // SAFETY: linkat(2) with valid descriptors, NUL-ended names, and flags 0
@@ -301,6 +317,15 @@ impl Dir {
             )
         })
         .map_err(|e| format!("cannot hard-link {}: {e}", shown.display()))
+    }
+
+    fn same_dir(&self, other: &Dir) -> bool {
+        // SAFETY: zeroed stat filled by fstat(2) on valid owned descriptors.
+        let mut a: libc::stat = unsafe { std::mem::zeroed() };
+        let mut b: libc::stat = unsafe { std::mem::zeroed() };
+        let ok_a = unsafe { libc::fstat(self.fd.as_raw_fd(), &mut a) } == 0;
+        let ok_b = unsafe { libc::fstat(other.fd.as_raw_fd(), &mut b) } == 0;
+        ok_a && ok_b && a.st_dev == b.st_dev && a.st_ino == b.st_ino
     }
 
     /// The names of entries directly inside this open folder, read through

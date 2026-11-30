@@ -100,9 +100,10 @@ fn field<'a>(lines: &[&'a str], key: &str) -> Result<Option<&'a str>, String> {
 
 /// The entry for `package` built for `architecture`, or for every one
 /// (`all`): its latest version, or the one whose full version or upstream
-/// version (without epoch and Debian revision) is `tag`.
+/// version (without epoch and Debian revision) is `tag` (preferring an
+/// exact full-version match when present).
 fn choose(text: &str, package: &str, architecture: &str, tag: Option<&str>) -> Result<Stanza, String> {
-    let mut best: Option<Stanza> = None;
+    let mut candidates: Vec<Stanza> = Vec::new();
     for paragraph in paragraphs(text) {
         let Some(pkg) = field(&paragraph, "Package").map_err(|e| format!("an entry {e}"))? else {
             continue;
@@ -134,26 +135,43 @@ fn choose(text: &str, package: &str, architecture: &str, tag: Option<&str>) -> R
         check_filename(filename).map_err(|e| format!("its entry for {package}: {e}"))?;
         let sha256 = crate::checksum::sha256_hex(sha256)
             .ok_or_else(|| format!("its entry for {package} {version} gives no SHA-256"))?;
-        let candidate = Stanza {
+        candidates.push(Stanza {
             architecture: arch.to_string(),
             version: version.to_string(),
             filename: filename.to_string(),
             sha256,
-        };
+        });
+    }
+    if let Some(tag) = tag
+        && candidates.iter().any(|s| s.version == tag)
+    {
+        candidates.retain(|s| s.version == tag);
+    }
+    // Check for conflicting duplicates across all matching stanzas,
+    // regardless of the order they appear in the index.
+    for (i, a) in candidates.iter().enumerate() {
+        for b in &candidates[i + 1..] {
+            if compare(&a.version, &b.version) == Ordering::Equal
+                && a.architecture == b.architecture
+                && (a.filename != b.filename || a.sha256 != b.sha256)
+            {
+                return Err(format!(
+                    "it lists {package} {} more than once with conflicting files or SHA-256",
+                    a.version
+                ));
+            }
+        }
+    }
+    let mut best: Option<Stanza> = None;
+    for candidate in candidates {
         match &best {
             None => best = Some(candidate),
             Some(had) => match compare(&candidate.version, &had.version) {
                 Ordering::Greater => best = Some(candidate),
                 Ordering::Less => {}
                 Ordering::Equal => {
-                    if had.architecture == "all" && candidate.architecture == architecture {
+                    if had.architecture == "all" && candidate.architecture != "all" {
                         best = Some(candidate);
-                    } else if had.architecture == candidate.architecture
-                        && (had.filename != candidate.filename || had.sha256 != candidate.sha256)
-                    {
-                        return Err(format!(
-                            "it lists {package} {version} more than once with conflicting files or SHA-256"
-                        ));
                     }
                 }
             },
@@ -461,5 +479,25 @@ mod tests {
         assert_eq!((rev1.version.as_str(), rev1.sha256.as_str()), ("1.0-1", SHA_A));
         let rev2 = choose(&text, "app", "amd64", Some("1.0")).unwrap();
         assert_eq!((rev2.version.as_str(), rev2.sha256.as_str()), ("1.0-2", SHA_B));
+
+        // Exact full-version match `1.0-1` must win over `1.0-1-2` (whose upstream is `1.0-1`).
+        let hyphenated = format!(
+            "Package: app\nVersion: 1.0-1-2\nArchitecture: amd64\nFilename: pool/b.deb\nSHA256: {SHA_B}\n\n\
+             Package: app\nVersion: 1.0-1\nArchitecture: amd64\nFilename: pool/a.deb\nSHA256: {SHA_A}\n"
+        );
+        let exact = choose(&hyphenated, "app", "amd64", Some("1.0-1")).unwrap();
+        assert_eq!((exact.version.as_str(), exact.sha256.as_str()), ("1.0-1", SHA_A));
+
+        // Conflicting duplicates must be caught even when a higher version comes first.
+        let ordered = format!(
+            "Package: app\nVersion: 2.0-1\nArchitecture: amd64\nFilename: pool/2.deb\nSHA256: {SHA_A}\n\n\
+             Package: app\nVersion: 1.0-1\nArchitecture: amd64\nFilename: pool/a.deb\nSHA256: {SHA_A}\n\n\
+             Package: app\nVersion: 1.0-1\nArchitecture: amd64\nFilename: pool/a.deb\nSHA256: {SHA_B}\n"
+        );
+        assert!(
+            choose(&ordered, "app", "amd64", None)
+                .unwrap_err()
+                .contains("conflicting")
+        );
     }
 }
