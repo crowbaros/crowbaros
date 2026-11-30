@@ -999,6 +999,58 @@ class LeverChecks(unittest.TestCase):
         self.assertFalse(boot_checks.lever_is_small('0\n'))
 
 
+class PersonPathChecks(unittest.TestCase):
+    """A login at a console or over SSH, and an app the launcher started,
+    have the person's `~/.local/bin` first on one PATH (issue #462)."""
+
+    HOME = '/home/crowbar'
+    PATH = '/home/crowbar/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin'
+    # What a login had before: Void's /etc/profile, and sshd's own.
+    VOID = '/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin'
+    SSHD = '/usr/bin:/bin:/usr/sbin:/sbin'
+
+    def setUp(self):
+        self.checks = {name: (command, ok, bool(as_person))
+                       for name, command, ok, *as_person in boot_checks.CHECKS}
+
+    def test_the_persons_path_is_the_launchers(self):
+        self.assertEqual(boot_checks.person_path(self.HOME), self.PATH)
+        launcher = (Path(__file__).parent / 'helpers/src/launcher/app.rs').read_text()
+        self.assertIn('format!("{home}/.local/bin:' + boot_checks.SYSTEM_PATH + '")', launcher)
+
+    def test_a_console_login_and_an_app_share_one_path(self):
+        command, ok, as_person = self.checks[
+            "a console login and an app the launcher started have the person's ~/.local/bin first on one PATH"]
+        self.assertFalse(as_person)
+        self.assertIn('su -l "$u"', command)
+        self.assertIn('/environ', command)
+        good = f'home {self.HOME}\nlogin {self.PATH}\napp {self.PATH}\n'
+        self.assertTrue(ok(good))
+        for before, after in ((f'login {self.PATH}', f'login {self.VOID}'),
+                              (f'app {self.PATH}', 'app '),
+                              (f'login {self.PATH}', f'login {self.PATH}:/home/crowbar/.local/bin'),
+                              (f'login {self.PATH}', f'login {self.VOID}:/home/crowbar/.local/bin'),
+                              (f'home {self.HOME}', 'home /home/alex'),
+                              (f'home {self.HOME}', 'home ')):
+            self.assertFalse(ok(good.replace(before, after)), after)
+        self.assertFalse(ok(good + f'login {self.PATH}\n'))
+        self.assertFalse(ok(''))
+
+    def test_a_command_and_a_login_shell_over_ssh_share_the_launchers_path(self):
+        command, ok, as_person = self.checks[
+            "a command and a login shell over SSH as the person have ~/.local/bin first on the launcher's PATH"]
+        self.assertTrue(as_person)
+        self.assertIn('bash -l', command)
+        good = f'home {self.HOME}\ncommand {self.PATH}\nlogin {self.PATH}\n'
+        self.assertTrue(ok(good))
+        for before, after in ((f'command {self.PATH}', f'command {self.SSHD}'),
+                              (f'login {self.PATH}', f'login {self.VOID}'),
+                              (f'command {self.PATH}', f'command {self.PATH}:{self.VOID}'),
+                              (f'home {self.HOME}', 'home ')):
+            self.assertFalse(ok(good.replace(before, after)), after)
+        self.assertFalse(ok(''))
+
+
 class SessionBusChecks(unittest.TestCase):
     """The person's session bus, which the launcher starts (ADR 0041)."""
 

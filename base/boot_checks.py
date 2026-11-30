@@ -356,6 +356,40 @@ def ssh_finds_the_session_bus(out):
             and only(lines, "answer") == "1")
 
 
+# The PATH the launcher gives an app, after the person's `~/.local/bin`, where
+# `crowbar-install` links a vendor app's command (ADR 0040). A login at a
+# console or over SSH gets the same.
+SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin"
+
+
+def person_path(home):
+    """The PATH the person gets, in an app and at a login: their
+    `~/.local/bin` first, then the system's."""
+    return f"{home}/.local/bin:{SYSTEM_PATH}"
+
+
+def a_console_login_and_an_app_share_one_path(out):
+    """Whether a login shell as the person (`su -l`) and Lever, which the
+    launcher started as an app, each have the person's PATH, with
+    `~/.local/bin` in their home first."""
+    lines = labelled(out)
+    home = only(lines, "home") or ""
+    return (home.startswith("/")
+            and only(lines, "login") == person_path(home)
+            and only(lines, "app") == person_path(home))
+
+
+def ssh_has_the_persons_path(out):
+    """Whether a command over SSH as the person, and a login shell it
+    starts, each have the PATH the launcher gives an app, with
+    `~/.local/bin` in their home first."""
+    lines = labelled(out)
+    home = only(lines, "home") or ""
+    return (home.startswith("/")
+            and only(lines, "command") == person_path(home)
+            and only(lines, "login") == person_path(home))
+
+
 def only_the_person_reaches_the_session_bus(out):
     """Whether the person's bus answers them, and refuses root, the shell's
     account, and the compositor's."""
@@ -860,6 +894,21 @@ CHECKS = [
     ("OpenCode answers through Lever against the stub Model, asks before a command, and runs it as the person once answered",
      OPENCODE_STUB_CHECK,
      lambda out: opencode_stub_turn_ok(out)),
+    # su -l starts a login shell with a clean environment, as a console
+    # login does, so its PATH comes from /etc/profile and /etc/profile.d.
+    # Lever is an app the launcher started (desktop/lever-run).
+    ("a console login and an app the launcher started have the person's ~/.local/bin first on one PATH",
+     LEVER_PID + PERSON_IN_GUEST
+     + wait_in_guest("[ -n \"$(pid)\" ]")
+     + "echo \"home $h\"; "
+     "su -l \"$u\" -c 'echo \"login $PATH\"'; "
+     "echo \"app $(tr '\\0' '\\n' < \"/proc/$(pid)/environ\" | sed -n 's/^PATH=//p')\"",
+     lambda out: a_console_login_and_an_app_share_one_path(out)),
+    # A command over SSH reads no profile, so its PATH is sshd's. An
+    # interactive login over SSH is a login shell with sshd's environment.
+    ("a command and a login shell over SSH as the person have ~/.local/bin first on the launcher's PATH",
+     "echo \"home $HOME\"; echo \"command $PATH\"; bash -l -c 'echo \"login $PATH\"'",
+     lambda out: ssh_has_the_persons_path(out), "person"),
     # The person's session bus (ADR 0041), after the checks of what may use
     # it, as killing the bus, last, may disturb what is connected to it. Waits
     # for the bus to answer the person, for at most 30s.
