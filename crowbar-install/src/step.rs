@@ -108,6 +108,18 @@ fn marked(id: &str) -> Vec<i32> {
         .collect()
 }
 
+/// Waits until `pid` shows `id`'s marker. A process just started may still
+/// be in its exec, with no environment to read yet, for a moment after
+/// `spawn` returns, so a test that looks for it at once can miss it.
+#[cfg(test)]
+pub fn wait_until_marked(pid: u32, id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !marked(id).contains(&(pid as i32)) {
+        assert!(Instant::now() < deadline, "{pid} never showed the marker {id}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Whether `group` is still the step's group, and some of it runs.
 fn still_the_step_s(group: Group) -> bool {
     // The leader, if it still runs, must be the one that started then; with
@@ -460,6 +472,7 @@ mod tests {
         let id = format!("test-{}", std::process::id());
         let mut marked_sleeper = Command::new("sleep").arg("30").env(MARKER, &id).spawn().unwrap();
         let mut other = Command::new("sleep").arg("30").env(MARKER, "another").spawn().unwrap();
+        wait_until_marked(marked_sleeper.id(), &id);
         // One that outlasts the wait is named, and left.
         let error = stop_left(None, &id, Duration::ZERO).unwrap_err();
         assert!(error.contains(&marked_sleeper.id().to_string()), "{error}");

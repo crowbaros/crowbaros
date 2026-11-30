@@ -806,6 +806,7 @@ pub mod tests {
                 .env(crate::step::MARKER, journal.id())
                 .spawn()
                 .unwrap();
+            crate::step::wait_until_marked(sleeper.id(), journal.id());
             journal.stop_wait = std::time::Duration::ZERO;
             drop(journal);
             assert!(home.apps().join(".journal-codex.json").exists());
