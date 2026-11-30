@@ -124,15 +124,28 @@ install: the recipe it came from, the origin, the file and its SHA-256, the
 links, and the version command, so the app can be listed and removed with no
 recipe at hand. A tarball may not hold that name.
 
-The record is written last. The new folder takes the app's place while the
-one it replaces waits at `apps/.backup-<name>`; then the links are made, and
-only then is the record written and the old folder removed. If anything
-fails first, the old folder and its links are put back. While it works, the
-command holds `~/.local/share/crowbaros/apps/.lock`, so two runs never
-change the same folder at once. Each run that takes it, `--list` too, puts
-right what a run that was stopped left: its staging folder goes, an app
-whose new folder has no record gets its old folder back, and a folder with
-no record and nothing to go back to goes.
+The record is written last, and is the point of no return. Before an
+install changes anything outside `~/.local/share/crowbaros/apps`, it writes
+a journal there, `.journal-<name>.json`, naming each path from the home it
+takes over, such as a link in `~/.local/bin`, and whether anything was
+there. Whatever was there is set aside beside it, in the same folder, as
+`.<name>.crowbar-install-backup`; the app's old folder waits at
+`apps/.backup-<name>`. Then the new folder takes the app's place, the links
+are made, and links the release no longer has are set aside. Only then is
+the record written, carrying the journal's id; after it, what was set aside
+is deleted, and a part that cannot be is said and left to the next run.
+If anything fails before the record, everything is put back as it was.
+
+While it works, the command holds `~/.local/share/crowbaros/apps/.lock`, so
+two runs never change the same folder at once; the lock is opened with no
+link followed, and never emptied. Each run that takes it, `--list` too,
+puts right what a run that was stopped left: its staging folder goes; a
+journal whose id the app's record does not carry is undone, as a failure
+would be, and one whose id it does is cleaned up; and a folder with no
+record and nothing to go back to goes.
+
+A folder a tarball holds is made with mode 0755, whatever mode the tarball
+gives it, so what goes in it can be written and the app can be removed.
 
 ## Build and test
 

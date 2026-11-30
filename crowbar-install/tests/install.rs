@@ -112,6 +112,28 @@ impl StandIn {
     }
 }
 
+impl StandIn {
+    /// Publishes a release of a Codex that reports this version, whose
+    /// tarball holds its program under `name`.
+    fn publish_named(&self, version: &str, name: &str) {
+        let tag = format!("rust-v{version}");
+        let script = format!("#!/bin/sh\necho 'codex-cli {version}'\n");
+        let tarball = tarball(name, script.as_bytes());
+        let sha = hex(&Sha256::digest(&tarball));
+        let release = serde_json::json!({ "tag_name": tag, "assets": [{
+            "name": asset(),
+            "browser_download_url": format!("{}/download/{tag}/{}", self.api(), asset()),
+            "digest": format!("sha256:{sha}"),
+        }]});
+        let mut routes = self.routes.lock().unwrap();
+        routes.insert(format!("/download/{tag}/{}", asset()), tarball);
+        routes.insert(
+            "/repos/openai/codex/releases/latest".into(),
+            serde_json::to_vec(&release).unwrap(),
+        );
+    }
+}
+
 fn tarball(name: &str, contents: &[u8]) -> Vec<u8> {
     let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     let mut header = tar::Header::new_gnu();
@@ -602,4 +624,54 @@ fn remove_refuses_a_bin_that_is_a_link_to_storage_elsewhere() {
     assert!(out.contains("is a symbolic link"), "{out}");
     assert!(std::fs::symlink_metadata(shared.join("codex")).is_ok());
     assert!(person.app().exists());
+}
+
+/// Runs the command, stopping it as a kill would at `point`.
+fn run_stopped_at(person: &Person, args: &[&str], point: &str) -> Output {
+    let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
+    Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
+        .args(args)
+        .env_clear()
+        .env("HOME", person.home())
+        .env("PATH", path)
+        .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.shipped())
+        .env("CROWBAR_INSTALL_TEST_STOP_AT", point)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn an_update_stopped_after_its_link_moved_to_a_renamed_program_is_put_back_by_the_next_run() {
+    let person = Person::new();
+    let recipe = |file: &str| person.recipe().replace("codex-{arch}-unknown-linux-musl", file);
+    person.write_recipe(&person.person_recipes(), &recipe("codex-one"));
+    person.stand_in.publish_named("1.0.0", "codex-one");
+    person.ok(&["codex"]);
+    // The next release renames its program; the run is stopped before its record.
+    person.write_recipe(&person.person_recipes(), &recipe("codex-two"));
+    person.stand_in.publish_named("2.0.0", "codex-two");
+    let out = run_stopped_at(&person, &["codex"], "before-record");
+    assert_eq!(out.status.code(), Some(137));
+    let out = person.ok(&["--list"]);
+    assert!(out.contains("codex's last install was stopped partway"), "{out}");
+    assert!(out.contains("codex  codex-cli 1.0.0"), "{out}");
+    assert_eq!(person.codex_says(), "codex-cli 1.0.0");
+    assert_eq!(
+        std::fs::read_link(person.home().join(".local/bin/codex")).unwrap(),
+        person.app().join("codex-one")
+    );
+}
+
+#[test]
+fn a_first_install_stopped_before_its_record_leaves_nothing_and_installs_next_time() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    let out = run_stopped_at(&person, &["codex"], "before-record");
+    assert_eq!(out.status.code(), Some(137));
+    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+    person.ok(&["codex"]);
+    assert_eq!(person.codex_says(), "codex-cli 0.1.0");
 }

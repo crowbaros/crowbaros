@@ -239,6 +239,50 @@ impl Dir {
             })
     }
 
+    /// Renames `from` to `to` in this folder, in one step, in place of
+    /// what is at `to`.
+    pub fn rename(&self, from: &OsStr, to: &OsStr) -> Result<(), String> {
+        let (from_c, to_c) = (c_name(from)?, c_name(to)?);
+        // SAFETY: renameat(2) within one folder, by its descriptor, with NUL-ended names.
+        check(unsafe { libc::renameat(self.fd.as_raw_fd(), from_c.as_ptr(), self.fd.as_raw_fd(), to_c.as_ptr()) })
+            .map_err(|e| {
+                format!(
+                    "cannot move {} to {}: {e}",
+                    self.path.join(from).display(),
+                    self.path.join(to).display()
+                )
+            })
+    }
+
+    /// Opens the regular file `name` here for reading and writing, made if
+    /// missing, never through a link, and never emptied.
+    pub fn open_file(&self, name: &OsStr) -> Result<std::fs::File, String> {
+        let shown = self.path.join(name);
+        let c = c_name(name)?;
+        // SAFETY: openat(2) with a valid descriptor, NUL-ended name, and a mode.
+        let fd = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                c.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o644 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(format!(
+                "cannot open {}: {}",
+                shown.display(),
+                io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: fd is a new descriptor that nothing else owns.
+        let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        match file.metadata() {
+            Ok(metadata) if metadata.is_file() => Ok(file),
+            _ => Err(format!("{} is not a regular file", shown.display())),
+        }
+    }
+
     fn rename_temporary(&self, temporary: &CString, name: &OsStr) -> io::Result<()> {
         let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
         // SAFETY: renameat(2) within one folder, by its descriptor, with NUL-ended names.

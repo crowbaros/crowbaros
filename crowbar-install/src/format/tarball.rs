@@ -59,11 +59,19 @@ fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String
                 ));
             }
         }
-        total = total.saturating_add(entry.header().size().unwrap_or(u64::MAX));
+        // The size the entry unpacks to, which a PAX header may give in
+        // place of the one in the entry's own header.
+        total = total.saturating_add(entry.size());
         if total > limit {
             return Err(format!(
                 "the tarball unpacks to more than {limit} bytes, so it is refused"
             ));
+        }
+        if entry.header().entry_type() == EntryType::Directory {
+            // Made with owner rwx whatever mode the tarball gives, so what
+            // goes in it can be written, and it can be removed again.
+            make_folder(&into.join(&path)).map_err(|e| format!("cannot unpack {shown}: {e}"))?;
+            continue;
         }
         let unpacked = entry
             .unpack_in(into)
@@ -75,6 +83,13 @@ fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String
         }
     }
     Ok(())
+}
+
+/// A folder with 0755, made if missing.
+fn make_folder(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
 #[cfg(test)]
@@ -138,6 +153,63 @@ pub mod tests {
                 .unwrap_err()
                 .contains("keeps for itself")
         );
+    }
+
+    #[test]
+    fn a_size_a_pax_header_gives_counts_against_the_limit() {
+        let dir = TestDir::new();
+        let download = dir.path().join("download");
+        let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        builder.append_pax_extensions([("size", &b"2000"[..])]).unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_entry_type(EntryType::Regular);
+        header.set_path("big").unwrap();
+        header.set_cksum();
+        builder.append(&header, &[3u8; 2000][..]).unwrap();
+        std::fs::write(&download, builder.into_inner().unwrap().finish().unwrap()).unwrap();
+        let error = unpack_at_most(&download, &dir.path().join("app"), 1000).unwrap_err();
+        assert!(error.contains("more than 1000 bytes"), "{error}");
+        assert!(!dir.path().join("app/big").exists());
+        unpack_at_most(&download, &dir.path().join("app2"), 2000).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("app2/big")).unwrap().len(), 2000);
+    }
+
+    /// A tarball with the folder `ro` at 0555, before or after a file in it.
+    fn read_only_folder(folder_first: bool) -> Vec<u8> {
+        let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        let mut folder = tar::Header::new_gnu();
+        folder.set_size(0);
+        folder.set_mode(0o555);
+        folder.set_entry_type(EntryType::Directory);
+        let mut file = tar::Header::new_gnu();
+        file.set_size(2);
+        file.set_mode(0o644);
+        file.set_entry_type(EntryType::Regular);
+        if folder_first {
+            builder.append_data(&mut folder, "ro", &[][..]).unwrap();
+        }
+        builder.append_data(&mut file, "ro/file", &b"hi"[..]).unwrap();
+        if !folder_first {
+            builder.append_data(&mut folder, "ro", &[][..]).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn a_folder_the_tarball_makes_read_only_can_be_written_in_and_removed() {
+        for folder_first in [true, false] {
+            let dir = TestDir::new();
+            let download = dir.path().join("download");
+            std::fs::write(&download, read_only_folder(folder_first)).unwrap();
+            let into = dir.path().join("app");
+            unpack(&download, &into).unwrap();
+            let mode = std::fs::metadata(into.join("ro")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "folder first: {folder_first}");
+            assert_eq!(std::fs::read(into.join("ro/file")).unwrap(), b"hi");
+            std::fs::remove_dir_all(&into).unwrap();
+        }
     }
 
     #[test]

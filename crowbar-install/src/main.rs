@@ -6,6 +6,7 @@ mod checksum;
 mod fetch;
 mod format;
 mod install;
+mod journal;
 mod origin;
 mod recipe;
 mod store;

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::journal::Journal;
 use crate::origin::{self, Release};
 use crate::recipe::{Found, Places};
 use crate::store::{Home, Lock, Record};
@@ -72,6 +73,9 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
         println!("{name} is installed already: this release takes its place.");
     }
 
+    // Written before anything outside the apps' folder changes, so a
+    // failure, or a stop, puts back all that this install changes.
+    let mut journal = Journal::begin(&cx.home, name, lock)?;
     let staging = cx.home.staging(name, lock)?;
     let download = staging.path.join("download");
     println!("Downloading {}", asset.url);
@@ -97,34 +101,34 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
         check_program(&staged, target).map_err(|e| format!("cannot link {link}: {e}"))?;
         cx.home.link_is_free(link, name)?;
     }
-    let record = Record {
+    let mut record = Record {
         recipe: found.path.clone(),
         origin: release.origin.clone(),
         asset: asset.name.clone(),
         sha256: expected.sha256,
         links: links.clone(),
         version: recipe.version.clone(),
+        install_id: String::new(),
     };
 
-    // The new folder takes the old one's place, and its links are made; the
-    // record is written last. Anything that fails before puts back the old
-    // folder and its links, and a run that is stopped is put right at the
-    // next lock.
-    let old_links = replacing.as_ref().map(|old| old.links.clone()).unwrap_or_default();
-    let mut swap = cx.home.swap(name, &staged, old_links, lock)?;
+    // The new folder takes the old one's place, the links are made, and old
+    // links the release no longer has are set aside; the record is written
+    // last. Each path is in the journal before it changes.
+    journal.swap(&staged)?;
     let mut linked = Vec::new();
     for (link, target) in &links {
-        linked.push(swap.link(link, target)?);
+        journal.take(&format!(".local/bin/{link}"))?;
+        linked.push(cx.home.link(link, name, target)?);
     }
-    swap.finish(&record)?;
+    if let Some(old) = &replacing {
+        for link in old.links.keys().filter(|link| !links.contains_key(*link)) {
+            journal.take(&format!(".local/bin/{link}"))?;
+        }
+    }
+    journal.commit(&mut record)?;
     println!("Installed {name} in {}.", cx.home.show(&cx.home.app(name)));
     for path in &linked {
         println!("Linked {}.", cx.home.show(path));
-    }
-    if let Some(old) = replacing {
-        for link in old.links.keys().filter(|link| !links.contains_key(*link)) {
-            cx.home.unlink(link, name)?;
-        }
     }
     if !on_path(&cx.home.bin()) {
         println!(
