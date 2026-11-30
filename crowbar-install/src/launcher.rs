@@ -42,18 +42,31 @@ pub fn check_free(home: &Home, files: &Files, ours: &[PathBuf]) -> Result<(), St
     for (relative, _) in files {
         let (folder, name) = split(relative);
         let there = beneath::dir(home.root(), folder, false)?.and_then(|dir| dir.kind(name));
-        let free = match there {
-            None => true,
-            Some(kind) => kind == beneath::Kind::File && ours.contains(relative),
+        let shown = home.show(&home.join(relative));
+        let why = match there {
+            None => continue,
+            Some(beneath::Kind::File) if ours.contains(relative) => continue,
+            Some(beneath::Kind::File) => "is there already and is not this app's".to_string(),
+            Some(kind) if ours.contains(relative) => {
+                format!("is {} now, not the file this app put there", kind_name(kind))
+            }
+            Some(kind) => format!("is there already as {} and is not this app's", kind_name(kind)),
         };
-        if !free {
-            return Err(format!(
-                "{} is there already and is not this app's, so it is left as it is, and nothing is installed",
-                home.show(&home.join(relative))
-            ));
-        }
+        return Err(format!(
+            "{shown} {why}, so it is left as it is, and nothing is installed"
+        ));
     }
     Ok(())
+}
+
+/// What a kind of thing in a launcher file's place is called in a refusal.
+fn kind_name(kind: beneath::Kind) -> &'static str {
+    match kind {
+        beneath::Kind::File => "a file",
+        beneath::Kind::Dir => "a folder",
+        beneath::Kind::Link => "a link",
+        beneath::Kind::Other => "something other than a file",
+    }
 }
 
 /// A launcher file's folder, from the home, and its name.

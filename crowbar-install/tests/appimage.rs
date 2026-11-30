@@ -529,8 +529,9 @@ fn a_link_or_a_folder_where_a_kept_icon_goes_refuses_the_reinstall_and_both_stay
         // The next release has the 64 icon too.
         person.stand_in.publish(appimage("0.1.14"), None);
         let out = person.fails(&["t3-code"]);
+        let now = if as_link { "a link" } else { "a folder" };
         assert!(
-            out.contains("t3-code.png is there already and is not this app's"),
+            out.contains(&format!("t3-code.png is {now} now, not the file this app put there")),
             "{as_link}: {out}"
         );
         if as_link {
