@@ -50,14 +50,22 @@ fn png(edge: u32) -> Vec<u8> {
 /// A small AppImage: 64 bytes of ELF header with the AppImage's mark, which
 /// say the squashfs starts just past them, then the squashfs.
 fn appimage(version: &str) -> Vec<u8> {
+    appimage_with(version, &[64, 512])
+}
+
+/// A small AppImage, as `appimage`, with its icon at these sizes alone.
+fn appimage_with(version: &str, sizes: &[u32]) -> Vec<u8> {
     let entry = vendor_entry(version).into_bytes();
-    let (png64, png512) = (png(64), png(512));
+    let icons: Vec<(String, Vec<u8>)> = sizes
+        .iter()
+        .map(|&edge| (format!("{edge}x{edge}"), png(edge)))
+        .collect();
     let mut writer = FilesystemWriter::default();
     writer.set_compressor(FilesystemCompressor::new(Compressor::Gzip, None).unwrap());
     let header = NodeHeader::new(0o755, 0, 0, 0);
     writer.push_file(Cursor::new(&entry), "t3code.desktop", header).unwrap();
     writer.push_file(Cursor::new(b"#!/bin/sh\n"), "AppRun", header).unwrap();
-    for (size, bytes) in [("64x64", &png64), ("512x512", &png512)] {
+    for (size, bytes) in &icons {
         let folder = format!("usr/share/icons/hicolor/{size}/apps");
         writer.push_dir_all(&folder, header).unwrap();
         writer
@@ -473,4 +481,24 @@ fn a_first_install_stopped_after_its_launcher_files_leaves_none_and_installs_nex
     assert_eq!(person.files_in_local(), Vec::<String>::new());
     person.ok(&["t3-code"]);
     assert!(person.at(ENTRY).exists());
+}
+
+#[test]
+fn a_folder_put_where_an_icon_was_is_left_when_a_release_drops_that_icon() {
+    let person = Person::new();
+    person.stand_in.publish(appimage("0.1.13"), None);
+    person.ok(&["t3-code"]);
+    // The 512 icon replaced by a folder holding something that is not the app's.
+    std::fs::remove_file(person.at(ICON_512)).unwrap();
+    std::fs::create_dir_all(person.at(ICON_512)).unwrap();
+    std::fs::write(person.at(ICON_512).join("unrelated"), "someone's").unwrap();
+    // The next release has no 512 icon.
+    person.stand_in.publish(appimage_with("0.1.14", &[64]), None);
+    let out = person.ok(&["t3-code"]);
+    assert!(out.contains("t3-code.png is not the file the app put there"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(person.at(ICON_512).join("unrelated")).unwrap(),
+        "someone's"
+    );
+    assert!(person.ok(&["--list"]).contains("t3-code  0.1.14"));
 }

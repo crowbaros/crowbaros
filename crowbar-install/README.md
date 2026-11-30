@@ -357,7 +357,10 @@ all else is, and nothing else the lock does touches an app whose journal
 is kept. A journal only names the places an
 install writes, each written plainly and at its own depth, such as
 `.local/bin/<name>`; a link it adds is removed again only if it is still
-the app's, and a path that is not one of those is never followed.
+the app's, and a path that is not one of those is never followed. At a
+link's place it takes only a link, and at a launcher's only a file: a
+folder, or anything else, put there since is said and left, and nothing
+there is ever removed with what it holds.
 
 While it works, the command holds `~/.local/share/crowbaros/apps/.lock`, so
 two runs never change the same folder at once; the lock is opened with no
