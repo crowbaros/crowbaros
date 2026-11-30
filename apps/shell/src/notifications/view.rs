@@ -280,8 +280,12 @@ pub fn connection_ended(model: &Entity<Model>, cx: &mut App) {
     sync(model, cx);
 }
 
-/// How wide the Agent's surface is while it is up.
+/// How wide the drawer is while it is up. A window of the Agent's own takes
+/// no room from the cards.
 fn agent_width(model: &Entity<Model>, cx: &mut App) -> Option<f32> {
+    if model.read(cx).drawer_place.popped {
+        return None;
+    }
     let window = model.read(cx).agent_window?;
     window
         .update(cx, |_, window, _| f32::from(window.viewport_size().width))

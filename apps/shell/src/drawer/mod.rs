@@ -10,6 +10,8 @@ mod place;
 mod render;
 mod style;
 
+pub use place::{DrawerPlace, path as place_path, read as read_place};
+
 use gpui::{layer_shell::*, prelude::*, *};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -114,14 +116,14 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
     let m = model.read(cx);
     if let Ok(mut view) = m.agent_view.lock() {
         view.drawer_up = m.agent_window.is_some();
-
+        view.popped_out = view.drawer_up && m.drawer_place.popped;
         view.mark_overlay = m.mark_overlay.is_some();
         view.mark_overlay_output = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
         view.state = m.agent.state().clone();
         if !view.drawer_up {
             view.controls.clear();
             view.drawer_output = None;
-
+            view.popped_out = false;
             view.list = None;
             view.draft.clear();
         }
@@ -133,7 +135,9 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
 pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
     let (want_output, existing_output, mark) = {
         let m = model.read(cx);
-        let drawer_shows = m.agent_window.is_some();
+        // A window of the Agent's own does not cover a fullscreen window as the
+        // drawer does, so the mark still shows over one.
+        let drawer_shows = m.agent_window.is_some() && !m.drawer_place.popped;
         let want = fullscreen_mark_overlay_output(m.agent.state().mark, &m.snapshot, drawer_shows);
         let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
         (want, existing, m.agent.state().mark)
@@ -333,7 +337,13 @@ pub struct AgentSurface {
     pub(crate) scroll_to_bottom: bool,
     pub(crate) output: String,
     pub(crate) left: f32,
-
+    /// The width of the display the surface was summoned on.
+    pub(crate) display_width: f32,
+    /// The surface is a window of its own, not the drawer.
+    pub(crate) popped: bool,
+    /// Where the pointer took hold of the drawer's edge, and how wide the
+    /// drawer was then, while the person drags it.
+    pub(crate) resize_grab: Option<(Pixels, f32)>,
     /// Lever can be reached, as of the frame being drawn.
     pub(crate) reachable: bool,
     /// How many letters of an act's title fit its row, as of the frame
@@ -354,7 +364,14 @@ pub struct AgentSurface {
 }
 
 impl AgentSurface {
-    pub fn new(model: Entity<Model>, output: String, left: f32, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        output: String,
+        left: f32,
+        display_width: f32,
+        popped: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let palette = model.read(cx).palette();
         let ui_palette = palette.to_ui_palette();
         let input = cx.new(|cx| {
@@ -450,7 +467,9 @@ impl AgentSurface {
             scroll_to_bottom: false,
             output,
             left,
-
+            display_width,
+            popped,
+            resize_grab: None,
             reachable: true,
             act_chars: 40,
             act_outcomes: Default::default(),
@@ -579,6 +598,99 @@ impl AgentSurface {
         window.focus(&self.input.focus_handle(cx));
     }
 
+    /// Sets the drawer's width, as near `width` as its display allows.
+    pub(crate) fn set_width(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popped {
+            return;
+        }
+        let width = place::clamp_width(self.display_width, width);
+        let viewport = window.viewport_size();
+        if (width - f32::from(viewport.width)).abs() < 0.5 {
+            return;
+        }
+        window.resize(size(px(width), viewport.height));
+        self.left = (self.display_width - width).max(0.);
+        let fraction = place::fraction_for(self.display_width, width);
+        self.model.update(cx, |m, _| m.drawer_place.fraction = fraction);
+        cx.notify();
+    }
+
+    /// The pointer moved while the person holds the drawer's edge: the edge
+    /// follows it. A move with the button up ends the hold.
+    pub(crate) fn drag_width(
+        &mut self,
+        x: Pixels,
+        pressed: Option<MouseButton>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((grab, width)) = self.resize_grab else {
+            return;
+        };
+        if pressed != Some(MouseButton::Left) {
+            self.end_resize(cx);
+            return;
+        }
+        // While a button is held the compositor places the pointer from
+        // where the surface's corner was at the press, so how far it has
+        // moved says how far the edge goes, whatever width is drawn by now.
+        self.set_width(place::dragged_width(width, (x - grab).into()), window, cx);
+    }
+
+    /// The person let go of the drawer's edge.
+    pub(crate) fn end_resize(&mut self, cx: &mut Context<Self>) {
+        if self.resize_grab.take().is_some() {
+            self.keep_width(cx);
+            cx.notify();
+        }
+    }
+
+    /// Keeps the width the drawer has now, for the next summon.
+    pub(crate) fn keep_width(&self, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        log::info!(
+            "SHELL agent-surface width={} fraction={:?}",
+            (self.display_width - self.left).round(),
+            m.drawer_place.fraction
+        );
+        place::write(m.drawer_place_file.as_deref(), m.drawer_place);
+        let model = self.model.clone();
+        cx.defer(move |cx| crate::notifications::follow_agent(&model, cx));
+    }
+
+    /// Moves the surface between the drawer and a window of its own. What it
+    /// shows stays: the thread, and what the message box holds.
+    pub(crate) fn move_to(&mut self, popped: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popped == popped {
+            return;
+        }
+        let model = self.model.clone();
+        let summon = compositor::Summon {
+            output: self.output.clone(),
+            width: self.display_width,
+            keyboard: false,
+        };
+        self.put_away(window, cx);
+        // The new surface is made once the old one is gone from the display,
+        // so nothing the compositor says of the old one finds it half there.
+        cx.defer(move |cx| {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(40)).await;
+                let _ = cx.update(|cx| {
+                    model.update(cx, |m, _| {
+                        m.drawer_place.popped = popped;
+                        place::write(m.drawer_place_file.as_deref(), m.drawer_place);
+                    });
+                    if model.read(cx).agent_window.is_none() {
+                        show_agent_surface(&model, &summon, cx);
+                    }
+                    cx.refresh_windows();
+                });
+            })
+            .detach();
+        });
+    }
+
     /// Puts the surface away. The keyboard goes back to the window that had
     /// it, if the surface holds it. A working turn keeps going behind it.
     pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -660,26 +772,57 @@ pub fn handle_agent_event(model: &Entity<Model>, agent_event: agent::AgentEvent,
     apply_effects_from_app(model, effects, cx)
 }
 
+/// The Agent's surface as a window of its own: an ordinary window the
+/// compositor lays out with the person's others.
+fn agent_window_options() -> WindowOptions {
+    let (width, height) = place::WINDOW_SIZE;
+    let (min_width, min_height) = place::WINDOW_MIN;
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Agent".into()),
+            ..Default::default()
+        }),
+        app_id: Some(place::WINDOW_APP_ID.into()),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(width), px(height)),
+        ))),
+        window_min_size: Some(size(px(min_width), px(min_height))),
+        ..Default::default()
+    }
+}
+
 /// Brings the Agent's surface up, and asks the compositor to give it the
-/// keyboard: the drawer on the display the gesture named, a third of it wide.
+/// keyboard: the drawer on the display the gesture named, at the width the
+/// person last gave it or a third of the display, or the window if the
+/// person popped the surface out.
 fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Summon, cx: &mut App) {
-    let width = place::agent_surface_width(summon.width);
-    log::info!("SHELL agent-surface up=true output={} width={width}", summon.output);
+    let place = model.read(cx).drawer_place;
     let surface = model.clone();
     let output = summon.output.clone();
-    let left = (summon.width - width).max(0.);
-    let result = cx.open_window(
-        layer(
-            "agent",
-            Layer::Overlay,
-            Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT,
-            width,
-            0.,
-            Some(-1.),
-            KeyboardInteractivity::OnDemand,
-        ),
-        move |_, cx| cx.new(|cx| AgentSurface::new(surface, output, left, cx)),
-    );
+    let display_width = summon.width;
+    let result = if place.popped {
+        log::info!("SHELL agent-surface up=true window=true");
+        cx.open_window(agent_window_options(), move |_, cx| {
+            cx.new(|cx| AgentSurface::new(surface, output, 0., display_width, true, cx))
+        })
+    } else {
+        let width = place::drawer_width(display_width, place.fraction);
+        log::info!("SHELL agent-surface up=true output={} width={width}", summon.output);
+        let left = (display_width - width).max(0.);
+        cx.open_window(
+            layer(
+                "agent",
+                Layer::Overlay,
+                Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT,
+                width,
+                0.,
+                Some(-1.),
+                KeyboardInteractivity::OnDemand,
+            ),
+            move |_, cx| cx.new(|cx| AgentSurface::new(surface, output, left, display_width, false, cx)),
+        )
+    };
     match result {
         Ok(w) => {
             let effects = model.update(cx, |m, _| {

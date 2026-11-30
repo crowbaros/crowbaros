@@ -1,19 +1,165 @@
 // SPDX-License-Identifier: MIT
-//! How wide the Agent's surface is.
+//! Where the Agent's surface shows and how wide: the drawer at the width the
+//! person dragged it to, or a window of its own. The shell keeps both beside
+//! the active thread in its runtime directory, so they outlast the shell and
+//! not a restart of the machine.
 
-/// How wide the Agent's surface is on a display: about a third of it.
+use std::path::{Path, PathBuf};
+
+/// The narrowest the person can drag the drawer.
+pub const MIN_WIDTH: f32 = 360.;
+/// What the drawer always leaves of the display beside it.
+pub const ROOM_BESIDE: f32 = 120.;
+/// How far one press of the width keys moves the drawer's edge.
+pub const STEP: f32 = 48.;
+/// The size the Agent's surface asks for as a window, and its least.
+pub const WINDOW_SIZE: (f32, f32) = (1040., 760.);
+pub const WINDOW_MIN: (f32, f32) = (420., 480.);
+/// The app ID of the Agent's surface as a window. Fulcrum takes a window
+/// with it for the Agent's surface only from the shell.
+pub const WINDOW_APP_ID: &str = "com.crowbaros.Agent";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DrawerPlace {
+    /// The drawer's width as a part of its display's, once the person has
+    /// set one. A third until then.
+    pub fraction: Option<f32>,
+    /// The surface shows as a window of its own, not as the drawer.
+    pub popped: bool,
+}
+
+/// How wide the Agent's surface is on a display with no width set: about a
+/// third of it.
 pub fn agent_surface_width(display_width: f32) -> f32 {
     (display_width / 3.).round()
 }
 
+/// The width nearest `width` the drawer may have on a display.
+pub fn clamp_width(display_width: f32, width: f32) -> f32 {
+    let least = MIN_WIDTH.min(display_width);
+    let most = (display_width - ROOM_BESIDE).max(least);
+    width.round().clamp(least, most)
+}
+
+/// The width the drawer's edge was dragged to: its width at the press, and
+/// wider by as far as the pointer has moved left since.
+pub fn dragged_width(width_at_press: f32, moved_right: f32) -> f32 {
+    width_at_press - moved_right
+}
+
+/// How wide the drawer is on a display.
+pub fn drawer_width(display_width: f32, fraction: Option<f32>) -> f32 {
+    match fraction {
+        Some(fraction) => clamp_width(display_width, display_width * fraction),
+        None => agent_surface_width(display_width),
+    }
+}
+
+/// A width as the part of its display to keep, or none for the third the
+/// drawer starts at.
+pub fn fraction_for(display_width: f32, width: f32) -> Option<f32> {
+    if display_width <= 0. || (width - agent_surface_width(display_width)).abs() < 0.5 {
+        return None;
+    }
+    Some(clamp_width(display_width, width) / display_width)
+}
+
+/// Where the shell keeps the place.
+pub fn path() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(|dir| PathBuf::from(dir).join("crowbaros-shell").join("drawer-place"))
+}
+
+pub fn read(path: Option<&Path>) -> DrawerPlace {
+    let Some(value) = path
+        .and_then(|path| crowbar_fs::read_regular_bounded(path, 4096).ok())
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    else {
+        return DrawerPlace::default();
+    };
+    DrawerPlace {
+        fraction: value
+            .get("fraction")
+            .and_then(serde_json::Value::as_f64)
+            .map(|f| f as f32)
+            .filter(|f| f.is_finite() && (0.05..=1.).contains(f)),
+        popped: value
+            .get("popped")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
+pub fn write(path: Option<&Path>, place: DrawerPlace) {
+    let Some(path) = path else {
+        return;
+    };
+    let body = serde_json::json!({ "fraction": place.fraction, "popped": place.popped }).to_string();
+    let _ = crowbar_fs::write_private_atomic(path, body.as_bytes());
+}
+
 #[cfg(test)]
 mod tests {
-    use super::agent_surface_width;
+    use super::*;
 
     #[test]
-    fn the_agents_surface_is_a_third_of_its_display() {
+    fn the_agents_surface_is_a_third_of_its_display_until_a_width_is_set() {
         assert_eq!(agent_surface_width(1280.), 427.);
         assert_eq!(agent_surface_width(2560.), 853.);
         assert_eq!(agent_surface_width(1024.), 341.);
+        assert_eq!(drawer_width(1280., None), 427.);
+        assert_eq!(drawer_width(1280., Some(0.5)), 640.);
+    }
+
+    #[test]
+    fn a_dragged_width_stays_between_the_least_and_what_leaves_room_beside() {
+        assert_eq!(clamp_width(1280., 100.), MIN_WIDTH);
+        assert_eq!(clamp_width(1280., 5000.), 1280. - ROOM_BESIDE);
+        assert_eq!(clamp_width(1280., 900.4), 900.);
+        // A display narrower than the least: the drawer is as wide as it.
+        assert_eq!(clamp_width(300., 900.), 300.);
+        assert_eq!(drawer_width(1280., Some(0.01)), MIN_WIDTH);
+        assert_eq!(drawer_width(1280., Some(1.)), 1160.);
+    }
+
+    #[test]
+    fn dragging_the_edge_left_widens_the_drawer_by_as_far_as_the_pointer_moved() {
+        assert_eq!(dragged_width(427., -200.), 627.);
+        assert_eq!(dragged_width(427., 40.), 387.);
+        // Each move is measured from the press, so one far move and many
+        // small ones to the same place give the same width.
+        let steps = [-50., -120., -200.].map(|moved| dragged_width(427., moved));
+        assert_eq!(steps[2], dragged_width(427., -200.));
+        assert_eq!(clamp_width(1280., dragged_width(427., 400.)), MIN_WIDTH);
+    }
+
+    #[test]
+    fn a_width_is_kept_as_a_part_of_the_display_and_the_third_as_nothing() {
+        assert_eq!(fraction_for(1280., 427.), None);
+        assert_eq!(fraction_for(1280., 640.), Some(0.5));
+        assert_eq!(fraction_for(0., 640.), None);
+        // On another display the same part gives the same share.
+        assert_eq!(drawer_width(2560., fraction_for(1280., 640.)), 1280.);
+    }
+
+    #[test]
+    fn the_place_is_read_back_as_it_was_written_and_a_bad_file_is_the_default() {
+        let dir = std::env::temp_dir().join(format!("crowbaros-drawer-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("drawer-place");
+        assert_eq!(read(Some(&file)), DrawerPlace::default());
+        let place = DrawerPlace {
+            fraction: Some(0.5),
+            popped: true,
+        };
+        write(Some(&file), place);
+        assert_eq!(read(Some(&file)), place);
+        std::fs::write(&file, br#"{"fraction": 40, "popped": "yes"}"#).unwrap();
+        assert_eq!(read(Some(&file)), DrawerPlace::default());
+        std::fs::write(&file, b"not json").unwrap();
+        assert_eq!(read(Some(&file)), DrawerPlace::default());
+        assert_eq!(read(None), DrawerPlace::default());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

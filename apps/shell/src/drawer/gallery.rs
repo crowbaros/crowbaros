@@ -6,18 +6,18 @@
 //!
 //! ```sh
 //! crowbaros-shell --drawer-gallery thread [--theme light] [--display-width 1280] \\
-//!     [--scroll top]
+//!     [--width 900] [--place window] [--scroll top]
 //! ```
 
 use anyhow::{Context as _, bail};
 use crowbar_ipc::protocol::{DesktopDisplay, DesktopWindow};
-use gpui::*;
+use gpui::{layer_shell::*, *};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use super::{apply_effects_from_app, handle_agent_event, summoned};
+use super::{DrawerPlace, apply_effects_from_app, handle_agent_event, place, summoned};
 use crate::{
     agent::{
         AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot, ThreadAction,
@@ -32,9 +32,18 @@ use crate::{
     compositor::{CompositorClient, Summon},
     events,
     launcher_client::LauncherClient,
-    ui::{self, Assets, Model},
+    ui::{self, Assets, Model, layer},
     unlock::UnlockClient,
 };
+
+/// A view that draws nothing.
+struct Nothing;
+
+impl Render for Nothing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 /// The scenes, by name.
 pub const SCENES: [&str; 13] = [
@@ -74,6 +83,10 @@ struct Options {
     display_width: f32,
     /// Show the thread from its first line, not its newest.
     top: bool,
+    /// The drawer's width, where it is not a third of the display.
+    width: Option<f32>,
+    /// Show the surface as a window of its own.
+    window: bool,
 }
 
 fn options(args: Vec<String>) -> anyhow::Result<Options> {
@@ -89,6 +102,8 @@ fn options(args: Vec<String>) -> anyhow::Result<Options> {
         theme: Theme::Dark,
         display_width: 1280.,
         top: false,
+        width: None,
+        window: false,
     };
     while let Some(flag) = args.next() {
         let value = args.next().with_context(|| format!("{flag} needs a value"))?;
@@ -102,6 +117,14 @@ fn options(args: Vec<String>) -> anyhow::Result<Options> {
                 }
             }
             "--display-width" => out.display_width = value.parse().context("--display-width takes pixels")?,
+            "--width" => out.width = Some(value.parse().context("--width takes pixels")?),
+            "--place" => {
+                out.window = match value.as_str() {
+                    "window" => true,
+                    "drawer" => false,
+                    other => bail!("No place {other}: drawer or window"),
+                }
+            }
             "--scroll" => {
                 out.top = match value.as_str() {
                     "top" => true,
@@ -147,6 +170,28 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
                 None,
             )
         });
+        model.update(cx, |m, _| {
+            m.drawer_place = DrawerPlace {
+                fraction: options
+                    .width
+                    .and_then(|width| place::fraction_for(options.display_width, width)),
+                popped: options.window,
+            };
+        });
+        // The shell always has its bar; the gallery has this, so that it
+        // goes on while the surface moves between the drawer and a window.
+        let _ = cx.open_window(
+            layer(
+                "gallery",
+                Layer::Background,
+                Anchor::TOP | Anchor::LEFT,
+                1.,
+                1.,
+                Some(-1.),
+                KeyboardInteractivity::None,
+            ),
+            |_, cx| cx.new(|_| Nothing),
+        );
         for event in scene.events {
             handle_agent_event(&model, event, cx);
         }

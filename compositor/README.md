@@ -102,6 +102,13 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   display of the last gesture, and what had the keyboard when the surface
   took it, so that the shell's `unfocus_agent` can give it back. After an
   unlock the surface is up as it was, with the keyboard if it held it.
+  The person can pop the surface out of the drawer. It is then a window of
+  the shell's with the app ID `com.crowbaros.Agent`, laid out with the
+  person's other windows, and Fulcrum takes it for the Agent's surface in
+  every way above: the gesture says whether it has the keyboard,
+  `focus_agent` shows its workspace, raises it, and gives it the keyboard,
+  and the desktop context leaves it out and names the window that had the
+  keyboard before it. An app's window with that app ID is an app's window.
 - **The shell's control channel**: a path socket of its own, checked against
   the shell's user ID, where the shell asks for a snapshot of the windows and
   shows a workspace or a window. Each message is a length and then JSON, the
@@ -309,7 +316,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"snapshot"}` | Lists every window with its workspace, the workspace that shows, the window with the keyboard, and whether the desktop is locked. Its reply: `{"reply":"snapshot","workspace":1,"active":"0x2","locked":false,"windows":[{"id":"0x2","app_id":"foot","title":"~","workspace":1,"attention":false,"fullscreen":false,"output":"DP-1"}]}`. `active` is null when no window on the workspace that shows has the keyboard. `attention` marks a window that opened without the keyboard and has not had it since, for the bar to show, `fullscreen` marks a window that covers its output, and `output` names the display it is on. A shell overlay of namespace `crowbaros-mark` opened with no output is placed on the fullscreen window's display |
 | `{"op":"focus_workspace","id":2}` | Shows a workspace, from 1 to 9 |
 | `{"op":"focus_window","id":"0x2"}` | Shows a window's workspace, raises the window, and gives it the keyboard |
-| `{"op":"focus_agent"}` | Gives the Agent's surface the keyboard. The shell asks as it makes the surface, so one not shown yet takes the keyboard when it shows. Refused while the desktop is locked |
+| `{"op":"focus_agent"}` | Gives the Agent's surface the keyboard. The shell asks as it makes the surface, so one not shown yet takes the keyboard when it shows. Where the surface is a window, its workspace is shown and it is raised. Refused while the desktop is locked |
 | `{"op":"unfocus_agent"}` | Takes the keyboard from the Agent's surface, or from nothing where the surface has just gone, and gives it to the window that had it when the surface took it, if that window is still on the workspace that shows. A keyboard that is in a window stays there. Refused while the desktop is locked |
 | `{"op":"launching"}` | Says the person just started an app from the shell. It changes nothing, since every new window takes the keyboard |
 | `{"op":"lock"}` | Locks the desktop. It is answered once every display shows it locked, or after a second where one shows nothing, and the connection is sent nothing in between |
@@ -378,7 +385,7 @@ events.
 
 | Request | What it does |
 | --- | --- |
-| `{"op":"snapshot"}` | The desktop context: the workspace that shows, the window with the keyboard (or the one that had it when the Agent's surface took it, while still on the workspace that shows), whether the desktop is locked, every window by workspace, and every display. Never window contents. Its reply: `{"reply":"snapshot","workspace":1,"active":"0x2","locked":false,"windows":[{"id":"0x2","app_id":"foot","title":"~","workspace":1}],"displays":[{"name":"HDMI-A-1","width":3840,"height":2160,"x":0,"y":0,"scale":150}]}` |
+| `{"op":"snapshot"}` | The desktop context: the workspace that shows, the window with the keyboard (or the one that had it when the Agent's surface took it, while still on the workspace that shows), whether the desktop is locked, every window by workspace but the Agent's surface where that is a window, and every display. Never window contents. Its reply: `{"reply":"snapshot","workspace":1,"active":"0x2","locked":false,"windows":[{"id":"0x2","app_id":"foot","title":"~","workspace":1}],"displays":[{"name":"HDMI-A-1","width":3840,"height":2160,"x":0,"y":0,"scale":150}]}` |
 
 ## Layout
 

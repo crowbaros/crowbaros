@@ -48,6 +48,8 @@ impl AssetSource for Assets {
             "plus" => include_bytes!("../assets/plus.svg"),
             "arrow-up" => include_bytes!("../assets/arrow-up.svg"),
             "stop" => include_bytes!("../assets/stop.svg"),
+            "pop-out" => include_bytes!("../assets/pop-out.svg"),
+            "dock-right" => include_bytes!("../assets/dock-right.svg"),
             "folder" => include_bytes!("../assets/folder.svg"),
             "folder-plus" => include_bytes!("../assets/folder-plus.svg"),
             "alert" => include_bytes!("../assets/alert.svg"),
@@ -309,7 +311,10 @@ pub struct Model {
     pub lock: Option<WindowHandle<lock::LockScreen>>,
     /// The Agent's surface, while it is up.
     pub agent_window: Option<WindowHandle<drawer::AgentSurface>>,
-
+    /// Where the Agent's surface shows, and how wide.
+    pub drawer_place: drawer::DrawerPlace,
+    /// The file the place is kept in. None keeps it nowhere.
+    pub drawer_place_file: Option<PathBuf>,
     /// The floating Agent mark shown over a fullscreen window.
     pub mark_overlay: Option<(WindowHandle<chrome::MarkOverlay>, String)>,
     /// Unified MVU controller for the Agent's surface and mark.
@@ -360,7 +365,8 @@ impl Model {
             timer: calendar::QuickTimer::default(),
             lock: None,
             agent_window: None,
-
+            drawer_place: drawer::DrawerPlace::default(),
+            drawer_place_file: None,
             mark_overlay: None,
             agent,
             agent_tx,

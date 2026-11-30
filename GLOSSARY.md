@@ -94,7 +94,7 @@ _Avoid_: Launch, open
 Super+Space. The compositor takes it before any app hears it. With the Agent's surface up and the keyboard in a window, it returns the keyboard to the surface; with the keyboard in the surface, it puts the surface away.
 
 **Agent's surface**:
-Where the person and the Agent talk: a drawer on the right of the display the pointer was on at the summon, above every window, with the list of threads and the thread in front. Pinned, it stays, and the windows are laid out beside it. Putting it away hides it and stops nothing the Agent is doing.
+Where the person and the Agent talk: a drawer on the right of the display the pointer was on at the summon, above every window, with the list of threads and the thread in front. The person can drag it wider or narrower, and pop it out into a window of its own, laid out with their other windows. Pinned, it stays, and the windows are laid out beside it. Putting it away hides it and stops nothing the Agent is doing.
 _Avoid_: Agent window, chat window, panel
 
 **Agent's client**:

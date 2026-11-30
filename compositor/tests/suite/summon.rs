@@ -5,7 +5,10 @@
 use crate::common;
 
 use common::{Compositor, control::Control, own_uid};
-use crowbar_compositor::{agent::AGENT_NAMESPACE, geometry::Rect};
+use crowbar_compositor::{
+    agent::{AGENT_APP_ID, AGENT_NAMESPACE},
+    geometry::Rect,
+};
 use crowbar_probe::{Client, LayerRequest, LayerWindow};
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
     self,
@@ -424,4 +427,84 @@ fn the_agents_surface_is_above_a_fullscreen_window_and_takes_no_room_from_it() {
     tap(&compositor, KEY_A);
     assert_eq!(common::keys_heard(&mut shell), [KEY_A, KEY_A]);
     assert_eq!(common::keys_heard(&mut app), []);
+}
+
+/// Popped out of the drawer, the Agent's surface is a window of the shell's.
+/// The gesture says whether it has the keyboard, the shell's `focus_agent`
+/// brings it forward with the keyboard, and `unfocus_agent` gives the
+/// keyboard back to the window that had it.
+#[test]
+fn the_shells_window_with_the_agents_app_id_is_the_agents_surface() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = window(&compositor, "test.app");
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+
+    // The shell asks for the keyboard as it makes the window, and the
+    // window has it once it shows, as a new window does.
+    assert_eq!(control.ask(FOCUS), OK);
+    let _agent = shell.open_toplevel("Agent", AGENT_APP_ID, (300, 200), DRAWER).unwrap();
+    shell.roundtrip().unwrap();
+    shell.take_keys().unwrap();
+    tap(&compositor, KEY_A);
+    assert_eq!(
+        common::keys_heard(&mut shell),
+        [KEY_A, KEY_A],
+        "the Agent's window did not get the keyboard"
+    );
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    assert_eq!(control.message(), summoned(true));
+
+    // The keyboard goes back to the window that had it, and the gesture
+    // says so.
+    assert_eq!(control.ask(UNFOCUS), OK);
+    app.take_keys().unwrap();
+    tap(&compositor, KEY_A);
+    assert_eq!(
+        common::keys_heard(&mut app),
+        [KEY_A, KEY_A],
+        "the window that had the keyboard did not get it back"
+    );
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    assert_eq!(control.message(), summoned(false));
+
+    // Asked again, the Agent's window takes the keyboard where it is: no
+    // surface is waited for.
+    assert_eq!(control.ask(FOCUS), OK);
+    shell.take_keys().unwrap();
+    tap(&compositor, KEY_A);
+    assert_eq!(
+        common::keys_heard(&mut shell),
+        [KEY_A, KEY_A],
+        "the keyboard did not return to the Agent's window"
+    );
+}
+
+/// An app that gives its window the Agent's app ID has an app's window: the
+/// gesture does not take it for the Agent's surface, and the shell's
+/// `focus_agent` does not give it the keyboard.
+#[test]
+fn an_apps_window_with_the_agents_app_id_is_not_the_agents_surface() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut first = window(&compositor, "test.first");
+    let mut imposter = window(&compositor, AGENT_APP_ID);
+
+    compositor.chord(&[KEY_SUPER, KEY_SPACE]);
+    assert_eq!(control.message(), summoned(false));
+
+    // The first window takes the keyboard with a click. `focus_agent` then
+    // waits for a surface of the shell's, and moves nothing.
+    compositor.click(60, 60);
+    assert_eq!(control.ask(FOCUS), OK);
+    first.take_keys().unwrap();
+    imposter.take_keys().unwrap();
+    tap(&compositor, KEY_A);
+    assert_eq!(common::keys_heard(&mut first), [KEY_A, KEY_A]);
+    assert_eq!(
+        common::keys_heard(&mut imposter),
+        [],
+        "an app's window was given the keyboard as the Agent's surface"
+    );
 }

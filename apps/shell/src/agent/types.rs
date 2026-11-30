@@ -959,7 +959,11 @@ pub struct ControlBounds {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct AgentViewSnapshot {
     pub drawer_up: bool,
+    /// The display the drawer is on. None while the surface is a window.
     pub drawer_output: Option<String>,
+    /// The surface is up as a window of its own, not as the drawer. Its
+    /// controls are then placed from the window's corner, not the display's.
+    pub popped_out: bool,
     pub mark_overlay: bool,
     pub mark_overlay_output: Option<String>,
     /// The list open above the message box, if one is.

@@ -25,7 +25,7 @@ work. It is built only with the `gallery` feature, which Base never builds:
 
 ```sh
 cargo run --release --locked --features gallery -- --drawer-gallery thread \
-  [--theme light] [--display-width 1280] [--scroll top]
+  [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
 Its scenes are `thread`, `request`, `list`, `empty`, `first-run`, `commands`,
@@ -105,15 +105,26 @@ historical behavior evidence, not a current Fedora workflow.
   ([ADR 0035](../../docs/adr/0035-fulcrum-draws-every-ask-and-holds-what-the-agent-may-take.md)):
   a drawer on the right of the display the pointer is on, that display's
   full height and a third of its width, above every window, a fullscreen one
-  included, and taking no room from any. On a display wide
-  enough that the drawer is 760 pixels wide, the list of threads shows beside
-  the thread. The compositor tells the shell of
+  included, and taking no room from any. The person drags the drawer's left
+  edge to make it wider or narrower, from 360 pixels to all but 120 of the
+  display, and Ctrl+Alt+Left and Ctrl+Alt+Right move the edge 48 pixels; a
+  double click on the edge goes back to a third. The drawer's pop-out
+  control, or Ctrl+O, moves the surface into a window of its own, app ID
+  `com.crowbaros.Agent`, which the compositor lays out with the person's
+  other windows and takes for the Agent's surface; the same control there
+  moves it back. What the surface shows stays through the move. The shell
+  keeps the width, as a part of the display's, and whether the surface is a
+  window, beside the active thread in its runtime directory, so they outlast
+  the shell and not a restart of the machine. Summoned again, the surface
+  comes up as it was left: the drawer at that width, or the window. From 760
+  pixels wide, in either, the list of threads shows beside the thread. The compositor tells the shell of
   each gesture, with the display and whether the keyboard is in the drawer,
   and the shell holds whether the drawer is up. A gesture brings the drawer
   up with the keyboard; with the drawer up and the keyboard in a window, it
   brings the keyboard back; with the keyboard in the drawer, it puts the
   drawer away and the window that had the keyboard has it back. The drawer's
-  close control puts it away too. Escape does not. Locking leaves the drawer
+  close control puts it away too, and as a window the gesture and the
+  control do the same: closing the window puts the surface away. Escape does not. Locking leaves the drawer
   as it is, and it is up or put away after unlock as it was.
 - When `CROWBAR_LEVER_SOCKET` is set, the shell connects to Lever's surface
   socket (`/run/crowbar-lever/surface`) with backoff using the shared version-1
@@ -231,14 +242,15 @@ historical behavior evidence, not a current Fedora workflow.
   on), and `controls`, the bounds of each control the drawer shows, in the
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
   `acts:<turn>`, `act:<id>`, `subagent:<id>`, `context:<turn>`, `newest`, `send`, `stop`,
-  `close`, `back` out of a form, and
+  `close`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
   `send-again:<turn>`, `filter`, the list's filter field, and, of an open list, `command:<name>`, `choice:<value>`, and
   `provider:<id>`. Model-source controls add `choose-free-models`,
   `disable-free-models`, `toggle-free-models`, `sign-in`, and `refresh-models`.
   Thread navigation adds `new-thread`, `threads`,
   `thread:<id>`, `cancel-delete`, and `confirm-delete`. A control scrolled
   out of view is left out, but for a thread in the list beside the thread.
-  
+  While the surface is a window, `popped_out` is true, `drawer_output` is
+  null, and the bounds are from the window's corner.
 - The drawer has a thread list and a thread view. **Threads**, `/threads`, or
   `Ctrl+L` returns to the list, grouped by folder with newest activity first.
   Each thread shows its title, how long ago it changed, and how it stands,
