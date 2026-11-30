@@ -19,7 +19,7 @@ pub struct CustomWallpaper {
 impl CustomWallpaper {
     /// Converts validated RGBA pixels into a GPUI `RenderImage` (BGRA byte order).
     pub fn into_render_image(mut self) -> std::sync::Arc<gpui::RenderImage> {
-        for pixel in self.rgba.chunks_exact_mut(4) {
+        for pixel in self.rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         let pixels = image::RgbaImage::from_raw(self.info.width, self.info.height, self.rgba)

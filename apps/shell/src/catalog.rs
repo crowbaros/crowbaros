@@ -94,10 +94,11 @@ fn parse_with(id: String, path: PathBuf, text: &str, locale: &str, runs: impl Fn
             main = line == "[Desktop Entry]";
             continue;
         }
-        if main && !line.starts_with('#') {
-            if let Some((key, value)) = line.split_once('=') {
-                fields.insert(key.trim(), value.trim());
-            }
+        if main
+            && !line.starts_with('#')
+            && let Some((key, value)) = line.split_once('=')
+        {
+            fields.insert(key.trim(), value.trim());
         }
     }
     let get = |key: &str| fields.get(key).copied().unwrap_or("");
@@ -149,10 +150,10 @@ fn files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>
         let p = entry.path();
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
             files(root, &p, depth + 1, out);
-        } else if p.extension().is_some_and(|e| e == "desktop") {
-            if let Ok(rel) = p.strip_prefix(root) {
-                out.push((rel.to_string_lossy().replace('/', "-"), p));
-            }
+        } else if p.extension().is_some_and(|e| e == "desktop")
+            && let Ok(rel) = p.strip_prefix(root)
+        {
+            out.push((rel.to_string_lossy().replace('/', "-"), p));
         }
     }
 }
@@ -191,10 +192,10 @@ pub fn discover() -> Vec<AppEntry> {
             if !fs::metadata(&path).is_ok_and(|m| m.len() <= 65536) {
                 continue;
             }
-            if let Ok(text) = fs::read_to_string(&path) {
-                if let Some(app) = parse(id, path, &text, &locale) {
-                    apps.push(app);
-                }
+            if let Ok(text) = fs::read_to_string(&path)
+                && let Some(app) = parse(id, path, &text, &locale)
+            {
+                apps.push(app);
             }
         }
     }

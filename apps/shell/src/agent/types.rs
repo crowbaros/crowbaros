@@ -1037,10 +1037,10 @@ fn is_auth_error(lower: &str) -> bool {
 pub fn draft_after_send(current: &str, submitted: &str) -> Option<String> {
     if current == submitted {
         Some(String::new())
-    } else if let Some(rest) = current.strip_prefix(submitted) {
-        Some(rest.trim_start().to_string())
     } else {
-        None
+        current
+            .strip_prefix(submitted)
+            .map(|rest| rest.trim_start().to_string())
     }
 }
 

@@ -442,16 +442,14 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
     // Always ask Lever once when `/model` opens so reopening picks up any
     // Models added out-of-band (for example after `crowbar-agent login`).
     menu.wants = Some(Wants::Offer);
-    if !state.offer_known {
-        if state.models.is_empty() {
-            menu.note = Some(
-                state
-                    .modes_error
-                    .clone()
-                    .unwrap_or_else(|| "Reading the Models…".into()),
-            );
-            return menu;
-        }
+    if !state.offer_known && state.models.is_empty() {
+        menu.note = Some(
+            state
+                .modes_error
+                .clone()
+                .unwrap_or_else(|| "Reading the Models…".into()),
+        );
+        return menu;
     }
     if state.models.is_empty() {
         menu.note = Some(

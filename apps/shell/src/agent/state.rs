@@ -964,13 +964,12 @@ impl AgentState {
                 effort,
             } => {
                 let mut changed = false;
-                if let Some(cwd_val) = &cwd {
-                    if let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread)
-                        && summary.cwd != *cwd_val
-                    {
-                        summary.cwd = cwd_val.clone();
-                        changed = true;
-                    }
+                if let Some(cwd_val) = &cwd
+                    && let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread)
+                    && summary.cwd != *cwd_val
+                {
+                    summary.cwd = cwd_val.clone();
+                    changed = true;
                 }
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return changed;

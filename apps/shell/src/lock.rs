@@ -44,7 +44,7 @@ impl LockLayout {
         let clock_size = (h * 0.138).clamp(64., 140.);
         let date_size = (h * 0.025).clamp(16., 25.);
         let login_gap = (h * 0.115).clamp(36., 120.);
-        let field_width = (w - left_pad * 2.0).min(370.0).max(260.0);
+        let field_width = (w - left_pad * 2.0).clamp(260.0, 370.0);
         let logo_width = (w * 0.145).clamp(186., 236.);
         Self {
             left_pad,
@@ -100,10 +100,10 @@ fn person_label_from(env_person: Option<&str>, env_user: Option<&str>, passwd: O
         })
         .collect();
     if let Some(user) = env_user.map(str::trim).filter(|u| !is_service_account(u)) {
-        if let Some((_, _, gecos)) = entries.iter().find(|(n, _, _)| *n == user) {
-            if let Some(display) = gecos_display_name(gecos) {
-                return display;
-            }
+        if let Some((_, _, gecos)) = entries.iter().find(|(n, _, _)| *n == user)
+            && let Some(display) = gecos_display_name(gecos)
+        {
+            return display;
         }
         return user.to_string();
     }

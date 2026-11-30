@@ -18,16 +18,16 @@ pub fn watch(sender: Sender, compositor: CompositorClient, launcher: LauncherCli
     std::thread::spawn(move || {
         let mut previous = None;
         loop {
-            if let Ok(catalog) = launcher.themes() {
-                if previous.as_ref() != Some(&catalog) {
-                    if let Err(error) = compositor.set_theme(&catalog.active.colors) {
-                        log::warn!("Applying compositor theme: {error}");
-                    } else {
-                        previous = Some(catalog.clone());
-                    }
-                    if sender.send(Event::Themes(catalog)).is_err() {
-                        break;
-                    }
+            if let Ok(catalog) = launcher.themes()
+                && previous.as_ref() != Some(&catalog)
+            {
+                if let Err(error) = compositor.set_theme(&catalog.active.colors) {
+                    log::warn!("Applying compositor theme: {error}");
+                } else {
+                    previous = Some(catalog.clone());
+                }
+                if sender.send(Event::Themes(catalog)).is_err() {
+                    break;
                 }
             }
             std::thread::sleep(std::time::Duration::from_secs(1));

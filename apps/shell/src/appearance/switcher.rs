@@ -86,6 +86,8 @@ impl ThemeSwitcher {
         .detach();
     }
 
+    // Each argument is one fact about the button; a struct for them would only rename them.
+    #[allow(clippy::too_many_arguments)]
     fn button(
         &mut self,
         id: impl Into<ElementId>,
