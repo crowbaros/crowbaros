@@ -93,6 +93,9 @@ impl Entry {
 struct Written {
     id: String,
     entries: Vec<Entry>,
+    /// The process group of a vendor's install step while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<crate::step::Group>,
 }
 
 /// An install under way, until `commit`. Dropped before that, it is undone.
@@ -101,6 +104,7 @@ pub struct Journal<'a> {
     app: String,
     id: String,
     entries: Vec<Entry>,
+    step: Option<crate::step::Group>,
     done: bool,
     /// For a test: what removing what was set aside reports.
     #[cfg(test)]
@@ -137,6 +141,7 @@ impl<'a> Journal<'a> {
             app: app.to_string(),
             id: format!("{}-{nanos}", std::process::id()),
             entries: Vec::new(),
+            step: None,
             done: false,
             #[cfg(test)]
             clean_up_fails: false,
@@ -151,6 +156,7 @@ impl<'a> Journal<'a> {
         let text = serde_json::to_string(&Written {
             id: self.id.clone(),
             entries: self.entries.clone(),
+            step: self.step,
         })
         .map_err(|e| e.to_string())?;
         let apps = self.home.apps_dir()?;
@@ -200,6 +206,19 @@ impl<'a> Journal<'a> {
             dir.rename(name, &backup)?;
         }
         Ok(())
+    }
+
+    /// This install's id, which its vendor's install step carries.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Writes down the process group of the vendor's install step, as soon
+    /// as it runs, so that a run stopped meanwhile has it stopped by the
+    /// next, before what it made is undone.
+    pub fn step_started(&mut self, group: crate::step::Group) -> Result<(), String> {
+        self.step = Some(group);
+        self.save()
     }
 
     /// Puts the staged folder where the app lives; the folder that was there
@@ -395,6 +414,14 @@ pub fn recover(home: &Home, app: &str) -> Result<(), String> {
         home.put_back(app)?;
         return apps.remove_file(file_name(app).as_ref()).map(|_| ());
     };
+    // A step the stopped run started is stopped first, so nothing it does
+    // after this lands on what is put back.
+    let had_step = written.step.is_some() || written.entries.iter().any(|entry| entry.by_step);
+    if had_step && crate::step::stop_left(written.step, &written.id) {
+        eprintln!(
+            "crowbar-install: {app}'s install step was still running from the run that was stopped, and is stopped"
+        );
+    }
     let committed = !written.id.is_empty()
         && home
             .record(app)
@@ -562,6 +589,7 @@ pub mod tests {
         assert!(journal.take(".local/bin/../../.bashrc").is_err());
         drop(journal);
         let written = Written {
+            step: None,
             id: "x".into(),
             entries: vec![Entry {
                 path: ".bashrc".into(),
@@ -582,6 +610,7 @@ pub mod tests {
     /// Writes a journal by hand, as a run stopped partway would leave it.
     fn left(home: &Home, id: &str, entries: &[(&str, bool)]) {
         let written = Written {
+            step: None,
             id: id.into(),
             entries: entries
                 .iter()

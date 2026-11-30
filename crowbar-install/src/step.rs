@@ -39,9 +39,125 @@ pub fn check_free(home: &Home, name: &str, step: &InstallStep, made_before: &[St
     Ok(())
 }
 
+/// The process group a step runs in, as the journal keeps it: its number,
+/// and when its leader started, so a group with the same number later is
+/// not taken for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Group {
+    pub id: i32,
+    pub started: u64,
+}
+
+impl Group {
+    /// The group the process `pid` leads, read from `/proc`.
+    pub fn of(pid: u32) -> Option<Group> {
+        Some(Group {
+            id: pid as i32,
+            started: started(pid)?,
+        })
+    }
+}
+
+/// When a process started, in clock ticks since boot, from `/proc/<pid>/stat`.
+fn started(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The fields after the name, which may hold spaces, in its brackets.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    // `starttime` is field 22; these start at field 3.
+    fields.get(19)?.parse().ok()
+}
+
+/// Whether any process in the group still runs, not counting one that has
+/// ended and waits to be reaped.
+fn group_runs(id: i32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            return false;
+        };
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            return false;
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        // State is field 3, the group field 5.
+        fields.get(2).is_some_and(|group| group.parse() == Ok(id)) && fields.first() != Some(&"Z")
+    })
+}
+
+/// What a step, and every process it starts, carries in its environment:
+/// the install's journal id, written before the step runs.
+pub const MARKER: &str = "CROWBAR_INSTALL_STEP";
+
+/// The processes that carry this install's marker, but this one.
+fn marked(id: &str) -> Vec<i32> {
+    let wanted = format!("{MARKER}={id}");
+    let me = std::process::id() as i32;
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|&pid| pid != me)
+        .filter(|pid| {
+            std::fs::read(format!("/proc/{pid}/environ"))
+                .is_ok_and(|environ| environ.split(|&b| b == 0).any(|var| var == wanted.as_bytes()))
+        })
+        .collect()
+}
+
+/// Whether `group` is still the step's group, and some of it runs.
+fn still_the_step_s(group: Group) -> bool {
+    // The leader, if it still runs, must be the one that started then; with
+    // it gone, Linux gives no new process the number while the group has any.
+    group.id > 1
+        && group_runs(group.id)
+        && !started(group.id as u32).is_some_and(|now| group.started == 0 || now != group.started)
+}
+
+/// Stops what is left of a step that a stopped run started, before what it
+/// made is undone: every process in its group, if the group is still that
+/// one, and every process that carries the install's marker. Waits, for a
+/// while, until none runs. Whether any was there.
+pub fn stop_left(group: Option<Group>, id: &str) -> bool {
+    let mut found = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let in_group = group.filter(|&g| still_the_step_s(g));
+        let pids = if id.is_empty() { Vec::new() } else { marked(id) };
+        if in_group.is_none() && pids.is_empty() {
+            return found;
+        }
+        found = true;
+        if let Some(group) = in_group {
+            // SAFETY: kill(2) on a process group that is the step's.
+            unsafe { libc::kill(-group.id, libc::SIGKILL) };
+        }
+        for pid in pids {
+            // SAFETY: kill(2) on a process that carries this install's marker.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        if Instant::now() >= deadline {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Runs the step: the program `run` names in the app's staged folder,
-/// from the staging folder, with `{version}` the release's.
-pub fn run(name: &str, step: &InstallStep, staged: &Path, staging: &Path, version: &str) -> Result<(), String> {
+/// from the staging folder, with `{version}` the release's. `started` is
+/// told the step's process group as soon as it runs, for the journal.
+pub fn run(
+    name: &str,
+    step: &InstallStep,
+    staged: &Path,
+    staging: &Path,
+    version: &str,
+    id: &str,
+    started: &mut dyn FnMut(Group) -> Result<(), String>,
+) -> Result<(), String> {
     let args: Vec<String> = step.run[1..].iter().map(|arg| with_version(arg, version)).collect();
     let shown = std::iter::once(step.run[0].as_str())
         .chain(args.iter().map(String::as_str))
@@ -54,7 +170,22 @@ pub fn run(name: &str, step: &InstallStep, staged: &Path, staging: &Path, versio
     for variable in XDG {
         command.env_remove(variable);
     }
-    let failed = match wait_in_own_group(command, TIMEOUT) {
+    command.env(MARKER, id);
+    // The step dies with crowbar-install, however that ends; what it
+    // started is stopped by the next run, from the journal.
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: prctl(2), getppid(2), and _exit(2) may be called between fork
+    // and exec.
+    unsafe {
+        command.pre_exec(move || {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            if libc::getppid() != parent {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
+    let failed = match wait_in_own_group(command, TIMEOUT, started) {
         Ok(status) if status.success() => None,
         Ok(status) => Some(format!("{name}'s install step failed ({status})")),
         Err(e) => Some(format!("{name}'s install step did not run to its end: {e}")),
@@ -91,17 +222,45 @@ const STOPPING: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 /// Runs the command in a process group of its own, so that at the end of
 /// `timeout`, or when crowbar-install is stopped by Ctrl-C, a hang-up, or
 /// SIGTERM, the step and every process it started are stopped together.
-fn wait_in_own_group(mut command: Command, timeout: Duration) -> Result<ExitStatus, String> {
-    // The program was written a moment ago, from the download.
-    let mut child = crate::exec::spawn(command.process_group(0)).map_err(|e| format!("cannot run it: {e}"))?;
-    let group = child.id() as i32;
-    STEP_GROUP.store(group, Ordering::SeqCst);
+fn wait_in_own_group(
+    mut command: Command,
+    timeout: Duration,
+    started: &mut dyn FnMut(Group) -> Result<(), String>,
+) -> Result<ExitStatus, String> {
+    // Stopping crowbar-install stops the step from the moment it starts.
     let handler = stop_step as extern "C" fn(libc::c_int) as libc::sighandler_t;
     // SAFETY: the handler does only what a signal handler may.
     let before: Vec<_> = STOPPING
         .iter()
         .map(|&signal| unsafe { libc::signal(signal, handler) })
         .collect();
+    let put_back_handlers = || {
+        for (&signal, &was) in STOPPING.iter().zip(&before) {
+            // SAFETY: puts back the handling there was before the step ran.
+            unsafe { libc::signal(signal, was) };
+        }
+        STEP_GROUP.store(0, Ordering::SeqCst);
+    };
+    // The program was written a moment ago, from the download.
+    let mut child = match crate::exec::spawn(command.process_group(0)) {
+        Ok(child) => child,
+        Err(e) => {
+            put_back_handlers();
+            return Err(format!("cannot run it: {e}"));
+        }
+    };
+    let group = child.id() as i32;
+    STEP_GROUP.store(group, Ordering::SeqCst);
+    // A step that ended at once leaves no leader to read; its group is then
+    // known by its number alone.
+    let known = Group::of(child.id()).unwrap_or(Group { id: group, started: 0 });
+    if let Err(e) = started(known) {
+        // SAFETY: kill(2) on the group the child leads.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+        let _ = child.wait();
+        put_back_handlers();
+        return Err(e);
+    }
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -120,11 +279,7 @@ fn wait_in_own_group(mut command: Command, timeout: Duration) -> Result<ExitStat
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
         }
     };
-    for (&signal, &was) in STOPPING.iter().zip(&before) {
-        // SAFETY: puts back the handling there was before the step ran.
-        unsafe { libc::signal(signal, was) };
-    }
-    STEP_GROUP.store(0, Ordering::SeqCst);
+    put_back_handlers();
     status
 }
 
@@ -164,11 +319,29 @@ mod tests {
             &dir,
             "mkdir -p .local/share/tool && echo \"$2\" > .local/share/tool/v\n",
         );
-        run("tool", &step(&[".local/share/tool"]), &staged, &staging, "1.2.3").unwrap();
+        run(
+            "tool",
+            &step(&[".local/share/tool"]),
+            &staged,
+            &staging,
+            "1.2.3",
+            "test",
+            &mut |_| Ok(()),
+        )
+        .unwrap();
         let v = dir.path().join("home/.local/share/tool/v");
         assert_eq!(fs::read_to_string(v).unwrap(), "1.2.3\n");
         let (_, staged, staging) = setup(&dir, "exit 3\n");
-        let error = run("tool", &step(&[".local/share/tool"]), &staged, &staging, "1.2.3").unwrap_err();
+        let error = run(
+            "tool",
+            &step(&[".local/share/tool"]),
+            &staged,
+            &staging,
+            "1.2.3",
+            "test",
+            &mut |_| Ok(()),
+        )
+        .unwrap_err();
         assert!(error.starts_with("tool's install step failed"), "{error}");
     }
 
@@ -198,7 +371,7 @@ mod tests {
             .arg("-c")
             .arg(format!("sleep 60 & echo $! > '{}'; wait", pid_file.display()));
         let start = Instant::now();
-        let error = wait_in_own_group(command, Duration::from_secs(1)).unwrap_err();
+        let error = wait_in_own_group(command, Duration::from_secs(1), &mut |_| Ok(())).unwrap_err();
         assert!(error.contains("was stopped"), "{error}");
         assert!(start.elapsed() < Duration::from_secs(10));
         let pid = fs::read_to_string(&pid_file).unwrap();
@@ -212,5 +385,35 @@ mod tests {
             }
         }
         panic!("the step's own process {} is still running", pid.trim());
+    }
+
+    #[test]
+    fn a_group_left_running_is_stopped_only_if_it_is_the_one_written_down() {
+        use std::os::unix::process::CommandExt;
+        let mut sleeper = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let group = Group::of(sleeper.id()).unwrap();
+        // Another process that came to have the number is not stopped.
+        let other = Group {
+            started: group.started + 1,
+            ..group
+        };
+        assert!(!stop_left(Some(other), ""));
+        assert!(sleeper.try_wait().unwrap().is_none());
+        assert!(stop_left(Some(group), ""));
+        assert!(sleeper.wait().unwrap().code().is_none());
+        assert!(!stop_left(Some(group), ""));
+    }
+
+    #[test]
+    fn a_process_that_carries_the_install_s_marker_is_stopped_whatever_its_group() {
+        let id = format!("test-{}", std::process::id());
+        let mut marked_sleeper = Command::new("sleep").arg("30").env(MARKER, &id).spawn().unwrap();
+        let mut other = Command::new("sleep").arg("30").env(MARKER, "another").spawn().unwrap();
+        assert!(stop_left(None, &id));
+        assert!(marked_sleeper.wait().unwrap().code().is_none());
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(!stop_left(None, &id));
     }
 }

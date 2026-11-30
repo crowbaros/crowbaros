@@ -711,6 +711,9 @@ enum Step {
     Hangs,
     /// Installs nothing and ends well, as a step with updates turned off does.
     DoesNothing,
+    /// Leaves a process of its own that writes `late` in the step's folder
+    /// two seconds on, writes its process ID to `~/step-pid`, and waits.
+    WritesLate,
 }
 
 /// A stand-in for Claude Code of this version. Its install step does what
@@ -728,6 +731,10 @@ fn claude(version: &str, step: Step) -> Vec<u8> {
         Step::Fails => "echo 'cannot finish' >&2; exit 3",
         Step::StopsTheCommand => "exec >/dev/null 2>&1; kill -KILL $PPID",
         Step::Hangs => "exec >/dev/null 2>&1; sleep 60 & echo $! > \"$HOME/step-pid\"; wait",
+        Step::WritesLate => {
+            "exec >/dev/null 2>&1; (sleep 2; mkdir -p \"$HOME/.local/share/claude\"; \
+             echo late > \"$HOME/.local/share/claude/late\") & echo $! > \"$HOME/step-pid\"; wait"
+        }
     };
     format!(
         r#"#!/bin/sh
@@ -1536,4 +1543,43 @@ fn a_run_stopped_after_its_step_replaced_the_program_is_put_back_by_the_next_run
     assert_eq!(out.status.code(), Some(137));
     assert!(person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"));
     assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
+}
+
+#[test]
+fn a_step_left_running_by_a_killed_run_is_stopped_before_what_it_made_is_put_back() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::WritesLate, None);
+    let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
+        .arg("claude-code")
+        .env_clear()
+        .env("HOME", person.home())
+        .env("PATH", path)
+        .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.shipped())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid_file = person.home().join("step-pid");
+    let start = std::time::Instant::now();
+    while !pid_file.is_file() || std::fs::read_to_string(&pid_file).unwrap().trim().is_empty() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "the step never ran"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Killed outright: no handler of its own runs.
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let out = person.ok(&["--list"]);
+    assert!(out.contains("No vendor apps are installed."), "{out}");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(
+        !person.home().join(".local/share/claude/late").exists(),
+        "the step wrote after the run that started it was put right"
+    );
+    assert!(!person.claude().exists());
 }

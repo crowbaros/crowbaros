@@ -128,7 +128,10 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
         for path in &step.creates {
             journal.take_for_step(path)?;
         }
-        step::run(name, step, &staged, &staging.path, &release.tag)?;
+        let id = journal.id().to_string();
+        step::run(name, step, &staged, &staging.path, &release.tag, &id, &mut |group| {
+            journal.step_started(group)
+        })?;
         let version = &recipe.version[0];
         if !links.contains_key(version) && !cx.home.exists(&format!(".local/bin/{version}"))? {
             return Err(format!(

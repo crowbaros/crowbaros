@@ -195,7 +195,12 @@ what the step makes.
   does not list, such as the app's settings, stays.
 - The step runs in a process group of its own. At its time limit, or when
   crowbar-install is stopped with Ctrl-C, a hang-up, or `SIGTERM`, the step
-  and every process it started are stopped.
+  and every process it started are stopped. The step dies with
+  crowbar-install however that ends, even by `SIGKILL`. Every process it
+  starts carries `CROWBAR_INSTALL_STEP`, set to the install's journal id,
+  and the journal also keeps its process group and when its leader
+  started; the next run stops any such process still running before it
+  puts back what the step made.
 - A run that is stopped while its step runs, or after it and before the
   record, is put right by the next run, from the journal: what the step
   made goes, and what was there before comes back.
