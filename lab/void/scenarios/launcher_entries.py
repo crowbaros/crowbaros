@@ -103,7 +103,7 @@ def _in_theme(session, theme):
         session.run(f'pkill -u 1003 -f -- {shlex.quote("--app-id=" + APP_ID)} || true')
         session.wait('the entry\'s window closes', lambda: _client(session) is None)
     else:
-        session.key('escape')
+        session.key('esc')
 
 
 def launcher_entries(session):
