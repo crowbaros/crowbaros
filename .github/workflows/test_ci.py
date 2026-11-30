@@ -174,13 +174,14 @@ class Changes(unittest.TestCase):
                       text)
         self.assertIn('working-directory: base/notify', text)
 
-    def test_the_shell_is_linted_before_its_tests(self):
+    def test_every_interface_project_is_linted_before_its_tests(self):
+        # The Lint step has no condition, so no project in the matrix skips it.
         text = WORKFLOW.read_text()
-        self.assertIn('          - project: apps/shell\n            lint: true\n', text)
+        self.assertNotIn('lint:', text)
         self.assertIn('--component clippy,rustfmt', text)
         self.assertEqual(step_script('Lint'),
                          'cargo fmt --check\ncargo clippy --locked --all-targets -- -D warnings\n')
-        self.assertLess(text.index('      - name: Lint\n        if: matrix.lint\n'),
+        self.assertLess(text.index('      - name: Lint\n        run: |\n'),
                         text.index('      - name: Test\n        run: cargo test --locked\n'))
 
     def test_code_moved_into_docs_is_still_a_change_to_the_code(self):
