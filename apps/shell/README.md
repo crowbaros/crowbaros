@@ -70,7 +70,10 @@ historical behavior evidence, not a current Fedora workflow.
   a restart. Base's own apps keep the shell's icons. Any other entry is drawn
   with the icon its `Icon=` names, which the launcher service looks up and
   draws into 48 by 48 pixels, so the shell decodes no image file; an entry
-  with no icon it can draw gets the generic one. In a same-user session with
+  with no icon it can draw gets the generic one, as does one whose icon the
+  service has not had time to draw yet, until a later opening. Base's own
+  apps are known by their exact IDs, so no other app's entry takes their
+  icons by its name. In a same-user session with
   no launcher service, the catalog reads that account's own entries, and they
   get the generic icon.
 - Workspace and window focus requests go over the compositor's control

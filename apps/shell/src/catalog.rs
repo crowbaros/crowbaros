@@ -36,19 +36,14 @@ impl AppEntry {
     /// The shell's own icon for one of Base's apps, which keeps it whatever
     /// its entry names, or none.
     pub fn builtin_icon(&self) -> Option<&'static str> {
-        Some(if self.id.contains("StudioSettings") {
-            "settings"
-        } else if self.id == "com.crowbaros.Files.desktop" {
-            "files"
-        } else if self.id.contains("chromium") || self.id.contains("browser") {
-            "browser"
-        } else if self.id.contains("foot")
-            || self.id.contains("kitty")
-            || self.id.contains("ghostty")
-        {
-            "terminal"
-        } else {
-            return None;
+        // By the exact IDs of Base's own entries, so no other app's entry
+        // takes one of these by its name.
+        Some(match self.id.as_str() {
+            "com.crowbaros.StudioSettings.desktop" => "settings",
+            "com.crowbaros.Files.desktop" => "files",
+            "chromium.desktop" => "browser",
+            "foot.desktop" | "footclient.desktop" | "foot-server.desktop" => "terminal",
+            _ => return None,
         })
     }
     pub fn matches_class(&self, class: &str) -> bool {
@@ -100,13 +95,7 @@ fn parse(id: String, path: PathBuf, text: &str, locale: &str) -> Option<AppEntry
 }
 
 /// An entry, with `runs` saying whether its `TryExec` program is there.
-fn parse_with(
-    id: String,
-    path: PathBuf,
-    text: &str,
-    locale: &str,
-    runs: impl Fn(&str) -> bool,
-) -> Option<AppEntry> {
+fn parse_with(id: String, path: PathBuf, text: &str, locale: &str, runs: impl Fn(&str) -> bool) -> Option<AppEntry> {
     let mut main = false;
     let mut fields = BTreeMap::new();
     for line in text.lines().map(str::trim) {
@@ -229,17 +218,15 @@ pub fn discover() -> Vec<AppEntry> {
 }
 
 /// The person's entries, then the system's whose ID none of the person's
-/// has, by name. A person's entry hidden, or whose `TryExec` program the
-/// launcher service did not find, still hides the system's of its ID.
+/// has, by name. A person's entry the launcher service says is hidden still
+/// hides the system's of its ID.
 pub fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str) -> Vec<AppEntry> {
     let ids: HashSet<&str> = person.iter().map(|e| e.id.as_str()).collect();
     let mut apps: Vec<AppEntry> = person
         .iter()
-        .filter_map(|e| {
-            parse_with(e.id.clone(), e.path.clone(), &e.text, locale, |_| {
-                e.available
-            })
-        })
+        .filter(|e| !e.hidden)
+        // The launcher service looked for its `TryExec` program, as the person.
+        .filter_map(|e| parse_with(e.id.clone(), e.path.clone(), &e.text, locale, |_| true))
         .chain(system.into_iter().filter(|a| !ids.contains(a.id.as_str())))
         .collect();
     apps.sort_by_key(|a| a.name.to_lowercase());
@@ -413,12 +400,12 @@ mod tests {
         assert!(!entry.matches_class("foot"));
     }
 
-    fn person(id: &str, text: &str, available: bool) -> PersonEntry {
+    fn person(id: &str, text: &str, hidden: bool) -> PersonEntry {
         PersonEntry {
             id: id.into(),
             path: format!("/home/alex/.local/share/applications/{id}").into(),
             text: text.into(),
-            available,
+            hidden,
         }
     }
 
@@ -438,7 +425,7 @@ mod tests {
             &[person(
                 "mpv.desktop",
                 "[Desktop Entry]\nType=Application\nName=My Player\nExec=mpv\nIcon=my-player\n",
-                true,
+                false,
             )],
             vec![system("mpv.desktop", "mpv"), system("foot.desktop", "Foot")],
             "en_US",
@@ -446,28 +433,27 @@ mod tests {
         let names: Vec<_> = apps.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["Foot", "My Player"]);
         let mine = &apps[1];
-        assert_eq!(
-            mine.path,
-            Path::new("/home/alex/.local/share/applications/mpv.desktop")
-        );
+        assert_eq!(mine.path, Path::new("/home/alex/.local/share/applications/mpv.desktop"));
         assert_eq!(mine.icon_name, "my-player");
         assert_eq!(mine.builtin_icon(), None);
     }
 
     #[test]
-    fn a_hidden_or_unavailable_persons_entry_hides_the_systems_too() {
-        let hidden = person(
+    fn a_hidden_persons_entry_hides_the_systems_too() {
+        // As the launcher service sends one it would not list: its ID alone.
+        let hidden = PersonEntry {
+            id: "foot.desktop".into(),
+            hidden: true,
+            ..Default::default()
+        };
+        // And one whose own text hides it.
+        let own = person(
             "mpv.desktop",
             "[Desktop Entry]\nType=Application\nName=M\nExec=m\nHidden=true\n",
-            true,
-        );
-        let missing = person(
-            "foot.desktop",
-            "[Desktop Entry]\nType=Application\nName=F\nExec=f\nTryExec=f\n",
             false,
         );
         let apps = merge(
-            &[hidden, missing],
+            &[hidden, own],
             vec![
                 system("mpv.desktop", "mpv"),
                 system("foot.desktop", "Foot"),
@@ -477,6 +463,40 @@ mod tests {
         );
         let ids: Vec<_> = apps.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["a.desktop"]);
+    }
+
+    #[test]
+    fn only_base_apps_by_their_exact_ids_keep_the_built_in_icons() {
+        let entry = |id: &str| {
+            parse(
+                id.into(),
+                format!("/home/alex/.local/share/applications/{id}").into(),
+                "[Desktop Entry]\nType=Application\nName=App\nExec=app\nIcon=vendor-icon\n",
+                "en_US",
+            )
+            .unwrap()
+        };
+        for (id, icon) in [
+            ("com.crowbaros.StudioSettings.desktop", "settings"),
+            ("com.crowbaros.Files.desktop", "files"),
+            ("chromium.desktop", "browser"),
+            ("foot.desktop", "terminal"),
+            ("footclient.desktop", "terminal"),
+        ] {
+            assert_eq!(entry(id).builtin_icon(), Some(icon), "{id}");
+        }
+        // A vendor's entry whose ID holds one of those words draws its own icon.
+        for id in [
+            "org.example.browser.desktop",
+            "org.example.chromium-tool.desktop",
+            "org.example.StudioSettings.desktop",
+            "org.example.football.desktop",
+            "kitty.desktop",
+        ] {
+            let app = entry(id);
+            assert_eq!(app.builtin_icon(), None, "{id}");
+            assert_eq!(app.icon_name, "vendor-icon");
+        }
     }
 
     #[test]

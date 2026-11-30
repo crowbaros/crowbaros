@@ -89,20 +89,16 @@ pub type Icons = HashMap<String, (Arc<Vec<u8>>, Arc<RenderImage>)>;
 fn icon_image(rgba: &[u8]) -> Arc<RenderImage> {
     let edge = launcher_client::ICON_EDGE as u32;
     let mut bgra = rgba.to_vec();
-    for pixel in bgra.chunks_exact_mut(4) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    let pixels =
-        image::RgbaImage::from_raw(edge, edge, bgra).expect("the client checked each icon's size");
+    let pixels = image::RgbaImage::from_raw(edge, edge, bgra).expect("the client checked each icon's size");
     Arc::new(RenderImage::new([image::Frame::new(pixels)]))
 }
 
 /// Takes the icons of a new catalog, keeping each image whose pixels have
 /// not changed. Returns the images no longer used, to be dropped.
-pub fn next_icons(
-    current: &mut Icons,
-    new: HashMap<String, Arc<Vec<u8>>>,
-) -> Vec<Arc<RenderImage>> {
+pub fn next_icons(current: &mut Icons, new: HashMap<String, Arc<Vec<u8>>>) -> Vec<Arc<RenderImage>> {
     let mut old = std::mem::take(current);
     let mut gone = Vec::new();
     for (name, rgba) in new {
@@ -357,9 +353,7 @@ mod tests {
         let pixels = |v: u8| Arc::new(vec![v; ICON_EDGE * ICON_EDGE * 4]);
         let mut icons = Icons::new();
         let catalog = |list: &[(&str, u8)]| -> HashMap<String, Arc<Vec<u8>>> {
-            list.iter()
-                .map(|(name, v)| (name.to_string(), pixels(*v)))
-                .collect()
+            list.iter().map(|(name, v)| (name.to_string(), pixels(*v))).collect()
         };
         assert!(next_icons(&mut icons, catalog(&[("a", 1), ("b", 2)])).is_empty());
         let (a, b) = (icons["a"].1.clone(), icons["b"].1.clone());

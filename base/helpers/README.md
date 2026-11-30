@@ -38,28 +38,43 @@ nor the helper decodes an image file or accepts a caller-supplied path.
 icons launcher entries name ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
 It takes no argument, and keeps the shell-only peer check. The launcher
 service reads `~/.local/share/applications` through directory descriptors,
-following no symlink, and returns each `.desktop` file there that is a
-regular file the person owns, with one link, of at most 64 KiB of UTF-8: its
-text, its full path, by which `launch` starts it, and whether the program its
-`TryExec` names is on the person's `PATH`. It reads at most 64 entries, by
-file name. A folder that is a symlink, or is not the person's, holds none,
-and the system's icons still come back.
-For each `Icon=` those entries name, and then each that the system's entries
-in `/usr/local/share/applications` and `/usr/share/applications` name, it
-looks for a PNG or an SVG in the person's `~/.local/share/icons`, then
-`/usr/local/share/icons` and `/usr/share/icons`, in the hicolor theme's
-`scalable/apps` and PNG sizes and then as a file of its own, then in
-`/usr/share/pixmaps`; or it takes the full path `Icon=` gives. An icon file
-must be a regular file of at most 256 KiB. In the system's folders, which
-only root may change, a symlink is followed to a file root owns. In the
-person's folder and on a full path no symlink is followed, and the file must
-be root's or the person's alone, with one link. A PNG may be at most 1024
-pixels on a side. An SVG is drawn with no fonts and nothing it links to, and
-a compressed one is refused. Each icon comes back drawn into 48 by 48 pixels
-of straight RGBA, base64, by its `Icon=` value, at most 128 of them, and
-each file is drawn again only when it changes. The whole reply is at most
-4 MiB; what does not fit is left out, and `omitted` counts the entries left
-out for the reply's bounds.
+following no symlink, and reads each `.desktop` file there that is a regular
+file the person owns, with one link, of at most 64 KiB of UTF-8, at most 1024
+of them, by file name. One the launcher would list, an application neither
+hidden nor kept from display, with a name, a way to start it, and its
+`TryExec` program on the person's `PATH`, comes back with its text and its
+full path, by which `launch` starts it, at most 64 of them. Any other comes
+back as its ID alone, marked hidden, so it still takes the place of a system
+entry of the same ID and takes none of the 64 places. A folder that is a
+symlink, or is not the person's, holds none, and the system's icons still
+come back.
+
+For each `Icon=` the listed entries name, and then each that the system's
+entries in `/usr/local/share/applications` and `/usr/share/applications`
+name but for hidden ones, it looks for a PNG or an SVG in the person's
+`~/.local/share/icons`, then `/usr/local/share/icons` and `/usr/share/icons`:
+in the hicolor theme's `scalable/apps`, then each of its PNG sizes, from 48
+up to 1024 and then down to 16, then as a file of its own; then in
+`/usr/share/pixmaps`. Or it takes the full path `Icon=` gives. A PNG file may
+be at most 1 MiB and 1024 pixels on a side, and an SVG file at most 256 KiB.
+In the system's folders, which only root may change, a symlink is followed
+to a file root owns. In the person's folder and on a full path no symlink is
+followed, and the file must be root's or the person's alone, with one link.
+An SVG is drawn with no fonts and nothing it links to, and a compressed one
+is refused. Each icon comes back drawn into 48 by 48 pixels of straight
+RGBA, base64, by its `Icon=` value, at most 128 of them.
+
+The request never holds the launcher service for long. It looks up at most
+512 icon names. A name found in no icon folder is remembered, and costs no
+lookup until a file is added to or removed from one of the folders it is
+looked for in. Each icon is drawn on a thread of its own, and one reply waits
+for drawing 300 ms in all: an icon not drawn by then is left out, counted in
+`deferred`, and drawn for a later reply. A drawing that ran out of time, or
+failed, is remembered for that version of its file, and not tried again. At
+most four drawings run on after their replies stopped waiting; past that,
+none is started until one ends. A drawn icon is remembered for the version
+of its file. The whole reply is at most 4 MiB. What does not fit is left
+out, and `omitted` counts the entries left out for the reply's bounds.
 
 ## Build and test
 

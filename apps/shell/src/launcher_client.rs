@@ -41,11 +41,17 @@ pub const ICON_EDGE: usize = 48;
 pub struct PersonEntry {
     /// Its file name, which is its ID.
     pub id: String,
-    /// Its full path, by which the launcher service starts it.
+    /// Its full path, by which the launcher service starts it. None for a hidden one.
+    #[serde(default)]
     pub path: PathBuf,
+    /// Its text. None for a hidden one.
+    #[serde(default)]
     pub text: String,
-    /// Whether the program its `TryExec` names is there, as the person sees it.
-    pub available: bool,
+    /// Whether the launcher does not list it: it is hidden, kept from display,
+    /// or its `TryExec` program is not on the person's `PATH`. It still takes
+    /// the place of a system entry of its ID.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// The person's launcher entries, and the icons launcher entries name, drawn.
@@ -588,8 +594,8 @@ mod tests {
             );
             let reply = json!({"ok": true, "omitted": 0, "entries": [{
                 "id": "mine.desktop", "path": "/home/alex/.local/share/applications/mine.desktop",
-                "text": "[Desktop Entry]\n", "available": true,
-            }], "icons": {
+                "text": "[Desktop Entry]\n",
+            }, {"id": "gone.desktop", "hidden": true}], "icons": {
                 "mine": {"width": 48, "height": 48, "rgba": whole},
                 "short": {"width": 48, "height": 48, "rgba": short},
                 "wide": {"width": 96, "height": 24, "rgba": whole},
@@ -604,12 +610,19 @@ mod tests {
         peer.join().unwrap();
         assert_eq!(
             got.entries,
-            [PersonEntry {
-                id: "mine.desktop".into(),
-                path: "/home/alex/.local/share/applications/mine.desktop".into(),
-                text: "[Desktop Entry]\n".into(),
-                available: true,
-            }]
+            [
+                PersonEntry {
+                    id: "mine.desktop".into(),
+                    path: "/home/alex/.local/share/applications/mine.desktop".into(),
+                    text: "[Desktop Entry]\n".into(),
+                    hidden: false,
+                },
+                PersonEntry {
+                    id: "gone.desktop".into(),
+                    hidden: true,
+                    ..Default::default()
+                }
+            ]
         );
         assert_eq!(got.icons.keys().collect::<Vec<_>>(), ["mine"]);
         assert_eq!(got.icons["mine"].len(), ICON_EDGE * ICON_EDGE * 4);

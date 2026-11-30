@@ -6,7 +6,8 @@
 //! `~/.local/share/applications` for it. It also looks up the icon each entry
 //! names, the person's and the system's, and draws it into a small square of
 //! pixels, so no image decoder runs in the shell's account. The request takes
-//! no argument: what is read is fixed here, and bounded in number and size.
+//! no argument: what is read is fixed here, and bounded in number, size, and
+//! the time spent drawing, so it never holds the launcher service for long.
 
 use crate::sys::{self, Account};
 use base64::Engine;
@@ -14,24 +15,43 @@ use resvg::{tiny_skia, usvg};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// The most of the person's entries one reply carries.
+/// The most of the person's entries the launcher would list that one reply
+/// carries.
 pub const MAX_ENTRIES: usize = 64;
+/// How many of the person's entries one request reads, at most, whether the
+/// launcher would list them or not.
+pub const MAX_ENTRY_READS: usize = 1024;
 /// The largest entry read, in bytes.
 pub const MAX_ENTRY_BYTES: u64 = 64 << 10;
 /// The most icons one reply carries, the person's entries' first.
 pub const MAX_ICONS: usize = 128;
-/// The largest icon file read, in bytes.
-pub const MAX_ICON_FILE_BYTES: u64 = 256 << 10;
+/// How many icon names one request looks up, at most. A name already known
+/// to be in none of the icon folders costs no lookup.
+pub const MAX_ICON_LOOKUPS: usize = 512;
+/// The largest PNG icon file read, in bytes.
+pub const MAX_PNG_BYTES: u64 = 1 << 20;
+/// The largest SVG icon file read, in bytes.
+pub const MAX_SVG_BYTES: u64 = 256 << 10;
 /// The largest PNG icon decoded, on either side.
 const MAX_ICON_SOURCE_EDGE: u32 = 1024;
 /// Each icon is drawn into a square this many pixels on a side.
 pub const ICON_EDGE: u32 = 48;
+/// How long one reply waits for icons to be drawn, in all. An icon not drawn
+/// by then is left out, and drawn for a later reply.
+pub const DRAW_BUDGET: Duration = Duration::from_millis(300);
+/// How many icons may still be drawing after the replies that asked for them
+/// stopped waiting. Past it, no more are started until one ends.
+const MAX_LATE: usize = 4;
 /// The longest reply, newline included. The shell reads no more.
 pub const MAX_REPLY_BYTES: usize = 4 << 20;
 /// The longest `Icon=` value looked up.
@@ -40,10 +60,18 @@ const MAX_ICON_NAME: usize = 1024;
 const MAX_SCANNED: usize = 65536;
 /// How many launcher entries of a folder are listed, at most, before sorting.
 const MAX_LISTED: usize = 4096;
-/// PNG sizes in the hicolor theme, in the order they are looked for.
-const PNG_SIZES: [u32; 9] = [64, 128, 48, 96, 256, 512, 32, 24, 16];
+/// The hicolor theme's PNG sizes, in the order they are looked for: the
+/// drawn size and up, then larger, then smaller.
+const PNG_SIZES: [u32; 14] = [48, 64, 72, 96, 128, 192, 256, 512, 1024, 36, 32, 24, 22, 16];
+/// How many icon files, and how many names in no icon folder, are
+/// remembered before the memory of them is cleared.
+const MAX_REMEMBERED: usize = 1024;
 
-/// The folders the launcher service reads. Tests give their own.
+/// Draws a PNG, or an SVG when the flag says so, into the icon square.
+pub type Draw = fn(&[u8], bool) -> Option<Vec<u8>>;
+
+/// The folders the launcher service reads, and how it draws. Tests give
+/// their own.
 pub struct Places {
     /// The person's home.
     pub home: PathBuf,
@@ -57,6 +85,10 @@ pub struct Places {
     pub system_icons: Vec<PathBuf>,
     /// The system's folder of unthemed icons.
     pub pixmaps: PathBuf,
+    /// How long one reply waits for icons to be drawn, in all.
+    pub draw_budget: Duration,
+    /// What draws an icon.
+    pub draw: Draw,
 }
 
 impl Places {
@@ -69,33 +101,52 @@ impl Places {
             system_applications: vec!["/usr/local/share/applications".into(), "/usr/share/applications".into()],
             system_icons: vec!["/usr/local/share/icons".into(), "/usr/share/icons".into()],
             pixmaps: "/usr/share/pixmaps".into(),
+            draw_budget: DRAW_BUDGET,
+            draw,
         }
+    }
+
+    /// The icon folders, each with whether only root may change it.
+    fn icon_folders(&self) -> Vec<(PathBuf, bool)> {
+        std::iter::once((self.home.join(".local/share/icons"), false))
+            .chain(self.system_icons.iter().map(|folder| (folder.clone(), true)))
+            .collect()
     }
 }
 
-/// The reply to `launcher_entries`: the person's entries, each with its text,
-/// its full path, and whether its `TryExec` program is there, and the icons
-/// they and the system's entries name, by the `Icon=` value that names each.
+/// The reply to `launcher_entries`: the person's entries the launcher would
+/// list, each with its text and its full path; the IDs alone of those it
+/// would not, which still take the place of a system entry of the same ID;
+/// and the icons the listed entries and the system's name, by the `Icon=`
+/// value that names each. `omitted` counts the entries left out for the
+/// reply's bounds, and `deferred` the icons left to draw for a later reply.
 pub fn reply(places: &Places, path: &str) -> Result<Value, String> {
     let mut budget = MAX_REPLY_BYTES - 256;
     let mut omitted = 0;
     let mut entries = Vec::new();
+    let mut listed = 0;
+    let mut reads = 0;
     let mut names = Vec::new();
     for id in person_entry_names(places) {
-        if entries.len() == MAX_ENTRIES {
+        if reads == MAX_ENTRY_READS {
             omitted += 1;
             continue;
         }
+        reads += 1;
         let Some(text) = person_entry(places, &id) else {
             continue;
         };
         let keys = desktop_keys(&text);
-        let entry = json!({
-            "id": id,
-            "path": places.home.join(APPLICATIONS).join(&id),
-            "text": text,
-            "available": keys.try_exec.is_none_or(|program| executable(program, path)),
-        });
+        let shown = keys.listed(path);
+        if shown && listed == MAX_ENTRIES {
+            omitted += 1;
+            continue;
+        }
+        let entry = if shown {
+            json!({"id": id, "path": places.home.join(APPLICATIONS).join(&id), "text": text})
+        } else {
+            json!({"id": id, "hidden": true})
+        };
         let cost = entry.to_string().len() + 1;
         if cost > budget {
             omitted += 1;
@@ -103,16 +154,20 @@ pub fn reply(places: &Places, path: &str) -> Result<Value, String> {
         }
         budget -= cost;
         entries.push(entry);
-        names.extend(keys.icon.map(str::to_string));
+        if shown {
+            listed += 1;
+            names.extend(keys.icon.map(str::to_string));
+        }
     }
     names.extend(system_icon_names(places));
+    let mut lookup = Lookup::new(places);
     let mut icons = serde_json::Map::new();
     let mut seen = BTreeSet::new();
     for name in names {
         if icons.len() == MAX_ICONS || !seen.insert(name.clone()) {
             continue;
         }
-        let Some(rgba) = icon(places, &name) else {
+        let Some(rgba) = lookup.icon(&name) else {
             continue;
         };
         let icon = json!({
@@ -127,14 +182,36 @@ pub fn reply(places: &Places, path: &str) -> Result<Value, String> {
         budget -= cost;
         icons.insert(name, icon);
     }
-    Ok(json!({"ok": true, "entries": entries, "icons": icons, "omitted": omitted}))
+    Ok(json!({
+        "ok": true, "entries": entries, "icons": icons, "omitted": omitted, "deferred": lookup.deferred,
+    }))
 }
 
-/// The `Icon` and `TryExec` keys of an entry's `[Desktop Entry]` group.
+/// What the launcher needs of an entry's `[Desktop Entry]` group.
 #[derive(Debug, Default, PartialEq)]
 struct Keys<'a> {
+    kind: Option<&'a str>,
+    name: Option<&'a str>,
+    exec: Option<&'a str>,
+    dbus_activatable: bool,
+    hidden: bool,
+    no_display: bool,
     icon: Option<&'a str>,
     try_exec: Option<&'a str>,
+}
+
+impl Keys<'_> {
+    /// Whether the launcher would list the entry: an application, neither
+    /// hidden nor kept from display, with a name and a way to start it, and
+    /// its `TryExec` program on the person's `PATH`.
+    fn listed(&self, path: &str) -> bool {
+        self.kind == Some("Application")
+            && !self.hidden
+            && !self.no_display
+            && self.name.is_some()
+            && (self.exec.is_some() || self.dbus_activatable)
+            && self.try_exec.is_none_or(|program| executable(program, path))
+    }
 }
 
 fn desktop_keys(text: &str) -> Keys<'_> {
@@ -150,6 +227,12 @@ fn desktop_keys(text: &str) -> Keys<'_> {
         };
         let value = Some(value.trim()).filter(|v| !v.is_empty());
         match key.trim() {
+            "Type" => keys.kind = value,
+            "Name" => keys.name = value,
+            "Exec" => keys.exec = value,
+            "DBusActivatable" => keys.dbus_activatable = value == Some("true"),
+            "Hidden" => keys.hidden = value == Some("true"),
+            "NoDisplay" => keys.no_display = value == Some("true"),
             "Icon" => keys.icon = value,
             "TryExec" => keys.try_exec = value,
             _ => {}
@@ -194,6 +277,15 @@ fn open_beneath(root: &Path, relative: &Path) -> io::Result<File> {
         file,
         libc::O_RDONLY | libc::O_NONBLOCK,
     )?))
+}
+
+/// Opens a file in one of root's folders, following a link, without waiting
+/// on a FIFO's writer.
+fn open_systems(path: &Path) -> io::Result<File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
 }
 
 /// Who may own a file that is read.
@@ -276,7 +368,8 @@ fn person_entry(places: &Places, name: &str) -> Option<String> {
 const APPLICATIONS: &str = ".local/share/applications";
 
 /// The `Icon=` values the system's entries name, sorted, from the folders and
-/// one level of folders beneath them.
+/// one level of folders beneath them, but for entries that are hidden or kept
+/// from display. At most `MAX_ENTRY_READS` entries are read.
 fn system_icon_names(places: &Places) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut files = Vec::new();
@@ -302,19 +395,18 @@ fn system_icon_names(places: &Places) -> BTreeSet<String> {
             }
         }
     }
-    for path in files.into_iter().take(MAX_LISTED) {
-        // Not waiting on a FIFO's writer.
-        let Ok(file) = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&path)
-        else {
+    for path in files.into_iter().take(MAX_ENTRY_READS) {
+        let Ok(file) = open_systems(&path) else {
             continue;
         };
         let Ok(data) = read_owned(file, places, Owner::System, MAX_ENTRY_BYTES) else {
             continue;
         };
-        if let Some(name) = std::str::from_utf8(&data).ok().and_then(|text| desktop_keys(text).icon) {
+        let Ok(text) = std::str::from_utf8(&data) else {
+            continue;
+        };
+        let keys = desktop_keys(text);
+        if let Some(name) = keys.icon.filter(|_| !keys.hidden && !keys.no_display) {
             names.insert(name.to_string());
         }
     }
@@ -322,10 +414,10 @@ fn system_icon_names(places: &Places) -> BTreeSet<String> {
 }
 
 /// Where an icon named by `Icon=` may be, in the order it is looked for, as
-/// `(folder, path beneath it, whether it is the system's)`. A full path is
-/// the one file it names. A name is looked for in the person's icon
-/// folder, then the system's, in the hicolor theme, then as a file of its
-/// own, then among the system's unthemed icons.
+/// `(folder, path beneath it, whether only root may change the folder)`. A
+/// full path is the one file it names. A name is looked for in the person's
+/// icon folder, then the system's, in the hicolor theme, then as a file of
+/// its own, then among the system's unthemed icons.
 fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, PathBuf, bool)> {
     let image = |name: &str| {
         Path::new(name)
@@ -345,9 +437,7 @@ fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, PathBuf, bool)
     if value.contains('/') || value.is_empty() || value.starts_with('.') {
         return Vec::new();
     }
-    let folders: Vec<(PathBuf, bool)> = std::iter::once((places.home.join(".local/share/icons"), false))
-        .chain(places.system_icons.iter().map(|folder| (folder.clone(), true)))
-        .collect();
+    let folders = places.icon_folders();
     let pixmaps = (places.pixmaps.clone(), true);
     let mut found = Vec::new();
     if image(value) {
@@ -378,6 +468,41 @@ fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, PathBuf, bool)
     found
 }
 
+/// A version of the icon folders as a whole: it changes whenever a file is
+/// added to or removed from any folder an icon name is looked for in.
+fn folders_version(places: &Places) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for (root, _) in places
+        .icon_folders()
+        .into_iter()
+        .chain([(places.pixmaps.clone(), true)])
+    {
+        folders.push(root.join("hicolor/scalable/apps"));
+        folders.extend(
+            PNG_SIZES
+                .iter()
+                .map(|size| root.join(format!("hicolor/{size}x{size}/apps"))),
+        );
+        folders.push(root);
+    }
+    for folder in folders {
+        folder.hash(&mut hasher);
+        match std::fs::symlink_metadata(&folder) {
+            Ok(info) => (
+                info.ino(),
+                info.mtime(),
+                info.mtime_nsec(),
+                info.ctime(),
+                info.ctime_nsec(),
+            )
+                .hash(&mut hasher),
+            Err(_) => 0u8.hash(&mut hasher),
+        }
+    }
+    hasher.finish()
+}
+
 /// What identifies one version of a file, so an icon is drawn again only
 /// when its file changes.
 #[derive(Clone, Copy, PartialEq)]
@@ -401,55 +526,199 @@ impl Stamp {
     }
 }
 
-/// Icons already drawn, by their file and its version. Cleared when it holds
-/// more than a few reply's worth.
-static DRAWN: Mutex<Option<Drawn>> = Mutex::new(None);
+/// Icon files already drawn, or found not to draw, in time or at all, by
+/// the file and its version.
+static DRAWN: Mutex<Option<HashMap<PathBuf, Drawn>>> = Mutex::new(None);
+/// The version of an icon file drawn, and its pixels, if it could be drawn.
+type Drawn = (Stamp, Option<Vec<u8>>);
+/// Icon names in none of the icon folders, with the folders' version then.
+static MISSING: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+/// Icons still drawing, on threads of their own, after the replies that
+/// asked for them stopped waiting.
+static LATE: AtomicUsize = AtomicUsize::new(0);
 
-/// Each icon file drawn, the version drawn, and its pixels, if it could be drawn.
-type Drawn = HashMap<PathBuf, (Stamp, Option<Vec<u8>>)>;
+#[cfg(test)]
+thread_local! {
+    /// How many icon files this thread has tried to open.
+    static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
-/// The icon `Icon=` names, drawn into a square `ICON_EDGE` pixels on a side,
-/// as straight RGBA, from the first file that is there and can be drawn. In
-/// the system's folders, which only root may change, a link is followed to a
-/// file of root's. Elsewhere no link is followed, and the file must be the
-/// system's or the person's alone.
-fn icon(places: &Places, value: &str) -> Option<Vec<u8>> {
-    icon_candidates(places, value)
-        .into_iter()
-        .find_map(|(folder, relative, system)| {
-            let file = if system {
-                std::fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(folder.join(&relative))
-                    .ok()?
+/// Remembers, keeping the memory bounded.
+fn remember<K: Eq + Hash, V>(memory: &Mutex<Option<HashMap<K, V>>>, key: K, value: V) {
+    if let Ok(mut memory) = memory.lock() {
+        let memory = memory.get_or_insert_default();
+        if memory.len() >= MAX_REMEMBERED {
+            memory.clear();
+        }
+        memory.insert(key, value);
+    }
+}
+
+/// How a drawing ended.
+enum Drawing {
+    /// It finished: the pixels, or nothing if the file cannot be drawn.
+    Done(Option<Vec<u8>>),
+    /// It took longer than the reply's time for drawing had left.
+    Late,
+    /// It was not started: the reply's time is spent, or too many drawings
+    /// that ran late have not yet ended.
+    NotStarted,
+}
+
+/// One reply's icon lookups: how many it may make, and until when it waits
+/// for drawings.
+struct Lookup<'a> {
+    places: &'a Places,
+    version: u64,
+    deadline: Instant,
+    lookups: usize,
+    deferred: usize,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(places: &'a Places) -> Lookup<'a> {
+        Lookup {
+            places,
+            version: folders_version(places),
+            deadline: Instant::now() + places.draw_budget,
+            lookups: MAX_ICON_LOOKUPS,
+            deferred: 0,
+        }
+    }
+
+    /// The icon `Icon=` names, drawn into a square `ICON_EDGE` pixels on a
+    /// side, as straight RGBA, from the first file that is there and can be
+    /// drawn. In the system's folders, which only root may change, a link is
+    /// followed to a file of root's. Elsewhere no link is followed, and the
+    /// file must be the system's or the person's alone.
+    fn icon(&mut self, value: &str) -> Option<Vec<u8>> {
+        let named = !value.starts_with('/');
+        if named && MISSING.lock().ok()?.get_or_insert_default().get(value) == Some(&self.version) {
+            return None;
+        }
+        if self.lookups == 0 {
+            return None;
+        }
+        self.lookups -= 1;
+        let mut found = false;
+        for (folder, relative, system) in icon_candidates(self.places, value) {
+            #[cfg(test)]
+            PROBES.with(|probes| probes.set(probes.get() + 1));
+            let opened = if system {
+                open_systems(&folder.join(&relative))
             } else {
-                open_beneath(&folder, &relative).ok()?
+                open_beneath(&folder, &relative)
             };
-            let stamp = Stamp::of(&file.metadata().ok()?);
+            let Ok(file) = opened else {
+                continue;
+            };
+            found = true;
+            let Ok(info) = file.metadata() else {
+                continue;
+            };
+            let stamp = Stamp::of(&info);
             let key = folder.join(&relative);
-            if let Some((seen, drawn)) = DRAWN.lock().ok()?.get_or_insert_default().get(&key)
-                && *seen == stamp
+            let known = DRAWN.lock().ok()?.get_or_insert_default().get(&key).cloned();
+            if let Some((seen, drawn)) = known
+                && seen == stamp
             {
-                return drawn.clone();
+                match drawn {
+                    Some(_) => return drawn,
+                    None => continue,
+                }
             }
+            let svg = relative.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
             let owner = if system { Owner::System } else { Owner::Either };
-            let drawn = read_owned(file, places, owner, MAX_ICON_FILE_BYTES)
-                .ok()
-                .and_then(|bytes| draw(&bytes, &relative));
-            let mut cache = DRAWN.lock().ok()?;
-            let cache = cache.get_or_insert_default();
-            if cache.len() > MAX_ICONS * 4 {
-                cache.clear();
+            let Ok(bytes) = read_owned(
+                file,
+                self.places,
+                owner,
+                if svg { MAX_SVG_BYTES } else { MAX_PNG_BYTES },
+            ) else {
+                remember(&DRAWN, key, (stamp, None));
+                continue;
+            };
+            match self.draw(bytes, svg) {
+                Drawing::Done(drawn) => {
+                    remember(&DRAWN, key, (stamp, drawn.clone()));
+                    if drawn.is_some() {
+                        return drawn;
+                    }
+                }
+                // Once is enough: this version of the file is not drawn again.
+                Drawing::Late => {
+                    remember(&DRAWN, key, (stamp, None));
+                    self.deferred += 1;
+                    return None;
+                }
+                Drawing::NotStarted => {
+                    self.deferred += 1;
+                    return None;
+                }
             }
-            cache.insert(key, (stamp, drawn.clone()));
-            drawn
-        })
+        }
+        if named && !found {
+            remember(&MISSING, value.to_string(), self.version);
+        }
+        None
+    }
+
+    /// Draws on a thread of its own, and waits for it only as long as the
+    /// reply's time for drawing lasts.
+    fn draw(&mut self, bytes: Vec<u8>, svg: bool) -> Drawing {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || LATE.load(Ordering::Acquire) >= MAX_LATE {
+            return Drawing::NotStarted;
+        }
+        // Waiting, given up on, or drawn: whichever of the reply and the
+        // drawing's thread comes second knows a late drawing has ended.
+        const WAITING: u8 = 0;
+        const GIVEN_UP: u8 = 1;
+        const DRAWN: u8 = 2;
+        /// Marks the drawing drawn however its thread ends, and counts a late one ended.
+        struct Ends(Arc<AtomicU8>);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                if self.0.swap(DRAWN, Ordering::AcqRel) == GIVEN_UP {
+                    LATE.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+        }
+        let state = Arc::new(AtomicU8::new(WAITING));
+        let ends = Ends(state.clone());
+        let (tx, rx) = mpsc::channel();
+        let draw = self.places.draw;
+        let started = std::thread::Builder::new().name("icon".into()).spawn(move || {
+            let ends = ends;
+            let _ = tx.send(draw(&bytes, svg));
+            drop(ends);
+        });
+        if started.is_err() {
+            return Drawing::NotStarted;
+        }
+        match rx.recv_timeout(left) {
+            Ok(drawn) => Drawing::Done(drawn),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Counted before it is marked, so the thread never counts it ended first.
+                LATE.fetch_add(1, Ordering::AcqRel);
+                if state
+                    .compare_exchange(WAITING, GIVEN_UP, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    // It was drawn just now, after all.
+                    LATE.fetch_sub(1, Ordering::AcqRel);
+                    return rx.try_recv().map_or(Drawing::Done(None), Drawing::Done);
+                }
+                self.deadline = Instant::now();
+                Drawing::Late
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Drawing::Done(None),
+        }
+    }
 }
 
 /// Draws a PNG or an SVG into the icon square, centred, keeping its shape.
-fn draw(bytes: &[u8], name: &Path) -> Option<Vec<u8>> {
-    let svg = name.extension()?.to_str()?.eq_ignore_ascii_case("svg");
+pub fn draw(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
     if svg { draw_svg(bytes) } else { draw_png(bytes) }
 }
 
@@ -549,6 +818,9 @@ mod tests {
                 system_applications: vec![self.dir.0.join("system/applications")],
                 system_icons: vec![self.dir.0.join("system/icons")],
                 pixmaps: self.dir.0.join("pixmaps"),
+                // Long enough that no test but the one about time runs out of it.
+                draw_budget: Duration::from_secs(60),
+                draw,
             }
         }
         fn write(&self, relative: &str, data: impl AsRef<[u8]>) -> PathBuf {
@@ -609,7 +881,7 @@ mod tests {
         assert_eq!(entries[0]["id"], "mine.desktop");
         assert_eq!(entries[0]["path"], entry.to_str().unwrap());
         assert_eq!(entries[0]["text"], std::fs::read_to_string(&entry).unwrap());
-        assert_eq!(entries[0]["available"], true);
+        assert_eq!(entries[0].get("hidden"), None);
         let rgba = pixels(&reply, "mine");
         assert_eq!(rgba.len(), 48 * 48 * 4);
         assert_eq!(centre(&rgba), [0, 0, 255, 255]);
@@ -621,7 +893,7 @@ mod tests {
         std::fs::remove_dir(home.home().join(".local/share/applications")).unwrap();
         assert_eq!(
             home.reply(),
-            json!({"ok": true, "entries": [], "icons": {}, "omitted": 0})
+            json!({"ok": true, "entries": [], "icons": {}, "omitted": 0, "deferred": 0})
         );
     }
 
@@ -835,7 +1107,7 @@ mod tests {
         home.entry("big.desktop", &"#".repeat(MAX_ENTRY_BYTES as usize));
         home.entry("small.desktop", "Icon=big\n");
         let mut svg = RED_SVG.to_string();
-        svg.insert_str(svg.len() - 6, &" ".repeat(MAX_ICON_FILE_BYTES as usize));
+        svg.insert_str(svg.len() - 6, &" ".repeat(MAX_SVG_BYTES as usize));
         home.write("home/.local/share/icons/hicolor/scalable/apps/big.svg", svg);
         let reply = home.reply();
         let ids: Vec<_> = reply["entries"]
@@ -901,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_whose_try_exec_program_is_missing_is_marked_unavailable() {
+    fn an_entry_whose_try_exec_program_is_missing_comes_back_as_hidden() {
         let home = Fixture::new();
         let program = home.write("bin/tool", "#!/bin/sh\n");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -911,25 +1183,244 @@ mod tests {
         home.entry("d.desktop", "TryExec=bin/tool\n");
         let path = format!("{}:/usr/bin", home.dir.0.join("bin").display());
         let reply = reply(&home.places(), &path).unwrap();
-        let available: Vec<_> = reply["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["available"].clone())
-            .collect();
-        assert_eq!(available, [json!(true), json!(true), json!(false), json!(false)]);
+        let entries = reply["entries"].as_array().unwrap();
+        assert_eq!(entries[0]["id"], "a.desktop");
+        assert_eq!(entries[1]["id"], "b.desktop");
+        assert!(entries[0]["text"].is_string() && entries[1]["text"].is_string());
+        assert_eq!(entries[2], json!({"id": "c.desktop", "hidden": true}));
+        assert_eq!(entries[3], json!({"id": "d.desktop", "hidden": true}));
     }
 
     #[test]
-    fn only_the_main_groups_icon_and_try_exec_count() {
+    fn only_the_main_groups_keys_count() {
         assert_eq!(
-            desktop_keys("[Desktop Entry]\nIcon = app \n# Icon=no\nTryExec=run\n[Desktop Action x]\nIcon=other\n"),
+            desktop_keys(
+                "[Desktop Entry]\nType=Application\nName=A\nExec=a\nIcon = app \n# Icon=no\nTryExec=run\n\
+                 NoDisplay=true\nHidden=false\n[Desktop Action x]\nIcon=other\nHidden=true\n"
+            ),
             Keys {
+                kind: Some("Application"),
+                name: Some("A"),
+                exec: Some("a"),
+                dbus_activatable: false,
+                hidden: false,
+                no_display: true,
                 icon: Some("app"),
                 try_exec: Some("run"),
             }
         );
         assert_eq!(desktop_keys("Icon=outside\n[Desktop Entry]\nIcon=\n"), Keys::default());
+    }
+
+    #[test]
+    fn an_entry_the_launcher_would_not_list_comes_back_as_its_id_alone() {
+        let home = Fixture::new();
+        for (name, extra) in [
+            ("hidden.desktop", "Hidden=true\n"),
+            ("nodisplay.desktop", "NoDisplay=true\n"),
+            ("link.desktop", "Type=Link\n"),
+        ] {
+            home.entry(name, extra);
+        }
+        home.write(
+            "home/.local/share/applications/nameless.desktop",
+            "[Desktop Entry]\nType=Application\nExec=x\n",
+        );
+        home.write(
+            "home/.local/share/applications/noexec.desktop",
+            "[Desktop Entry]\nType=Application\nName=N\n",
+        );
+        home.write(
+            "home/.local/share/applications/dbus.desktop",
+            "[Desktop Entry]\nType=Application\nName=D\nDBusActivatable=true\n",
+        );
+        let reply = home.reply();
+        let hidden: Vec<_> = reply["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["hidden"] == true)
+            .map(|e| e["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            hidden,
+            [
+                "hidden.desktop",
+                "link.desktop",
+                "nameless.desktop",
+                "nodisplay.desktop",
+                "noexec.desktop"
+            ]
+        );
+        assert_eq!(reply["entries"][0]["id"], "dbus.desktop");
+        assert!(reply["entries"][0]["text"].is_string());
+    }
+
+    #[test]
+    fn hidden_entries_do_not_take_the_places_of_listed_ones() {
+        let home = Fixture::new();
+        for n in 0..MAX_ENTRIES + 6 {
+            home.entry(&format!("a{n:03}.desktop"), "NoDisplay=true\nIcon=nothing\n");
+        }
+        home.entry("zz-new.desktop", "Icon=new\n");
+        home.write("pixmaps/new.svg", RED_SVG);
+        let reply = home.reply();
+        let entries = reply["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), MAX_ENTRIES + 7);
+        assert_eq!(entries.last().unwrap()["id"], "zz-new.desktop");
+        assert!(entries.last().unwrap()["text"].is_string());
+        assert_eq!(reply["omitted"], 0);
+        assert_eq!(centre(&pixels(&reply, "new")), [255, 0, 0, 255]);
+        // A hidden entry's icon is not looked up.
+        assert_eq!(reply["icons"].get("nothing"), None);
+    }
+
+    #[test]
+    fn at_most_its_number_of_entries_are_read_listed_or_not() {
+        let home = Fixture::new();
+        for n in 0..MAX_ENTRY_READS {
+            home.write(&format!("home/.local/share/applications/a{n:04}.desktop"), b"\xff");
+        }
+        home.entry("zz.desktop", "");
+        let reply = home.reply();
+        assert_eq!(reply["entries"], json!([]));
+        assert_eq!(reply["omitted"], 1);
+    }
+
+    #[test]
+    fn a_hidden_system_entrys_icon_is_not_looked_up() {
+        let home = Fixture::new();
+        for (name, extra) in [
+            ("shown", ""),
+            ("hidden", "Hidden=true\n"),
+            ("nodisplay", "NoDisplay=true\n"),
+        ] {
+            home.write(
+                &format!("system/applications/{name}.desktop"),
+                format!("[Desktop Entry]\nType=Application\nName={name}\nExec=x\nIcon={name}\n{extra}"),
+            );
+            home.write(&format!("pixmaps/{name}.svg"), RED_SVG);
+        }
+        let icons = home.reply()["icons"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(icons, ["shown"]);
+    }
+
+    #[test]
+    fn an_icon_is_found_at_every_hicolor_size_and_nearest_the_drawn_size_first() {
+        let home = Fixture::new();
+        home.entry("big.desktop", "Icon=big\n");
+        home.write(
+            "home/.local/share/icons/hicolor/1024x1024/apps/big.png",
+            png(1024, 1024, [7, 7, 7, 255]),
+        );
+        assert_eq!(centre(&pixels(&home.reply(), "big")), [7, 7, 7, 255]);
+        for (size, shade) in [(16, 1), (192, 2), (64, 3), (48, 4)] {
+            home.entry("sized.desktop", "Icon=sized\n");
+            home.write(
+                &format!("system/icons/hicolor/{size}x{size}/apps/sized.png"),
+                png(size, size, [shade, shade, shade, 255]),
+            );
+            let expected = match size {
+                16 => 1,
+                192 => 2,
+                64 => 3,
+                _ => 4,
+            };
+            assert_eq!(centre(&pixels(&home.reply(), "sized"))[0], expected, "{size}");
+        }
+        // A bare file in the person's icon folder is still found.
+        home.entry("bare.desktop", "Icon=bare\n");
+        home.write("home/.local/share/icons/bare.png", png(8, 8, [5, 5, 5, 255]));
+        assert_eq!(centre(&pixels(&home.reply(), "bare")), [5, 5, 5, 255]);
+    }
+
+    fn probes() -> usize {
+        PROBES.with(|probes| probes.get())
+    }
+
+    #[test]
+    fn a_name_in_no_icon_folder_is_looked_for_once_until_the_folders_change() {
+        let home = Fixture::new();
+        home.entry("m.desktop", "Icon=crowbar-missing-icon\n");
+        let before = probes();
+        assert_eq!(home.reply()["icons"], json!({}));
+        let first = probes() - before;
+        assert!(first > 30, "{first}");
+        let before = probes();
+        assert_eq!(home.reply()["icons"], json!({}));
+        assert_eq!(probes() - before, 0);
+        // An icon put in place is found by the next reply.
+        home.write(
+            "home/.local/share/icons/hicolor/48x48/apps/crowbar-missing-icon.png",
+            png(8, 8, [3, 3, 3, 255]),
+        );
+        assert_eq!(centre(&pixels(&home.reply(), "crowbar-missing-icon")), [3, 3, 3, 255]);
+    }
+
+    #[test]
+    fn at_most_its_number_of_icon_names_are_looked_up_in_one_request() {
+        let home = Fixture::new();
+        for n in 0..MAX_ICON_LOOKUPS {
+            home.write(
+                &format!("system/applications/a{n:04}.desktop"),
+                format!("[Desktop Entry]\nIcon=crowbar-absent-{n:04}\n"),
+            );
+        }
+        home.write("system/applications/zz.desktop", "[Desktop Entry]\nIcon=zz-present\n");
+        home.write("pixmaps/zz-present.svg", RED_SVG);
+        let per_name = icon_candidates(&home.places(), "x").len();
+        let before = probes();
+        let first = home.reply();
+        assert!(probes() - before <= MAX_ICON_LOOKUPS * per_name);
+        assert_eq!(first["icons"], json!({}));
+        // The names found in no folder cost nothing the next time.
+        let second = home.reply();
+        assert_eq!(centre(&pixels(&second, "zz-present")), [255, 0, 0, 255]);
+    }
+
+    /// Draws as usual, but takes two seconds over an icon marked slow.
+    fn slow(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
+        if bytes.windows(4).any(|w| w == b"SLOW") {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        draw(bytes, svg)
+    }
+
+    #[test]
+    fn a_slow_icon_holds_no_reply_past_its_time_and_is_tried_once() {
+        let home = Fixture::new();
+        home.entry("a.desktop", "Icon=a-slow\n");
+        home.entry("b.desktop", "Icon=b-fast\n");
+        home.write("pixmaps/a-slow.svg", RED_SVG.replace("<rect", "<!-- SLOW --><rect"));
+        home.write("pixmaps/b-fast.svg", RED_SVG);
+        let mut places = home.places();
+        places.draw_budget = Duration::from_millis(200);
+        places.draw = slow;
+        let started = Instant::now();
+        let first = reply(&places, PATH).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            started.elapsed()
+        );
+        // The slow one ran out of time, and the fast one was left for later.
+        assert_eq!(first["icons"], json!({}));
+        assert_eq!(first["deferred"], 2);
+        let started = Instant::now();
+        let second = reply(&places, PATH).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(second["icons"].get("a-slow"), None);
+        assert_eq!(centre(&pixels(&second, "b-fast")), [255, 0, 0, 255]);
+        assert_eq!(second["deferred"], 0);
     }
 
     #[test]
