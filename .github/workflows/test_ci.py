@@ -177,7 +177,7 @@ class Changes(unittest.TestCase):
     def test_every_interface_project_is_linted_before_its_tests(self):
         # The Lint step has no condition, so no project in the matrix skips it.
         text = WORKFLOW.read_text()
-        self.assertNotIn('lint:', text)
+        self.assertNotIn('matrix.lint', text)
         self.assertIn('--component clippy,rustfmt', text)
         self.assertEqual(step_script('Lint'),
                          'cargo fmt --check\ncargo clippy --locked --all-targets -- -D warnings\n')
