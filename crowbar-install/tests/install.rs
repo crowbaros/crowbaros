@@ -714,6 +714,11 @@ enum Step {
     /// Leaves a process of its own that writes `late` in the step's folder
     /// two seconds on, writes its process ID to `~/step-pid`, and waits.
     WritesLate,
+    /// Leaves two processes that write in the step's files a second on, one
+    /// in a session of its own, and fails.
+    FailsLeavingWorkers,
+    /// Writes its process ID to `~/step-pid`, and waits for `~/go`.
+    WaitsForGo,
 }
 
 /// A stand-in for Claude Code of this version. Its install step does what
@@ -731,6 +736,11 @@ fn claude(version: &str, step: Step) -> Vec<u8> {
         Step::Fails => "echo 'cannot finish' >&2; exit 3",
         Step::StopsTheCommand => "exec >/dev/null 2>&1; kill -KILL $PPID",
         Step::Hangs => "exec >/dev/null 2>&1; sleep 60 & echo $! > \"$HOME/step-pid\"; wait",
+        Step::FailsLeavingWorkers => {
+            "exec >/dev/null 2>&1; (sleep 1; echo late > \"$HOME/.local/share/claude/late\") & \
+             setsid sh -c 'sleep 1; echo late > \"$HOME/.cache/claude/late\"' & exit 3"
+        }
+        Step::WaitsForGo => "echo $$ > \"$HOME/step-pid\"; while [ ! -e \"$HOME/go\" ]; do sleep 0.05; done",
         Step::WritesLate => {
             "exec >/dev/null 2>&1; (sleep 2; mkdir -p \"$HOME/.local/share/claude\"; \
              echo late > \"$HOME/.local/share/claude/late\") & echo $! > \"$HOME/step-pid\"; wait"
@@ -1582,4 +1592,67 @@ fn a_step_left_running_by_a_killed_run_is_stopped_before_what_it_made_is_put_bac
         "the step wrote after the run that started it was put right"
     );
     assert!(!person.claude().exists());
+}
+
+#[test]
+fn a_failed_reinstall_stops_what_its_step_left_running_before_it_puts_back_the_one_before() {
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::Ends, None);
+    person.ok(&["claude-code"]);
+    person.stand_in.publish_claude("2.2.0", Step::FailsLeavingWorkers, None);
+    let out = person.fails(&["claude-code"]);
+    assert!(out.contains("install step failed (exit status: 3)"), "{out}");
+    assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    for late in [".local/share/claude/late", ".cache/claude/late"] {
+        assert!(
+            !person.home().join(late).exists(),
+            "~/{late} was written after the put-back"
+        );
+    }
+    assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
+}
+
+#[test]
+fn an_install_started_to_ignore_a_hang_up_keeps_ignoring_it() {
+    use std::os::unix::process::CommandExt;
+    let person = Person::new();
+    person.ship_claude_recipe();
+    person.stand_in.publish_claude("2.1.0", Step::WaitsForGo, None);
+    let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crowbar-install"));
+    command
+        .arg("claude-code")
+        .env_clear()
+        .env("HOME", person.home())
+        .env("PATH", path)
+        .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.shipped())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // As `nohup` starts it.
+    // SAFETY: signal(2) may be called between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    let pid_file = person.home().join("step-pid");
+    let start = std::time::Instant::now();
+    while !pid_file.is_file() || std::fs::read_to_string(&pid_file).unwrap().trim().is_empty() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "the step never ran"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // SAFETY: kill(2) on the child this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGHUP) };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::write(person.home().join("go"), "").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"));
 }

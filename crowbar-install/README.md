@@ -200,7 +200,13 @@ what the step makes.
   starts carries `CROWBAR_INSTALL_STEP`, set to the install's journal id,
   and the journal also keeps its process group and when its leader
   started; the next run stops any such process still running before it
-  puts back what the step made.
+  puts back what the step made. So does this run, when the step fails, runs
+  out of time, or ends well before a check after it fails: whatever the step
+  left running, even in a session of its own, is stopped first. A process
+  that will not stop within ten seconds is named, nothing is put back yet,
+  and the journal is kept for the next run. A hang-up, Ctrl-C, or
+  `SIGTERM` that crowbar-install was started to ignore, as `nohup` makes a
+  hang-up, stays ignored while the step runs.
 - A run that is stopped while its step runs, or after it and before the
   record, is put right by the next run, from the journal: what the step
   made goes, and what was there before comes back.

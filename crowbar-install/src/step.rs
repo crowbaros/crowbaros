@@ -117,18 +117,32 @@ fn still_the_step_s(group: Group) -> bool {
         && !started(group.id as u32).is_some_and(|now| group.started == 0 || now != group.started)
 }
 
-/// Stops what is left of a step that a stopped run started, before what it
-/// made is undone: every process in its group, if the group is still that
-/// one, and every process that carries the install's marker. Waits, for a
-/// while, until none runs. Whether any was there.
-pub fn stop_left(group: Option<Group>, id: &str) -> bool {
+/// How long stopping what is left of a step may take.
+pub const STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// Stops what is left of a step, before what it made is undone: every
+/// process in its group, if the group is still that one, and every process
+/// that carries the install's marker, wherever it went. Waits, up to
+/// `wait`, until none runs. Whether any was there; an error names what
+/// still runs then, and nothing it made may be undone yet.
+pub fn stop_left(group: Option<Group>, id: &str, wait: Duration) -> Result<bool, String> {
     let mut found = false;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + wait;
     loop {
         let in_group = group.filter(|&g| still_the_step_s(g));
         let pids = if id.is_empty() { Vec::new() } else { marked(id) };
         if in_group.is_none() && pids.is_empty() {
-            return found;
+            return Ok(found);
+        }
+        if Instant::now() >= deadline {
+            let mut still: Vec<String> = pids.iter().map(i32::to_string).collect();
+            if let Some(group) = in_group {
+                still.push(format!("the process group {}", group.id));
+            }
+            return Err(format!(
+                "its install step's processes still run ({}), so what it made is not put back yet",
+                still.join(", ")
+            ));
         }
         found = true;
         if let Some(group) = in_group {
@@ -138,9 +152,6 @@ pub fn stop_left(group: Option<Group>, id: &str) -> bool {
         for pid in pids {
             // SAFETY: kill(2) on a process that carries this install's marker.
             unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
-        if Instant::now() >= deadline {
-            return found;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -219,6 +230,16 @@ extern "C" fn stop_step(signal: libc::c_int) {
 
 const STOPPING: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
+/// Whether this process ignores `signal`.
+fn ignored(signal: libc::c_int) -> bool {
+    // SAFETY: an all-zero sigaction is a valid value to be filled in, and
+    // sigaction(2) with no new action only reads the current one.
+    unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(signal, std::ptr::null(), &mut current) == 0 && current.sa_sigaction == libc::SIG_IGN
+    }
+}
+
 /// Runs the command in a process group of its own, so that at the end of
 /// `timeout`, or when crowbar-install is stopped by Ctrl-C, a hang-up, or
 /// SIGTERM, the step and every process it started are stopped together.
@@ -227,15 +248,18 @@ fn wait_in_own_group(
     timeout: Duration,
     started: &mut dyn FnMut(Group) -> Result<(), String>,
 ) -> Result<ExitStatus, String> {
-    // Stopping crowbar-install stops the step from the moment it starts.
+    // Stopping crowbar-install stops the step from the moment it starts. A
+    // signal it was started to ignore, as `nohup` does a hang-up, it keeps
+    // ignoring.
     let handler = stop_step as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: the handler does only what a signal handler may.
-    let before: Vec<_> = STOPPING
+    let replaced: Vec<(libc::c_int, libc::sighandler_t)> = STOPPING
         .iter()
-        .map(|&signal| unsafe { libc::signal(signal, handler) })
+        .filter(|&&signal| !ignored(signal))
+        // SAFETY: the handler does only what a signal handler may.
+        .map(|&signal| (signal, unsafe { libc::signal(signal, handler) }))
         .collect();
     let put_back_handlers = || {
-        for (&signal, &was) in STOPPING.iter().zip(&before) {
+        for &(signal, was) in &replaced {
             // SAFETY: puts back the handling there was before the step ran.
             unsafe { libc::signal(signal, was) };
         }
@@ -397,11 +421,11 @@ mod tests {
             started: group.started + 1,
             ..group
         };
-        assert!(!stop_left(Some(other), ""));
+        assert!(!stop_left(Some(other), "", STOP_WAIT).unwrap());
         assert!(sleeper.try_wait().unwrap().is_none());
-        assert!(stop_left(Some(group), ""));
+        assert!(stop_left(Some(group), "", STOP_WAIT).unwrap());
         assert!(sleeper.wait().unwrap().code().is_none());
-        assert!(!stop_left(Some(group), ""));
+        assert!(!stop_left(Some(group), "", STOP_WAIT).unwrap());
     }
 
     #[test]
@@ -409,11 +433,15 @@ mod tests {
         let id = format!("test-{}", std::process::id());
         let mut marked_sleeper = Command::new("sleep").arg("30").env(MARKER, &id).spawn().unwrap();
         let mut other = Command::new("sleep").arg("30").env(MARKER, "another").spawn().unwrap();
-        assert!(stop_left(None, &id));
+        // One that outlasts the wait is named, and left.
+        let error = stop_left(None, &id, Duration::ZERO).unwrap_err();
+        assert!(error.contains(&marked_sleeper.id().to_string()), "{error}");
+        assert!(marked_sleeper.try_wait().unwrap().is_none());
+        assert!(stop_left(None, &id, STOP_WAIT).unwrap());
         assert!(marked_sleeper.wait().unwrap().code().is_none());
         assert!(other.try_wait().unwrap().is_none());
         other.kill().unwrap();
         other.wait().unwrap();
-        assert!(!stop_left(None, &id));
+        assert!(!stop_left(None, &id, STOP_WAIT).unwrap());
     }
 }

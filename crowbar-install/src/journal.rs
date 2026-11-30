@@ -106,6 +106,8 @@ pub struct Journal<'a> {
     entries: Vec<Entry>,
     step: Option<crate::step::Group>,
     done: bool,
+    /// How long stopping what its step left may take.
+    stop_wait: std::time::Duration,
     /// For a test: what removing what was set aside reports.
     #[cfg(test)]
     pub clean_up_fails: bool,
@@ -143,6 +145,7 @@ impl<'a> Journal<'a> {
             entries: Vec::new(),
             step: None,
             done: false,
+            stop_wait: crate::step::STOP_WAIT,
             #[cfg(test)]
             clean_up_fails: false,
             #[cfg(test)]
@@ -258,6 +261,13 @@ impl Drop for Journal<'_> {
     fn drop(&mut self) {
         if !self.done {
             self.done = true;
+            // A step that failed, or ran out of time, or ended well before a
+            // check after it failed, may have left processes that still
+            // write; they are stopped before anything is put back.
+            if let Err(e) = stop_step(&self.app, self.step, &self.id, &self.entries, self.stop_wait) {
+                report_kept(&self.app, &e);
+                return;
+            }
             report_undone(&self.app, undo(self.home, &self.app, &self.entries), false);
         }
     }
@@ -282,6 +292,33 @@ pub fn refuse_while_kept(home: &Home, app: &str, what: &str) -> Result<(), Strin
          with it, and {app} can be {what} again",
         home.show(&home.apps().join(file_name(app)))
     ))
+}
+
+/// Stops what is left of the install's step, if it had one, before it is
+/// undone.
+fn stop_step(
+    app: &str,
+    step: Option<crate::step::Group>,
+    id: &str,
+    entries: &[Entry],
+    wait: std::time::Duration,
+) -> Result<(), String> {
+    if step.is_none() && !entries.iter().any(|entry| entry.by_step) {
+        return Ok(());
+    }
+    if crate::step::stop_left(step, id, wait)? {
+        eprintln!("crowbar-install: {app}'s install step had left processes running, and they are stopped");
+    }
+    Ok(())
+}
+
+/// Says that an install is not put back yet, and why: its journal is kept
+/// for the next run.
+fn report_kept(app: &str, why: &str) {
+    eprintln!(
+        "crowbar-install: {app}'s last install is not put back yet: {why}. Its journal is kept, and the next \
+         run tries again"
+    );
 }
 
 /// Says whether an install was put back whole, or what could not be.
@@ -416,11 +453,9 @@ pub fn recover(home: &Home, app: &str) -> Result<(), String> {
     };
     // A step the stopped run started is stopped first, so nothing it does
     // after this lands on what is put back.
-    let had_step = written.step.is_some() || written.entries.iter().any(|entry| entry.by_step);
-    if had_step && crate::step::stop_left(written.step, &written.id) {
-        eprintln!(
-            "crowbar-install: {app}'s install step was still running from the run that was stopped, and is stopped"
-        );
+    if let Err(e) = stop_step(app, written.step, &written.id, &written.entries, crate::step::STOP_WAIT) {
+        report_kept(app, &e);
+        return Ok(());
     }
     let committed = !written.id.is_empty()
         && home
@@ -750,5 +785,35 @@ pub mod tests {
         assert!(!home.apps().join(".journal-codex.json").exists());
         assert_eq!(installed(&home), ("codex-1".into(), home.app("codex").join("codex-1")));
         assert!(!home.bin().join(".codex.crowbar-install-backup").exists());
+    }
+
+    #[test]
+    fn what_a_step_left_running_past_the_wait_keeps_the_journal_and_nothing_is_put_back() {
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        let mut sleeper;
+        {
+            let lock = home.lock().unwrap();
+            let mut journal = Journal::begin(&home, "codex", &lock).unwrap();
+            journal.take_for_step(".local/share/codex").unwrap();
+            fs::create_dir_all(home.root().join(".local/share/codex")).unwrap();
+            sleeper = std::process::Command::new("sleep")
+                .arg("30")
+                .env(crate::step::MARKER, journal.id())
+                .spawn()
+                .unwrap();
+            journal.stop_wait = std::time::Duration::ZERO;
+            drop(journal);
+            assert!(home.apps().join(".journal-codex.json").exists());
+            assert!(
+                home.root().join(".local/share/codex").is_dir(),
+                "nothing is put back yet"
+            );
+        }
+        // The next run stops it, then puts things back.
+        drop(home.lock().unwrap());
+        assert!(sleeper.wait().unwrap().code().is_none());
+        assert!(!home.root().join(".local/share/codex").exists());
+        assert!(!home.apps().join(".journal-codex.json").exists());
     }
 }
