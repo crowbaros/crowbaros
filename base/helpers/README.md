@@ -36,26 +36,30 @@ nor the helper decodes an image file or accepts a caller-supplied path.
 
 `launcher_entries` gives the shell the person's launcher entries and the
 icons launcher entries name ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
-It takes no argument, and keeps the shell-only peer check. The launcher reads
-`~/.local/share/applications` through directory descriptors, following no
-symlink, and returns each `.desktop` file there that is a regular file the
-person owns, with one link, of at most 64 KiB of UTF-8: its text, its full
-path, by which `launch` starts it, and whether the program its `TryExec`
-names is on the person's `PATH`. It returns at most 64 entries, by file name.
+It takes no argument, and keeps the shell-only peer check. The launcher
+service reads `~/.local/share/applications` through directory descriptors,
+following no symlink, and returns each `.desktop` file there that is a
+regular file the person owns, with one link, of at most 64 KiB of UTF-8: its
+text, its full path, by which `launch` starts it, and whether the program its
+`TryExec` names is on the person's `PATH`. It reads at most 64 entries, by
+file name. A folder that is a symlink, or is not the person's, holds none,
+and the system's icons still come back.
 For each `Icon=` those entries name, and then each that the system's entries
 in `/usr/local/share/applications` and `/usr/share/applications` name, it
 looks for a PNG or an SVG in the person's `~/.local/share/icons`, then
 `/usr/local/share/icons` and `/usr/share/icons`, in the hicolor theme's
 `scalable/apps` and PNG sizes and then as a file of its own, then in
 `/usr/share/pixmaps`; or it takes the full path `Icon=` gives. An icon file
-must be a regular file of root's, or of the person's alone, of at most
-256 KiB, and no symlink is followed on the way. A PNG may be at most 1024
+must be a regular file of at most 256 KiB. In the system's folders, which
+only root may change, a symlink is followed to a file root owns. In the
+person's folder and on a full path no symlink is followed, and the file must
+be root's or the person's alone, with one link. A PNG may be at most 1024
 pixels on a side. An SVG is drawn with no fonts and nothing it links to, and
 a compressed one is refused. Each icon comes back drawn into 48 by 48 pixels
 of straight RGBA, base64, by its `Icon=` value, at most 128 of them, and
 each file is drawn again only when it changes. The whole reply is at most
 4 MiB; what does not fit is left out, and `omitted` counts the entries left
-out.
+out for the reply's bounds.
 
 ## Build and test
 

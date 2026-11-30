@@ -2,7 +2,7 @@
 //! for the shell (ADR 0040).
 //!
 //! The shell runs as its own account and never reads the person's home (ADR
-//! 0032), so the launcher, which runs as the person, reads the entries in
+//! 0032), so the launcher service, which runs as the person, reads the entries in
 //! `~/.local/share/applications` for it. It also looks up the icon each entry
 //! names, the person's and the system's, and draws it into a small square of
 //! pixels, so no image decoder runs in the shell's account. The request takes
@@ -36,12 +36,14 @@ pub const ICON_EDGE: u32 = 48;
 pub const MAX_REPLY_BYTES: usize = 4 << 20;
 /// The longest `Icon=` value looked up.
 const MAX_ICON_NAME: usize = 1024;
-/// How many files are listed in a folder of entries, at most, before sorting.
+/// How many entries of a folder are looked at, at most.
+const MAX_SCANNED: usize = 65536;
+/// How many launcher entries of a folder are listed, at most, before sorting.
 const MAX_LISTED: usize = 4096;
 /// PNG sizes in the hicolor theme, in the order they are looked for.
 const PNG_SIZES: [u32; 9] = [64, 128, 48, 96, 256, 512, 32, 24, 16];
 
-/// The folders the launcher reads. Tests give their own.
+/// The folders the launcher service reads. Tests give their own.
 pub struct Places {
     /// The person's home.
     pub home: PathBuf,
@@ -79,16 +81,23 @@ pub fn reply(places: &Places, path: &str) -> Result<Value, String> {
     let mut omitted = 0;
     let mut entries = Vec::new();
     let mut names = Vec::new();
-    for (id, text) in person_entries(places)? {
+    for id in person_entry_names(places) {
+        if entries.len() == MAX_ENTRIES {
+            omitted += 1;
+            continue;
+        }
+        let Some(text) = person_entry(places, &id) else {
+            continue;
+        };
         let keys = desktop_keys(&text);
         let entry = json!({
             "id": id,
-            "path": places.home.join(".local/share/applications").join(&id),
+            "path": places.home.join(APPLICATIONS).join(&id),
             "text": text,
             "available": keys.try_exec.is_none_or(|program| executable(program, path)),
         });
         let cost = entry.to_string().len() + 1;
-        if entries.len() == MAX_ENTRIES || cost > budget {
+        if cost > budget {
             omitted += 1;
             continue;
         }
@@ -225,36 +234,46 @@ fn read_owned(mut file: File, places: &Places, owner: Owner, max: u64) -> Result
     Ok(data)
 }
 
-/// The person's entries, `(file name, text)`, sorted by name. A folder that
-/// is not there holds none. An entry that is no regular file of the person's,
-/// with one link, at most 64 KiB of UTF-8, is left out.
-fn person_entries(places: &Places) -> Result<Vec<(String, String)>, String> {
-    let folder = match open_beneath(&places.home, Path::new(".local/share/applications")) {
-        Ok(folder) => folder,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("The person's launcher entries cannot be read: {e}")),
-    };
-    let info = folder.metadata().map_err(|e| e.to_string())?;
-    if !info.is_dir() || info.uid() != places.uid {
-        return Err("The person's launcher entries are not in a folder of their own".into());
-    }
-    // The folder's own descriptor, so its listing is of the folder just opened.
-    let listing = std::fs::read_dir(format!("/proc/self/fd/{}", folder.as_raw_fd())).map_err(|e| e.to_string())?;
-    let mut names: Vec<String> = listing
-        .take(MAX_LISTED)
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".desktop") && !name.starts_with('.'))
-        .collect();
+/// The file names of the person's entries, sorted. A folder that is not
+/// there, or is not the person's own, holds none, and the system's icons
+/// are still drawn.
+fn person_entry_names(places: &Places) -> Vec<String> {
+    let names = (|| -> Result<Vec<String>, String> {
+        let folder = match open_beneath(&places.home, Path::new(APPLICATIONS)) {
+            Ok(folder) => folder,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let info = folder.metadata().map_err(|e| e.to_string())?;
+        if !info.is_dir() || info.uid() != places.uid {
+            return Err("not a folder of the person's own".into());
+        }
+        // The folder's own descriptor, so its listing is of the folder just opened.
+        let listing = std::fs::read_dir(format!("/proc/self/fd/{}", folder.as_raw_fd())).map_err(|e| e.to_string())?;
+        Ok(listing
+            .take(MAX_SCANNED)
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".desktop") && !name.starts_with('.'))
+            .take(MAX_LISTED)
+            .collect())
+    })();
+    let mut names = names.unwrap_or_else(|error| {
+        eprintln!("crowbar-launcher: The person's launcher entries cannot be read: {error}");
+        Vec::new()
+    });
     names.sort();
-    Ok(names
-        .into_iter()
-        .filter_map(|name| {
-            let file = open_beneath(&places.home, &Path::new(".local/share/applications").join(&name)).ok()?;
-            let data = read_owned(file, places, Owner::Person, MAX_ENTRY_BYTES).ok()?;
-            Some((name, String::from_utf8(data).ok()?))
-        })
-        .collect())
+    names
 }
+
+/// The person's entry of this file name, if it is a regular file of theirs,
+/// with one link, of at most 64 KiB of UTF-8.
+fn person_entry(places: &Places, name: &str) -> Option<String> {
+    let file = open_beneath(&places.home, &Path::new(APPLICATIONS).join(name)).ok()?;
+    String::from_utf8(read_owned(file, places, Owner::Person, MAX_ENTRY_BYTES).ok()?).ok()
+}
+
+/// The person's folder of launcher entries, in their home.
+const APPLICATIONS: &str = ".local/share/applications";
 
 /// The `Icon=` values the system's entries name, sorted, from the folders and
 /// one level of folders beneath them.
@@ -271,7 +290,13 @@ fn system_icon_names(places: &Places) -> BTreeSet<String> {
                 let path = entry.path();
                 match entry.file_type() {
                     Ok(kind) if kind.is_dir() && depth == 0 => queue.push((path, 1)),
-                    Ok(kind) if kind.is_file() && path.extension().is_some_and(|e| e == "desktop") => files.push(path),
+                    // Root's own folder: an entry may be a link to another of root's files.
+                    Ok(kind)
+                        if (kind.is_file() || kind.is_symlink() && path.is_file())
+                            && path.extension().is_some_and(|e| e == "desktop") =>
+                    {
+                        files.push(path)
+                    }
                     _ => {}
                 }
             }
@@ -297,10 +322,11 @@ fn system_icon_names(places: &Places) -> BTreeSet<String> {
 }
 
 /// Where an icon named by `Icon=` may be, in the order it is looked for, as
-/// `(folder, path beneath it)`. A full path is the one file it names. A name is looked for in the person's icon
+/// `(folder, path beneath it, whether it is the system's)`. A full path is
+/// the one file it names. A name is looked for in the person's icon
 /// folder, then the system's, in the hicolor theme, then as a file of its
 /// own, then among the system's unthemed icons.
-fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, PathBuf)> {
+fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, PathBuf, bool)> {
     let image = |name: &str| {
         Path::new(name)
             .extension()
@@ -314,30 +340,39 @@ fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, PathBuf)> {
         if !image(value) {
             return Vec::new();
         }
-        return vec![("/".into(), relative.into())];
+        return vec![("/".into(), relative.into(), false)];
     }
     if value.contains('/') || value.is_empty() || value.starts_with('.') {
         return Vec::new();
     }
-    let folders: Vec<PathBuf> = std::iter::once(places.home.join(".local/share/icons"))
-        .chain(places.system_icons.iter().cloned())
+    let folders: Vec<(PathBuf, bool)> = std::iter::once((places.home.join(".local/share/icons"), false))
+        .chain(places.system_icons.iter().map(|folder| (folder.clone(), true)))
         .collect();
+    let pixmaps = (places.pixmaps.clone(), true);
     let mut found = Vec::new();
     if image(value) {
-        for folder in folders.into_iter().chain([places.pixmaps.clone()]) {
-            found.push((folder, value.into()));
+        for (folder, system) in folders.into_iter().chain([pixmaps]) {
+            found.push((folder, value.into(), system));
         }
         return found;
     }
-    for folder in &folders {
-        found.push((folder.clone(), format!("hicolor/scalable/apps/{value}.svg").into()));
+    for (folder, system) in &folders {
+        found.push((
+            folder.clone(),
+            format!("hicolor/scalable/apps/{value}.svg").into(),
+            *system,
+        ));
         for size in PNG_SIZES {
-            found.push((folder.clone(), format!("hicolor/{size}x{size}/apps/{value}.png").into()));
+            found.push((
+                folder.clone(),
+                format!("hicolor/{size}x{size}/apps/{value}.png").into(),
+                *system,
+            ));
         }
     }
-    for folder in folders.into_iter().chain([places.pixmaps.clone()]) {
+    for (folder, system) in folders.into_iter().chain([pixmaps]) {
         for extension in ["svg", "png"] {
-            found.push((folder.clone(), format!("{value}.{extension}").into()));
+            found.push((folder.clone(), format!("{value}.{extension}").into(), system));
         }
     }
     found
@@ -345,7 +380,26 @@ fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, PathBuf)> {
 
 /// What identifies one version of a file, so an icon is drawn again only
 /// when its file changes.
-type Stamp = (u64, u64, i64, i64, i64, i64, u64);
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp {
+    device: u64,
+    inode: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+    length: u64,
+}
+
+impl Stamp {
+    fn of(info: &std::fs::Metadata) -> Stamp {
+        Stamp {
+            device: info.dev(),
+            inode: info.ino(),
+            modified: (info.mtime(), info.mtime_nsec()),
+            changed: (info.ctime(), info.ctime_nsec()),
+            length: info.len(),
+        }
+    }
+}
 
 /// Icons already drawn, by their file and its version. Cleared when it holds
 /// more than a few reply's worth.
@@ -355,30 +409,32 @@ static DRAWN: Mutex<Option<Drawn>> = Mutex::new(None);
 type Drawn = HashMap<PathBuf, (Stamp, Option<Vec<u8>>)>;
 
 /// The icon `Icon=` names, drawn into a square `ICON_EDGE` pixels on a side,
-/// as straight RGBA, from the first file that is there and can be drawn. The
-/// file must be the system's, or the person's alone.
+/// as straight RGBA, from the first file that is there and can be drawn. In
+/// the system's folders, which only root may change, a link is followed to a
+/// file of root's. Elsewhere no link is followed, and the file must be the
+/// system's or the person's alone.
 fn icon(places: &Places, value: &str) -> Option<Vec<u8>> {
     icon_candidates(places, value)
         .into_iter()
-        .find_map(|(folder, relative)| {
-            let file = open_beneath(&folder, &relative).ok()?;
-            let info = file.metadata().ok()?;
-            let stamp = (
-                info.dev(),
-                info.ino(),
-                info.mtime(),
-                info.mtime_nsec(),
-                info.ctime(),
-                info.ctime_nsec(),
-                info.len(),
-            );
+        .find_map(|(folder, relative, system)| {
+            let file = if system {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(folder.join(&relative))
+                    .ok()?
+            } else {
+                open_beneath(&folder, &relative).ok()?
+            };
+            let stamp = Stamp::of(&file.metadata().ok()?);
             let key = folder.join(&relative);
             if let Some((seen, drawn)) = DRAWN.lock().ok()?.get_or_insert_default().get(&key)
                 && *seen == stamp
             {
                 return drawn.clone();
             }
-            let drawn = read_owned(file, places, Owner::Either, MAX_ICON_FILE_BYTES)
+            let owner = if system { Owner::System } else { Owner::Either };
+            let drawn = read_owned(file, places, owner, MAX_ICON_FILE_BYTES)
                 .ok()
                 .and_then(|bytes| draw(&bytes, &relative));
             let mut cache = DRAWN.lock().ok()?;
@@ -704,26 +760,20 @@ mod tests {
             .map(|e| e["id"].clone())
             .collect();
         assert_eq!(ids, [json!("good.desktop")]);
+        // A folder that is not the person's own holds none of their entries.
         let mut places = home.places();
         places.uid += 1;
-        assert_eq!(
-            reply_ids(&places),
-            Err("The person's launcher entries are not in a folder of their own".into())
-        );
-    }
-
-    fn reply_ids(places: &Places) -> Result<Vec<Value>, String> {
-        Ok(reply(places, PATH)?["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["id"].clone())
-            .collect())
+        assert_eq!(super::reply(&places, PATH).unwrap()["entries"], json!([]));
     }
 
     #[test]
-    fn a_symlinked_folder_of_entries_or_icons_is_not_followed() {
+    fn a_symlinked_folder_of_entries_or_icons_is_not_followed_and_the_systems_icons_still_come() {
         let home = Fixture::new();
+        home.write(
+            "system/applications/viewer.desktop",
+            "[Desktop Entry]\nType=Application\nName=Viewer\nExec=v\nIcon=viewer\n",
+        );
+        home.write("system/icons/hicolor/scalable/apps/viewer.svg", RED_SVG);
         let share = home.home().join(".local/share");
         home.write(
             "moved/apps/mine.desktop",
@@ -731,12 +781,52 @@ mod tests {
         );
         std::fs::remove_dir(share.join("applications")).unwrap();
         std::os::unix::fs::symlink(home.dir.0.join("moved/apps"), share.join("applications")).unwrap();
-        assert!(reply(&home.places(), PATH).is_err());
+        let reply = home.reply();
+        assert_eq!(reply["entries"], json!([]));
+        assert_eq!(centre(&pixels(&reply, "viewer")), [255, 0, 0, 255]);
         std::fs::remove_file(share.join("applications")).unwrap();
         home.entry("mine.desktop", "Icon=mine\n");
         home.write("moved/icons/hicolor/scalable/apps/mine.svg", RED_SVG);
         std::os::unix::fs::symlink(home.dir.0.join("moved/icons"), share.join("icons")).unwrap();
-        assert_eq!(home.reply()["icons"], json!({}));
+        assert_eq!(home.reply()["icons"].get("mine"), None);
+        // Nor is a link to an icon file in the person's folder.
+        std::fs::remove_file(share.join("icons")).unwrap();
+        std::fs::create_dir_all(share.join("icons/hicolor/scalable/apps")).unwrap();
+        std::os::unix::fs::symlink(
+            home.dir.0.join("moved/icons/hicolor/scalable/apps/mine.svg"),
+            share.join("icons/hicolor/scalable/apps/mine.svg"),
+        )
+        .unwrap();
+        assert_eq!(home.reply()["icons"].get("mine"), None);
+    }
+
+    #[test]
+    fn a_link_in_the_systems_folders_is_followed_to_a_file_of_the_systems() {
+        let home = Fixture::new();
+        home.write("system/icons/hicolor/scalable/apps/real.svg", RED_SVG);
+        let apps = home.dir.0.join("system/icons/hicolor/scalable/apps");
+        std::os::unix::fs::symlink("real.svg", apps.join("linked.svg")).unwrap();
+        std::os::unix::fs::symlink(apps.join("real.svg"), home.dir.0.join("pixmaps/pix.svg")).unwrap();
+        let entry = home.write(
+            "system/applications/real.desktop",
+            "[Desktop Entry]\nType=Application\nName=R\nExec=r\nIcon=linked\n",
+        );
+        std::os::unix::fs::symlink(&entry, home.dir.0.join("system/applications/alias.desktop")).unwrap();
+        home.write(
+            "system/applications/sub/real.desktop",
+            "[Desktop Entry]\nType=Application\nName=P\nExec=p\nIcon=pix\n",
+        );
+        let reply = home.reply();
+        assert_eq!(centre(&pixels(&reply, "linked")), [255, 0, 0, 255]);
+        assert_eq!(centre(&pixels(&reply, "pix")), [255, 0, 0, 255]);
+        // A link there to a file that is not the system's is not drawn.
+        let mut places = home.places();
+        places.system_uid += 1;
+        assert_eq!(reply_icons(&places), json!({}));
+    }
+
+    fn reply_icons(places: &Places) -> Value {
+        reply(places, PATH).unwrap()["icons"].clone()
     }
 
     #[test]

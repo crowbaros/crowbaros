@@ -1136,7 +1136,7 @@ class PersonEntriesCheck(unittest.TestCase):
     """The launcher gives the shell the person's own launcher entries and
     their icons (ADR 0040)."""
 
-    NAME = "the launcher gives the shell an entry in the person's home, with its icon, and refuses the person"
+    NAME = "the launcher service gives the shell an entry in the person's home, with its icon, and no one else"
     GOOD = ("shell-entry 1 /home/crowbar/.local/share/applications/crowbar-check.desktop\n"
             "shell-icon 48 9216 ff0000ff\n"
             "root refused Only the shell may make a request\n"
@@ -1184,6 +1184,7 @@ class PersonEntriesCheck(unittest.TestCase):
             server = socket.socket(socket.AF_UNIX)
             server.bind(path)
             server.listen(2)
+            server.settimeout(30)
             red = bytes([255, 0, 0, 255]) * (48 * 48)
             replies = [
                 {"ok": True, "omitted": 0, "icons": {"crowbar-check": {

@@ -257,30 +257,57 @@ pub struct Catalog {
 
 /// Reads the system's entries and asks the launcher service for the
 /// person's, on a thread of its own, and sends what it found as
-/// `Event::Apps`. One read at a time: a call while one runs does nothing.
+/// `Event::Apps`. A call while a read runs has that thread read once more
+/// when it is done, so what is sent last is never older than the last call.
+/// When the launcher service cannot answer, nothing is sent, and the shell
+/// keeps the list it has.
 pub fn refresh(client: LauncherClient, tx: Sender) {
     static READING: AtomicBool = AtomicBool::new(false);
+    static AGAIN: AtomicBool = AtomicBool::new(false);
+    AGAIN.store(true, Ordering::Release);
     if READING.swap(true, Ordering::AcqRel) {
         return;
     }
+    /// Lets the next call read, however the thread ends.
+    struct Reading;
+    impl Drop for Reading {
+        fn drop(&mut self) {
+            READING.store(false, Ordering::Release);
+        }
+    }
     std::thread::spawn(move || {
-        let system = discover();
-        let person = client.launcher_entries().unwrap_or_else(|error| {
-            log::warn!("SHELL person-entries error={error}");
-            Default::default()
-        });
-        let apps = merge(&person.entries, system, &locale());
-        log::info!(
-            "SHELL apps total={} person={} icons={}",
-            apps.len(),
-            person.entries.len(),
-            person.icons.len()
-        );
-        READING.store(false, Ordering::Release);
-        let _ = tx.send(Event::Apps(Catalog {
-            apps,
-            icons: person.icons,
-        }));
+        loop {
+            let reading = Reading;
+            while AGAIN.swap(false, Ordering::AcqRel) {
+                let system = discover();
+                let person = match client.launcher_entries() {
+                    Ok(person) => person,
+                    Err(error) => {
+                        log::warn!("SHELL person-entries error={error}");
+                        continue;
+                    }
+                };
+                let apps = merge(&person.entries, system, &locale());
+                log::info!(
+                    "SHELL apps total={} person={} icons={}",
+                    apps.len(),
+                    person.entries.len(),
+                    person.icons.len()
+                );
+                let catalog = Catalog {
+                    apps,
+                    icons: person.icons,
+                };
+                if tx.send(Event::Apps(catalog)).is_err() {
+                    return;
+                }
+            }
+            drop(reading);
+            // A call that came after the last read, and found this one reading.
+            if !AGAIN.load(Ordering::Acquire) || READING.swap(true, Ordering::AcqRel) {
+                break;
+            }
+        }
     });
 }
 
