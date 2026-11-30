@@ -46,12 +46,8 @@ impl AppEntry {
     pub fn matches_class(&self, class: &str) -> bool {
         !class.is_empty()
             && ((!self.wm_class.is_empty() && self.wm_class.eq_ignore_ascii_case(class))
-                || self
-                    .id
-                    .trim_end_matches(".desktop")
-                    .eq_ignore_ascii_case(class)
-                || (self.id.eq_ignore_ascii_case("chromium.desktop")
-                    && class.eq_ignore_ascii_case("chromium-browser")))
+                || self.id.trim_end_matches(".desktop").eq_ignore_ascii_case(class)
+                || (self.id.eq_ignore_ascii_case("chromium.desktop") && class.eq_ignore_ascii_case("chromium-browser")))
     }
 }
 
@@ -78,9 +74,7 @@ fn unescape(s: &str) -> String {
 }
 
 fn executable(value: &str) -> bool {
-    let valid = |p: &Path| {
-        fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
+    let valid = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     if value.contains('/') {
         return valid(Path::new(value));
     }
@@ -124,14 +118,10 @@ fn parse_with(id: String, path: PathBuf, text: &str, locale: &str, runs: impl Fn
     }
     let localized = |key: &str| {
         let lang = locale.split('_').next().unwrap_or(locale);
-        [
-            format!("{key}[{locale}]"),
-            format!("{key}[{lang}]"),
-            key.to_string(),
-        ]
-        .iter()
-        .find_map(|key| fields.get(key.as_str()).map(|s| unescape(s)))
-        .unwrap_or_default()
+        [format!("{key}[{locale}]"), format!("{key}[{lang}]"), key.to_string()]
+            .iter()
+            .find_map(|key| fields.get(key.as_str()).map(|s| unescape(s)))
+            .unwrap_or_default()
     };
     let name = localized("Name");
     if name.is_empty() {
@@ -182,10 +172,8 @@ pub fn discover() -> Vec<AppEntry> {
         .unwrap_or_else(|| home.join(".local/share"));
     let mut roots = vec![data];
     roots.extend(
-        env::split_paths(
-            &env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into()),
-        )
-        .filter(|p| p.is_absolute()),
+        env::split_paths(&env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into()))
+            .filter(|p| p.is_absolute()),
     );
     let locale = locale();
     let mut apps = Vec::new();

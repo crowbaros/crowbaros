@@ -5,8 +5,7 @@ use gpui::{layer_shell::*, prelude::*, *};
 
 use super::{CalendarMonth, TIMER_PRESETS_SECS, WEEKDAY_HEADERS, month_grid};
 use crate::ui::{
-    ActivePopover, BAR_HEIGHT, Close, Model, NextMonth, PrevMonth, clear_active_popover_if,
-    close_active_popover, layer,
+    ActivePopover, BAR_HEIGHT, Close, Model, NextMonth, PrevMonth, clear_active_popover_if, close_active_popover, layer,
 };
 
 pub struct CalendarPopover {
@@ -20,11 +19,7 @@ impl CalendarPopover {
         if self.model.read(cx).is_calendar_open() {
             log::info!("SHELL calendar open=false");
         }
-        clear_active_popover_if(
-            &self.model,
-            |p| matches!(p, ActivePopover::Calendar(_)),
-            cx,
-        );
+        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::Calendar(_)), cx);
         window.remove_window();
         cx.refresh_windows();
     }
@@ -163,16 +158,13 @@ impl Render for CalendarPopover {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(if timer.finished {
-                                        "Timer complete"
-                                    } else {
-                                        "Quick Timer"
-                                    }),
-                            )
+                            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(
+                                if timer.finished {
+                                    "Timer complete"
+                                } else {
+                                    "Quick Timer"
+                                },
+                            ))
                             .child(
                                 div()
                                     .font_family("IBM Plex Mono")
@@ -192,33 +184,31 @@ impl Render for CalendarPopover {
                             .items_center()
                             .justify_between()
                             .gap(px(6.))
-                            .child(div().flex().gap(px(4.)).children(
-                                TIMER_PRESETS_SECS.into_iter().map(|secs| {
-                                    let selected = timer.preset_secs == secs;
-                                    div()
-                                        .id(("timer-preset", secs as usize))
-                                        .h(px(24.))
-                                        .px(px(6.))
-                                        .rounded(px(5.))
-                                        .bg(rgb(if selected { p.accent } else { p.surface }))
-                                        .text_color(rgb(if selected {
-                                            p.on_accent
-                                        } else {
-                                            p.muted
-                                        }))
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .text_size(px(10.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(format!("{}m", secs / 60))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.model
-                                                .update(cx, |m, _| m.timer.select_preset(secs));
-                                            cx.notify();
-                                        }))
-                                }),
-                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(4.))
+                                    .children(TIMER_PRESETS_SECS.into_iter().map(|secs| {
+                                        let selected = timer.preset_secs == secs;
+                                        div()
+                                            .id(("timer-preset", secs as usize))
+                                            .h(px(24.))
+                                            .px(px(6.))
+                                            .rounded(px(5.))
+                                            .bg(rgb(if selected { p.accent } else { p.surface }))
+                                            .text_color(rgb(if selected { p.on_accent } else { p.muted }))
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!("{}m", secs / 60))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.model.update(cx, |m, _| m.timer.select_preset(secs));
+                                                cx.notify();
+                                            }))
+                                    })),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -284,10 +274,7 @@ impl Render for CalendarPopover {
                 this.month = this.month.next();
                 cx.notify();
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, w, cx| this.close(w, cx)),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .child(panel)
     }
 }

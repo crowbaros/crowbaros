@@ -13,9 +13,15 @@ use std::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
     Paragraph(Line),
-    Heading { level: u8, line: Line },
+    Heading {
+        level: u8,
+        line: Line,
+    },
     /// Fenced code, as it was written, and the language its fence named.
-    Code { language: Option<String>, text: String },
+    Code {
+        language: Option<String>,
+        text: String,
+    },
     List(Vec<Item>),
     Quote(Line),
     /// A table's rows, each as it was written.
@@ -195,7 +201,9 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                 && !before.is_some_and(char::is_alphanumeric)
                 && look.link.is_none() =>
             {
-                let end = rest.find(|c: char| c.is_whitespace() || c == '<' || c == '>').unwrap_or(rest.len());
+                let end = rest
+                    .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
+                    .unwrap_or(rest.len());
                 // What ends a sentence is not part of the address.
                 let address = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
                 if address.len() > "https://".len() {
@@ -310,7 +318,10 @@ pub fn blocks(source: &str) -> Vec<Block> {
             end_paragraph(&mut paragraph, &mut out);
         } else if let Some((level, text)) = heading(trimmed) {
             end_paragraph(&mut paragraph, &mut out);
-            out.push(Block::Heading { level, line: line(text) });
+            out.push(Block::Heading {
+                level,
+                line: line(text),
+            });
         } else if rule(trimmed) && paragraph.is_empty() {
             out.push(Block::Rule);
         } else if let Some((depth, marker, text)) = list_item(raw) {
@@ -319,14 +330,22 @@ pub fn blocks(source: &str) -> Vec<Block> {
             // What follows an item, further in and with no marker of its
             // own, is more of the item.
             while let Some(next) = lines.peek() {
-                if next.trim().is_empty() || !next.starts_with(' ') || list_item(next).is_some() || fence(next).is_some() {
+                if next.trim().is_empty()
+                    || !next.starts_with(' ')
+                    || list_item(next).is_some()
+                    || fence(next).is_some()
+                {
                     break;
                 }
                 said.push(' ');
                 said.push_str(next.trim());
                 lines.next();
             }
-            let item = Item { depth, marker, line: line(&said) };
+            let item = Item {
+                depth,
+                marker,
+                line: line(&said),
+            };
             match out.last_mut() {
                 Some(Block::List(items)) => items.push(item),
                 _ => out.push(Block::List(vec![item])),
@@ -400,18 +419,27 @@ mod tests {
         assert_eq!(read("plain words"), ("plain words".into(), vec![]));
         assert_eq!(
             read("a **strong** and *soft* word"),
-            ("a strong and soft word".into(), vec![pair("strong", "s"), pair("soft", "e")])
+            (
+                "a strong and soft word".into(),
+                vec![pair("strong", "s"), pair("soft", "e")]
+            )
         );
         assert_eq!(spans("__strong__ and _soft_"), [pair("strong", "s"), pair("soft", "e")]);
         assert_eq!(spans("~~gone~~"), [pair("gone", "k")]);
         // One look inside another has both.
-        assert_eq!(spans("**a *b* c**"), [pair("a ", "s"), pair("b", "se"), pair(" c", "s")]);
+        assert_eq!(
+            spans("**a *b* c**"),
+            [pair("a ", "s"), pair("b", "se"), pair(" c", "s")]
+        );
         assert_eq!(spans("***both***"), [pair("both", "se")]);
     }
 
     #[test]
     fn code_holds_what_is_in_it_as_it_is() {
-        assert_eq!(read("run `ls -la` now"), ("run ls -la now".into(), vec![pair("ls -la", "c")]));
+        assert_eq!(
+            read("run `ls -la` now"),
+            ("run ls -la now".into(), vec![pair("ls -la", "c")])
+        );
         assert_eq!(spans("`a **b** _c_`"), [pair("a **b** _c_", "c")]);
         // Two ticks hold a tick, and a space each side is the fence's.
         assert_eq!(spans("`` a`b ``"), [pair("a`b", "c")]);
@@ -429,7 +457,10 @@ mod tests {
             .collect();
         assert_eq!(
             links,
-            [("the guide", "https://example.org/a"), ("https://example.org/b", "https://example.org/b")]
+            [
+                ("the guide", "https://example.org/a"),
+                ("https://example.org/b", "https://example.org/b")
+            ]
         );
         // Brackets that are no link are brackets.
         assert_eq!(super::line("an [aside] and a[0](x y)").spans, []);
@@ -449,7 +480,10 @@ mod tests {
             assert_eq!(read(plain), (plain.to_string(), vec![]), "{plain}");
         }
         assert_eq!(read(r"\*not soft\* and \`not code\`").0, "*not soft* and `not code`");
-        assert_eq!(read("**unclosed and *closed*"), ("**unclosed and closed".into(), vec![pair("closed", "e")]));
+        assert_eq!(
+            read("**unclosed and *closed*"),
+            ("**unclosed and closed".into(), vec![pair("closed", "e")])
+        );
     }
 
     #[test]
@@ -508,14 +542,23 @@ mod tests {
         // An answer still being written: the fence is not closed yet.
         assert_eq!(
             blocks("```\nfn main() {"),
-            [Block::Code { language: None, text: "fn main() {".into() }]
+            [Block::Code {
+                language: None,
+                text: "fn main() {".into()
+            }]
         );
         // A longer fence holds a shorter one, and tildes fence too.
         assert_eq!(
             blocks("````md\n```\ninner\n```\n````\n~~~\ntilde\n~~~"),
             [
-                Block::Code { language: Some("md".into()), text: "```\ninner\n```".into() },
-                Block::Code { language: None, text: "tilde".into() },
+                Block::Code {
+                    language: Some("md".into()),
+                    text: "```\ninner\n```".into()
+                },
+                Block::Code {
+                    language: None,
+                    text: "tilde".into()
+                },
             ]
         );
     }

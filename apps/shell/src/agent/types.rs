@@ -6,12 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::compositor;
+pub use crowbar_ipc::protocol::{
+    CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Offer, RequestAnswer,
+    SubagentMessage, ThreadSummary, answer_label, mode_name,
+};
 #[cfg(test)]
 pub use crowbar_ipc::protocol::{DesktopDisplay, DesktopWindow};
-pub use crowbar_ipc::protocol::{
-    CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Offer,
-    RequestAnswer, SubagentMessage, ThreadSummary, answer_label, mode_name,
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -190,9 +190,7 @@ pub fn request_view(turn_state: &TurnState, request: &Request) -> RequestView {
                 .unwrap_or_else(|| "Answered".into()),
         ),
         RequestState::Withdrawn => RequestView::Withdrawn,
-        RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => {
-            RequestView::Withdrawn
-        }
+        RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
         RequestState::Waiting => match &request.sending {
             Some(answer) => RequestView::Sending(request.answer_name(answer)),
             None => RequestView::Waiting,
@@ -230,10 +228,7 @@ pub fn request_detail_lines(kind: &str, detail: &str) -> Vec<(DetailLine, String
         })
         .collect();
     if lines.len() > MAX_LINES {
-        out.push((
-            DetailLine::Plain,
-            format!("… {} more lines", lines.len() - MAX_LINES),
-        ));
+        out.push((DetailLine::Plain, format!("… {} more lines", lines.len() - MAX_LINES)));
     }
     out
 }
@@ -768,9 +763,7 @@ pub enum AgentEvent {
 impl LeverMessage {
     pub(super) fn into_agent_event(self) -> Option<AgentEvent> {
         match self {
-            LeverMessage::Threads { threads, finished } => {
-                Some(AgentEvent::Threads { threads, finished })
-            }
+            LeverMessage::Threads { threads, finished } => Some(AgentEvent::Threads { threads, finished }),
             LeverMessage::List { threads } => Some(AgentEvent::Threads {
                 threads,
                 finished: false,
@@ -787,30 +780,10 @@ impl LeverMessage {
             LeverMessage::Status(s) => Some(AgentEvent::Status(s)),
             LeverMessage::Resumed(r) => Some(AgentEvent::Resumed(r)),
             LeverMessage::Sent { thread, turn } => Some(AgentEvent::Sent { thread, turn }),
-            LeverMessage::SteerTaken { thread, turn } => {
-                Some(AgentEvent::SteerTaken { thread, turn })
-            }
-            LeverMessage::Steered {
-                thread,
-                turn,
-                steer,
-            } => Some(AgentEvent::Steered {
-                thread,
-                turn,
-                steer,
-            }),
-            LeverMessage::QueueTaken { thread, turn } => {
-                Some(AgentEvent::QueueTaken { thread, turn })
-            }
-            LeverMessage::Queued {
-                thread,
-                turn,
-                queued,
-            } => Some(AgentEvent::Queued {
-                thread,
-                turn,
-                queued,
-            }),
+            LeverMessage::SteerTaken { thread, turn } => Some(AgentEvent::SteerTaken { thread, turn }),
+            LeverMessage::Steered { thread, turn, steer } => Some(AgentEvent::Steered { thread, turn, steer }),
+            LeverMessage::QueueTaken { thread, turn } => Some(AgentEvent::QueueTaken { thread, turn }),
+            LeverMessage::Queued { thread, turn, queued } => Some(AgentEvent::Queued { thread, turn, queued }),
             LeverMessage::Message {
                 thread,
                 turn,
@@ -824,31 +797,11 @@ impl LeverMessage {
                 context,
                 from_harness,
             }),
-            LeverMessage::Text { thread, turn, text } => {
-                Some(AgentEvent::Text { thread, turn, text })
-            }
+            LeverMessage::Text { thread, turn, text } => Some(AgentEvent::Text { thread, turn, text }),
             LeverMessage::Act { thread, turn, act } => Some(AgentEvent::Act { thread, turn, act }),
-            LeverMessage::Note { thread, turn, note } => {
-                Some(AgentEvent::Note { thread, turn, note })
-            }
-            LeverMessage::Request {
-                thread,
-                turn,
-                request,
-            } => Some(AgentEvent::Request {
-                thread,
-                turn,
-                request,
-            }),
-            LeverMessage::Subagent {
-                thread,
-                turn,
-                subagent,
-            } => Some(AgentEvent::Subagent {
-                thread,
-                turn,
-                subagent,
-            }),
+            LeverMessage::Note { thread, turn, note } => Some(AgentEvent::Note { thread, turn, note }),
+            LeverMessage::Request { thread, turn, request } => Some(AgentEvent::Request { thread, turn, request }),
+            LeverMessage::Subagent { thread, turn, subagent } => Some(AgentEvent::Subagent { thread, turn, subagent }),
             LeverMessage::SubagentText {
                 thread,
                 turn,
@@ -888,27 +841,15 @@ impl LeverMessage {
                 model,
                 effort,
             }),
-            LeverMessage::ProjectMade {
-                thread,
-                cwd,
-                created,
-            } => Some(AgentEvent::ProjectMade {
-                thread,
-                cwd,
-                created,
-            }),
+            LeverMessage::ProjectMade { thread, cwd, created } => {
+                Some(AgentEvent::ProjectMade { thread, cwd, created })
+            }
             LeverMessage::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
             LeverMessage::Models(offer) => Some(AgentEvent::Offer(offer)),
-            LeverMessage::FreeModels {
-                enabled,
-                models_chosen,
-            } => Some(AgentEvent::FreeModels {
-                enabled,
-                models_chosen,
-            }),
-            LeverMessage::Efforts { model, efforts } => {
-                Some(AgentEvent::Efforts { model, efforts })
+            LeverMessage::FreeModels { enabled, models_chosen } => {
+                Some(AgentEvent::FreeModels { enabled, models_chosen })
             }
+            LeverMessage::Efforts { model, efforts } => Some(AgentEvent::Efforts { model, efforts }),
             LeverMessage::Commands {
                 thread,
                 commands,
@@ -918,31 +859,15 @@ impl LeverMessage {
                 commands,
                 known,
             }),
-            LeverMessage::ModelSet { thread, model } => {
-                Some(AgentEvent::ModelSet { thread, model })
-            }
-            LeverMessage::EffortSet { thread, effort } => {
-                Some(AgentEvent::EffortSet { thread, effort })
-            }
+            LeverMessage::ModelSet { thread, model } => Some(AgentEvent::ModelSet { thread, model }),
+            LeverMessage::EffortSet { thread, effort } => Some(AgentEvent::EffortSet { thread, effort }),
             LeverMessage::ModeSet { thread, mode } => Some(AgentEvent::ModeSet { thread, mode }),
             LeverMessage::DefaultMode { mode } => Some(AgentEvent::DefaultMode(mode)),
-            LeverMessage::Activity { working, waiting } => {
-                Some(AgentEvent::Activity { working, waiting })
-            }
+            LeverMessage::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
             LeverMessage::Done { thread, turn } => Some(AgentEvent::Done { thread, turn }),
             LeverMessage::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
-            LeverMessage::Failed {
-                thread,
-                turn,
-                message,
-            } => Some(AgentEvent::Failed {
-                thread,
-                turn,
-                message,
-            }),
-            LeverMessage::Interrupted { thread, turn } => {
-                Some(AgentEvent::Interrupted { thread, turn })
-            }
+            LeverMessage::Failed { thread, turn, message } => Some(AgentEvent::Failed { thread, turn, message }),
+            LeverMessage::Interrupted { thread, turn } => Some(AgentEvent::Interrupted { thread, turn }),
             LeverMessage::Error { code, message } => Some(AgentEvent::Error { code, message }),
             LeverMessage::Ok => None,
         }
@@ -1135,7 +1060,8 @@ pub fn calm_turn_error(raw: &str) -> String {
         return "Could not reach the Model right now. Check your connection and try again.".into();
     }
     if is_auth_error(&lower) {
-        return "The Model refused the current sign-in. Run `crowbar-agent login` in a terminal to sign in again.".into();
+        return "The Model refused the current sign-in. Run `crowbar-agent login` in a terminal to sign in again."
+            .into();
     }
     if lower.contains("lever is restarting") {
         return "The Agent is restarting after a settings change; try again once active turns finish.".into();
@@ -1152,11 +1078,7 @@ pub fn calm_turn_error(raw: &str) -> String {
 
 /// Returns the display name where the floating fullscreen mark overlay should
 /// appear, or `None` when it should be hidden.
-pub fn fullscreen_mark_overlay_output(
-    mark: Mark,
-    snapshot: &compositor::Snapshot,
-    drawer_up: bool,
-) -> Option<String> {
+pub fn fullscreen_mark_overlay_output(mark: Mark, snapshot: &compositor::Snapshot, drawer_up: bool) -> Option<String> {
     if mark == Mark::Idle || drawer_up || snapshot.locked || !snapshot.connected {
         return None;
     }
@@ -1213,10 +1135,7 @@ pub fn format_context_summary(ctx: &DesktopContext) -> Vec<String> {
                     format!("{} {}x{} at {pos}", d.name, d.width, d.height)
                 } else {
                     let scale = d.scale as f32 / 120.0;
-                    format!(
-                        "{} {}x{} at {pos} @{:.2}x",
-                        d.name, d.width, d.height, scale
-                    )
+                    format!("{} {}x{} at {pos} @{:.2}x", d.name, d.width, d.height, scale)
                 }
             })
             .collect();
@@ -1254,9 +1173,10 @@ pub fn act_display_status(turn_state: &TurnState, act: &Act) -> ActDisplay {
         TurnState::Stopped => {
             let interrupted_by_stop = matches!(act.state, ActState::Pending | ActState::Working)
                 || (act.state == ActState::Failed
-                    && act.detail.as_deref().is_some_and(|d| {
-                        d.to_ascii_lowercase().contains("interrupted by the user")
-                    }));
+                    && act
+                        .detail
+                        .as_deref()
+                        .is_some_and(|d| d.to_ascii_lowercase().contains("interrupted by the user")));
             if interrupted_by_stop {
                 ActDisplay {
                     label: "Stopped",

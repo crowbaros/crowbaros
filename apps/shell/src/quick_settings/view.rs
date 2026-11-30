@@ -11,8 +11,8 @@ use crate::{
     events::{Event, MediaKey},
     launcher_client::LauncherClient,
     ui::{
-        ActivePopover, BAR_HEIGHT, Close, DOCK_HEIGHT, Model, clear_active_popover_if,
-        close_active_popover, icon, layer, layer_with_margin,
+        ActivePopover, BAR_HEIGHT, Close, DOCK_HEIGHT, Model, clear_active_popover_if, close_active_popover, icon,
+        layer, layer_with_margin,
     },
 };
 
@@ -29,11 +29,7 @@ impl QuickSettingsPopover {
         if self.model.read(cx).is_quick_settings_open() {
             log::info!("SHELL quick-settings open=false");
         }
-        clear_active_popover_if(
-            &self.model,
-            |p| matches!(p, ActivePopover::QuickSettings(_)),
-            cx,
-        );
+        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::QuickSettings(_)), cx);
         window.remove_window();
         cx.refresh_windows();
     }
@@ -66,11 +62,7 @@ impl QuickSettingsPopover {
                             _ => (audio.volume, audio.muted),
                         };
                         this.model.update(cx, |m, _| m.quick_status.audio = audio);
-                        let _ = tx.send(Event::Osd {
-                            kind,
-                            percent,
-                            muted,
-                        });
+                        let _ = tx.send(Event::Osd { kind, percent, muted });
                     }
                     Err(err) => {
                         this.error = Some(err);
@@ -103,8 +95,7 @@ impl QuickSettingsPopover {
                 match result {
                     Ok(brightness) => {
                         let pct = brightness.percent;
-                        this.model
-                            .update(cx, |m, _| m.quick_status.brightness = brightness);
+                        this.model.update(cx, |m, _| m.quick_status.brightness = brightness);
                         let _ = tx.send(Event::Osd {
                             kind: OsdKind::Brightness,
                             percent: pct,
@@ -175,386 +166,349 @@ impl Render for QuickSettingsPopover {
                     .bg(rgb(if active { p.accent } else { p.surface }))
                     .when(audio.available, |d| {
                         d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                            this.run_audio_action(
-                                move |launcher| launcher.set_volume(target),
-                                OsdKind::Volume,
-                                cx,
-                            );
+                            this.run_audio_action(move |launcher| launcher.set_volume(target), OsdKind::Volume, cx);
                         }))
                     }),
             );
         }
 
-        let mut panel = div()
-            .id("quick-settings-panel")
-            .w(px(344.))
-            .p(px(14.))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .rounded(px(12.))
-            .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(p.line))
-            .text_color(rgb(p.text))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Quick Settings"),
-                    )
-                    .child(
-                        div()
-                            .id("qs-open-studio-settings")
-                            .h(px(26.))
-                            .px(px(8.))
-                            .rounded(px(6.))
-                            .bg(rgb(p.surface))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.86))
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(icon("settings", p.muted, 12.5))
-                            .child("Studio Settings")
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                let model = this.model.clone();
-                                this.close(w, cx);
-                                chrome::activate_pin(
-                                    &model,
-                                    "com.crowbaros.StudioSettings.desktop",
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child({
-                        let wifi_avail = wifi.available;
-                        let wifi_next = !wifi.powered;
-                        let wifi_active = wifi_avail && wifi.powered;
-                        div()
-                            .id("qs-wifi-tile")
-                            .flex_1()
-                            .min_w_0()
-                            .p(px(10.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(rgb(if wifi_active { p.accent } else { p.line }))
-                            .bg(rgb(if wifi_active { p.accent } else { p.surface }))
-                            .text_color(rgb(if wifi_active { p.on_accent } else { p.text }))
-                            .when(!wifi_avail, |d| d.opacity(0.65))
-                            .when(wifi_avail, |d| {
-                                d.cursor_pointer().hover(|s| s.opacity(0.88))
-                            })
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Wi-Fi"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(if wifi_active {
-                                        p.on_accent
-                                    } else {
-                                        p.muted
+        let mut panel =
+            div()
+                .id("quick-settings-panel")
+                .w(px(344.))
+                .p(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .rounded(px(12.))
+                .bg(rgb(p.canvas))
+                .border_1()
+                .border_color(rgb(p.line))
+                .text_color(rgb(p.text))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::BOLD)
+                                .child("Quick Settings"),
+                        )
+                        .child(
+                            div()
+                                .id("qs-open-studio-settings")
+                                .h(px(26.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .bg(rgb(p.surface))
+                                .border_1()
+                                .border_color(rgb(p.line))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.86))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(icon("settings", p.muted, 12.5))
+                                .child("Studio Settings")
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    let model = this.model.clone();
+                                    this.close(w, cx);
+                                    chrome::activate_pin(&model, "com.crowbaros.StudioSettings.desktop", cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child({
+                            let wifi_avail = wifi.available;
+                            let wifi_next = !wifi.powered;
+                            let wifi_active = wifi_avail && wifi.powered;
+                            div()
+                                .id("qs-wifi-tile")
+                                .flex_1()
+                                .min_w_0()
+                                .p(px(10.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(rgb(if wifi_active { p.accent } else { p.line }))
+                                .bg(rgb(if wifi_active { p.accent } else { p.surface }))
+                                .text_color(rgb(if wifi_active { p.on_accent } else { p.text }))
+                                .when(!wifi_avail, |d| d.opacity(0.65))
+                                .when(wifi_avail, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Wi-Fi"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(if wifi_active { p.on_accent } else { p.muted }))
+                                        .text_ellipsis()
+                                        .child(wifi_label),
+                                )
+                                .when(wifi_avail, |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.busy {
+                                            return;
+                                        }
+                                        this.busy = true;
+                                        this.error = None;
+                                        cx.notify();
+                                        let launcher = this.model.read(cx).launcher_client.clone();
+                                        let task = cx
+                                            .background_executor()
+                                            .spawn(async move { launcher.set_wifi_power(wifi_next) });
+                                        cx.spawn(async move |this, cx| {
+                                            let result = task.await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.busy = false;
+                                                match result {
+                                                    Ok(w) => this.model.update(cx, |m, _| m.quick_status.wifi = w),
+                                                    Err(e) => this.error = Some(e),
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
                                     }))
-                                    .text_ellipsis()
-                                    .child(wifi_label),
-                            )
-                            .when(wifi_avail, |d| {
-                                d.on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.busy {
-                                        return;
-                                    }
-                                    this.busy = true;
-                                    this.error = None;
-                                    cx.notify();
-                                    let launcher = this.model.read(cx).launcher_client.clone();
-                                    let task = cx
-                                        .background_executor()
-                                        .spawn(async move { launcher.set_wifi_power(wifi_next) });
-                                    cx.spawn(async move |this, cx| {
-                                        let result = task.await;
-                                        let _ = this.update(cx, |this, cx| {
-                                            this.busy = false;
-                                            match result {
-                                                Ok(w) => this
-                                                    .model
-                                                    .update(cx, |m, _| m.quick_status.wifi = w),
-                                                Err(e) => this.error = Some(e),
-                                            }
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
-                                }))
-                            })
-                    })
-                    .child({
-                        let bt_avail = bt.available;
-                        let bt_next = !bt.powered;
-                        let bt_active = bt_avail && bt.powered;
-                        div()
-                            .id("qs-bt-tile")
-                            .flex_1()
-                            .min_w_0()
-                            .p(px(10.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(rgb(if bt_active { p.accent } else { p.line }))
-                            .bg(rgb(if bt_active { p.accent } else { p.surface }))
-                            .text_color(rgb(if bt_active { p.on_accent } else { p.text }))
-                            .when(!bt_avail, |d| d.opacity(0.65))
-                            .when(bt_avail, |d| {
-                                d.cursor_pointer().hover(|s| s.opacity(0.88))
-                            })
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Bluetooth"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(if bt_active {
-                                        p.on_accent
-                                    } else {
-                                        p.muted
+                                })
+                        })
+                        .child({
+                            let bt_avail = bt.available;
+                            let bt_next = !bt.powered;
+                            let bt_active = bt_avail && bt.powered;
+                            div()
+                                .id("qs-bt-tile")
+                                .flex_1()
+                                .min_w_0()
+                                .p(px(10.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(rgb(if bt_active { p.accent } else { p.line }))
+                                .bg(rgb(if bt_active { p.accent } else { p.surface }))
+                                .text_color(rgb(if bt_active { p.on_accent } else { p.text }))
+                                .when(!bt_avail, |d| d.opacity(0.65))
+                                .when(bt_avail, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Bluetooth"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(if bt_active { p.on_accent } else { p.muted }))
+                                        .child(bt_label),
+                                )
+                                .when(bt_avail, |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.busy {
+                                            return;
+                                        }
+                                        this.busy = true;
+                                        this.error = None;
+                                        cx.notify();
+                                        let launcher = this.model.read(cx).launcher_client.clone();
+                                        let task = cx
+                                            .background_executor()
+                                            .spawn(async move { launcher.set_bluetooth_power(bt_next) });
+                                        cx.spawn(async move |this, cx| {
+                                            let result = task.await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.busy = false;
+                                                match result {
+                                                    Ok(b) => this.model.update(cx, |m, _| m.quick_status.bluetooth = b),
+                                                    Err(e) => this.error = Some(e),
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
                                     }))
-                                    .child(bt_label),
-                            )
-                            .when(bt_avail, |d| {
-                                d.on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.busy {
-                                        return;
-                                    }
-                                    this.busy = true;
-                                    this.error = None;
-                                    cx.notify();
-                                    let launcher = this.model.read(cx).launcher_client.clone();
-                                    let task = cx.background_executor().spawn(async move {
-                                        launcher.set_bluetooth_power(bt_next)
-                                    });
-                                    cx.spawn(async move |this, cx| {
-                                        let result = task.await;
-                                        let _ = this.update(cx, |this, cx| {
-                                            this.busy = false;
-                                            match result {
-                                                Ok(b) => this.model.update(cx, |m, _| {
-                                                    m.quick_status.bluetooth = b
-                                                }),
-                                                Err(e) => this.error = Some(e),
-                                            }
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
-                                }))
-                            })
-                    }),
-            )
-            .child(
-                div()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(rgb(p.surface))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(if audio.available {
+                                })
+                        }),
+                )
+                .child(
+                    div()
+                        .p(px(10.))
+                        .rounded(px(8.))
+                        .bg(rgb(p.surface))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(
+                                    if audio.available {
                                         audio.sink_name.clone()
                                     } else {
                                         "Audio unavailable".into()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .font_family("IBM Plex Mono")
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.muted))
-                                    .child(if !audio.available {
-                                        "—".into()
-                                    } else if vol_muted {
-                                        "Muted".into()
-                                    } else {
-                                        format!("{vol_pct}%")
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .id("qs-vol-down")
-                                    .w(px(26.))
-                                    .h(px(24.))
-                                    .rounded(px(6.))
-                                    .bg(rgb(p.canvas))
-                                    .border_1()
-                                    .border_color(rgb(p.line))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(audio.available, |d| {
-                                        d.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.run_audio_action(
-                                                    |launcher| launcher.step_volume(-5),
-                                                    OsdKind::Volume,
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                    })
-                                    .child("−"),
-                            )
-                            .child(vol_track)
-                            .child(
-                                div()
-                                    .id("qs-vol-up")
-                                    .w(px(26.))
-                                    .h(px(24.))
-                                    .rounded(px(6.))
-                                    .bg(rgb(p.canvas))
-                                    .border_1()
-                                    .border_color(rgb(p.line))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(audio.available, |d| {
-                                        d.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.run_audio_action(
-                                                    |launcher| launcher.step_volume(5),
-                                                    OsdKind::Volume,
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                    })
-                                    .child("+"),
-                            )
-                            .child(
-                                div()
-                                    .id("qs-vol-mute")
-                                    .h(px(24.))
-                                    .px(px(8.))
-                                    .rounded(px(6.))
-                                    .bg(rgb(if vol_muted { p.accent } else { p.canvas }))
-                                    .border_1()
-                                    .border_color(rgb(if vol_muted { p.accent } else { p.line }))
-                                    .text_color(rgb(if vol_muted { p.on_accent } else { p.text }))
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .flex()
-                                    .items_center()
-                                    .when(audio.available, |d| {
-                                        d.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.run_audio_action(
-                                                    |launcher| launcher.toggle_mute(),
-                                                    OsdKind::Volume,
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                    })
-                                    .child(if vol_muted { "Unmute" } else { "Mute" }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pt(px(4.))
-                            .border_t_1()
-                            .border_color(rgb(p.line))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(p.muted))
-                                    .child(if audio.mic_available {
-                                        "Microphone"
-                                    } else {
-                                        "No microphone connected"
-                                    }),
-                            )
-                            .when(audio.mic_available, |d| {
-                                let mic_muted = audio.mic_muted;
-                                d.child(
+                                    },
+                                ))
+                                .child(
                                     div()
-                                        .id("qs-mic-mute")
-                                        .h(px(22.))
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.muted))
+                                        .child(if !audio.available {
+                                            "—".into()
+                                        } else if vol_muted {
+                                            "Muted".into()
+                                        } else {
+                                            format!("{vol_pct}%")
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .id("qs-vol-down")
+                                        .w(px(26.))
+                                        .h(px(24.))
+                                        .rounded(px(6.))
+                                        .bg(rgb(p.canvas))
+                                        .border_1()
+                                        .border_color(rgb(p.line))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(audio.available, |d| {
+                                            d.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(cx.listener(
+                                                |this, _, _, cx| {
+                                                    this.run_audio_action(
+                                                        |launcher| launcher.step_volume(-5),
+                                                        OsdKind::Volume,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                        })
+                                        .child("−"),
+                                )
+                                .child(vol_track)
+                                .child(
+                                    div()
+                                        .id("qs-vol-up")
+                                        .w(px(26.))
+                                        .h(px(24.))
+                                        .rounded(px(6.))
+                                        .bg(rgb(p.canvas))
+                                        .border_1()
+                                        .border_color(rgb(p.line))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(audio.available, |d| {
+                                            d.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(cx.listener(
+                                                |this, _, _, cx| {
+                                                    this.run_audio_action(
+                                                        |launcher| launcher.step_volume(5),
+                                                        OsdKind::Volume,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                        })
+                                        .child("+"),
+                                )
+                                .child(
+                                    div()
+                                        .id("qs-vol-mute")
+                                        .h(px(24.))
                                         .px(px(8.))
                                         .rounded(px(6.))
-                                        .bg(rgb(if mic_muted { p.accent } else { p.canvas }))
+                                        .bg(rgb(if vol_muted { p.accent } else { p.canvas }))
                                         .border_1()
-                                        .border_color(rgb(if mic_muted {
-                                            p.accent
-                                        } else {
-                                            p.line
-                                        }))
-                                        .text_color(rgb(if mic_muted {
-                                            p.on_accent
-                                        } else {
-                                            p.text
-                                        }))
+                                        .border_color(rgb(if vol_muted { p.accent } else { p.line }))
+                                        .text_color(rgb(if vol_muted { p.on_accent } else { p.text }))
                                         .text_size(px(11.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .flex()
                                         .items_center()
-                                        .cursor_pointer()
-                                        .hover(|s| s.opacity(0.85))
-                                        .child(if mic_muted { "Mic muted" } else { "Mute mic" })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.run_audio_action(
-                                                |launcher| launcher.toggle_mic_mute(),
-                                                OsdKind::Microphone,
-                                                cx,
-                                            );
-                                        })),
-                                )
-                            }),
-                    ),
-            );
+                                        .when(audio.available, |d| {
+                                            d.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(cx.listener(
+                                                |this, _, _, cx| {
+                                                    this.run_audio_action(
+                                                        |launcher| launcher.toggle_mute(),
+                                                        OsdKind::Volume,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                        })
+                                        .child(if vol_muted { "Unmute" } else { "Mute" }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pt(px(4.))
+                                .border_t_1()
+                                .border_color(rgb(p.line))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_size(px(11.5)).text_color(rgb(p.muted)).child(
+                                    if audio.mic_available {
+                                        "Microphone"
+                                    } else {
+                                        "No microphone connected"
+                                    },
+                                ))
+                                .when(audio.mic_available, |d| {
+                                    let mic_muted = audio.mic_muted;
+                                    d.child(
+                                        div()
+                                            .id("qs-mic-mute")
+                                            .h(px(22.))
+                                            .px(px(8.))
+                                            .rounded(px(6.))
+                                            .bg(rgb(if mic_muted { p.accent } else { p.canvas }))
+                                            .border_1()
+                                            .border_color(rgb(if mic_muted { p.accent } else { p.line }))
+                                            .text_color(rgb(if mic_muted { p.on_accent } else { p.text }))
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.85))
+                                            .child(if mic_muted { "Mic muted" } else { "Mute mic" })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.run_audio_action(
+                                                    |launcher| launcher.toggle_mic_mute(),
+                                                    OsdKind::Microphone,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                }),
+                        ),
+                );
 
         if brightness.available {
             let b_pct = brightness.percent;
@@ -618,12 +572,7 @@ impl Render for QuickSettingsPopover {
         }
 
         if let Some(err) = error {
-            panel = panel.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(p.muted))
-                    .child(err),
-            );
+            panel = panel.child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(err));
         }
 
         if let Some(confirm) = confirm_power {
@@ -688,9 +637,7 @@ impl Render for QuickSettingsPopover {
                                         this.close(w, cx);
                                         std::thread::spawn(move || {
                                             if let Err(e) = launcher.power_action(action) {
-                                                log::warn!(
-                                                    "SHELL power action={action} failed: {e}"
-                                                );
+                                                log::warn!("SHELL power action={action} failed: {e}");
                                             }
                                         });
                                     })),
@@ -720,15 +667,13 @@ impl Render for QuickSettingsPopover {
                 div()
                     .flex()
                     .gap(px(6.))
-                    .child(power_btn("qs-lock", "Lock").on_click(cx.listener(
-                        |this, _, w, cx| {
-                            let compositor = this.model.read(cx).compositor.clone();
-                            this.close(w, cx);
-                            compositor.lock(true);
-                        },
-                    )))
-                    .child(power_btn("qs-suspend", "Suspend").on_click(cx.listener(
-                        |this, _, w, cx| {
+                    .child(power_btn("qs-lock", "Lock").on_click(cx.listener(|this, _, w, cx| {
+                        let compositor = this.model.read(cx).compositor.clone();
+                        this.close(w, cx);
+                        compositor.lock(true);
+                    })))
+                    .child(
+                        power_btn("qs-suspend", "Suspend").on_click(cx.listener(|this, _, w, cx| {
                             let launcher = this.model.read(cx).launcher_client.clone();
                             this.close(w, cx);
                             std::thread::spawn(move || {
@@ -736,20 +681,18 @@ impl Render for QuickSettingsPopover {
                                     log::warn!("SHELL power action=suspend failed: {e}");
                                 }
                             });
-                        },
-                    )))
-                    .child(power_btn("qs-reboot", "Reboot").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.confirm_power = Some(PowerConfirm::Reboot);
-                            cx.notify();
-                        },
-                    )))
-                    .child(power_btn("qs-poweroff", "Power Off").on_click(cx.listener(
-                        |this, _, _, cx| {
+                        })),
+                    )
+                    .child(power_btn("qs-reboot", "Reboot").on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_power = Some(PowerConfirm::Reboot);
+                        cx.notify();
+                    })))
+                    .child(
+                        power_btn("qs-poweroff", "Power Off").on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_power = Some(PowerConfirm::PowerOff);
                             cx.notify();
-                        },
-                    ))),
+                        })),
+                    ),
             );
         }
 
@@ -765,10 +708,7 @@ impl Render for QuickSettingsPopover {
             .justify_end()
             .font_family("Manrope")
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, w, cx| this.close(w, cx)),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .child(panel)
     }
 }

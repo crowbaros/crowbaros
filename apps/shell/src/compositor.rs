@@ -278,9 +278,7 @@ impl Frames {
                 return Ok(Some(String::from_utf8_lossy(&payload).into_owned()));
             }
             if !crowbar_ipc::frames::states_version(&payload, CONTROL_VERSION) {
-                bail!(
-                    "The compositor does not speak version {CONTROL_VERSION} of the control channel"
-                )
+                bail!("The compositor does not speak version {CONTROL_VERSION} of the control channel")
             }
             self.versioned = true;
         }
@@ -334,18 +332,15 @@ pub struct Hyprland {
 impl Hyprland {
     /// Where the running Hyprland session listens, from its environment.
     fn socket_path() -> Result<PathBuf> {
-        let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
-            .context("No Hyprland session signature")?;
+        let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").context("No Hyprland session signature")?;
         if sig.contains('/') || sig.contains("..") {
             bail!("Invalid Hyprland signature")
         }
         Ok(
-            PathBuf::from(
-                std::env::var_os("XDG_RUNTIME_DIR").context("Missing runtime directory")?,
-            )
-            .join("hypr")
-            .join(sig)
-            .join(".socket.sock"),
+            PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").context("Missing runtime directory")?)
+                .join("hypr")
+                .join(sig)
+                .join(".socket.sock"),
         )
     }
 
@@ -372,10 +367,8 @@ impl Adapter for Hyprland {
     }
 
     fn focus_workspace(&self, id: i32) -> Result<()> {
-        self.request(&format!(
-            "/eval hl.dispatch(hl.dsp.focus({{workspace=\"{id}\"}}))"
-        ))
-        .map(drop)
+        self.request(&format!("/eval hl.dispatch(hl.dsp.focus({{workspace=\"{id}\"}}))"))
+            .map(drop)
     }
 
     fn focus_window(&self, address: &str) -> Result<()> {
@@ -457,9 +450,7 @@ impl Compositor {
     /// `CROWBAR_SHELL_CONTROL_FD`. The descriptor is made close-on-exec, so
     /// the programs the shell starts do not inherit it.
     fn inherited(descriptor: &str, events: Option<Sender>) -> Result<Self> {
-        let fd: RawFd = descriptor
-            .parse()
-            .context("Invalid compositor control channel")?;
+        let fd: RawFd = descriptor.parse().context("Invalid compositor control channel")?;
         // Safety: the compositor passed this descriptor to this process for
         // this purpose, and `CompositorClient::connect()` adopts it once.
         let stream = unsafe {
@@ -491,10 +482,7 @@ impl Compositor {
             }
             Err(Failure::Late) => {
                 *guard = None;
-                bail!(
-                    "The compositor has not replied to {} requests",
-                    Self::MAX_OWED + 1
-                )
+                bail!("The compositor has not replied to {} requests", Self::MAX_OWED + 1)
             }
             Err(Failure::Broken(error)) => {
                 *guard = None;
@@ -509,11 +497,7 @@ impl Compositor {
 }
 
 impl Channel {
-    fn exchange(
-        &mut self,
-        request: serde_json::Value,
-        events: Option<&Sender>,
-    ) -> Result<serde_json::Value, Failure> {
+    fn exchange(&mut self, request: serde_json::Value, events: Option<&Sender>) -> Result<serde_json::Value, Failure> {
         // A write that fails may have sent part of the frame.
         self.writer
             .write_all(&frame(&request))
@@ -526,11 +510,7 @@ impl Channel {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     )
                 });
-                if late {
-                    Failure::Late
-                } else {
-                    Failure::Broken(error)
-                }
+                if late { Failure::Late } else { Failure::Broken(error) }
             })?;
             let message: serde_json::Value = serde_json::from_str(&text)?;
             if message.get("event").is_some() {
@@ -553,8 +533,7 @@ impl Channel {
 
 impl Adapter for Compositor {
     fn clipboard_start(&self) -> Result<()> {
-        self.request(serde_json::json!({"op":"clipboard_start"}))
-            .map(drop)
+        self.request(serde_json::json!({"op":"clipboard_start"})).map(drop)
     }
 
     fn clipboard_history(&self, clear: bool) -> Result<Vec<String>> {
@@ -590,8 +569,7 @@ impl Adapter for Compositor {
     }
 
     fn launching(&self) -> Result<()> {
-        self.request(serde_json::json!({"op": "launching"}))
-            .map(drop)
+        self.request(serde_json::json!({"op": "launching"})).map(drop)
     }
 
     fn lock(&self, locked: bool) -> Result<()> {
@@ -600,11 +578,7 @@ impl Adapter for Compositor {
     }
 
     fn agent_keyboard(&self, to_surface: bool) -> Result<()> {
-        let op = if to_surface {
-            "focus_agent"
-        } else {
-            "unfocus_agent"
-        };
+        let op = if to_surface { "focus_agent" } else { "unfocus_agent" };
         self.request(serde_json::json!({ "op": op })).map(drop)
     }
 
@@ -665,9 +639,7 @@ impl Adapter for Compositor {
     }
 
     fn closed(&self) -> bool {
-        self.channel
-            .lock()
-            .map_or(true, |channel| channel.is_none())
+        self.channel.lock().map_or(true, |channel| channel.is_none())
     }
 
     /// Waits on a copy of the socket, so that a request on another thread
@@ -791,9 +763,7 @@ impl CompositorClient {
 
     /// The compositor's control channel is gone for good.
     pub fn closed(&self) -> bool {
-        self.adapter
-            .as_ref()
-            .is_some_and(|connection| connection.closed())
+        self.adapter.as_ref().is_some_and(|connection| connection.closed())
     }
 
     /// Asks the compositor to lock or unlock the session on a worker thread.
@@ -818,9 +788,7 @@ impl CompositorClient {
 
     /// Waits until the compositor has a display to show the shell's layers on.
     pub fn wait_for_a_display(&self) -> Result<()> {
-        wait_for_a_display_on(self.adapter()?.as_ref(), || {
-            std::thread::sleep(DISPLAY_POLL)
-        })
+        wait_for_a_display_on(self.adapter()?.as_ref(), || std::thread::sleep(DISPLAY_POLL))
     }
 
     /// Reads the compositor's events as they come, for `period`.
@@ -880,11 +848,7 @@ fn wait_for_a_display_on(adapter: &dyn Adapter, mut pause: impl FnMut()) -> Resu
     let mut said = false;
     loop {
         match adapter.outputs() {
-            Ok(reply)
-                if reply["outputs"]
-                    .as_array()
-                    .is_some_and(|outputs| !outputs.is_empty()) =>
-            {
+            Ok(reply) if reply["outputs"].as_array().is_some_and(|outputs| !outputs.is_empty()) => {
                 if said {
                     log::info!("SHELL display connected");
                 }
@@ -938,15 +902,12 @@ pub(crate) mod test_support {
         stream.write_all(&framed(VERSION)).unwrap();
     }
 
-    pub fn scripted(
-        script: Vec<(&'static str, &'static [&'static str])>,
-    ) -> (Compositor, JoinHandle<()>) {
+    pub fn scripted(script: Vec<(&'static str, &'static [&'static str])>) -> (Compositor, JoinHandle<()>) {
         let (ours, mut theirs) = UnixStream::pair().unwrap();
         let peer = std::thread::spawn(move || {
             exchange_versions(&mut theirs);
             for (expected, replies) in script {
-                let sent: serde_json::Value =
-                    serde_json::from_str(&read_frame(&mut theirs)).unwrap();
+                let sent: serde_json::Value = serde_json::from_str(&read_frame(&mut theirs)).unwrap();
                 let expected: serde_json::Value = serde_json::from_str(expected).unwrap();
                 assert_eq!(sent, expected);
                 for reply in replies {
@@ -1033,11 +994,7 @@ mod tests {
         let start = Instant::now();
         assert!(compositor.launching().is_err());
         assert!(compositor.closed());
-        assert!(
-            start.elapsed() < Duration::from_millis(400),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < Duration::from_millis(400), "{:?}", start.elapsed());
     }
 
     #[test]
@@ -1086,9 +1043,7 @@ mod tests {
 
         exchange_versions(&mut theirs);
 
-        theirs
-            .write_all(&framed(r#"{"event":"launcher"}"#))
-            .unwrap();
+        theirs.write_all(&framed(r#"{"event":"launcher"}"#)).unwrap();
         compositor.pump();
         assert!(matches!(rx.try_recv(), Ok(Event::Toggle)));
 
@@ -1106,13 +1061,7 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Event::Toggle)));
 
         theirs
-            .write_all(
-                &[
-                    framed(r#"{"event":"locked"}"#),
-                    framed(r#"{"event":"unlocked"}"#),
-                ]
-                .concat(),
-            )
+            .write_all(&[framed(r#"{"event":"locked"}"#), framed(r#"{"event":"unlocked"}"#)].concat())
             .unwrap();
         compositor.pump();
         assert!(matches!(rx.try_recv(), Ok(Event::Lock(true))));
@@ -1150,30 +1099,18 @@ mod tests {
 
         let sender = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
-            later
-                .write_all(&framed(r#"{"event":"launcher"}"#))
-                .unwrap();
+            later.write_all(&framed(r#"{"event":"launcher"}"#)).unwrap();
             later
         });
         let start = Instant::now();
         compositor.wait(Duration::from_secs(10));
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         let mut later = sender.join().unwrap();
         compositor.pump();
         assert!(matches!(rx.try_recv(), Ok(Event::Toggle)));
 
         later
-            .write_all(
-                &[
-                    framed(r#"{"event":"locked"}"#),
-                    vec![0xff, 0xff, 0xff, 0xff],
-                ]
-                .concat(),
-            )
+            .write_all(&[framed(r#"{"event":"locked"}"#), vec![0xff, 0xff, 0xff, 0xff]].concat())
             .unwrap();
         compositor.pump();
         assert!(matches!(rx.try_recv(), Ok(Event::Lock(true))));
@@ -1244,10 +1181,7 @@ mod tests {
     fn focus_requests_use_the_compositors_wire_format() {
         let (compositor, peer) = scripted(vec![
             (r#"{"id":3,"op":"focus_workspace"}"#, &[r#"{"reply":"ok"}"#]),
-            (
-                r#"{"id":"0x1f","op":"focus_window"}"#,
-                &[r#"{"reply":"ok"}"#],
-            ),
+            (r#"{"id":"0x1f","op":"focus_window"}"#, &[r#"{"reply":"ok"}"#]),
         ]);
 
         compositor.focus_workspace(3).unwrap();
@@ -1258,10 +1192,8 @@ mod tests {
 
     #[test]
     fn the_summon_gesture_reaches_the_shell_with_its_display_and_the_keyboard() {
-        let message: serde_json::Value = serde_json::from_str(
-            r#"{"event":"summon","output":"HDMI-A-1","width":2560,"keyboard":false}"#,
-        )
-        .unwrap();
+        let message: serde_json::Value =
+            serde_json::from_str(r#"{"event":"summon","output":"HDMI-A-1","width":2560,"keyboard":false}"#).unwrap();
         match shell_event(&message) {
             Some(Event::Summon(summon)) => assert_eq!(
                 summon,
@@ -1325,8 +1257,7 @@ mod tests {
         let (ours, mut theirs) = UnixStream::pair().unwrap();
         let peer = std::thread::spawn(move || {
             exchange_versions(&mut theirs);
-            let sent: serde_json::Value =
-                serde_json::from_str(&read_frame(&mut theirs)).unwrap();
+            let sent: serde_json::Value = serde_json::from_str(&read_frame(&mut theirs)).unwrap();
             assert_eq!(sent, serde_json::json!({"op": "focus_workspace", "id": 2}));
             theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
         });
@@ -1428,10 +1359,7 @@ mod tests {
             ),
         ]);
 
-        let snapshot = adapter_for(None, Ok(socket), None)
-            .unwrap()
-            .snapshot()
-            .unwrap();
+        let snapshot = adapter_for(None, Ok(socket), None).unwrap().snapshot().unwrap();
 
         assert_eq!(snapshot.workspace, 1);
         assert_eq!(
@@ -1464,10 +1392,7 @@ mod tests {
     fn without_a_control_channel_focus_requests_go_to_hyprland() {
         let (socket, peer) = scripted_hyprland(vec![
             (r#"/eval hl.dispatch(hl.dsp.focus({workspace="3"}))"#, "ok"),
-            (
-                r#"/eval hl.dispatch(hl.dsp.focus({window="address:0x1f"}))"#,
-                "ok",
-            ),
+            (r#"/eval hl.dispatch(hl.dsp.focus({window="address:0x1f"}))"#, "ok"),
         ]);
 
         let adapter = adapter_for(None, Ok(socket), None).unwrap();
@@ -1486,9 +1411,7 @@ mod tests {
 
     #[test]
     fn with_neither_a_control_channel_nor_hyprland_there_is_no_adapter() {
-        assert!(
-            adapter_for(None, Err(anyhow::anyhow!("No Hyprland session signature")), None).is_err()
-        );
+        assert!(adapter_for(None, Err(anyhow::anyhow!("No Hyprland session signature")), None).is_err());
     }
 
     #[test]
@@ -1556,9 +1479,7 @@ mod tests {
 
         let peer_a = std::thread::spawn(move || {
             exchange_versions(&mut theirs_a);
-            theirs_a
-                .write_all(&framed(r#"{"event":"launcher"}"#))
-                .unwrap();
+            theirs_a.write_all(&framed(r#"{"event":"launcher"}"#)).unwrap();
             let req = read_frame(&mut theirs_a);
             assert!(req.contains("focus_agent"), "{req}");
             theirs_a.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
@@ -1566,9 +1487,7 @@ mod tests {
         });
         let peer_b = std::thread::spawn(move || {
             exchange_versions(&mut theirs_b);
-            theirs_b
-                .write_all(&framed(r#"{"event":"locked"}"#))
-                .unwrap();
+            theirs_b.write_all(&framed(r#"{"event":"locked"}"#)).unwrap();
             let req = read_frame(&mut theirs_b);
             assert!(req.contains("unfocus_agent"), "{req}");
             theirs_b.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
@@ -1577,12 +1496,8 @@ mod tests {
 
         let (tx_a, mut rx_a) = crate::events::channel();
         let (tx_b, mut rx_b) = crate::events::channel();
-        let client_a = CompositorClient::from_adapter(Arc::new(
-            Compositor::new(ours_a, Some(tx_a)).unwrap(),
-        ));
-        let client_b = CompositorClient::from_adapter(Arc::new(
-            Compositor::new(ours_b, Some(tx_b)).unwrap(),
-        ));
+        let client_a = CompositorClient::from_adapter(Arc::new(Compositor::new(ours_a, Some(tx_a)).unwrap()));
+        let client_b = CompositorClient::from_adapter(Arc::new(Compositor::new(ours_b, Some(tx_b)).unwrap()));
 
         client_a.agent_keyboard(true);
         client_b.agent_keyboard(false);
@@ -1596,10 +1511,7 @@ mod tests {
                 match rx.try_recv() {
                     Ok(event) => return event,
                     Err(e) if e.is_empty() => {
-                        assert!(
-                            Instant::now() < deadline,
-                            "timed out waiting for compositor event"
-                        );
+                        assert!(Instant::now() < deadline, "timed out waiting for compositor event");
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(e) => panic!("compositor event channel closed before event arrived: {e}"),
@@ -1607,10 +1519,7 @@ mod tests {
             }
         }
 
-        assert!(matches!(
-            recv_within(&mut rx_a, Duration::from_secs(2)),
-            Event::Toggle
-        ));
+        assert!(matches!(recv_within(&mut rx_a, Duration::from_secs(2)), Event::Toggle));
         assert!(matches!(
             recv_within(&mut rx_b, Duration::from_secs(2)),
             Event::Lock(true)

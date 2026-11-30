@@ -81,11 +81,7 @@ impl CalendarMonth {
 }
 
 pub fn days_in_month(year: i32, month: u32) -> u32 {
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
+    let (next_year, next_month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
     let first = NaiveDate::from_ymd_opt(year, month, 1).expect("valid year/month");
     let next = NaiveDate::from_ymd_opt(next_year, next_month, 1).expect("valid next month");
     (next - first).num_days() as u32
@@ -205,28 +201,10 @@ mod tests {
 
     #[test]
     fn month_navigation_wraps_across_year_boundaries() {
-        let jan = CalendarMonth {
-            year: 2026,
-            month: 1,
-        };
-        assert_eq!(
-            jan.prev(),
-            CalendarMonth {
-                year: 2025,
-                month: 12
-            }
-        );
-        let dec = CalendarMonth {
-            year: 2026,
-            month: 12,
-        };
-        assert_eq!(
-            dec.next(),
-            CalendarMonth {
-                year: 2027,
-                month: 1
-            }
-        );
+        let jan = CalendarMonth { year: 2026, month: 1 };
+        assert_eq!(jan.prev(), CalendarMonth { year: 2025, month: 12 });
+        let dec = CalendarMonth { year: 2026, month: 12 };
+        assert_eq!(dec.next(), CalendarMonth { year: 2027, month: 1 });
         assert_eq!(jan.title(), "January 2026");
     }
 

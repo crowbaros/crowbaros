@@ -11,22 +11,13 @@ use std::{
 };
 
 use crate::{
-    agent, appearance, calendar, catalog, chrome, clipboard_picker, compositor, drawer, events,
-    launcher, launcher_client, lock, notifications, quick_settings, unlock,
+    agent, appearance, calendar, catalog, chrome, clipboard_picker, compositor, drawer, events, launcher,
+    launcher_client, lock, notifications, quick_settings, unlock,
 };
 
 actions!(
     shell,
-    [
-        Next,
-        Previous,
-        Open,
-        Close,
-        Unlock,
-        SendMessage,
-        PrevMonth,
-        NextMonth
-    ]
+    [Next, Previous, Open, Close, Unlock, SendMessage, PrevMonth, NextMonth]
 );
 
 pub const BAR_HEIGHT: f32 = 24.;
@@ -121,9 +112,7 @@ pub fn asset(name: &str) -> PathBuf {
     if installed.exists() {
         installed
     } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("assets")
-            .join(name)
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets").join(name)
     }
 }
 
@@ -218,13 +207,9 @@ impl ActivePopover {
     pub fn close(self, cx: &mut App) -> bool {
         match self {
             ActivePopover::Launcher(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
-            ActivePopover::QuickSettings(w) => {
-                w.update(cx, |view, w, cx| view.close(w, cx)).is_ok()
-            }
+            ActivePopover::QuickSettings(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
             ActivePopover::Calendar(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
-            ActivePopover::ThemeSwitcher(w) => {
-                w.update(cx, |view, w, cx| view.close(w, cx)).is_ok()
-            }
+            ActivePopover::ThemeSwitcher(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
             ActivePopover::Picker(w) => w.update(cx, |view, w, cx| view.close(w, cx)).is_ok(),
         }
     }
@@ -263,11 +248,7 @@ pub fn close_active_popover(model: &Entity<Model>, cx: &mut App) {
 }
 
 /// Clears `active_popover` only when the stored handle still matches `predicate`.
-pub fn clear_active_popover_if(
-    model: &Entity<Model>,
-    predicate: impl FnOnce(ActivePopover) -> bool,
-    cx: &mut App,
-) {
+pub fn clear_active_popover_if(model: &Entity<Model>, predicate: impl FnOnce(ActivePopover) -> bool, cx: &mut App) {
     model.update(cx, |m, _| {
         if m.active_popover.is_some_and(predicate) {
             m.active_popover = None;

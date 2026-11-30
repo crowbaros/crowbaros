@@ -7,13 +7,13 @@
 use gpui::{prelude::*, *};
 
 use super::{
-    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, controls_on_display,
-    should_answer_with_alt_digit, should_take_composer_enter, tracked,
+    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, controls_on_display, should_answer_with_alt_digit,
+    should_take_composer_enter, tracked,
 };
 use crate::{
     agent::{
-        self, AgentIntent, AgentRenderSnapshot, ThreadAction, display_folder_path,
-        join_project_place, place_suggestions, validate_project_form,
+        self, AgentIntent, AgentRenderSnapshot, ThreadAction, display_folder_path, join_project_place,
+        place_suggestions, validate_project_form,
     },
     appearance::Palette,
     chrome, composer, markdown,
@@ -247,10 +247,7 @@ impl AgentSurface {
             "read" => "Read a file",
             _ => "Act",
         };
-        let header = match (
-            req.subagent.as_deref(),
-            subagent_title.filter(|s| !s.trim().is_empty()),
-        ) {
+        let header = match (req.subagent.as_deref(), subagent_title.filter(|s| !s.trim().is_empty())) {
             (Some(_), Some(sub)) => format!("Subagent · {sub} · {kind}"),
             (Some(_), None) => format!("Subagent · {kind}"),
             (None, _) => format!("Request · {kind}"),
@@ -410,11 +407,7 @@ impl AgentSurface {
             agent::ActTone::Failed => p.text,
             agent::ActTone::Muted => p.muted,
         };
-        let detail = act
-            .detail
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty());
+        let detail = act.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
         let open = controller.expanded_acts.contains(&act.id);
         let id = format!("act:{}", act.id);
         let toggle = ThreadAction::Act(act.id.clone());
@@ -572,11 +565,7 @@ impl AgentSurface {
                         .flex_1()
                         .min_w_0()
                         .text_size(px(11.5))
-                        .font_weight(if open {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
+                        .font_weight(if open { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                         .text_color(rgb(p.text))
                         .text_ellipsis()
                         .child(sub.title.clone()),
@@ -647,20 +636,13 @@ impl AgentSurface {
             if !sub.acts.is_empty() {
                 let mut acts_col = div().w_full().flex().flex_col().gap(px(3.));
                 for act in &sub.acts {
-                    acts_col =
-                        acts_col.child(self.act_row(controller, &sub_turn_state, act, p, cx));
+                    acts_col = acts_col.child(self.act_row(controller, &sub_turn_state, act, p, cx));
                 }
                 inner = inner.child(acts_col);
             }
-            for (idx, msg) in sub
-                .messages
-                .iter()
-                .filter(|m| m.role != "prompt")
-                .enumerate()
-            {
+            for (idx, msg) in sub.messages.iter().filter(|m| m.role != "prompt").enumerate() {
                 if !msg.text.trim().is_empty() {
-                    inner =
-                        inner.child(answer_blocks(&format!("sub-{}-{idx}", sub.id), &msg.text, p));
+                    inner = inner.child(answer_blocks(&format!("sub-{}-{idx}", sub.id), &msg.text, p));
                 }
             }
             if let agent::SubagentState::Failed(err) = &sub.state {
@@ -678,36 +660,22 @@ impl AgentSurface {
                         .child(err.clone()),
                 );
             }
-            if sub.messages.is_empty()
-                && sub.acts.is_empty()
-                && !matches!(sub.state, agent::SubagentState::Failed(_))
-            {
-                inner = inner.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(p.muted))
-                        .child(if sub.state.is_working() {
-                            "Working…"
-                        } else {
-                            "No messages recorded."
-                        }),
-                );
+            if sub.messages.is_empty() && sub.acts.is_empty() && !matches!(sub.state, agent::SubagentState::Failed(_)) {
+                inner = inner.child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(
+                    if sub.state.is_working() {
+                        "Working…"
+                    } else {
+                        "No messages recorded."
+                    },
+                ));
             }
             section = section.child(inner);
         }
         section
     }
 
-    fn list_panel(
-        &self,
-        controller: &AgentRenderSnapshot,
-        menu: &Menu,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let highlight = controller
-            .highlight
-            .min(menu.items.len().saturating_sub(1));
+    fn list_panel(&self, controller: &AgentRenderSnapshot, menu: &Menu, p: Palette, cx: &mut Context<Self>) -> Div {
+        let highlight = controller.highlight.min(menu.items.len().saturating_sub(1));
         let first = highlight
             .saturating_sub(LIST_ROWS - 1)
             .min(menu.items.len().saturating_sub(LIST_ROWS));
@@ -735,9 +703,7 @@ impl AgentSurface {
                     .child(
                         div()
                             .flex_none()
-                            .when(commands, |d| {
-                                d.font_family("IBM Plex Mono").text_size(px(11.5))
-                            })
+                            .when(commands, |d| d.font_family("IBM Plex Mono").text_size(px(11.5)))
                             .when(!commands, |d| d.text_size(px(12.5)))
                             .text_color(rgb(p.text))
                             .child(item.label.clone()),
@@ -752,9 +718,7 @@ impl AgentSurface {
                             .child(item.refusal.clone().unwrap_or_else(|| item.detail.clone())),
                     )
                     .when_some(
-                        item.tag
-                            .clone()
-                            .or_else(|| item.current.then(|| "Current".to_string())),
+                        item.tag.clone().or_else(|| item.current.then(|| "Current".to_string())),
                         |r, tag| {
                             r.child(
                                 div()
@@ -829,17 +793,12 @@ impl AgentSurface {
                                 .text_color(rgb(p.text))
                         })
                         .when(!on, |r| {
-                            r.text_color(rgb(p.muted))
-                                .hover(move |s| s.text_color(rgb(p.text)))
+                            r.text_color(rgb(p.muted)).hover(move |s| s.text_color(rgb(p.text)))
                         })
                         .child(div().w_full().text_ellipsis().child(provider.name.clone()))
                         .child(tracked(&self.frame, id, false))
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.dispatch_intent(
-                                AgentIntent::SelectProvider(pick.clone()),
-                                w,
-                                cx,
-                            );
+                            this.dispatch_intent(AgentIntent::SelectProvider(pick.clone()), w, cx);
                         })),
                 );
             }
@@ -929,11 +888,7 @@ impl AgentSurface {
                                 })
                                 .child(tracked(&self.frame, "toggle-free-models".into(), false))
                                 .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.dispatch_intent(
-                                        AgentIntent::ModelPickerFreeModels(next_free),
-                                        w,
-                                        cx,
-                                    );
+                                    this.dispatch_intent(AgentIntent::ModelPickerFreeModels(next_free), w, cx);
                                 })),
                         ),
                 )
@@ -975,13 +930,7 @@ impl AgentSurface {
             .gap(px(8.))
             .text_size(px(11.))
             .text_color(rgb(p.muted))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .child(parts.join("  ·  ")),
-            )
+            .child(div().flex_1().min_w_0().text_ellipsis().child(parts.join("  ·  ")))
             .child(div().flex_none().child(palette_keycap("/", p)))
             .child(div().flex_none().child("commands"))
     }
@@ -1118,9 +1067,7 @@ fn answer_blocks(prefix: &str, text: &str, p: Palette) -> Div {
     for (block_ix, block) in markdown::blocks(text).into_iter().enumerate() {
         let id = format!("{prefix}-{block_ix}");
         out = out.child(match block {
-            markdown::Block::Paragraph(line) => {
-                div().w_full().child(styled(id, &line, p, FontWeight::NORMAL))
-            }
+            markdown::Block::Paragraph(line) => div().w_full().child(styled(id, &line, p, FontWeight::NORMAL)),
             markdown::Block::Heading { level, line } => {
                 let (size, weight) = match level {
                     1 => (16., FontWeight::BOLD),
@@ -1145,11 +1092,7 @@ fn answer_blocks(prefix: &str, text: &str, p: Palette) -> Div {
                 .font_family("IBM Plex Mono")
                 .text_size(px(11.5))
                 .line_height(px(17.))
-                .child(if text.is_empty() {
-                    " ".to_string()
-                } else {
-                    text
-                }),
+                .child(if text.is_empty() { " ".to_string() } else { text }),
             markdown::Block::List(items) => {
                 let mut list = div().w_full().flex().flex_col().gap(px(3.));
                 for (item_ix, item) in items.into_iter().enumerate() {
@@ -1169,12 +1112,10 @@ fn answer_blocks(prefix: &str, text: &str, p: Palette) -> Div {
                                     .child(item.marker),
                             )
                             .child(
-                                div().flex_1().min_w_0().child(styled(
-                                    item_id,
-                                    &item.line,
-                                    p,
-                                    FontWeight::NORMAL,
-                                )),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(styled(item_id, &item.line, p, FontWeight::NORMAL)),
                             ),
                     );
                 }
@@ -1658,24 +1599,20 @@ impl Render for AgentSurface {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Threads"),
                     )
-                    .child(self.button(
-                        "new-agent-thread",
-                        "New thread",
-                        ThreadAction::New,
-                        free,
-                        p,
-                        cx,
-                    )),
+                    .child(self.button("new-agent-thread", "New thread", ThreadAction::New, free, p, cx)),
             );
             let groups = state.groups();
             if groups.is_empty() {
-                body = body.child(div().text_color(rgb(p.muted)).line_height(px(19.)).child(
-                    if state.connected {
-                        "Your threads will appear here, grouped by folder. Start a new thread in your home folder."
-                    } else {
-                        "The Agent is not reachable. Reconnecting automatically…"
-                    },
-                ));
+                body = body.child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .line_height(px(19.))
+                        .child(if state.connected {
+                            "Your threads will appear here, grouped by folder. Start a new thread in your home folder."
+                        } else {
+                            "The Agent is not reachable. Reconnecting automatically…"
+                        }),
+                );
             }
             for (folder, threads) in groups {
                 let mut group = div().flex().flex_col().gap(px(5.)).child(
@@ -1766,8 +1703,7 @@ impl Render for AgentSurface {
                 }
                 match &turn.context {
                     Some(ctx) => {
-                        let open =
-                            turn_index == 0 || controller.expanded_context.contains(&turn.turn);
+                        let open = turn_index == 0 || controller.expanded_context.contains(&turn.turn);
                         let mut ctx_box = div().w_full().flex().flex_col().gap(px(2.));
                         if turn_index == 0 {
                             ctx_box = ctx_box.child(
@@ -1861,9 +1797,7 @@ impl Render for AgentSurface {
                         cx,
                     ));
                 }
-                if !turn.acts.is_empty()
-                    && (working || controller.opened_turns.contains(&turn.turn))
-                {
+                if !turn.acts.is_empty() && (working || controller.opened_turns.contains(&turn.turn)) {
                     let mut list = div()
                         .w_full()
                         .pl(px(10.))
@@ -1892,19 +1826,15 @@ impl Render for AgentSurface {
                     );
                 }
                 for sub in &turn.subagents {
-                    turn_col =
-                        turn_col.child(self.subagent_section(&controller, turn, sub, p, cx));
+                    turn_col = turn_col.child(self.subagent_section(&controller, turn, sub, p, cx));
                 }
                 for req in &turn.requests {
                     let hinted = first_waiting.as_deref() == Some(req.id.as_str());
-                    let sub_title = req.subagent.as_deref().and_then(|sid| {
-                        turn.subagents
-                            .iter()
-                            .find(|s| s.id == sid)
-                            .map(|s| s.title.as_str())
-                    });
-                    turn_col =
-                        turn_col.child(self.request_card(&turn.state, req, sub_title, hinted, p, cx));
+                    let sub_title = req
+                        .subagent
+                        .as_deref()
+                        .and_then(|sid| turn.subagents.iter().find(|s| s.id == sid).map(|s| s.title.as_str()));
+                    turn_col = turn_col.child(self.request_card(&turn.state, req, sub_title, hinted, p, cx));
                 }
                 for note in &turn.notes {
                     turn_col = turn_col.child(
@@ -1923,9 +1853,7 @@ impl Render for AgentSurface {
                 for (part_ix, part) in turn.answer_parts().into_iter().enumerate() {
                     turn_col = turn_col.child(match part {
                         agent::AnswerPart::Text(text) if part_ix == 0 => answer(turn.turn, text, p),
-                        agent::AnswerPart::Text(text) => {
-                            answer_blocks(&format!("md-{}-{part_ix}", turn.turn), text, p)
-                        }
+                        agent::AnswerPart::Text(text) => answer_blocks(&format!("md-{}-{part_ix}", turn.turn), text, p),
                         agent::AnswerPart::Steered(steer) => message_bubble(steer.text.clone(), p),
                     });
                 }
@@ -1935,12 +1863,7 @@ impl Render for AgentSurface {
                     _ => None,
                 };
                 if let Some(ended) = ended {
-                    turn_col = turn_col.child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(p.muted))
-                            .child(ended),
-                    );
+                    turn_col = turn_col.child(div().text_size(px(11.5)).text_color(rgb(p.muted)).child(ended));
                 }
                 if let agent::TurnState::Failed(err) = &turn.state {
                     turn_col = turn_col.child(
@@ -1967,16 +1890,11 @@ impl Render for AgentSurface {
                         .gap(px(4.))
                         .opacity(0.7)
                         .child(message_bubble(queued.text.clone(), p))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(rgb(p.muted))
-                                .child(if waits {
-                                    "Waiting for the turn to end"
-                                } else {
-                                    "Not sent: the turn was stopped"
-                                }),
-                        );
+                        .child(div().text_size(px(10.5)).text_color(rgb(p.muted)).child(if waits {
+                            "Waiting for the turn to end"
+                        } else {
+                            "Not sent: the turn was stopped"
+                        }));
                     if waits {
                         row = row.child(self.button(
                             SharedString::from(format!("unqueue-{}", queued.id)),
@@ -2010,21 +1928,15 @@ impl Render for AgentSurface {
                     "Each message carries your current desktop context: active window, open windows by workspace, and displays — never window contents. Type / for commands: /model picks the Model, and /mode how much the Agent asks before it acts.".into(),
                 )
             };
-            let show_model_actions = state.connected
-                && !state.no_harness
-                && (state.missing_model.is_some() || state.no_models_available());
+            let show_model_actions =
+                state.connected && !state.no_harness && (state.missing_model.is_some() || state.no_models_available());
             body = body.child(
                 div()
                     .pt(px(12.))
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(
                         div()
                             .text_size(px(12.))
@@ -2047,21 +1959,13 @@ impl Render for AgentSurface {
                                     p,
                                     cx,
                                 ))
-                                .child(self.button(
-                                    "empty-sign-in",
-                                    "Sign in",
-                                    ThreadAction::SignIn,
-                                    true,
-                                    p,
-                                    cx,
-                                )),
+                                .child(self.button("empty-sign-in", "Sign in", ThreadAction::SignIn, true, p, cx)),
                         )
                     }),
             );
         }
 
-        let in_thread =
-            !needs_choice && !state.list_view && !controller.confirm_delete && !showing_project_form;
+        let in_thread = !needs_choice && !state.list_view && !controller.confirm_delete && !showing_project_form;
         let show_newest = in_thread && !state.turns.is_empty() && !self.near_bottom();
         let error = if showing_project_form {
             None
@@ -2128,11 +2032,7 @@ impl Render for AgentSurface {
                     let in_project_input = this.project_name_input.focus_handle(cx).is_focused(w)
                         || this.project_folder_input.focus_handle(cx).is_focused(w);
                     if key == "enter"
-                        && should_take_composer_enter(
-                            event.is_held,
-                            &event.keystroke.modifiers,
-                            in_project_input,
-                        )
+                        && should_take_composer_enter(event.is_held, &event.keystroke.modifiers, in_project_input)
                     {
                         cx.stop_propagation();
                         this.action(ThreadAction::ConfirmMakeProject, w, cx);
@@ -2163,21 +2063,11 @@ impl Render for AgentSurface {
                         _ => {}
                     }
                 } else if event.keystroke.modifiers.alt
-                    && let Some(digit) = key
-                        .chars()
-                        .next()
-                        .and_then(|c| c.to_digit(10))
-                        .filter(|d| *d >= 1)
+                    && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1)
                 {
-                    if should_answer_with_alt_digit(
-                        event.is_held,
-                        list_view,
-                        confirm_delete || form_open,
-                    ) && this.dispatch_intent(
-                        AgentIntent::AnswerWaiting(digit as usize - 1),
-                        w,
-                        cx,
-                    ) {
+                    if should_answer_with_alt_digit(event.is_held, list_view, confirm_delete || form_open)
+                        && this.dispatch_intent(AgentIntent::AnswerWaiting(digit as usize - 1), w, cx)
+                    {
                         cx.stop_propagation();
                     }
                 } else if key == "escape" && confirm_delete {
@@ -2246,8 +2136,7 @@ impl Render for AgentSurface {
                     .cwd
                     .as_deref()
                     .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()));
-                let can_project =
-                    state.thread.is_some() && state.connected && !state.mode_locked();
+                let can_project = state.thread.is_some() && state.connected && !state.mode_locked();
                 root.child(
                     div()
                         .flex_none()
@@ -2277,9 +2166,7 @@ impl Render for AgentSurface {
                                 .child("‹")
                                 .child("Threads")
                                 .child(tracked(&self.frame, "threads".into(), false))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.action(ThreadAction::List, w, cx)
-                                })),
+                                .on_click(cx.listener(|this, _, w, cx| this.action(ThreadAction::List, w, cx))),
                         )
                         .child(
                             div()
@@ -2293,12 +2180,7 @@ impl Render for AgentSurface {
                                         .text_size(px(12.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_ellipsis()
-                                        .child(
-                                            state
-                                                .title
-                                                .clone()
-                                                .unwrap_or_else(|| "New thread".into()),
-                                        ),
+                                        .child(state.title.clone().unwrap_or_else(|| "New thread".into())),
                                 )
                                 .when_some(folder_label, |d, folder| {
                                     d.child(
@@ -2328,9 +2210,7 @@ impl Render for AgentSurface {
                                     .text_size(px(11.))
                                     .text_color(rgb(p.text))
                                     .when(!can_project, |s| s.opacity(0.45))
-                                    .when(can_project, |s| {
-                                        s.cursor_pointer().hover(move |s| s.bg(rgb(p.surface)))
-                                    })
+                                    .when(can_project, |s| s.cursor_pointer().hover(move |s| s.bg(rgb(p.surface))))
                                     .child("Make this a project")
                                     .child(tracked(&self.frame, "make-project".into(), false))
                                     .on_click(cx.listener(move |this, _, w, cx| {
@@ -2426,9 +2306,7 @@ impl Render for AgentSurface {
                         .gap(px(8.))
                         .border_t_1()
                         .border_color(rgb(p.line))
-                        .when_some(menu, |d, menu| {
-                            d.child(self.list_panel(&controller, menu, p, cx))
-                        })
+                        .when_some(menu, |d, menu| d.child(self.list_panel(&controller, menu, p, cx)))
                         .child(
                             div()
                                 .w_full()
@@ -2480,13 +2358,13 @@ impl Render for AgentSurface {
                                             .items_center()
                                             .justify_center()
                                             .when(can_send, |btn| {
-                                                btn.bg(rgb(p.accent))
-                                                    .cursor_pointer()
-                                                    .child(icon("arrow", p.on_accent, 14.))
+                                                btn.bg(rgb(p.accent)).cursor_pointer().child(icon(
+                                                    "arrow",
+                                                    p.on_accent,
+                                                    14.,
+                                                ))
                                             })
-                                            .when(!can_send, |btn| {
-                                                btn.child(icon("arrow", p.muted, 14.))
-                                            })
+                                            .when(!can_send, |btn| btn.child(icon("arrow", p.muted, 14.)))
                                             .child(tracked(&self.frame, "send".into(), false))
                                             .on_click(cx.listener(|this, _, w, cx| {
                                                 this.dispatch_intent(AgentIntent::Enter, w, cx);
