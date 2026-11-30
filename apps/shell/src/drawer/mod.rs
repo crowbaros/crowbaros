@@ -4,6 +4,8 @@
 //! during `Render::render`), plus the shell-side effect executor, summon
 //! gesture handler, and control-socket bounds tracker.
 
+#[cfg(feature = "gallery")]
+pub mod gallery;
 mod render;
 
 use gpui::{layer_shell::*, prelude::*, *};

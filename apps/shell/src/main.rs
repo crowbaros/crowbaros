@@ -37,8 +37,8 @@ use compositor::CompositorClient;
 use events::Event;
 use launcher_client::LauncherClient;
 use ui::{
-    ActivePopover, Assets, BAR_HEIGHT, ClockDisplay, Close, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, DOCK_WIDTH, Model, Next,
-    NextMonth, Open, PrevMonth, Previous, SendMessage, Unlock, close_active_popover, layer,
+    ActivePopover, Assets, BAR_HEIGHT, ClockDisplay, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, DOCK_WIDTH, Model,
+    close_active_popover, layer,
 };
 use unlock::UnlockClient;
 
@@ -239,6 +239,8 @@ fn main() -> anyhow::Result<()> {
         Some("--launcher") => return control_server::send("launcher"),
         Some("--quit") => return control_server::send("quit"),
         Some("--start-session") => return control_server::start_session(),
+        #[cfg(feature = "gallery")]
+        Some("--drawer-gallery") => return drawer::gallery::run(std::env::args().skip(2).collect()),
         Some(_) => {
             anyhow::bail!("Use --version, --list-apps, --launcher, --quit or --start-session")
         }
@@ -298,29 +300,8 @@ fn main() -> anyhow::Result<()> {
         crowbar_ui::load_fonts(cx);
         crowbar_ui::bind_text_input_keys(cx);
         composer::bind(cx);
-        cx.bind_keys([
-            KeyBinding::new("down", Next, Some("ClipboardPicker")),
-            KeyBinding::new("up", Previous, Some("ClipboardPicker")),
-            KeyBinding::new("enter", Open, Some("ClipboardPicker")),
-            KeyBinding::new("escape", Close, Some("ClipboardPicker")),
-            KeyBinding::new("down", Next, Some("Launcher")),
-            KeyBinding::new("up", Previous, Some("Launcher")),
-            KeyBinding::new("tab", Next, Some("Launcher")),
-            KeyBinding::new("shift-tab", Previous, Some("Launcher")),
-            KeyBinding::new("enter", Open, Some("Launcher")),
-            KeyBinding::new("escape", Close, Some("Launcher")),
-            KeyBinding::new("escape", Close, Some("ThemeSwitcher")),
-            KeyBinding::new("escape", Close, Some("QuickSettings")),
-            KeyBinding::new("escape", Close, Some("Calendar")),
-            KeyBinding::new("left", PrevMonth, Some("Calendar")),
-            KeyBinding::new("right", NextMonth, Some("Calendar")),
-            KeyBinding::new("enter", Unlock, Some("Lock")),
-            KeyBinding::new("enter", SendMessage, Some("AgentSurface && !Composer")),
-            KeyBinding::new("tab", Next, Some("AgentSurface")),
-            KeyBinding::new("shift-tab", Previous, Some("AgentSurface")),
-        ]);
+        ui::bind_keys(cx);
 
-        let now = ClockDisplay::now();
         let preferences = launcher_client.appearance().unwrap_or_default();
         log::info!(
             "SHELL appearance theme={:?} wallpaper={:?}",
@@ -328,36 +309,18 @@ fn main() -> anyhow::Result<()> {
             preferences.wallpaper
         );
 
-        let model = cx.new(|_| Model {
-            snapshot: Default::default(),
-            wallpaper: None,
-            preferences,
-            themes: None,
-            active_popover: None,
-            osd: None,
-            quick_status: quick_settings::QuickStatus::default(),
-            osd_state: None,
-            osd_seq: 0,
-            notifications: notifications::Cards::default(),
-            notify_window: None,
-            notify_link,
-            timer: calendar::QuickTimer::default(),
-            lock: None,
-            agent_window: None,
-            mark_overlay: None,
-            agent: agent_controller,
-            agent_tx,
-            agent_view,
-            apps: catalog::discover(),
-            icons: Default::default(),
-            tx,
-            compositor,
-            launcher_client,
-            unlock_client,
-            clock: now.bar,
-            lock_time: now.lock_time,
-            lock_date: now.lock_date,
-            person: lock::person_label(),
+        let model = cx.new(|_| {
+            Model::new(
+                preferences,
+                agent_controller,
+                agent_tx,
+                agent_view,
+                tx,
+                compositor,
+                launcher_client,
+                unlock_client,
+                notify_link,
+            )
         });
 
         cx.open_window(

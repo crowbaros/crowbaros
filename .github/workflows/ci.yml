@@ -248,6 +248,14 @@ jobs:
         if: matrix.project == 'libs/crowbar-ui'
         run: cargo test --locked --all-features
 
+      # The shell's drawer gallery is built only with its feature, which Base
+      # never builds, so it is linted and tested here or nowhere.
+      - name: Drawer gallery
+        if: matrix.project == 'apps/shell'
+        run: |
+          cargo clippy --locked --all-targets --features gallery -- -D warnings
+          cargo test --locked --features gallery
+
   # Base's desktop helpers: the unlock helper, the launcher, the shell's
   # connection, and Ctrl+Alt+Del. Their tests serve real sockets and hash
   # with libcrypt, which the runner has. Then the portal's appearance
