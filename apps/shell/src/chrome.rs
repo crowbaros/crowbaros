@@ -717,6 +717,7 @@ mod tests {
             path: PathBuf::from("/usr/share/applications/foot.desktop"),
             wm_class: "foot".into(),
             keywords: String::new(),
+            icon_name: String::new(),
         };
         let settings = AppEntry {
             id: "com.crowbaros.StudioSettings.desktop".into(),
@@ -725,6 +726,7 @@ mod tests {
             path: PathBuf::from("/usr/share/applications/com.crowbaros.StudioSettings.desktop"),
             wm_class: "com.crowbaros.StudioSettings".into(),
             keywords: String::new(),
+            icon_name: String::new(),
         };
         let foot_client = compositor::Client {
             address: "0x1".into(),

@@ -8,13 +8,15 @@
 //! 0032), as an app would on any desktop. It takes requests only from the
 //! shell's user ID. Read-only requests give the shell the person's saved
 //! appearance, Input, and Power preferences and bounded wallpaper pixels from
-//! fixed filenames, and quick-control requests drive audio, Wi-Fi, Bluetooth,
-//! backlight, themes (ADR 0038), and power.
+//! fixed filenames, and the person's launcher entries with the icons launcher
+//! entries name, drawn into bounded pixels (ADR 0040). Quick-control requests
+//! drive audio, Wi-Fi, Bluetooth, backlight, themes (ADR 0038), and power.
 //!
 //! Before it serves, it starts the person's session bus (ADR 0041), and it
 //! keeps it running.
 
 pub(crate) mod app;
+pub(crate) mod launcher_entries;
 mod person_state;
 mod quick_controls;
 mod session_bus;
@@ -94,6 +96,7 @@ enum Request {
     },
     InputPreferences {},
     PowerPreferences {},
+    LauncherEntries {},
     Launch {
         desktop: String,
     },
@@ -145,6 +148,9 @@ fn dispatch(
         }
         Request::PowerPreferences {} => {
             Ok(json!({"ok": true, "preferences": person_state::preferences(&person.dir, person.uid, "power.json")?}))
+        }
+        Request::LauncherEntries {} => {
+            launcher_entries::reply(&launcher_entries::Places::for_person(person), &app::app_path(person))
         }
         Request::Launch { desktop } => {
             let entry = app::desktop_path(&desktop)?;
@@ -498,6 +504,31 @@ mod tests {
             std::fs::write(home.folder().join("appearance.json"), "{}").unwrap();
             let (reply, _) = ask(request.as_bytes(), SHELL_UID, &person);
             assert_eq!(reply["ok"], false);
+        }
+    }
+
+    #[test]
+    fn the_shell_alone_reads_the_persons_launcher_entries_and_names_no_path() {
+        let home = Home::new();
+        let person = person(home.path());
+        let entry = home.path().join(".local/share/applications/mine.desktop");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=Mine\nExec=true\n").unwrap();
+        let (reply, ran) = ask(b"{\"op\":\"launcher_entries\"}\n", SHELL_UID, &person);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["entries"][0]["id"], "mine.desktop");
+        assert_eq!(reply["entries"][0]["path"], entry.to_str().unwrap());
+        assert!(reply.to_string().len() < launcher_entries::MAX_REPLY_BYTES);
+        assert!(ran.is_empty());
+        for (line, peer) in [
+            (json!({"op": "launcher_entries"}), SHELL_UID + 1),
+            (json!({"op": "launcher_entries", "path": "/etc"}), SHELL_UID),
+            (json!({"op": "launcher_entries", "home": "/root"}), SHELL_UID),
+        ] {
+            let (reply, ran) = ask(format!("{line}\n").as_bytes(), peer, &person);
+            assert_eq!(reply["ok"], false, "{line}");
+            assert!(reply.get("entries").is_none());
+            assert!(ran.is_empty());
         }
     }
 

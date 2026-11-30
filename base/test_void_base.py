@@ -1198,6 +1198,92 @@ class SessionBusChecks(unittest.TestCase):
                          [f'/run/user/{me}', 'unix:path=/tmp/mine'])
 
 
+class PersonEntriesCheck(unittest.TestCase):
+    """The launcher gives the shell the person's own launcher entries and
+    their icons (ADR 0040)."""
+
+    NAME = "the launcher service gives the shell an entry in the person's home, with its icon, and no one else"
+    GOOD = ("shell-entry 1 /home/crowbar/.local/share/applications/crowbar-check.desktop\n"
+            "shell-icon 48 9216 ff0000ff\n"
+            "root refused Only the shell may make a request\n"
+            "person error [Errno 13] Permission denied\n"
+            "gone-entry 0\n")
+
+    def setUp(self):
+        self.checks = {name: (command, ok, as_person)
+                       for name, command, ok, *as_person in boot_checks.CHECKS}
+
+    def test_it_runs_as_root_writes_as_the_person_and_asks_as_the_shell(self):
+        command, _, as_person = self.checks[self.NAME]
+        self.assertEqual(as_person, [])
+        self.assertIn('chpst -u "$u" sh -c', command)
+        self.assertIn("entries crowbar-shell", command)
+        self.assertIn('chpst -u "$u" rm -f "$a/crowbar-check.desktop"', command)
+        self.assertLess(command.index("rm -f"), command.index("gone-entry"))
+
+    def test_an_entry_listed_with_its_icon_and_refused_to_others_passes(self):
+        self.assertTrue(self.checks[self.NAME][1](self.GOOD))
+
+    def test_anything_less_fails(self):
+        ok = self.checks[self.NAME][1]
+        for old, new in [
+            ("shell-entry 1 ", "shell-entry 0 "),
+            ("/home/crowbar/.local/share/applications/", "/home/crowbar/elsewhere/"),
+            ("shell-icon 48 9216 ff0000ff", "shell-icon 0 0 "),
+            ("ff0000ff", "00000000"),
+            ("root refused Only the shell may make a request", "root entry 1 /x"),
+            ("person error [Errno 13] Permission denied", "person entry 1 /x"),
+            ("gone-entry 0", "gone-entry 1"),
+            ("shell-entry 1 /home/crowbar/.local/share/applications/crowbar-check.desktop\n", ""),
+        ]:
+            self.assertFalse(ok(self.GOOD.replace(old, new)), new)
+        self.assertFalse(ok("shell-error [Errno 2] No such file or directory\n"))
+        self.assertFalse(ok(""))
+
+    def test_the_guests_question_reads_a_reply_as_the_check_expects(self):
+        """The guest's Python, run here against a stand-in for the launcher."""
+        import base64
+        import socket
+        import threading
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            path = os.path.join(folder, "socket")
+            server = socket.socket(socket.AF_UNIX)
+            server.bind(path)
+            server.listen(2)
+            server.settimeout(30)
+            red = bytes([255, 0, 0, 255]) * (48 * 48)
+            replies = [
+                {"ok": True, "omitted": 0, "icons": {"crowbar-check": {
+                    "width": 48, "height": 48, "rgba": base64.b64encode(red).decode()}},
+                 "entries": [{"id": "crowbar-check.desktop", "path": "/home/x/.local/share/applications/"
+                              "crowbar-check.desktop", "text": "", "available": True}]},
+                {"ok": False, "error": "Only the shell may make a request"},
+            ]
+            asked = []
+
+            def serve():
+                for n, reply in enumerate(replies):
+                    connection, _ = server.accept()
+                    with connection:
+                        # The shell is answered once it asks; anyone else at once,
+                        # and the connection closed, as the service does.
+                        if n == 0:
+                            asked.append(connection.recv(4096))
+                        connection.sendall(json.dumps(reply).encode() + b"\n")
+
+            thread = threading.Thread(target=serve)
+            thread.start()
+            run = lambda: subprocess.run(
+                ["python3", "-c", boot_checks.ENTRIES_ASK, path, boot_checks.CHECK_ENTRY, "crowbar-check"],
+                capture_output=True, text=True, timeout=30).stdout
+            self.assertEqual(run(), "entry 1 /home/x/.local/share/applications/crowbar-check.desktop\n"
+                                    "icon 48 9216 ff0000ff\n")
+            self.assertEqual(run(), "refused Only the shell may make a request\n")
+            thread.join()
+            server.close()
+        self.assertEqual(asked, [b'{"op":"launcher_entries"}\n'])
+
+
 class PortalChecks(unittest.TestCase):
     """The portal, its GTK backend, and ours (ADR 0041)."""
 

@@ -139,6 +139,20 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::Apps(catalog) => {
+                let gone = model.update(cx, |m, _| {
+                    m.apps = catalog.apps;
+                    ui::next_icons(&mut m.icons, catalog.icons)
+                });
+                for image in gone {
+                    cx.drop_image(image, None);
+                }
+                if let Some(ActivePopover::Launcher(w)) = model.read(cx).active_popover {
+                    let apps = model.read(cx).apps.clone();
+                    let _ = w.update(cx, |v, _, cx| v.set_apps(apps, cx));
+                }
+                refresh = true;
+            }
             Event::Launch(result) => {
                 if let Some(ActivePopover::Launcher(w)) = model.read(cx).active_popover {
                     match result {
@@ -335,6 +349,7 @@ fn main() -> anyhow::Result<()> {
             agent_tx,
             agent_view,
             apps: catalog::discover(),
+            icons: Default::default(),
             tx,
             compositor,
             launcher_client,
@@ -391,6 +406,9 @@ fn main() -> anyhow::Result<()> {
             },
         )
         .expect("Dock layer");
+
+        // The person's entries, which only Base's launcher service can read.
+        catalog::refresh(model.read(cx).launcher_client.clone(), model.read(cx).tx.clone());
 
         let events_model = model.clone();
         cx.spawn(async move |cx| {

@@ -8,8 +8,10 @@ use anyhow::{Context, Result, bail};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -28,6 +30,68 @@ pub const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Th
 
 const DEFAULT_MAX_REPLY_BYTES: usize = 65537;
 const THEMES_MAX_REPLY_BYTES: usize = 512 * 1024;
+/// The launcher service's `launcher_entries::MAX_REPLY_BYTES`.
+const ENTRIES_MAX_REPLY_BYTES: usize = 4 << 20;
+/// The launcher service's `launcher_entries::ICON_EDGE`: each icon is a
+/// square this many pixels on a side.
+pub const ICON_EDGE: usize = 48;
+
+/// One of the person's launcher entries, as the launcher service read it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+pub struct PersonEntry {
+    /// Its file name, which is its ID.
+    pub id: String,
+    /// Its full path, by which the launcher service starts it. None for a hidden one.
+    #[serde(default)]
+    pub path: PathBuf,
+    /// Its text. None for a hidden one.
+    #[serde(default)]
+    pub text: String,
+    /// Whether the launcher does not list it: it is hidden, kept from display,
+    /// or its `TryExec` program is not on the person's `PATH`. It still takes
+    /// the place of a system entry of its ID.
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// The person's launcher entries, and the icons launcher entries name, drawn.
+#[derive(Clone, Debug, Default)]
+pub struct PersonEntries {
+    pub entries: Vec<PersonEntry>,
+    /// Each icon's straight RGBA pixels, `ICON_EDGE` on a side, by the
+    /// `Icon=` value that names it.
+    pub icons: HashMap<String, Arc<Vec<u8>>>,
+}
+
+#[derive(serde::Deserialize)]
+struct WireIcon {
+    width: usize,
+    height: usize,
+    rgba: String,
+}
+
+#[derive(serde::Deserialize)]
+struct WireEntries {
+    entries: Vec<PersonEntry>,
+    icons: HashMap<String, WireIcon>,
+}
+
+fn person_entries(reply: Value) -> Result<PersonEntries> {
+    let wire: WireEntries = serde_json::from_value(reply)?;
+    let icons = wire
+        .icons
+        .into_iter()
+        .filter_map(|(name, icon)| {
+            let rgba = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, icon.rgba).ok()?;
+            let square = icon.width == ICON_EDGE && icon.height == ICON_EDGE;
+            (square && rgba.len() == ICON_EDGE * ICON_EDGE * 4).then(|| (name, Arc::new(rgba)))
+        })
+        .collect();
+    Ok(PersonEntries {
+        entries: wire.entries,
+        icons,
+    })
+}
 
 /// Typed client for Base's launcher socket. Cheap to clone and injectable in
 /// tests without mutating process environment variables.
@@ -90,6 +154,16 @@ impl LauncherClient {
         let bytes = crowbar_fs::read_regular_bounded(&path, 65_536).ok()?;
         let p: Preferences = serde_json::from_slice(&bytes).ok()?;
         (p.schema_version == 1).then_some(p)
+    }
+
+    /// The person's launcher entries and the icons launcher entries name,
+    /// through the launcher socket on Base. A same-user development session
+    /// has none here: the catalog reads that account's own entries itself.
+    pub fn launcher_entries(&self) -> Result<PersonEntries> {
+        if !self.is_configured() {
+            return Ok(PersonEntries::default());
+        }
+        person_entries(self.request_bounded(json!({ "op": "launcher_entries" }), ENTRIES_MAX_REPLY_BYTES)?)
     }
 
     /// Reads the installed theme catalog and active theme through the launcher.
@@ -492,5 +566,66 @@ mod tests {
         let got_data = client.wallpaper_data(&got_info.revision).unwrap();
         assert_eq!(got_data, expected_b64);
         assert_eq!(peer.join().unwrap(), ["wallpaper_info", "wallpaper_data"]);
+    }
+
+    #[test]
+    fn the_persons_entries_and_only_whole_square_icons_come_back() {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = PathBuf::from("/tmp").join(format!(
+            "crowbaros-launcher-entries-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("launcher.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let encode = |bytes: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+        let whole = encode(&[7; ICON_EDGE * ICON_EDGE * 4]);
+        let short = encode(&[7; 16]);
+        let peer = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"op": "launcher_entries"})
+            );
+            let reply = json!({"ok": true, "omitted": 0, "entries": [{
+                "id": "mine.desktop", "path": "/home/alex/.local/share/applications/mine.desktop",
+                "text": "[Desktop Entry]\n",
+            }, {"id": "gone.desktop", "hidden": true}], "icons": {
+                "mine": {"width": 48, "height": 48, "rgba": whole},
+                "short": {"width": 48, "height": 48, "rgba": short},
+                "wide": {"width": 96, "height": 24, "rgba": whole},
+                "junk": {"width": 48, "height": 48, "rgba": "%%%"},
+            }});
+            let mut out = serde_json::to_vec(&reply).unwrap();
+            out.push(b'\n');
+            (&stream).write_all(&out).unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+        });
+        let got = LauncherClient::with_socket(path).launcher_entries().unwrap();
+        peer.join().unwrap();
+        assert_eq!(
+            got.entries,
+            [
+                PersonEntry {
+                    id: "mine.desktop".into(),
+                    path: "/home/alex/.local/share/applications/mine.desktop".into(),
+                    text: "[Desktop Entry]\n".into(),
+                    hidden: false,
+                },
+                PersonEntry {
+                    id: "gone.desktop".into(),
+                    hidden: true,
+                    ..Default::default()
+                }
+            ]
+        );
+        assert_eq!(got.icons.keys().collect::<Vec<_>>(), ["mine"]);
+        assert_eq!(got.icons["mine"].len(), ICON_EDGE * ICON_EDGE * 4);
+        assert!(LauncherClient::default().launcher_entries().unwrap().entries.is_empty());
     }
 }

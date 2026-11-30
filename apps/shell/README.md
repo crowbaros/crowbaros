@@ -61,6 +61,21 @@ historical behavior evidence, not a current Fedora workflow.
   `Left`/`Right` month navigation, `Escape`/click-outside dismissal, and a quick
   timer.
 - Applications search supports keyboard navigation; closing the launcher returns focus.
+- The launcher lists the system's launcher entries and the person's own, in
+  `~/.local/share/applications`, which Base's launcher service reads for the
+  shell ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
+  A person's entry takes the place of a system entry of the same ID. The
+  shell reads both again on a thread of its own each time the launcher
+  opens, and the list it had shows until then, so a new entry appears without
+  a restart. Base's own apps keep the shell's icons. Any other entry is drawn
+  with the icon its `Icon=` names, which the launcher service looks up and
+  draws into 48 by 48 pixels, so the shell decodes no image file; an entry
+  with no icon it can draw gets the generic one, as does one whose icon the
+  service has not had time to draw yet, until a later opening. Base's own
+  apps are known by their exact IDs, so no other app's entry takes their
+  icons by its name. In a same-user session with
+  no launcher service, the catalog reads that account's own entries, and they
+  get the generic icon.
 - Workspace and window focus requests go over the compositor's control
   channel, and the compositor tells the shell of each change to the windows
   and workspaces as it happens, so the bar shows it at once.

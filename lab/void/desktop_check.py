@@ -21,7 +21,7 @@ if str(HERE) not in sys.path:
 
 import desktop_session  # noqa: E402
 import guest  # noqa: E402
-from scenarios import agent_surface, agent_threads, apps, fulcrum, notifications, portal, shell  # noqa: E402
+from scenarios import agent_surface, agent_threads, apps, fulcrum, launcher_entries, notifications, portal, shell  # noqa: E402
 
 void_base = guest.void_base
 
@@ -63,8 +63,18 @@ def run_portal(session, built):
     portal.portal(session)
 
 
+def run_launcher_entries(session, built):
+    """Unlock, and run the person's launcher entry alone (`--only launcher`)."""
+    session.qmp = session.guest.qmp()
+    session.ready()
+    session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
+    session.unlock()
+    session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
+    launcher_entries.launcher_entries(session)
+
+
 # What `--only` may run in place of the whole suite.
-ONLY = {'portal': run_portal}
+ONLY = {'portal': run_portal, 'launcher': run_launcher_entries}
 
 
 def main():
