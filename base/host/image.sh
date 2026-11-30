@@ -96,6 +96,10 @@ install -m 755 "$DESKTOP/compositor-finish" "$R/etc/sv/crowbar-compositor/finish
 for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$path")"; done
 # OpenCode, the bundled harness (ADR 0036), installed unchanged on PATH.
 install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
+# The recipes crowbar-install ships (ADR 0040), owned by root. A person's own
+# in ~/.config/crowbaros/recipes take the place of one of the same name.
+install -d "$R/usr/share/crowbaros/recipes"
+install -m 644 "$REPO_ROOT"/crowbar-install/recipes/*.toml "$R/usr/share/crowbaros/recipes/"
 # The four helpers are one program, which takes the name it runs by.
 for helper in unlock launcher shell-connect ctrl-alt-del; do
   ln -sfn crowbar-helpers "$R/usr/local/bin/crowbar-$helper"

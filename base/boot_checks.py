@@ -769,6 +769,51 @@ def opencode_stub_turn_ok(out):
             and only(lines, "idle-after") == "none")
 
 
+def crowbar_install_works(out):
+    """Whether the crowbar-install check saw, as the person: the shipped Codex
+    recipe owned by root; a stand-in tool installed from the person's own
+    recipe, with no password asked, its origin and SHA-256 shown, the check
+    passed, and no signature said to be checked; the tool linked into
+    `~/.local/bin` from its folder under `~/.local/share/crowbaros/apps`, and
+    run; `--list` showing the version the tool reports; `--remove` taking the
+    link and the folder and leaving the tool's own data; and a name with no
+    recipe answered with Void carrying it."""
+    lines = labelled(out)
+    install = [line.strip() for line in lines.get("install-out", [])]
+    home = only(lines, "home") or ""
+    shown = next((i for i, line in enumerate(install) if line.startswith("SHA-256: ")), None)
+    fetched = next((i for i, line in enumerate(install) if line.startswith("Downloading ")), None)
+    return (only(lines, "uid") == str(image.PERSON_UID)
+            and only(lines, "shipped") == "root 644"
+            and only(lines, "install-rc") == "0"
+            and any(line.startswith("Using your recipe ") for line in install)
+            and any(line.startswith("Origin:  http://127.0.0.1:") for line in install)
+            and any(re.fullmatch(r"SHA-256: [0-9a-f]{64} \(GitHub's digest of the file\)", line)
+                    for line in install)
+            and shown is not None and fetched is not None and shown < fetched
+            and "The download matches its SHA-256." in install
+            and any(line.startswith("No signature was checked") for line in install)
+            and not any("password" in line.lower() for line in install)
+            and only(lines, "run") == "crowbar-check-tool 1.0.0"
+            and bool(home)
+            and only(lines, "link") == f"{home}/.local/share/crowbaros/apps/crowbar-check-tool/tool"
+            and only(lines, "list") == "crowbar-check-tool  crowbar-check-tool 1.0.0"
+            and only(lines, "remove-rc") == "0"
+            and "left" not in lines
+            and only(lines, "data") == "kept"
+            and (only(lines, "void") or "").startswith("Void's repositories carry ripgrep")
+            and only(lines, "done") == "")
+
+
+def crowbar_install_refuses_root(out):
+    """Whether crowbar-install, run as root, refused, and said why."""
+    lines = labelled(out)
+    return only(lines, "rc") == "1" and "never as root" in " ".join(lines.get("crowbar-install:", []))
+
+
+CROWBAR_INSTALL_CHECK = (rootfs.HERE / "checks/crowbar_install_check.sh").read_text()
+
+
 OPENCODE_STUB_CHECK_PATH = rootfs.HERE / "checks/opencode_stub_check.sh"
 OPENCODE_STUB_CHECK = (
     f"PERSON_UID={image.PERSON_UID}\n"
@@ -958,6 +1003,14 @@ CHECKS = [
      "echo \"rg-path $(command -v rg)\"; "
      "echo \"git-path $(command -v git)\"",
      lambda out: opencode_and_tools_installed(out)),
+    # crowbar-install (ADR 0040), as the person over SSH, against a stand-in
+    # release on the guest's loopback address: nothing comes from a vendor.
+    ("crowbar-install installs, lists, and removes a tool as the person, from a stand-in release",
+     CROWBAR_INSTALL_CHECK,
+     lambda out: crowbar_install_works(out), "person"),
+    ("crowbar-install refuses to run as root",
+     "/usr/local/bin/crowbar-install --list 2>&1; echo \"rc $?\"",
+     lambda out: crowbar_install_refuses_root(out)),
     ("OpenCode answers through Lever against the stub Model, asks before a command, and runs it as the person once answered",
      OPENCODE_STUB_CHECK,
      lambda out: opencode_stub_turn_ok(out)),

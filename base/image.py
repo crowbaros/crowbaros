@@ -26,6 +26,7 @@ PROJECTS = [
     ("apps/studio-settings", ""), ("base/helpers", "helpers"), ("lever", "lever"),
     ("base/portal", "portal"),
     ("base/notify", "notify"),
+    ("crowbar-install", "install"),
 ]
 # The programs the image holds, and the project each comes from. The probe is
 # Fulcrum's test client. The helpers are the desktop's four helpers in one
@@ -41,6 +42,7 @@ PROGRAMS = {
     "crowbar-agent": "lever",
     "crowbar-portal": "base/portal",
     "crowbar-notify": "base/notify",
+    "crowbar-install": "crowbar-install",
 }
 
 # What the host needs, as (command or file, the Arch package that provides it).
