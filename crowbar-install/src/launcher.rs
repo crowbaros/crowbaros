@@ -35,13 +35,20 @@ pub fn files(home: &Home, app: &str, entry: String, icons: Vec<Icon>) -> Files {
 /// is one the app's record names. Anything else is the person's, or
 /// another app's, and is left as it is.
 /// A folder on the way that is a symbolic link is refused.
+/// A file the record names counts as the app's only while it is a file: a
+/// link or a folder put there since is someone's, and refuses the install
+/// before anything is put in place.
 pub fn check_free(home: &Home, files: &Files, ours: &[PathBuf]) -> Result<(), String> {
     for (relative, _) in files {
         let (folder, name) = split(relative);
-        let there = beneath::dir(home.root(), folder, false)?.is_some_and(|dir| dir.kind(name).is_some());
-        if there && !ours.contains(relative) {
+        let there = beneath::dir(home.root(), folder, false)?.and_then(|dir| dir.kind(name));
+        let free = match there {
+            None => true,
+            Some(kind) => kind == beneath::Kind::File && ours.contains(relative),
+        };
+        if !free {
             return Err(format!(
-                "{} is there already and is not this app's, so it is left as it is",
+                "{} is there already and is not this app's, so it is left as it is, and nothing is installed",
                 home.show(&home.join(relative))
             ));
         }
@@ -84,7 +91,8 @@ pub fn remove(home: &Home, recorded: &[PathBuf]) -> Result<usize, String> {
         let Some(dir) = beneath::dir(home.root(), folder, false)? else {
             continue;
         };
-        if dir.kind(name).is_some_and(|kind| kind != beneath::Kind::Dir) && dir.remove_file(name)? {
+        // The app's file alone: a link or a folder put there since is someone's.
+        if dir.kind(name) == Some(beneath::Kind::File) && dir.remove_file(name)? {
             removed += 1;
         }
     }

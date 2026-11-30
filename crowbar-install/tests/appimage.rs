@@ -502,3 +502,59 @@ fn a_folder_put_where_an_icon_was_is_left_when_a_release_drops_that_icon() {
     );
     assert!(person.ok(&["--list"]).contains("t3-code  0.1.14"));
 }
+
+/// Puts something of the person's at the 64 icon's place: a link to a file
+/// of theirs, or a folder holding one.
+fn persons_own_at_icon(person: &Person, as_link: bool) -> PathBuf {
+    let theirs = person.root.join("theirs.png");
+    std::fs::write(&theirs, "the person's").unwrap();
+    std::fs::remove_file(person.at(ICON_64)).unwrap();
+    if as_link {
+        std::os::unix::fs::symlink(&theirs, person.at(ICON_64)).unwrap();
+    } else {
+        std::fs::create_dir_all(person.at(ICON_64)).unwrap();
+        std::fs::write(person.at(ICON_64).join("inside"), "the person's").unwrap();
+    }
+    theirs
+}
+
+#[test]
+fn a_link_or_a_folder_where_a_kept_icon_goes_refuses_the_reinstall_and_both_stay() {
+    for as_link in [true, false] {
+        let person = Person::new();
+        person.stand_in.publish(appimage("0.1.13"), None);
+        person.ok(&["t3-code"]);
+        let entry_before = std::fs::read_to_string(person.at(ENTRY)).unwrap();
+        let theirs = persons_own_at_icon(&person, as_link);
+        // The next release has the 64 icon too.
+        person.stand_in.publish(appimage("0.1.14"), None);
+        let out = person.fails(&["t3-code"]);
+        assert!(
+            out.contains("t3-code.png is there already and is not this app's"),
+            "{as_link}: {out}"
+        );
+        if as_link {
+            assert_eq!(std::fs::read_link(person.at(ICON_64)).unwrap(), theirs);
+        } else {
+            assert_eq!(
+                std::fs::read_to_string(person.at(ICON_64).join("inside")).unwrap(),
+                "the person's"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "the person's");
+        assert_eq!(std::fs::read_to_string(person.at(ENTRY)).unwrap(), entry_before);
+        assert!(person.ok(&["--list"]).contains("t3-code  0.1.13"), "{as_link}");
+    }
+}
+
+#[test]
+fn remove_leaves_a_link_of_the_person_s_at_a_launcher_place() {
+    let person = Person::new();
+    person.stand_in.publish(appimage("0.1.13"), None);
+    person.ok(&["t3-code"]);
+    let theirs = persons_own_at_icon(&person, true);
+    person.ok(&["--remove", "t3-code"]);
+    assert_eq!(std::fs::read_link(person.at(ICON_64)).unwrap(), theirs);
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "the person's");
+    assert!(!person.at(ENTRY).exists());
+}

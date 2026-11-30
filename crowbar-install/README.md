@@ -305,7 +305,9 @@ entry = "t3code.desktop"
 - **Named for the app.** The entry and icons are named for the recipe, not
   as the vendor names them, so two apps' files never meet. A file already at
   one of those paths that is not this app's is left as it is, and the
-  install is refused before anything is put in place.
+  install is refused before anything is put in place. One of the app's own
+  is the app's only while it is a file: a link or a folder put in its place
+  since refuses the install too, and `--remove` leaves it.
 - **A path the entry cannot hold.** `Exec` names the AppImage by its full
   path. A path with a space or another character the Desktop Entry
   Specification reserves is put in double quotes. A path that would need an
