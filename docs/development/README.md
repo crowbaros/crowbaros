@@ -9,6 +9,7 @@ The [Fedora workflow](../archive/fedora-workflow/README.md) is archived.
 | [local-vms.md](local-vms.md) | Current Void environments, direct Cargo builds, and remaining integration tasks |
 | [gpu-vulkan.md](gpu-vulkan.md) | Graphics evidence and boundaries for Void qualification |
 | [Void desktop acceptance](void-desktop-smoke-2026-11-15.md) | 37 passing checks for the desktop and Settings, as they were on that date |
+| [Desktop services record](desktop-services-validation-2026-11-29.md) | An Electron desktop app from a vendor on Base, with each failure ADR 0041 recorded now passing: the session bus, the keyring, notifications, the portal's appearance, and an attached picker |
 | [Fedora retirement acceptance](fedora-retirement-completion-2026-11-15.md) | Post-retirement desktop/Base checks and preservation audit |
 | [Fedora retirement preparation](fedora-retirement-2026-11-15.md) | Earlier archive preservation and build checks, recorded before desktop acceptance |
 | [Radeon 610M record](../research/fulcrum-radeon-610m-2026-11-20.md) | The same machine with its integrated Radeon, on Mesa: the desktop flow, the GPU, the cursor plane, the monitor, and suspend |
