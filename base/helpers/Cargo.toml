@@ -14,7 +14,11 @@ path = "src/main.rs"
 base64 = "0.22"
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
+# The PNG decoder for an icon a launcher entry names.
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
 # Peer credentials, accounts, and dropping root: what std does not offer.
 libc = "0.2"
+# Draws an SVG icon a launcher entry names, with no fonts and no images it links to.
+resvg = { version = "=0.45.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

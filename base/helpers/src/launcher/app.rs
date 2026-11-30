@@ -38,6 +38,14 @@ pub fn system_locale(path: &Path) -> String {
         .unwrap_or_else(|| "C.UTF-8".into())
 }
 
+/// The `PATH` an app gets: the person's own programs first.
+pub fn app_path(person: &Account) -> String {
+    format!(
+        "{}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin",
+        person.dir.display()
+    )
+}
+
 /// What a login gives the person, and what the desktop adds, with the
 /// session bus the launcher keeps for them.
 pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> {
@@ -52,10 +60,7 @@ pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> 
         ("USER", person.name.clone()),
         ("LOGNAME", person.name.clone()),
         ("SHELL", shell.into()),
-        (
-            "PATH",
-            format!("{home}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin"),
-        ),
+        ("PATH", app_path(person)),
         ("LANG", locale.into()),
         ("XDG_RUNTIME_DIR", format!("/run/user/{}", person.uid)),
         ("DBUS_SESSION_BUS_ADDRESS", session_bus::address(person.uid)),

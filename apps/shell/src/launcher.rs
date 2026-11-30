@@ -7,8 +7,8 @@ use gpui::{layer_shell::*, prelude::*, *};
 use crate::{
     catalog::{self, AppEntry},
     ui::{
-        ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if, close_active_popover, icon, layer,
-        palette_keycap,
+        ActivePopover, Close, Model, Next, Open, Previous, app_icon, clear_active_popover_if, close_active_popover,
+        icon, layer, palette_keycap,
     },
 };
 
@@ -32,6 +32,15 @@ impl Launcher {
             .into_iter()
             .map(|i| self.apps[i].clone())
             .collect()
+    }
+
+    /// Lists the apps read again, keeping the selection in range.
+    pub fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
+        if apps != self.apps {
+            self.apps = apps;
+            self.selected = self.selected.min(self.results().len().saturating_sub(1));
+            cx.notify();
+        }
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -81,6 +90,7 @@ impl Launcher {
 impl Render for Launcher {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
+        let icons = self.model.read(cx).icons.clone();
         let calculation = crowbar_calc::launcher_result(&self.query);
         let is_math = calculation.is_some();
         let math_ready = matches!(calculation, Some(Ok(_)));
@@ -239,7 +249,12 @@ impl Render for Launcher {
                                                 )
                                             })
                                             .child(div().size(px(28.)).flex().items_center().justify_center().child(
-                                                icon(app.icon(), if is_selected { p.focus } else { p.muted }, 20.),
+                                                app_icon(
+                                                    &app,
+                                                    &icons,
+                                                    if is_selected { p.focus } else { p.muted },
+                                                    20.,
+                                                ),
                                             ))
                                             .child(
                                                 div()
@@ -403,8 +418,12 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
     }
     close_active_popover(&model, cx);
     log::info!("SHELL launcher open=true");
-    let apps = catalog::discover();
-    model.update(cx, |m, _| m.apps = apps.clone());
+    // The list it had, at once, and the one read again when that comes.
+    let (apps, client, tx) = {
+        let m = model.read(cx);
+        (m.apps.clone(), m.launcher_client.clone(), m.tx.clone())
+    };
+    catalog::refresh(client, tx);
     let model2 = model.clone();
     let result = cx.open_window(
         layer(

@@ -35,6 +35,8 @@ pub enum Event {
     Quit,
     Snapshot(crate::compositor::Snapshot),
     Launch(Result<(), String>),
+    /// The launcher's entries and icons, read again.
+    Apps(crate::catalog::Catalog),
     /// Launching the Agent's sign-in desktop entry through Base's launcher service.
     AgentLaunch(Result<(), String>),
     /// The unlock helper's answer to the person's password: `Ok` once the

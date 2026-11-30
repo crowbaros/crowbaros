@@ -5,6 +5,7 @@
 use gpui::{layer_shell::*, prelude::*, *};
 use std::{
     borrow::Cow,
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -66,6 +67,57 @@ impl AssetSource for Assets {
 
 pub fn icon(name: &'static str, color: u32, size: f32) -> Svg {
     svg().path(name).size(px(size)).text_color(rgb(color))
+}
+
+/// An app's icon: the shell's own for one of Base's apps, in `color`; the
+/// one its entry names, in its own colours; or the generic one.
+pub fn app_icon(app: &catalog::AppEntry, icons: &Icons, color: u32, size: f32) -> AnyElement {
+    if let Some(name) = app.builtin_icon() {
+        return icon(name, color, size).into_any_element();
+    }
+    match icons.get(&app.icon_name) {
+        Some((_, image)) => img(image.clone()).size(px(size)).into_any_element(),
+        None => icon("application", color, size).into_any_element(),
+    }
+}
+
+/// The icons launcher entries name, each with the pixels it was made from,
+/// by the `Icon=` value that names it.
+pub type Icons = HashMap<String, (Arc<Vec<u8>>, Arc<RenderImage>)>;
+
+/// The image for straight RGBA pixels `ICON_EDGE` on a side.
+fn icon_image(rgba: &[u8]) -> Arc<RenderImage> {
+    let edge = launcher_client::ICON_EDGE as u32;
+    let mut bgra = rgba.to_vec();
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let pixels =
+        image::RgbaImage::from_raw(edge, edge, bgra).expect("the client checked each icon's size");
+    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+}
+
+/// Takes the icons of a new catalog, keeping each image whose pixels have
+/// not changed. Returns the images no longer used, to be dropped.
+pub fn next_icons(
+    current: &mut Icons,
+    new: HashMap<String, Arc<Vec<u8>>>,
+) -> Vec<Arc<RenderImage>> {
+    let mut old = std::mem::take(current);
+    let mut gone = Vec::new();
+    for (name, rgba) in new {
+        let image = match old.remove(&name) {
+            Some((was, image)) if was == rgba => image,
+            Some((_, image)) => {
+                gone.push(image);
+                icon_image(&rgba)
+            }
+            None => icon_image(&rgba),
+        };
+        current.insert(name, (rgba, image));
+    }
+    gone.extend(old.into_values().map(|(_, image)| image));
+    gone
 }
 
 pub fn asset(name: &str) -> PathBuf {
@@ -253,6 +305,8 @@ pub struct Model {
     pub agent_tx: Option<agent::CommandSender>,
     pub agent_view: Arc<Mutex<agent::AgentViewSnapshot>>,
     pub apps: Vec<catalog::AppEntry>,
+    /// The icons the apps' entries name, drawn by Base's launcher service.
+    pub icons: Icons,
     pub tx: events::Sender,
     pub compositor: compositor::CompositorClient,
     pub launcher_client: launcher_client::LauncherClient,
@@ -294,7 +348,30 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::close_popover_slot;
+    use super::{Icons, close_popover_slot, next_icons};
+    use crate::launcher_client::ICON_EDGE;
+    use std::{collections::HashMap, sync::Arc};
+
+    #[test]
+    fn an_icon_is_made_once_and_dropped_when_it_changes_or_goes() {
+        let pixels = |v: u8| Arc::new(vec![v; ICON_EDGE * ICON_EDGE * 4]);
+        let mut icons = Icons::new();
+        let catalog = |list: &[(&str, u8)]| -> HashMap<String, Arc<Vec<u8>>> {
+            list.iter()
+                .map(|(name, v)| (name.to_string(), pixels(*v)))
+                .collect()
+        };
+        assert!(next_icons(&mut icons, catalog(&[("a", 1), ("b", 2)])).is_empty());
+        let (a, b) = (icons["a"].1.clone(), icons["b"].1.clone());
+        // The same pixels, read again: the same images.
+        assert!(next_icons(&mut icons, catalog(&[("a", 1), ("b", 2)])).is_empty());
+        assert!(Arc::ptr_eq(&icons["a"].1, &a));
+        let gone = next_icons(&mut icons, catalog(&[("a", 3)]));
+        assert_eq!(gone.len(), 2);
+        assert!(gone.iter().any(|g| Arc::ptr_eq(g, &a)) && gone.iter().any(|g| Arc::ptr_eq(g, &b)));
+        assert!(!Arc::ptr_eq(&icons["a"].1, &a));
+        assert_eq!(icons.len(), 1);
+    }
 
     #[test]
     fn close_popover_slot_keeps_slot_visible_during_view_close_and_clears_stale_handles() {

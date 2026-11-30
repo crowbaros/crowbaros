@@ -364,6 +364,65 @@ def only_the_person_reaches_the_session_bus(out):
         only(lines, label) == "0" for label in ("root", "shell", "compositor"))
 
 
+# The launcher service's socket, where the shell asks for the person's
+# launcher entries and the icons they name (ADR 0040).
+LAUNCH_SOCKET = "/run/crowbar-launch/socket"
+# The check's own entry, and its icon, a red square, in the person's home.
+CHECK_ENTRY = "crowbar-check.desktop"
+CHECK_ENTRY_TEXT = ("[Desktop Entry]\nType=Application\nName=Crowbar Check\n"
+                    "Exec=/usr/bin/true\nIcon=crowbar-check\n")
+CHECK_ICON = ('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">'
+              '<rect width="16" height="16" fill="#ff0000"/></svg>')
+# The icon square's side, as the launcher service draws each icon.
+ICON_EDGE = 48
+# As an account: asks the launcher for its entries and prints `entry` with
+# how many are the check's and its path, `icon` with the check's icon's side,
+# its length, and its centre pixel in hexadecimal, or `refused` and why.
+ENTRIES_ASK = """
+import base64, json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(10)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b'{"op":"launcher_entries"}\\n')
+    data = b""
+    while more := s.recv(65536):
+        data += more
+except OSError as error:
+    print("error", error)
+    sys.exit()
+reply = json.loads(data)
+if not reply.get("ok"):
+    print("refused", reply.get("error"))
+    sys.exit()
+mine = [e["path"] for e in reply["entries"] if e["id"] == sys.argv[2]]
+print("entry", len(mine), *mine)
+icon = reply["icons"].get(sys.argv[3])
+rgba = base64.b64decode(icon["rgba"]) if icon else b""
+at = (icon["width"] * (icon["height"] // 2) + icon["width"] // 2) * 4 if icon else 0
+print("icon", icon["width"] if icon else 0, len(rgba), rgba[at:at + 4].hex())
+"""
+# In the guest, as root: `entries ACCOUNT` asks the launcher as that account.
+ENTRIES_IN_GUEST = (f"entries() {{ chpst -u \"$1\" python3 -c {shlex.quote(ENTRIES_ASK)} "
+                    f"{LAUNCH_SOCKET} {CHECK_ENTRY} crowbar-check 2>&1; }}; ")
+
+
+def person_entries_listed(out):
+    """Whether the launcher gives the shell's account an entry the person
+    wrote in their home, by its full path there, with the icon it names drawn
+    from the person's icon folder; no longer lists the entry once it is
+    removed; refuses root, whose user ID is not the shell's; and is not
+    reached by the person, whom the socket's permissions keep out."""
+    lines = labelled(out)
+    shell = (only(lines, "shell-entry") or "").split()
+    return (len(shell) == 2 and shell[0] == "1" and shell[1].startswith("/home/")
+            and shell[1].endswith(f"/.local/share/applications/{CHECK_ENTRY}")
+            and only(lines, "shell-icon") == f"{ICON_EDGE} {ICON_EDGE * ICON_EDGE * 4} ff0000ff"
+            and only(lines, "root") == "refused Only the shell may make a request"
+            and only(lines, "person") == "error [Errno 13] Permission denied"
+            and only(lines, "gone-entry") == "0")
+
+
 # The portal (ADR 0041), on the person's session bus: the portal's own
 # Settings, which our backend serves, and its file chooser, which GTK's does.
 PORTAL = "--dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop"
@@ -916,6 +975,21 @@ CHECKS = [
      f"echo \"connected $(grep -c 'SHELL notifications connected uid={image.PERSON_UID}' {SHELL_LOG})\"; "
      f"echo \"words $(grep -c -e \"$m\" -e 'the body' {SHELL_LOG})\"",
      lambda out: notification_reaches_the_shell(out)),
+    # The person's own launcher entry (ADR 0040), written as the person,
+    # asked for as the shell, and removed again.
+    ("the launcher gives the shell an entry in the person's home, with its icon, and refuses the person",
+     PERSON_IN_GUEST + ENTRIES_IN_GUEST
+     + "a=$h/.local/share/applications; i=$h/.local/share/icons/hicolor/scalable/apps; "
+     "chpst -u \"$u\" sh -c 'mkdir -p \"$1\" \"$2\" && printf %s \"$3\" > \"$1/$5\" "
+     "&& printf %s \"$4\" > \"$2/crowbar-check.svg\"' _ \"$a\" \"$i\" "
+     f"{shlex.quote(CHECK_ENTRY_TEXT)} {shlex.quote(CHECK_ICON)} {CHECK_ENTRY}; "
+     "entries crowbar-shell | sed -n 's/^\\(entry\\|icon\\) /shell-\\1 /p; s/^\\(error\\|refused\\) /shell-\\1 /p'; "
+     "echo \"root $(entries root | head -n 1)\"; "
+     "echo \"person $(entries \"$u\" | head -n 1)\"; "
+     f"chpst -u \"$u\" rm -f \"$a/{CHECK_ENTRY}\" \"$i/crowbar-check.svg\"; "
+     "chpst -u \"$u\" rmdir -p --ignore-fail-on-non-empty \"$i\" 2>/dev/null; "
+     "entries crowbar-shell | sed -n 's/^entry \\([0-9]*\\).*/gone-entry \\1/p'",
+     lambda out: person_entries_listed(out)),
     # The portal (ADR 0041), as the person over SSH, before the bus is
     # killed. GTK's backend first, so it is running when the portal is
     # asked for its settings, and would answer if the portals file let it.

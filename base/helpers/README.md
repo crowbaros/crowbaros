@@ -7,7 +7,7 @@ for each helper, and the binary takes the helper from the name it runs by:
 | Command | Runs as | What it does |
 | --- | --- | --- |
 | `crowbar-unlock` | root | The compositor's unlock authority ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)). It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)): `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
-| `crowbar-launcher` | root, then the person | Binds the launcher's socket, becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, and starts the desktop entries the shell asks for with `gio launch`. Reads the person's saved appearance, Input, and Power preferences for the shell from fixed filenames, with bounded size and ownership checks. Takes requests from the shell's user ID alone. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. Every app, and the bus itself, gets the bus's address |
+| `crowbar-launcher` | root, then the person | Binds the launcher's socket, becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, and starts the desktop entries the shell asks for with `gio launch`. Reads the person's saved appearance, Input, and Power preferences for the shell from fixed filenames, with bounded size and ownership checks, and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. Takes requests from the shell's user ID alone. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. Every app, and the bus itself, gets the bus's address |
 | `crowbar-shell-connect` | the shell's account | Connects the shell to the compositor's sockets, checks the compositor's account serves them, and becomes the shell with both connections |
 | `crowbar-ctrl-alt-del` | root | Takes `ctrl-alt-del` from the compositor's account alone, and sends init the SIGINT the kernel would |
 
@@ -33,6 +33,29 @@ on either side and 4,194,304 pixels total. The shared format is in
 [`crowbar-theme`](../../libs/crowbar-theme/src/wallpaper.rs); the data response
 is base64 so the request protocol remains one JSON line. Neither the shell
 nor the helper decodes an image file or accepts a caller-supplied path.
+
+`launcher_entries` gives the shell the person's launcher entries and the
+icons launcher entries name ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
+It takes no argument, and keeps the shell-only peer check. The launcher reads
+`~/.local/share/applications` through directory descriptors, following no
+symlink, and returns each `.desktop` file there that is a regular file the
+person owns, with one link, of at most 64 KiB of UTF-8: its text, its full
+path, by which `launch` starts it, and whether the program its `TryExec`
+names is on the person's `PATH`. It returns at most 64 entries, by file name.
+For each `Icon=` those entries name, and then each that the system's entries
+in `/usr/local/share/applications` and `/usr/share/applications` name, it
+looks for a PNG or an SVG in the person's `~/.local/share/icons`, then
+`/usr/local/share/icons` and `/usr/share/icons`, in the hicolor theme's
+`scalable/apps` and PNG sizes and then as a file of its own, then in
+`/usr/share/pixmaps`; or it takes the full path `Icon=` gives. An icon file
+must be a regular file of root's, or of the person's alone, of at most
+256 KiB, and no symlink is followed on the way. A PNG may be at most 1024
+pixels on a side. An SVG is drawn with no fonts and nothing it links to, and
+a compressed one is refused. Each icon comes back drawn into 48 by 48 pixels
+of straight RGBA, base64, by its `Icon=` value, at most 128 of them, and
+each file is drawn again only when it changes. The whole reply is at most
+4 MiB; what does not fit is left out, and `omitted` counts the entries left
+out.
 
 ## Build and test
 
