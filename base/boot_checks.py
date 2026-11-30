@@ -377,15 +377,23 @@ CHECK_ICON = ('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">'
 ICON_EDGE = 48
 # As an account: asks the launcher service for its entries and prints `entry` with
 # how many are the check's and its path, `icon` with the check's icon's side,
-# its length, and its centre pixel in hexadecimal, or `refused` and why.
+# its length, and its centre pixel in hexadecimal, or `refused` and why. The
+# service refuses another account at once, before it reads the request, so
+# the refusal is read first: a request sent to a socket already closed would
+# reset it, and the refusal with it.
 ENTRIES_ASK = """
 import base64, json, socket, sys
 s = socket.socket(socket.AF_UNIX)
-s.settimeout(10)
 try:
     s.connect(sys.argv[1])
-    s.sendall(b'{"op":"launcher_entries"}\\n')
-    data = b""
+    s.settimeout(1)
+    try:
+        data = s.recv(65536)
+    except socket.timeout:
+        data = b""
+    s.settimeout(10)
+    if not data:
+        s.sendall(b'{"op":"launcher_entries"}\\n')
     while more := s.recv(65536):
         data += more
 except OSError as error:

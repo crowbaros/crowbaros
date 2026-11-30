@@ -1196,10 +1196,13 @@ class PersonEntriesCheck(unittest.TestCase):
             asked = []
 
             def serve():
-                for reply in replies:
+                for n, reply in enumerate(replies):
                     connection, _ = server.accept()
                     with connection:
-                        asked.append(connection.recv(4096))
+                        # The shell is answered once it asks; anyone else at once,
+                        # and the connection closed, as the service does.
+                        if n == 0:
+                            asked.append(connection.recv(4096))
                         connection.sendall(json.dumps(reply).encode() + b"\n")
 
             thread = threading.Thread(target=serve)
@@ -1212,7 +1215,7 @@ class PersonEntriesCheck(unittest.TestCase):
             self.assertEqual(run(), "refused Only the shell may make a request\n")
             thread.join()
             server.close()
-        self.assertEqual(asked, [b'{"op":"launcher_entries"}\n'] * 2)
+        self.assertEqual(asked, [b'{"op":"launcher_entries"}\n'])
 
 
 class PortalChecks(unittest.TestCase):
