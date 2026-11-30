@@ -54,19 +54,20 @@ pub fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-/// The vendor's entry, made to start the AppImage at `appimage` and to name
-/// the icon `icon`. With no icon, the vendor's `Icon` lines are kept, for an
-/// icon the system's theme may hold. Every `Exec` line,
-/// the main group's and each action's, starts the AppImage with the
+/// The vendor's entry, made to start the app's program at `kept`, an
+/// AppImage or a program a package holds, and to name the icon `icon`.
+/// With no icon, the vendor's `Icon` lines are kept, for an icon the
+/// system's theme may hold. Every `Exec` line,
+/// the main group's and each action's, starts the program with the
 /// arguments the vendor gave; `TryExec` names it; `DBusActivatable` goes,
 /// so a launcher starts the app by its `Exec` line and nothing else. The
 /// rest is kept as the vendor wrote it.
-pub fn rewrite(text: &str, appimage: &Path, icon: Option<&str>) -> Result<String, String> {
+pub fn rewrite(text: &str, kept: &Path, icon: Option<&str>) -> Result<String, String> {
     if text.len() > MAX_BYTES {
         return Err(format!("its launcher entry is larger than {MAX_BYTES} bytes"));
     }
-    let program = exec_argument(appimage)?;
-    let try_exec = appimage.to_str().ok_or("the AppImage's path is not UTF-8")?;
+    let program = exec_argument(kept)?;
+    let try_exec = kept.to_str().ok_or("the app's path is not UTF-8")?;
     let first_group = text.lines().map(str::trim).find(|line| line.starts_with('['));
     if first_group != Some(MAIN) {
         return Err(format!("its launcher entry does not start with {MAIN}"));

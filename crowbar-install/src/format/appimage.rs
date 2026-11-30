@@ -24,7 +24,7 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// The sizes the hicolor theme has folders for, which a launcher looks in.
 /// A PNG of another size goes at the top of `~/.local/share/icons`, which a
 /// launcher looks in too.
-const HICOLOR_SIZES: &[u32] = &[16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512, 1024];
+pub const HICOLOR_SIZES: &[u32] = &[16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512, 1024];
 
 /// The AppImage's name in the app's folder: the app's name, with no version,
 /// so the app's own updater, which replaces the file it was started from,
@@ -247,7 +247,7 @@ fn resolve(at: &Path, link: &Path) -> PathBuf {
 
 /// A PNG icon where a launcher finds it: in hicolor's folder for its size,
 /// when hicolor has one, else at the top of `~/.local/share/icons`.
-fn png_at_its_size(edge: Option<u32>, bytes: Vec<u8>) -> Icon {
+pub fn png_at_its_size(edge: Option<u32>, bytes: Vec<u8>) -> Icon {
     let folder = match edge {
         Some(edge) if HICOLOR_SIZES.contains(&edge) => format!("hicolor/{edge}x{edge}/apps"),
         _ => String::new(),
@@ -266,7 +266,7 @@ fn square_size(folder: &str) -> Option<u32> {
     (w == h).then_some(edge)
 }
 
-fn is_kind(bytes: &[u8], extension: &str) -> bool {
+pub fn is_kind(bytes: &[u8], extension: &str) -> bool {
     match extension {
         "png" => bytes.starts_with(PNG),
         "svg" => std::str::from_utf8(bytes).is_ok_and(|text| text.contains("<svg")),

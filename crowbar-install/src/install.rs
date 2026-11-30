@@ -57,19 +57,49 @@ pub fn install(cx: &Context, name: &str) -> Result<(), String> {
     let found = cx.recipe(name)?;
     found.recipe.check_supported()?;
     check_home(cx, &found)?;
-    let release = origin::release(&found.recipe)?;
+    let machine = found.recipe.machine(cx.arch, cx.musl)?;
+    let release = origin::release(&found.recipe, &machine)?;
     let lock = cx.home.lock()?;
     put_in_place(cx, &found, &release, &lock)
 }
 
 /// Refuses, before anything is written, a home whose path the app's
-/// launcher entry could not hold safely: its `Exec` line names the AppImage
-/// by its full path.
+/// launcher entry could not hold safely: its `Exec` line names the AppImage,
+/// or the program a package's entry starts, by its full path.
 fn check_home(cx: &Context, found: &Found) -> Result<(), String> {
     if found.recipe.format == Format::Appimage {
         desktop_entry::exec_argument(&kept_appimage(cx, &found.name))?;
     }
+    if found.recipe.format == Format::Deb && found.recipe.desktop.is_some() {
+        desktop_entry::exec_argument(&kept_program(cx, found)?)?;
+    }
     Ok(())
+}
+
+/// The program a package's launcher entry starts, where the app keeps it:
+/// the one the recipe's `version` names, which it links.
+fn kept_program(cx: &Context, found: &Found) -> Result<std::path::PathBuf, String> {
+    let program = &found.recipe.version[0];
+    let links = found.recipe.links_for(cx.arch);
+    let target = links
+        .get(program)
+        .ok_or_else(|| format!("`version` starts with `{program}`, which is not one of the programs in `links`"))?;
+    Ok(cx.home.app(&found.name).join(target))
+}
+
+/// The launcher entry and icons of a package unpacked in `staged`, its
+/// entry made to start the program the app keeps.
+fn stage_deb_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<launcher::Files, String> {
+    let Some(desktop) = &found.recipe.desktop else {
+        return Ok(Vec::new());
+    };
+    let name = &found.name;
+    let (entry, text) = format::deb::entry(staged, desktop.entry.as_deref())?;
+    let icons = format::deb::icons(staged, desktop_entry::value(&text, "Icon"), desktop.icons.as_deref());
+    let icon = (!icons.is_empty()).then_some(name.as_str());
+    let rewritten = desktop_entry::rewrite(&text, &kept_program(cx, found)?, icon)
+        .map_err(|e| format!("the package's launcher entry {entry} is refused: {e}"))?;
+    Ok(launcher::files(&cx.home, name, rewritten, icons))
 }
 
 /// Where an app's AppImage is kept, under its fixed name.
@@ -158,8 +188,9 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
     }
 
     let staged = staging.path.join(STAGED);
-    let appimage = if recipe.format == Format::Appimage {
-        Some(stage_appimage(cx, found, &download, &staged)?)
+    let (appimage, desktop) = if recipe.format == Format::Appimage {
+        let staged = stage_appimage(cx, found, &download, &staged)?;
+        (Some(staged.record), staged.files)
     } else {
         format::unpack(recipe.format, &download, &asset.name, &staged)?;
         match std::fs::remove_file(&download) {
@@ -168,11 +199,10 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
             }
             _ => {}
         }
-        None
-    };
-    let (appimage, desktop) = match appimage {
-        Some(staged) => (Some(staged.record), staged.files),
-        None => (None, Vec::new()),
+        match recipe.format {
+            Format::Deb => (None, stage_deb_launcher(cx, found, &staged)?),
+            _ => (None, Vec::new()),
+        }
     };
     let ours = replacing.as_ref().map_or(&[][..], |old| &old.desktop[..]);
     launcher::check_free(&cx.home, &desktop, ours)?;
@@ -239,6 +269,7 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
             .unwrap_or_default(),
         appimage,
         desktop: desktop_paths.clone(),
+        deb_version: (recipe.format == Format::Deb).then(|| release.tag.clone()),
         install_id: String::new(),
     };
 
@@ -283,7 +314,7 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
         let icons = desktop_paths.iter().filter(|p| launcher::is_icon(&cx.home, p)).count();
         let entry = launcher::shown_entry(&cx.home, &desktop_paths).unwrap_or_default();
         match icons {
-            0 => println!("Wrote its launcher entry {entry}. The AppImage holds no icon for it."),
+            0 => println!("Wrote its launcher entry {entry}. The release holds no icon for it."),
             n => println!(
                 "Wrote its launcher entry {entry}, and {n} icons in {}.",
                 cx.home.show(&cx.home.icons())
@@ -408,28 +439,52 @@ fn update_one(cx: &Context, name: &str, record: &Record) -> Result<(), String> {
     }
     found.recipe.check_supported()?;
     check_home(cx, &found)?;
-    let release = origin::release(&found.recipe)?;
-    let latest = version::number(&release.tag);
-    let reported = reported_version(cx, name, record);
-    if let Ok(line) = &reported
-        && latest.is_some()
-        && version::number(line) == latest
-    {
-        println!("{name} is up to date: {line}");
-        return Ok(());
-    }
-    // A tag with no version number, or one the app writes another way, is
-    // not installed again when its file is the one installed.
     let machine = found.recipe.machine(cx.arch, cx.musl)?;
-    let asset = release.asset(&found.recipe.asset_of(&machine, &release.tag)?)?;
-    if asset.name == record.asset
-        && checksum::expected(&found.recipe.checksum, &release, asset, &machine)?.sha256 == record.sha256
-    {
-        println!(
-            "{name} is up to date: the release {} is the one installed.",
-            release.tag
-        );
-        return Ok(());
+    let release = origin::release(&found.recipe, &machine)?;
+    let reported = reported_version(cx, name, record);
+    if found.recipe.format == Format::Deb {
+        let asset = release.asset(&found.recipe.asset_of(&machine, &release.tag)?)?;
+        let expected = checksum::expected(&found.recipe.checksum, &release, asset, &machine)?;
+        if asset.name == record.asset && expected.sha256 == record.sha256 {
+            match &reported {
+                Ok(line) => println!("{name} is up to date: {line}"),
+                Err(_) => println!(
+                    "{name} is up to date: the release {} is the one installed.",
+                    release.tag
+                ),
+            }
+            return Ok(());
+        }
+        if let Some(installed) = &record.deb_version
+            && crate::origin::apt::compare(&release.tag, installed) == std::cmp::Ordering::Less
+        {
+            println!(
+                "{name} has {installed} installed, which is newer than the repository's {}; leaving it.",
+                release.tag
+            );
+            return Ok(());
+        }
+    } else {
+        let latest = version::number(&release.tag);
+        if let Ok(line) = &reported
+            && latest.is_some()
+            && version::number(line) == latest
+        {
+            println!("{name} is up to date: {line}");
+            return Ok(());
+        }
+        // A tag with no version number, or one the app writes another way, is
+        // not installed again when its file is the one installed.
+        let asset = release.asset(&found.recipe.asset_of(&machine, &release.tag)?)?;
+        if asset.name == record.asset
+            && checksum::expected(&found.recipe.checksum, &release, asset, &machine)?.sha256 == record.sha256
+        {
+            println!(
+                "{name} is up to date: the release {} is the one installed.",
+                release.tag
+            );
+            return Ok(());
+        }
     }
     match reported {
         Ok(line) => println!("{name} reports {line}; the latest release is {}.", release.tag),

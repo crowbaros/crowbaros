@@ -1,6 +1,6 @@
 # A recipe installs a vendor app from its vendor's own release
 
-**Status:** accepted on November 29, 2026, by Jim Martin. Proposed on November 29 by Jim Martin.
+**Status:** accepted on November 29, 2026, by Jim Martin. Proposed on November 29 by Jim Martin. [ADR 0042](0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md) amends this record: `crowbar-install` takes a `.deb` from its vendor's apt repository.
 
 Void's repositories do not carry everything a person wants. They lack the harnesses Lever is built to drive, such as Codex and Claude Code, and desktop apps that vendors ship only from their own sites. The [vision](../VISION.md) says the Agent can install software, and that each person grows CrowbarOS with the Agent's help or by hand. Until now CrowbarOS had one channel for software, xbps, and no way to install the rest that worked the same twice.
 

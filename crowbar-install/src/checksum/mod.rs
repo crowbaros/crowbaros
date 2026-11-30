@@ -28,7 +28,23 @@ pub fn expected(checksum: &Checksum, release: &Release, asset: &Asset, machine: 
         Checksum::Manifest { file, field } => {
             manifest::expected(release, &with_version(file, &release.tag), field.for_machine(machine)?)
         }
+        Checksum::Apt {} => apt(asset),
     }
+}
+
+/// The SHA-256 an apt repository's index gives the package, which the
+/// origin read with the rest of its entry.
+fn apt(asset: &Asset) -> Result<Expected, String> {
+    let sha256 = asset
+        .digest
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .and_then(sha256_hex)
+        .ok_or_else(|| format!("the repository's index gives no SHA-256 for {}", asset.name))?;
+    Ok(Expected {
+        sha256,
+        source: "the SHA256 the repository's index gives the package".into(),
+    })
 }
 
 /// A SHA-256 as 64 hex digits, in lowercase, or None.

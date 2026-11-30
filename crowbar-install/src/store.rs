@@ -415,6 +415,10 @@ pub struct Record {
     /// the home, so removing the app takes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub desktop: Vec<PathBuf>,
+    /// For a Debian package (which never updates itself), the full Debian
+    /// version installed from the apt index, including epoch and revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deb_version: Option<String>,
 }
 
 /// An AppImage as installed: its file name in the app's folder, and the

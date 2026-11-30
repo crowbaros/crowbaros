@@ -11,6 +11,7 @@ It is part of Base, at `/usr/local/bin/crowbar-install`.
 crowbar-install codex              # install the app this recipe names
 crowbar-install claude-code        # the same, for Claude Code
 crowbar-install t3-code            # an app with a window, from its AppImage
+crowbar-install google-chrome      # one from a Debian package in its vendor's apt repository
 crowbar-install --list             # each installed app and the version it reports
 crowbar-install --update [codex]   # a newer release of each app that does not update itself
 crowbar-install --remove codex     # remove the app, and keep its settings and data
@@ -39,10 +40,11 @@ crowbar-install --remove codex     # remove the app, and keep its settings and d
   or removes from, such as `~/.local/bin`, is reached from the home one
   folder at a time, and a folder on the way that is a symbolic link is
   refused: it may lead to storage that is not the app's to change.
-- **An app with a window.** An AppImage gets a launcher entry and icons in
-  the home, which the shell's launcher lists, with the app's own icon, through
-  the launcher service's `launcher_entries` request (#459). See
-  [An AppImage](#an-appimage).
+- **An app with a window.** An AppImage, or a Debian package whose recipe
+  has a `[desktop]`, gets a launcher entry and icons in the home, which the
+  shell's launcher lists, with the app's own icon, through the launcher
+  service's `launcher_entries` request (#459). See
+  [An AppImage](#an-appimage) and [A Debian package](#a-debian-package).
 - **List.** Each installed app, and the version the app itself prints, from
   the command its recipe names. An AppImage's is the `X-AppImage-Version` its
   launcher entry gives, read from the AppImage as it is now. The command keeps no count of versions,
@@ -86,7 +88,7 @@ the place of a shipped one of the same name, and the command says so. A
 key the command does not know, or one a recipe must have and lacks, is
 refused, and the message names it.
 
-CrowbarOS ships three. [`recipes/codex.toml`](recipes/codex.toml) takes the
+CrowbarOS ships four. [`recipes/codex.toml`](recipes/codex.toml) takes the
 package Codex's own installer takes, from its release on GitHub, not the
 bare program beside it: the program looks for what it needs, such as its
 `rg` and its sandbox, around itself, and without them only `--version` and
@@ -161,26 +163,31 @@ Anthropic, on the person's machine, when the person runs
 [`recipes/t3-code.toml`](recipes/t3-code.toml) takes an AppImage from a
 release on GitHub and puts it in the launcher; see
 [An AppImage](#an-appimage).
+[`recipes/google-chrome.toml`](recipes/google-chrome.toml) takes a Debian
+package from Google's apt repository; see
+[A Debian package](#a-debian-package).
 
 Every key:
 
 | Key | Must have | What it says |
 | --- | --- | --- |
 | `description` | yes | One line: what the app is. |
-| `format` | yes | `tarball`: a tar archive compressed with gzip, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. |
+| `format` | yes | `tarball`: a tar archive compressed with gzip, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. `deb`: a Debian package from an apt repository, whose files, and none of its scripts, are unpacked into the app's folder. |
 | `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
 | `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. An AppImage's recipe names none: its version is read from its launcher entry. |
-| `origin.github` | one of these two | The GitHub repository the releases come from, `owner/name`. |
+| `origin.github` | one of these three | The GitHub repository the releases come from, `owner/name`. |
 | `origin.url` | | A vendor's own site, for an app not released on GitHub. The release's files are paths under it. |
 | `origin.latest` | with `origin.url` | The file on the site, a path under `origin.url`, that holds the latest version and nothing else. What it holds must be a version, `2.1.30` or `2.1.30-beta.1`; anything else, such as a page from a site that is down, is refused. |
-| `origin.tag` | no | One release, by its tag, in place of the latest. On a vendor's site, its version. |
+| `origin.apt` | | A vendor's apt repository, for a Debian package, and only for one. |
+| `origin.suite`, `origin.component`, `origin.package` | with `origin.apt` | The repository's suite, such as `stable`, its component, such as `main`, and the package to take from it. |
+| `origin.tag` | no | One release, by its tag, in place of the latest. On a vendor's site, its version. In an apt repository, the package's version without its epoch or Debian revision. |
 | `origin.api` | no | Where GitHub's API answers. Only the tests name another. |
-| `assets.<machine>` | at least one | The file to take from the release, for `x86_64` or `aarch64`, or for either with musl's libc, `x86_64-musl` or `aarch64-musl`. A machine with musl takes the `-musl` file where the recipe names one, and its architecture's otherwise. On a vendor's site it is a path under `origin.url`. |
-| `checksum.source` | yes | `github-digest`: GitHub's own SHA-256 of the file, which its API gives with each release file. `sums`: a file of checksums in the same release, `<sha256>  <file>` a line, named by `checksum.file`. `manifest`: the field `checksum.field` of the JSON manifest `checksum.file` in the same release. |
+| `assets.<machine>` | at least one | The file to take from the release, for `x86_64` or `aarch64`, or for either with musl's libc, `x86_64-musl` or `aarch64-musl`. A machine with musl takes the `-musl` file where the recipe names one, and its architecture's otherwise. On a vendor's site it is a path under `origin.url`. In an apt repository it is the machine's Debian architecture, such as `amd64`, and the index names the file. |
+| `checksum.source` | yes | `github-digest`: GitHub's own SHA-256 of the file, which its API gives with each release file. `sums`: a file of checksums in the same release, `<sha256>  <file>` a line, named by `checksum.file`. `manifest`: the field `checksum.field` of the JSON manifest `checksum.file` in the same release. `apt`: the SHA-256 the apt repository's index gives the package, for a package from `origin.apt`, and only for one. |
 | `checksum.field` | for `manifest` | Where the SHA-256 is in the manifest, as keys joined by `.`: one for every machine, or a table with one for each machine `assets` names. |
 | `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. |
-| `[install]` | no | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
-| `[desktop]` | no | What the app's launcher entry and icons are made from, for an app with a window. `desktop.entry`: for an AppImage, the launcher entry at its top to take, such as `t3code.desktop`, which it needs only when the AppImage holds more than one. |
+| `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
+| `[desktop]` | no | What the app's launcher entry and icons are made from, for an app with a window. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. `desktop.icons`: for a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
 `{version}` stands for the release's version, its tag on GitHub, in the
@@ -250,7 +257,8 @@ what the step makes.
 This version installs a tarball, a bare binary, or an AppImage, from a
 release on GitHub or on a vendor's own site, checked against GitHub's
 digest, a file of checksums, or a field of a JSON manifest, and hands over
-to a vendor's install step. A recipe that asks for a launcher entry for a
+to a vendor's install step. It installs a Debian package from a vendor's
+apt repository, checked against the repository's index. A recipe that asks for a launcher entry for a
 tarball or a bare binary is refused as not supported yet. A signature it
 names is not checked, and the install says so. A shipped recipe exists only
 for what this version installs.
@@ -326,16 +334,95 @@ entry = "t3code.desktop"
   the setuid `fusermount` that Base's `fuse` package installs, as the person,
   with no password. No root is asked at any step.
 
+## A Debian package
+
+Google Chrome's recipe:
+
+```toml
+description = "Google Chrome, Google's web browser"
+format = "deb"
+updates_itself = false
+version = ["google-chrome", "--version"]
+
+[origin]
+apt = "https://dl.google.com/linux/chrome/deb"
+suite = "stable"
+component = "main"
+package = "google-chrome-stable"
+
+[assets]
+x86_64 = "amd64"
+aarch64 = "arm64"
+
+[checksum]
+source = "apt"
+
+[links]
+google-chrome = "opt/google/chrome/google-chrome"
+
+[desktop]
+entry = "google-chrome.desktop"
+icons = "opt/google/chrome/product_logo_{size}.png"
+
+[signature]
+pgp = "dists/stable/InRelease"
+```
+
+- **The release.** The command reads the repository's plain uncompressed
+  index for this machine's Debian architecture,
+  `<apt>/dists/<suite>/<component>/binary-<arch>/Packages`, following
+  redirects only within the pinned origin and repository path. The
+  package's entry gives its version, its file under the repository, and the
+  file's SHA-256. Where the index lists more than one version, the latest
+  in Debian's order is taken, or the one `origin.tag` names (matching
+  either the full Debian version or its upstream version). A file that
+  would leave the repository, or a version that is not one, is refused.
+  The repository's signature, `InRelease`, is not checked yet.
+- **The files.** Only the package's `data.tar`, compressed with xz, gzip,
+  or zstd, or not, is unpacked into the app's folder, under the tarball's
+  rules below, so its tree stands there as it would at `/`: Chrome is at
+  `opt/google/chrome/` in the app's folder. Nothing the package puts in
+  `etc/` is kept: Chrome's is a daily job that adds Google's repository to
+  apt. Absolute symlinks inside the package (such as
+  `usr/bin/google-chrome-stable`) are left inert in the app's folder and
+  never followed during unpacking or launcher extraction.
+- **No script runs.** The package's `control.tar` is passed over, and with
+  it the scripts dpkg would run as root. Chrome's would add its apt source,
+  make `chrome-sandbox` setuid, and register it with `update-alternatives`.
+  No file keeps a setuid bit, so Chrome sandboxes itself with user
+  namespaces, which Base's kernel gives every account. What a package
+  needs from the system, its `Depends`, is not read: the libraries Chrome
+  links are all in Base.
+- **The launcher entry** is the package's own, from its
+  `usr/share/applications`, rewritten as an AppImage's is: every `Exec`
+  line starts the program `version` names, by its path in the app's
+  folder, and `TryExec` names it. Chrome's package has a second entry,
+  `com.google.Chrome.desktop`, which no launcher lists, so the recipe
+  names the one to take.
+- **The icons** are the package's own, for the icon its entry names: each
+  size in its `usr/share/icons/hicolor`, PNG or, in `scalable`, SVG. With
+  none there (or when `Icon=` is absent or a file path), each size
+  `desktop.icons` names, as Chrome keeps its icons beside its program. They
+  are written where an AppImage's are.
+- **Updates.** A package placed this way does not update itself
+  (`updates_itself = false`): no apt runs. `--update` reads the index,
+  checks the package's file, SHA-256, and full Debian version (so Debian
+  revision and epoch bumps install even when the app's `--version` output
+  is unchanged), and leaves a newer installed version alone if the index
+  serves an older one.
+
 ## What it keeps
 
 `~/.local/share/crowbaros/apps/<name>/.crowbar-install.json` records the
 install: the recipe it came from, the origin, the file and its SHA-256, the
 links, what the vendor's install step made, and the version command, so the
 app can be listed and removed with no recipe at hand. For an AppImage it
-also records the AppImage's file and its launcher entry's name, and each
-launcher file it wrote, relative to the home. Removing the app removes only
-those, and only inside `~/.local/share/applications` and
-`~/.local/share/icons`. A tarball may not hold that name.
+also records the AppImage's file and its launcher entry's name; for a
+`.deb` it records the installed Debian version; and for either with
+`[desktop]` it records each launcher file it wrote, relative to the home.
+Removing the app removes only those, and only inside
+`~/.local/share/applications` and `~/.local/share/icons`. A tarball may not
+hold that name.
 
 The record is written last, and is the point of no return. Before an
 install changes anything outside `~/.local/share/crowbaros/apps`, it writes
@@ -376,12 +463,13 @@ at, never followed. A set-aside folder that cannot be removed beside a
 whole install is said, and the lock is still taken.
 
 A folder a tarball holds is made with mode 0755, whatever mode the tarball
-gives it, so what goes in it can be written and the app can be removed. It
-is made one part at a time inside the staging folder, with no link
-followed: a tarball that makes a link and then a folder through it is
-refused, and nothing outside the app's folder is made or changed. That
-holds for a link the tarball points inside the app's folder too: with
-`lib -> lib64`, a folder entry `lib/sub/` is refused.
+gives it, so what goes in it can be written and the app can be removed.
+Every entry (folder, file, or link) walks its parent folders one part at a
+time inside the staging folder, with no link followed: a tarball that makes
+a link and then an entry through it is refused, and nothing outside the
+app's folder or in an excluded path is made or changed. That holds for a
+link the tarball points inside the app's folder too: with `lib -> lib64`, an
+entry `lib/sub` is refused.
 
 ## Build and test
 
@@ -392,7 +480,8 @@ cargo test --locked
 ```
 
 The tests serve a stand-in for Codex's and T3 Code's releases on GitHub,
-and for Claude Code's own site, on the loopback address, from a thread of
+for Claude Code's own site, and for Google's apt repository, on the
+loopback address, from a thread of
 their own, and run the command in a home of their own with a clean
 environment. They download nothing from a vendor. They put a stand-in
 `xbps-query` first on `PATH`, and point the shipped recipes' folder
@@ -400,11 +489,14 @@ elsewhere with `CROWBAR_INSTALL_SHIPPED_RECIPES`, which nothing else sets.
 The AppImages they install are small ones the tests build: 64 bytes of ELF
 header with the AppImage's mark, then a squashfs written with
 [backhand](https://crates.io/crates/backhand), the same crate the command
-reads it with. So no test needs `mksquashfs`, FUSE, or a download, in CI or
-in Base's build root.
+reads it with. The Debian packages are ones the tests build too: an ar
+archive around a `data.tar.xz`, with scripts that would leave a mark if
+they ran. So no test needs `mksquashfs`, FUSE, `dpkg`, or a download, in
+CI or in Base's build root.
 
 Base builds it in its Void build root, offline, from `Cargo.lock`. TLS is
 rustls, with Mozilla's roots built in, so the build needs no OpenSSL and the
 command reads no certificate store. zstd is decoded by `ruzstd`, written in
-Rust, so the build needs no C library, and the image needs no `zstd`
-command.
+Rust, so the image needs no `zstd` command. xz, which a Debian package's
+`data.tar` and some AppImages use, is decoded by liblzma, built from its own
+source into the program, so the image needs no `xz` command either.

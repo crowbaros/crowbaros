@@ -102,6 +102,7 @@ dependencies = [
  "backhand",
  "flate2",
  "libc",
+ "liblzma",
  "ruzstd",
  "serde",
  "serde_json",

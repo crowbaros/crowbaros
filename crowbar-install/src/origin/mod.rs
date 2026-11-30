@@ -1,6 +1,8 @@
 //! Where a recipe's releases come from: the release to take, and the files
-//! it holds: a release on GitHub, or on a vendor's own site.
+//! it holds: a release on GitHub, on a vendor's own site, or in a vendor's
+//! apt repository.
 
+pub mod apt;
 pub mod github;
 pub mod url;
 
@@ -20,6 +22,9 @@ pub struct Release {
 #[derive(Debug)]
 pub struct Asset {
     pub name: String,
+    /// What the recipe's `assets` names the file by, where that is not its
+    /// name: in an apt repository, the package's Debian architecture.
+    pub key: Option<String>,
     pub url: String,
     /// The origin's own SHA-256 of the file, as `sha256:<hex>`, if it gives one.
     pub digest: Option<String>,
@@ -29,18 +34,20 @@ impl Release {
     pub fn asset(&self, name: &str) -> Result<&Asset, String> {
         self.assets
             .iter()
-            .find(|asset| asset.name == name)
+            .find(|asset| asset.name == name || asset.key.as_deref() == Some(name))
             .ok_or_else(|| format!("the release {} has no file {name}", self.tag))
     }
 }
 
 /// The release the recipe asks for: the one its tag names, or the latest.
-pub fn release(recipe: &Recipe) -> Result<Release, String> {
-    match &recipe.origin.github {
-        Some(repository) => github::release(recipe.origin.api.as_deref(), repository, recipe.origin.tag.as_deref()),
-        None => match &recipe.origin.url {
-            Some(site) => url::release(recipe, site),
-            None => Err("the recipe names no origin".into()),
-        },
+/// `machine` is the key the recipe's `assets` names this machine by: an apt
+/// repository keeps an index for each architecture.
+pub fn release(recipe: &Recipe, machine: &str) -> Result<Release, String> {
+    let origin = &recipe.origin;
+    match (&origin.github, &origin.url, &origin.apt) {
+        (Some(repository), _, _) => github::release(origin.api.as_deref(), repository, origin.tag.as_deref()),
+        (None, Some(site), _) => url::release(recipe, site),
+        (None, None, Some(_)) => apt::release(recipe, machine),
+        (None, None, None) => Err("the recipe names no origin".into()),
     }
 }

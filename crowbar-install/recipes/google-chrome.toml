@@ -1,0 +1,39 @@
+# Google Chrome, Google's web browser. Google publishes it for Linux as a
+# Debian package (and an RPM), from its own apt repository, whose index gives
+# each package's SHA-256. Only the package's files are unpacked into the app's
+# folder: none of its scripts run, so no apt source, setuid sandbox, or
+# alternative is made, and Chrome sandboxes itself with user namespaces.
+# Placed this way it does not update itself, so `crowbar-install --update`
+# does. Its settings and profile are in ~/.config/google-chrome, which
+# removing it leaves.
+description = "Google Chrome, Google's web browser"
+format = "deb"
+updates_itself = false
+version = ["google-chrome", "--version"]
+
+[origin]
+apt = "https://dl.google.com/linux/chrome/deb"
+suite = "stable"
+component = "main"
+package = "google-chrome-stable"
+
+# Each machine's Debian architecture.
+[assets]
+x86_64 = "amd64"
+aarch64 = "arm64"
+
+[checksum]
+source = "apt"
+
+[links]
+google-chrome = "opt/google/chrome/google-chrome"
+
+# The package holds a second entry, com.google.Chrome.desktop, that no
+# launcher lists. Its icons are beside the program, not in hicolor.
+[desktop]
+entry = "google-chrome.desktop"
+icons = "opt/google/chrome/product_logo_{size}.png"
+
+# Google signs the repository's InRelease with PGP. It is not checked yet.
+[signature]
+pgp = "dists/stable/InRelease"
