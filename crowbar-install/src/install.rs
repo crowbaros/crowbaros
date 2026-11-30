@@ -97,26 +97,34 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
         check_program(&staged, target).map_err(|e| format!("cannot link {link}: {e}"))?;
         cx.home.link_is_free(link, name)?;
     }
-    Record {
+    let record = Record {
         recipe: found.path.clone(),
         origin: release.origin.clone(),
         asset: asset.name.clone(),
         sha256: expected.sha256,
         links: links.clone(),
         version: recipe.version.clone(),
-    }
-    .write(&staged)?;
+    };
 
-    cx.home.place(name, &staged, &staging)?;
+    // The new folder takes the old one's place, and its links are made; the
+    // record is written last. Anything that fails before puts back the old
+    // folder and its links, and a run that is stopped is put right at the
+    // next lock.
+    let old_links = replacing.as_ref().map(|old| old.links.clone()).unwrap_or_default();
+    let mut swap = cx.home.swap(name, &staged, old_links, lock)?;
+    let mut linked = Vec::new();
+    for (link, target) in &links {
+        linked.push(swap.link(link, target)?);
+    }
+    swap.finish(&record)?;
     println!("Installed {name} in {}.", cx.home.show(&cx.home.app(name)));
+    for path in &linked {
+        println!("Linked {}.", cx.home.show(path));
+    }
     if let Some(old) = replacing {
         for link in old.links.keys().filter(|link| !links.contains_key(*link)) {
             cx.home.unlink(link, name)?;
         }
-    }
-    for (link, target) in &links {
-        let path = cx.home.link(link, name, target)?;
-        println!("Linked {}.", cx.home.show(&path));
     }
     if !on_path(&cx.home.bin()) {
         println!(
@@ -162,6 +170,8 @@ fn reported_version(cx: &Context, name: &str, record: &Record) -> Result<String,
 
 /// `crowbar-install --list`.
 pub fn list(cx: &Context) -> Result<(), String> {
+    // The lock puts right an install that was stopped partway.
+    let _lock = cx.home.lock()?;
     let installed = cx.home.installed()?;
     if installed.is_empty() {
         println!("No vendor apps are installed.");
@@ -178,6 +188,9 @@ pub fn list(cx: &Context) -> Result<(), String> {
 /// itself, or those named, gets its latest release where the version it
 /// reports is not that release's.
 pub fn update(cx: &Context, names: &[String]) -> Result<(), String> {
+    // The lock puts right an install that was stopped partway. Each app's
+    // update takes it again.
+    drop(cx.home.lock()?);
     let mut installed = cx.home.installed()?;
     if !names.is_empty() {
         let mut chosen = BTreeMap::new();
@@ -261,7 +274,7 @@ pub fn remove(cx: &Context, name: &str) -> Result<(), String> {
         }
     }
     let folder = cx.home.app(name);
-    std::fs::remove_dir_all(&folder).map_err(|e| format!("cannot remove {}: {e}", folder.display()))?;
+    cx.home.remove_app(name)?;
     println!("Removed {}.", cx.home.show(&folder));
     println!("{name}'s own settings and data in your home are kept.");
     Ok(())

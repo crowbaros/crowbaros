@@ -21,14 +21,20 @@ crowbar-install --remove codex     # remove the app, and keep its settings and d
   takes for this machine, and the SHA-256 that file must have, before it
   downloads anything. It downloads into a staging folder, checks the file,
   and only then unpacks it and puts it in place. A file that does not match
-  is refused and deleted, and nothing of it is left. Each install says that
-  no signature was checked: this version checks none.
+  is refused and deleted, and nothing of it is left. So is a download larger
+  than 2 GiB, or a tarball that unpacks to more than 4 GiB. Each install says
+  that no signature was checked: this version checks none.
 - **Where things go.** Every path comes from `HOME`, never from an XDG
   variable. The app's files go in `~/.local/share/crowbaros/apps/<name>/`, and
-  each program the recipe names is linked into `~/.local/bin`. The desktop's
-  apps and terminals have `~/.local/bin` on `PATH`; a login at a console does
-  not, and the command says so. A file in `~/.local/bin` that is not the
-  app's own link is left alone, and the install is refused.
+  each program the recipe names is linked into `~/.local/bin`. Base puts
+  `~/.local/bin` on `PATH` for the desktop's apps and for logins (#462);
+  where a shell's `PATH` lacks it, the command says so. A file in
+  `~/.local/bin` that is not the app's own link is left alone, and the
+  install is refused.
+- **No link followed through the home.** Each folder the command writes in
+  or removes from, such as `~/.local/bin`, is reached from the home one
+  folder at a time, and a folder on the way that is a symbolic link is
+  refused: it may lead to storage that is not the app's to change.
 - **List.** Each installed app, and the version the app itself prints, from
   the command its recipe names. The command keeps no count of versions,
   since an app that updates itself would make it wrong.
@@ -116,10 +122,17 @@ this version installs.
 `~/.local/share/crowbaros/apps/<name>/.crowbar-install.json` records the
 install: the recipe it came from, the origin, the file and its SHA-256, the
 links, and the version command, so the app can be listed and removed with no
-recipe at hand. A tarball may not hold that name. While it works, the
+recipe at hand. A tarball may not hold that name.
+
+The record is written last. The new folder takes the app's place while the
+one it replaces waits at `apps/.backup-<name>`; then the links are made, and
+only then is the record written and the old folder removed. If anything
+fails first, the old folder and its links are put back. While it works, the
 command holds `~/.local/share/crowbaros/apps/.lock`, so two runs never
-change the same folder at once, and it clears any staging folder a run that
-was stopped left behind.
+change the same folder at once. Each run that takes it, `--list` too, puts
+right what a run that was stopped left: its staging folder goes, an app
+whose new folder has no record gets its old folder back, and a folder with
+no record and nothing to go back to goes.
 
 ## Build and test
 

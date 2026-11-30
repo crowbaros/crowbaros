@@ -9,9 +9,20 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::beneath;
+
 /// The record of an install, kept in the app's own folder, so the folder
-/// and its record are put in place, and removed, as one.
+/// and its record are put in place, and removed, as one. It is written
+/// last, once all else is in place: a folder with no record is an install
+/// that did not finish.
 pub const RECORD: &str = ".crowbar-install.json";
+/// Where an app's installed folder waits while a new one takes its place,
+/// `apps/.backup-<name>`, until the new one's record is written.
+const BACKUP: &str = ".backup-";
+/// The apps' folder, from the home.
+const APPS: &str = ".local/share/crowbaros/apps";
+/// `~/.local/bin`, from the home.
+const BIN: &str = ".local/bin";
 
 pub struct Home {
     home: PathBuf,
@@ -32,7 +43,7 @@ impl Home {
 
     /// `~/.local/share/crowbaros/apps`, which holds a folder for each app.
     pub fn apps(&self) -> PathBuf {
-        self.home.join(".local/share/crowbaros/apps")
+        self.home.join(APPS)
     }
 
     pub fn app(&self, name: &str) -> PathBuf {
@@ -41,7 +52,7 @@ impl Home {
 
     /// `~/.local/bin`, where each program a recipe names is linked.
     pub fn bin(&self) -> PathBuf {
-        self.home.join(".local/bin")
+        self.home.join(BIN)
     }
 
     /// `~/.config/crowbaros/recipes`, where the person's own recipes are.
@@ -59,18 +70,57 @@ impl Home {
     }
 
     /// Holds the apps' folder for this process alone until it is dropped,
-    /// and clears what an install that was stopped partway left behind.
+    /// and puts right what an install that was stopped partway left: its
+    /// staging folder goes; an app whose new folder was not finished gets
+    /// back the folder it had; and a folder with no record and no earlier
+    /// one to go back to goes.
     pub fn lock(&self) -> Result<Lock, String> {
+        // Made, and opened, with no link followed on the way.
+        beneath::dir(&self.home, Path::new(APPS), true)?;
         let apps = self.apps();
-        fs::create_dir_all(&apps).map_err(|e| format!("cannot make {}: {e}", apps.display()))?;
         let file = File::create(apps.join(".lock")).map_err(|e| format!("cannot open the apps' lock: {e}"))?;
         file.lock().map_err(|e| format!("cannot take the apps' lock: {e}"))?;
-        for entry in fs::read_dir(&apps).map_err(|e| e.to_string())?.flatten() {
-            if entry.file_name().to_string_lossy().starts_with(".staging-") {
-                let _ = fs::remove_dir_all(entry.path());
+        let names: Vec<String> = fs::read_dir(&apps)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        for name in &names {
+            if name.starts_with(".staging-") {
+                let _ = fs::remove_dir_all(apps.join(name));
+            }
+        }
+        for name in &names {
+            if let Some(app) = name.strip_prefix(BACKUP) {
+                self.recover(app)?;
+            }
+        }
+        for name in &names {
+            if !name.starts_with('.') && apps.join(name).is_dir() && !apps.join(name).join(RECORD).exists() {
+                let _ = fs::remove_dir_all(apps.join(name));
             }
         }
         Ok(Lock { _file: file })
+    }
+
+    /// After a swap that was stopped: the new folder, if it has its record,
+    /// stays, and the old one goes; else the old one comes back.
+    fn recover(&self, name: &str) -> Result<(), String> {
+        let (app, backup) = (self.app(name), self.backup(name));
+        if app.join(RECORD).exists() {
+            return fs::remove_dir_all(&backup).map_err(|e| format!("cannot remove {}: {e}", backup.display()));
+        }
+        match fs::remove_dir_all(&app) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("cannot remove {}: {e}", app.display())),
+            _ => {}
+        }
+        fs::rename(&backup, &app).map_err(|e| format!("cannot put back {name}'s folder: {e}"))?;
+        println!("{name}'s last install was stopped partway, so the one before it is back in place.");
+        Ok(())
+    }
+
+    fn backup(&self, name: &str) -> PathBuf {
+        self.apps().join(format!("{BACKUP}{name}"))
     }
 
     /// A folder to download and unpack into before anything is put in
@@ -114,21 +164,44 @@ impl Home {
         }
     }
 
-    /// Puts an app's staged folder, with its record, where the app lives,
-    /// in place of what was there.
-    pub fn place(&self, name: &str, staged: &Path, staging: &Staging) -> Result<(), String> {
-        let app = self.app(name);
-        let old = staging.path.join("old");
-        let had_old = match fs::rename(&app, &old) {
+    /// Puts an app's staged folder, which holds no record, where the app
+    /// lives. The folder that was there waits at `apps/.backup-<name>` until
+    /// the swap is finished, and comes back if it is dropped first, or, if
+    /// the process stops, at the next lock. The app's links of the old
+    /// folder, `old_links`, are put back as they were with it.
+    pub fn swap<'a>(
+        &'a self,
+        name: &str,
+        staged: &Path,
+        old_links: BTreeMap<String, String>,
+        _lock: &Lock,
+    ) -> Result<Swap<'a>, String> {
+        let (app, backup) = (self.app(name), self.backup(name));
+        let had_old = match fs::rename(&app, &backup) {
             Ok(()) => true,
             Err(e) if e.kind() == ErrorKind::NotFound => false,
             Err(e) => return Err(format!("cannot move the installed {name} aside: {e}")),
         };
         if let Err(e) = fs::rename(staged, &app) {
             if had_old {
-                let _ = fs::rename(&old, &app);
+                let _ = fs::rename(&backup, &app);
             }
             return Err(format!("cannot put {name} in place: {e}"));
+        }
+        Ok(Swap {
+            home: self,
+            name: name.to_string(),
+            had_old,
+            old_links,
+            linked: Vec::new(),
+            done: false,
+        })
+    }
+
+    /// Removes the app's folder, with no link followed on the way to it.
+    pub fn remove_app(&self, name: &str) -> Result<(), String> {
+        if let Some(apps) = beneath::dir(&self.home, Path::new(APPS), false)? {
+            apps.remove_all(name.as_ref())?;
         }
         Ok(())
     }
@@ -136,15 +209,16 @@ impl Home {
     /// Whether `~/.local/bin/<link>` is free for this app: nothing is there,
     /// or a link of this app's own.
     pub fn link_is_free(&self, link: &str, app: &str) -> Result<(), String> {
-        let path = self.bin().join(link);
-        match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            Ok(_) if self.is_ours(&path, app) => Ok(()),
-            Ok(_) => Err(format!(
+        let Some(bin) = beneath::dir(&self.home, Path::new(BIN), false)? else {
+            return Ok(());
+        };
+        match bin.kind(link.as_ref()) {
+            None => Ok(()),
+            Some(_) if self.is_ours(&bin, link, app) => Ok(()),
+            Some(_) => Err(format!(
                 "{} is there already and is not {app}'s link, so it is left as it is",
-                self.show(&path)
+                self.show(&self.bin().join(link))
             )),
-            Err(e) => Err(format!("cannot look at {}: {e}", self.show(&path))),
         }
     }
 
@@ -152,35 +226,89 @@ impl Home {
     /// replacing a link of the app's own in one step.
     pub fn link(&self, link: &str, app: &str, target: &str) -> Result<PathBuf, String> {
         self.link_is_free(link, app)?;
-        let bin = self.bin();
-        fs::create_dir_all(&bin).map_err(|e| format!("cannot make {}: {e}", self.show(&bin)))?;
-        let path = bin.join(link);
-        let temporary = bin.join(format!(".{link}.crowbar-install"));
-        let _ = fs::remove_file(&temporary);
-        std::os::unix::fs::symlink(self.app(app).join(target), &temporary)
-            .and_then(|()| fs::rename(&temporary, &path))
-            .map_err(|e| format!("cannot link {}: {e}", self.show(&path)))?;
-        Ok(path)
+        let bin = beneath::dir(&self.home, Path::new(BIN), true)?.expect("made when missing");
+        bin.symlink(link.as_ref(), &self.app(app).join(target))?;
+        Ok(self.bin().join(link))
     }
 
     /// Removes `~/.local/bin/<link>` if it is this app's link.
     pub fn unlink(&self, link: &str, app: &str) -> Result<bool, String> {
-        let path = self.bin().join(link);
-        if !self.is_ours(&path, app) {
+        let Some(bin) = beneath::dir(&self.home, Path::new(BIN), false)? else {
+            return Ok(false);
+        };
+        if !self.is_ours(&bin, link, app) {
             return Ok(false);
         }
-        fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", self.show(&path)))?;
-        Ok(true)
+        bin.remove_file(link.as_ref())
     }
 
-    fn is_ours(&self, path: &Path, app: &str) -> bool {
-        fs::read_link(path).is_ok_and(|target| target.starts_with(self.app(app)))
+    fn is_ours(&self, bin: &beneath::Dir, link: &str, app: &str) -> bool {
+        bin.read_link(link.as_ref())
+            .is_some_and(|target| target.starts_with(self.app(app)))
     }
 }
 
 /// The apps' folder, held by this process.
 pub struct Lock {
     _file: File,
+}
+
+/// An app's new folder in place, and its old one kept, until `finish`
+/// writes the record. Dropped before that, the old folder and the app's old
+/// links come back, and the links this install made go.
+pub struct Swap<'a> {
+    home: &'a Home,
+    name: String,
+    had_old: bool,
+    old_links: BTreeMap<String, String>,
+    linked: Vec<String>,
+    done: bool,
+}
+
+impl Swap<'_> {
+    /// Links `~/.local/bin/<link>` to `target` in the new folder, undone if
+    /// the swap is.
+    pub fn link(&mut self, link: &str, target: &str) -> Result<PathBuf, String> {
+        self.linked.push(link.to_string());
+        self.home.link(link, &self.name, target)
+    }
+
+    /// Writes the record, which makes the install whole, and lets the old
+    /// folder go.
+    pub fn finish(mut self, record: &Record) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())? + "\n";
+        let relative = Path::new(APPS).join(&self.name);
+        let folder = beneath::dir(&self.home.home, &relative, false)?
+            .ok_or_else(|| format!("{}'s folder is gone", self.name))?;
+        folder
+            .write(RECORD.as_ref(), text.as_bytes(), 0o644)
+            .map_err(|e| format!("cannot write the install's record: {e}"))?;
+        self.done = true;
+        let backup = self.home.backup(&self.name);
+        match fs::remove_dir_all(&backup) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("cannot remove {}: {e}", backup.display())),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Drop for Swap<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        for link in &self.linked {
+            let _ = match self.old_links.get(link) {
+                Some(target) => self.home.link(link, &self.name, target).map(|_| true),
+                None => self.home.unlink(link, &self.name),
+            };
+        }
+        let app = self.home.app(&self.name);
+        let _ = fs::remove_dir_all(&app);
+        if self.had_old {
+            let _ = fs::rename(self.home.backup(&self.name), &app);
+        }
+    }
 }
 
 pub struct Staging {
@@ -206,13 +334,6 @@ pub struct Record {
     pub links: BTreeMap<String, String>,
     /// The command that prints the app's version, its first word a link.
     pub version: Vec<String>,
-}
-
-impl Record {
-    pub fn write(&self, folder: &Path) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(folder.join(RECORD), text + "\n").map_err(|e| format!("cannot write the install's record: {e}"))
-    }
 }
 
 #[cfg(test)]
@@ -275,24 +396,133 @@ mod tests {
         assert!(!left.exists());
     }
 
+    fn record(version: &str) -> Record {
+        Record {
+            recipe: "/r/codex.toml".into(),
+            origin: "o".into(),
+            asset: format!("codex-{version}"),
+            sha256: "0".repeat(64),
+            links: BTreeMap::from([("codex".to_string(), format!("codex-{version}"))]),
+            version: vec!["codex".into()],
+        }
+    }
+
+    /// Stages a folder holding `version`, and swaps it in.
+    fn swap_in<'a>(home: &'a Home, lock: &Lock, version: &str) -> Swap<'a> {
+        let staging = home.staging("codex", lock).unwrap();
+        let staged = staging.path.join("app");
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("version"), version).unwrap();
+        let old_links = home.record("codex").unwrap().map(|r| r.links).unwrap_or_default();
+        home.swap("codex", &staged, old_links, lock).unwrap()
+    }
+
     #[test]
-    fn placing_an_app_replaces_the_one_installed() {
+    fn a_finished_swap_replaces_the_app_and_leaves_one_folder() {
         let dir = TestDir::new();
         let home = Home::at(dir.path());
         let lock = home.lock().unwrap();
         for version in ["1", "2"] {
-            let staging = home.staging("codex", &lock).unwrap();
-            let staged = staging.path.join("app");
-            fs::create_dir_all(&staged).unwrap();
-            fs::write(staged.join("version"), version).unwrap();
-            home.place("codex", &staged, &staging).unwrap();
+            let mut swap = swap_in(&home, &lock, version);
+            swap.link("codex", &format!("codex-{version}")).unwrap();
+            swap.finish(&record(version)).unwrap();
         }
         assert_eq!(fs::read_to_string(home.app("codex").join("version")).unwrap(), "2");
-        let names: Vec<_> = fs::read_dir(home.apps())
+        assert_eq!(home.record("codex").unwrap().unwrap(), record("2"));
+        let mut names: Vec<_> = fs::read_dir(home.apps())
             .unwrap()
             .flatten()
             .map(|e| e.file_name())
             .collect();
-        assert_eq!(names.len(), 2, "{names:?}");
+        names.sort();
+        assert_eq!(names, [".lock", "codex"]);
+    }
+
+    #[test]
+    fn a_swap_dropped_before_its_record_puts_back_the_app_and_its_links() {
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        let lock = home.lock().unwrap();
+        let mut swap = swap_in(&home, &lock, "1");
+        swap.link("codex", "codex-1").unwrap();
+        swap.finish(&record("1")).unwrap();
+        let mut swap = swap_in(&home, &lock, "2");
+        swap.link("codex", "codex-2").unwrap();
+        swap.link("codex-extra", "codex-2").unwrap();
+        drop(swap);
+        assert_eq!(fs::read_to_string(home.app("codex").join("version")).unwrap(), "1");
+        assert_eq!(home.record("codex").unwrap().unwrap(), record("1"));
+        assert_eq!(
+            fs::read_link(home.bin().join("codex")).unwrap(),
+            home.app("codex").join("codex-1")
+        );
+        assert!(fs::symlink_metadata(home.bin().join("codex-extra")).is_err());
+        assert!(!home.backup("codex").exists());
+        // A first install dropped before its record leaves nothing.
+        let mut swap = {
+            let staging = home.staging("other", &lock).unwrap();
+            let staged = staging.path.join("app");
+            fs::create_dir_all(&staged).unwrap();
+            home.swap("other", &staged, BTreeMap::new(), &lock).unwrap()
+        };
+        swap.link("other", "x").unwrap();
+        drop(swap);
+        assert!(!home.app("other").exists());
+        assert!(fs::symlink_metadata(home.bin().join("other")).is_err());
+    }
+
+    #[test]
+    fn an_update_stopped_between_its_two_renames_is_put_right_at_the_next_lock() {
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        {
+            let lock = home.lock().unwrap();
+            let mut swap = swap_in(&home, &lock, "1");
+            swap.link("codex", "codex-1").unwrap();
+            swap.finish(&record("1")).unwrap();
+        }
+        // Stopped after the old folder was moved aside, before the new one came.
+        fs::rename(home.app("codex"), home.backup("codex")).unwrap();
+        drop(home.lock().unwrap());
+        assert_eq!(home.record("codex").unwrap().unwrap(), record("1"));
+        assert!(!home.backup("codex").exists());
+        // Stopped after the new one came, before its record.
+        fs::rename(home.app("codex"), home.backup("codex")).unwrap();
+        fs::create_dir_all(home.app("codex")).unwrap();
+        fs::write(home.app("codex").join("version"), "2").unwrap();
+        drop(home.lock().unwrap());
+        assert_eq!(fs::read_to_string(home.app("codex").join("version")).unwrap(), "1");
+        assert_eq!(home.record("codex").unwrap().unwrap(), record("1"));
+        // Stopped after the record, before the old one went.
+        fs::create_dir_all(home.backup("codex")).unwrap();
+        drop(home.lock().unwrap());
+        assert!(!home.backup("codex").exists());
+        assert_eq!(home.record("codex").unwrap().unwrap(), record("1"));
+        // A first install stopped before its record leaves nothing.
+        fs::create_dir_all(home.app("new")).unwrap();
+        drop(home.lock().unwrap());
+        assert!(!home.app("new").exists());
+    }
+
+    #[test]
+    fn a_symlinked_bin_is_refused_and_what_it_holds_left_alone() {
+        let dir = TestDir::new();
+        let home = Home::at(&dir.path().join("home"));
+        let shared = dir.path().join("shared");
+        fs::create_dir_all(&shared).unwrap();
+        std::os::unix::fs::symlink(home.app("codex").join("codex"), shared.join("codex")).unwrap();
+        fs::create_dir_all(dir.path().join("home/.local")).unwrap();
+        std::os::unix::fs::symlink(&shared, home.bin()).unwrap();
+        assert!(
+            home.unlink("codex", "codex")
+                .unwrap_err()
+                .contains("is a symbolic link")
+        );
+        assert!(
+            home.link("codex", "codex", "codex")
+                .unwrap_err()
+                .contains("is a symbolic link")
+        );
+        assert!(fs::symlink_metadata(shared.join("codex")).is_ok());
     }
 }

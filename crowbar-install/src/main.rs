@@ -1,6 +1,7 @@
 //! `crowbar-install`: installs a vendor app from its vendor's own release,
 //! as the person, from a recipe (ADR 0040). See README.md.
 
+mod beneath;
 mod checksum;
 mod fetch;
 mod format;

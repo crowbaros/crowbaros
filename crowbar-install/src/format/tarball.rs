@@ -9,7 +9,17 @@ use tar::{Archive, EntryType};
 
 use crate::store::RECORD;
 
+/// The most a tarball may unpack to: far more than any app's release.
+pub const UNPACKED_LIMIT: u64 = 4 << 30;
+
 pub fn unpack(download: &Path, into: &Path) -> Result<(), String> {
+    unpack_at_most(download, into, UNPACKED_LIMIT)
+}
+
+/// As `unpack`, refusing a tarball whose files hold more than `limit`
+/// bytes in all, before the file that would pass it is written.
+fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String> {
+    let mut total: u64 = 0;
     let file = File::open(download).map_err(|e| format!("cannot open {}: {e}", download.display()))?;
     std::fs::create_dir_all(into).map_err(|e| format!("cannot make {}: {e}", into.display()))?;
     let mut archive = Archive::new(GzDecoder::new(file));
@@ -48,6 +58,12 @@ pub fn unpack(download: &Path, into: &Path) -> Result<(), String> {
                     "the tarball's entry {shown} is a {other:?}, which is not unpacked"
                 ));
             }
+        }
+        total = total.saturating_add(entry.header().size().unwrap_or(u64::MAX));
+        if total > limit {
+            return Err(format!(
+                "the tarball unpacks to more than {limit} bytes, so it is refused"
+            ));
         }
         let unpacked = entry
             .unpack_in(into)
@@ -122,6 +138,17 @@ pub mod tests {
                 .unwrap_err()
                 .contains("keeps for itself")
         );
+    }
+
+    #[test]
+    fn a_tarball_that_unpacks_to_more_than_the_limit_is_refused() {
+        let dir = TestDir::new();
+        let download = dir.path().join("download");
+        std::fs::write(&download, tarball(&[("a", 0o644, &[1; 600]), ("b", 0o644, &[2; 600])])).unwrap();
+        let error = unpack_at_most(&download, &dir.path().join("app"), 1000).unwrap_err();
+        assert!(error.contains("more than 1000 bytes"), "{error}");
+        assert!(!dir.path().join("app/b").exists());
+        unpack_at_most(&download, &dir.path().join("app2"), 1200).unwrap();
     }
 
     #[test]

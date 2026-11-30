@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 
 /// The most a release's description or a file of checksums may take.
 const SMALL_LIMIT: u64 = 16 * 1024 * 1024;
+/// The most a download may take: far more than any app's release.
+pub const DOWNLOAD_LIMIT: u64 = 2 << 30;
 
 /// Whether the command may fetch from this URL.
 pub fn check_url(url: &str) -> Result<(), String> {
@@ -72,9 +74,41 @@ pub fn text(url: &str, accept: &str) -> Result<String, String> {
 
 /// Downloads `url` into a new file at `to`, and returns its SHA-256 in hex.
 pub fn download(url: &str, to: &Path) -> Result<String, String> {
+    download_at_most(url, to, DOWNLOAD_LIMIT)
+}
+
+/// As `download`, refusing a file larger than `limit`, of which nothing is
+/// kept.
+fn download_at_most(url: &str, to: &Path, limit: u64) -> Result<String, String> {
+    let too_large = || format!("{url} is larger than {limit} bytes, so it is refused");
     let response = get(url, "application/octet-stream")?;
+    let said = response
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if said.is_some_and(|n| n > limit) {
+        return Err(too_large());
+    }
     let mut body = response.into_body().into_reader();
     let mut file = File::create_new(to).map_err(|e| format!("cannot make {}: {e}", to.display()))?;
+    let result = read_into(url, &mut body, &mut file, to, limit, too_large);
+    if result.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(to);
+    }
+    result
+}
+
+fn read_into(
+    url: &str,
+    body: &mut impl Read,
+    file: &mut File,
+    to: &Path,
+    limit: u64,
+    too_large: impl Fn() -> String,
+) -> Result<String, String> {
+    let mut total: u64 = 0;
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 256 * 1024];
     loop {
@@ -83,6 +117,10 @@ pub fn download(url: &str, to: &Path) -> Result<String, String> {
             .map_err(|e| format!("the download of {url} broke off: {e}"))?;
         if n == 0 {
             break;
+        }
+        total += n as u64;
+        if total > limit {
+            return Err(too_large());
         }
         hash.update(&buffer[..n]);
         file.write_all(&buffer[..n])
@@ -122,6 +160,43 @@ mod tests {
         ] {
             assert!(check_url(url).is_err(), "{url}");
         }
+    }
+
+    /// Serves `body` once on 127.0.0.1, saying its length or not.
+    fn serve_once(body: Vec<u8>, say_length: bool) -> String {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let length = if say_length {
+                format!("Content-Length: {}\r\n", body.len())
+            } else {
+                String::new()
+            };
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n");
+            let _ = stream.write_all(&body);
+        });
+        format!("http://127.0.0.1:{port}/file")
+    }
+
+    #[test]
+    fn a_download_larger_than_the_limit_is_refused_and_nothing_kept() {
+        let dir = crate::testdir::TestDir::new();
+        for say_length in [true, false] {
+            let to = dir.path().join(format!("download-{say_length}"));
+            let error = download_at_most(&serve_once(vec![7; 5000], say_length), &to, 1000).unwrap_err();
+            assert!(error.contains("is larger than 1000 bytes"), "{error}");
+            assert!(!to.exists());
+        }
+        let to = dir.path().join("small");
+        download_at_most(&serve_once(vec![7; 500], true), &to, 1000).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap().len(), 500);
     }
 
     #[test]

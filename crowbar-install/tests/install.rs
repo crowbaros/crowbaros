@@ -543,3 +543,63 @@ fn an_origin_that_is_not_https_is_refused() {
         "{out}"
     );
 }
+
+#[test]
+fn a_link_that_cannot_be_written_leaves_the_installed_release_whole() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    // A folder where the link's temporary name goes, so the link cannot be made.
+    let blocker = person.home().join(".local/bin/.codex.crowbar-install");
+    std::fs::create_dir_all(blocker.join("in-the-way")).unwrap();
+    person.stand_in.publish("0.1.0", None, None);
+    let out = person.fails(&["codex"]);
+    assert!(out.contains("cannot link"), "{out}");
+    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert!(!person.app().exists());
+
+    std::fs::remove_dir_all(&blocker).unwrap();
+    person.ok(&["codex"]);
+    std::fs::create_dir_all(blocker.join("in-the-way")).unwrap();
+    person.stand_in.publish("0.2.0", None, None);
+    let out = person.fails(&["codex"]);
+    assert!(out.contains("cannot link"), "{out}");
+    // The release installed before is still the one listed, and still runs.
+    assert!(person.ok(&["--list"]).contains("codex  codex-cli 0.1.0"));
+    assert_eq!(person.codex_says(), "codex-cli 0.1.0");
+}
+
+#[test]
+fn an_update_stopped_partway_is_put_right_by_the_next_run() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    // As an update leaves it when stopped between its two renames: the
+    // installed folder moved aside, and the new one in place with no record.
+    let backup = person.app().with_file_name(".backup-codex");
+    std::fs::rename(person.app(), &backup).unwrap();
+    std::fs::create_dir_all(person.app()).unwrap();
+    std::fs::write(person.app().join(program()), "#!/bin/sh\necho half\n").unwrap();
+    let out = person.ok(&["--list"]);
+    assert!(out.contains("codex's last install was stopped partway"), "{out}");
+    assert!(out.contains("codex  codex-cli 0.1.0"), "{out}");
+    assert_eq!(person.codex_says(), "codex-cli 0.1.0");
+    assert!(!backup.exists());
+}
+
+#[test]
+fn remove_refuses_a_bin_that_is_a_link_to_storage_elsewhere() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    // ~/.local/bin moved to shared storage after the install, a link in its place.
+    let bin = person.home().join(".local/bin");
+    let shared = person.root.join("shared-bin");
+    std::fs::rename(&bin, &shared).unwrap();
+    std::os::unix::fs::symlink(&shared, &bin).unwrap();
+    let out = person.fails(&["--remove", "codex"]);
+    assert!(out.contains("is a symbolic link"), "{out}");
+    assert!(std::fs::symlink_metadata(shared.join("codex")).is_ok());
+    assert!(person.app().exists());
+}
