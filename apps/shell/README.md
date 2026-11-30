@@ -48,7 +48,8 @@ historical behavior evidence, not a current Fedora workflow.
   Only the shell is offered layer shell, so no app can draw the bar, the dock,
   the launcher, the Quick Settings popover (`crowbaros-quick-settings`), the
   bar clock calendar (`crowbaros-calendar`), the transient volume/brightness OSD
-  pill (`crowbaros-osd`), the wallpaper, the lock screen, or the Agent's surface.
+  pill (`crowbaros-osd`), an app's notifications (`crowbaros-notifications`),
+  the wallpaper, the lock screen, or the Agent's surface.
 - Clicking the top-right Quick Settings control opens a floating layer popover
   with Wi-Fi (`iwd`), Bluetooth (`BlueZ`), PipeWire volume and microphone mute,
   display brightness (when `/sys/class/backlight/*` exists), Lock/Suspend/Reboot/Power
@@ -244,6 +245,31 @@ historical behavior evidence, not a current Fedora workflow.
   launcher and restores them through the same validation. This runs at every
   shell start, including after a compositor restart or reboot; it never
   gives apps general shell or compositor control.
+- The shell draws an app's notifications
+  ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)).
+  The person's notification service, `crowbar-notify` in
+  [`base/notify/`](../../base/notify/README.md), connects to a socket of the
+  shell's (`CROWBAR_NOTIFY_SOCKET`) that takes only the person's user ID
+  (`CROWBAR_NOTIFY_UID`) and the shell's own, states version 1, and sends each
+  notification as a frame of JSON
+  ([`crowbar-ipc`](../../libs/crowbar-ipc/src/notifications.rs)). One service
+  is connected at a time, and a new one takes the last one's place and its
+  cards down. A peer has 2 s to state its version, and at most four may be
+  stating theirs at once. The shell answers when a card goes, so the app hears why.
+- A notification is a plain-text card at the top right, 12 pixels under the
+  bar: the app's name, the summary in two lines at most, and the body in four
+  at most. At most three are shown, newest first; a fourth pushes out the
+  oldest that is not critical, and with three critical cards up a new one is
+  dropped. A card stays 8 s, a low-urgency one 5 s, and
+  an app may ask for 1 to 30 s. A critical card stays until it is clicked.
+  A click dismisses a card. Cards take no keyboard, have no buttons and no
+  actions, and keep no history, so a card is never taken for an ask. They
+  sit left of the Agent's surface while it is up. Nothing is shown while the
+  desktop is locked: what arrives then is dropped, and locking takes every
+  card down. The shell bounds and cleans the text again, clamps every
+  timeout, and takes at most 8 notifications waiting to be drawn; what is over
+  is dropped and answered. The log says `SHELL notification show`, `hide`,
+  and `dropped`, with the card's ID and reason, never its words.
 - Desktop-entry discovery honors XDG precedence, visibility, locale, and executable availability. Search text is never executed as a command.
 - The compositor and the shell restart independently under runit. A shell
   restart keeps the person's windows open; a compositor restart comes back

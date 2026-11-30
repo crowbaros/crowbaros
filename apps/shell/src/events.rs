@@ -42,6 +42,11 @@ pub enum Event {
     Unlock(Result<(), String>),
     /// An event from Lever on the surface socket.
     Agent(crate::agent::AgentEvent),
+    /// A message from the person's notification service, and which
+    /// connection of it sent it.
+    Notification(u64, crowbar_ipc::notifications::ToShell),
+    /// The notification service went, or another took its place.
+    NotificationsEnded,
 }
 
 /// The shell's events, from any thread to the interface. Sending one wakes

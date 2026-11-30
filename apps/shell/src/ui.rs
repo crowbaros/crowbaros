@@ -11,7 +11,7 @@ use std::{
 
 use crate::{
     agent, appearance, calendar, catalog, chrome, clipboard_picker, compositor, drawer, events,
-    launcher, launcher_client, lock, quick_settings, unlock,
+    launcher, launcher_client, lock, notifications, quick_settings, unlock,
 };
 
 actions!(
@@ -237,6 +237,11 @@ pub struct Model {
     pub quick_status: quick_settings::QuickStatus,
     pub osd_state: Option<quick_settings::OsdState>,
     pub osd_seq: u64,
+    /// An app's notifications, as cards, and the layer that draws them.
+    pub notifications: notifications::Cards,
+    pub notify_window: Option<(WindowHandle<notifications::CardsView>, notifications::Place)>,
+    /// The link to the person's notification service, if the shell has one.
+    pub notify_link: Option<notifications::Link>,
     pub timer: calendar::QuickTimer,
     pub lock: Option<WindowHandle<lock::LockScreen>>,
     /// The Agent's surface, while it is up.

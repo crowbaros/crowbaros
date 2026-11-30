@@ -4,6 +4,8 @@
 //! - [`frames`]: 4-byte big-endian length-prefixed JSON framing, incremental
 //!   decoding, version-1 handshakes, and monotonic deadline I/O.
 //! - [`line`]: bounded newline-delimited JSON RPC over Unix stream sockets.
+//! - [`notifications`]: the link between the notification service and the
+//!   shell, and the bounds both ends hold its text to.
 //! - [`peer`]: safe `SO_PEERCRED` peer-UID lookup.
 //! - [`protocol`]: strongly typed Lever wire contract and desktop context types.
 //!
@@ -14,6 +16,7 @@
 
 pub mod frames;
 pub mod line;
+pub mod notifications;
 #[allow(unsafe_code)]
 pub mod peer;
 pub mod protocol;

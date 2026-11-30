@@ -1,0 +1,6 @@
+# The person's notification service (ADR 0041). Their session bus starts it,
+# as them and in the apps' environment, the first time an app asks for the
+# name. It passes each notification to the shell, which draws it.
+[D-BUS Service]
+Name=org.freedesktop.Notifications
+Exec=/usr/local/bin/crowbar-notify

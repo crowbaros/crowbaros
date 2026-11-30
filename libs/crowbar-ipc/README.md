@@ -1,6 +1,6 @@
 # crowbar-ipc
 
-Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`,
+Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base/notify`,
 `lever`, `lever/client`, `apps/shell`, and `apps/studio-settings`):
 
 - **`frames`**: 4-byte big-endian length-prefixed JSON framing, incremental
@@ -10,6 +10,10 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`,
   stream sockets (`line_exchange`, `line_exchange_stream`, `write_json_line`,
   `read_bounded_line`), with best-effort zeroing of serialized request buffers
   before drop.
+- **`notifications`**: The versioned link from the person's notification
+  service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
+  `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
+  `clean_text`, which both ends use to bound and clean what an app sent.
 - **`peer`**: Safe `SO_PEERCRED` peer-UID lookup (`peer_uid`).
 - **`protocol`**: Strongly typed `serde` contract for Lever's surface, person,
   and tool sockets (`ClientRequest`, `Reply`, `Event`, `ServerMessage`,

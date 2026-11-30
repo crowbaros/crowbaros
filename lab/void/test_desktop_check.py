@@ -13,7 +13,7 @@ import desktop_check
 import desktop_session
 import evidence
 import guest
-from scenarios import agent_threads, apps, portal, shell
+from scenarios import agent_threads, apps, notifications, portal, shell
 import test_guest
 
 base = guest.void_base
@@ -43,6 +43,35 @@ class FakeQmp:
 
     def close(self):
         pass
+
+
+class NotificationCardsReadTheirOwnLog(unittest.TestCase):
+    """The cards scenario runs in Dark, and after a reboot in Light. The
+    shell's log is kept across it, and the service's IDs start again, so a
+    pass must not read the lines an earlier one caused."""
+
+    class Log:
+        def __init__(self, text):
+            self.text = text
+
+        def shell_log(self):
+            return self.text
+
+    def test_a_pass_reads_only_what_was_logged_after_it_began(self):
+        dark = 'SHELL notification show id=5 app="Calculator" urgency=normal stays=8000ms\n'
+        session = self.Log(dark)
+        start = len(session.shell_log())
+        session.text += 'SHELL notification dropped id=5 reason=locked\n'
+        self.assertEqual(notifications.logged(session, 'SHELL notification show id=5'), 1)
+        self.assertEqual(notifications.logged_since(session, start, 'SHELL notification show id=5'), 0)
+        self.assertEqual(notifications.logged_since(session, start, 'SHELL notification dropped id=5'), 1)
+
+    def test_the_scenario_counts_from_where_its_pass_began(self):
+        source = Path(notifications.__file__).read_text()
+        body = source[source.index('def notification_cards'):]
+        self.assertIn('start = len(session.shell_log())', body)
+        self.assertNotIn(' logged(session, ', body)
+        self.assertNotIn('wait_logged(session, ', body)
 
 
 class BaseBootChecks(unittest.TestCase):

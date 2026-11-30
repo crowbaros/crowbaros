@@ -21,7 +21,7 @@ if str(HERE) not in sys.path:
 
 import desktop_session  # noqa: E402
 import guest  # noqa: E402
-from scenarios import agent_surface, agent_threads, apps, fulcrum, portal, shell  # noqa: E402
+from scenarios import agent_surface, agent_threads, apps, fulcrum, notifications, portal, shell  # noqa: E402
 
 void_base = guest.void_base
 
@@ -32,6 +32,7 @@ def run_suite(session, built):
     session.ready()
     shell.boot_lock_and_base_checks(session, built)
     apps.run_theme_apps(session, 'dark')
+    notifications.notification_cards(session, 'dark')
     shell.launcher_popovers_and_locks(session)
     terminal = fulcrum.compositor_restart(session)
     settings, saved = apps.studio_settings_appearance_flow(session, terminal)
@@ -44,6 +45,7 @@ def run_suite(session, built):
     fulcrum.display_unplugged(session)
     shell.reboot_persistence_and_light_popovers(session, saved)
     apps.run_theme_apps(session, 'light')
+    notifications.notification_cards(session, 'light')
     apps.studio_settings_pages_flow(session, settings, built)
     apps.files_and_browser_defaults(session)
     agent_surface.agent_surface(session)
