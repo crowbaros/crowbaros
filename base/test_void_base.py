@@ -1005,9 +1005,8 @@ class PersonPathChecks(unittest.TestCase):
 
     HOME = '/home/crowbar'
     PATH = '/home/crowbar/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin'
-    # What a login had before: Void's /etc/profile, and sshd's own.
-    VOID = '/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin'
-    SSHD = '/usr/bin:/bin:/usr/sbin:/sbin'
+    # What a login at a console or over SSH had before: the system's alone.
+    SYSTEM = '/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin'
 
     def setUp(self):
         self.checks = {name: (command, ok, bool(as_person))
@@ -1026,10 +1025,10 @@ class PersonPathChecks(unittest.TestCase):
         self.assertIn('/environ', command)
         good = f'home {self.HOME}\nlogin {self.PATH}\napp {self.PATH}\n'
         self.assertTrue(ok(good))
-        for before, after in ((f'login {self.PATH}', f'login {self.VOID}'),
+        for before, after in ((f'login {self.PATH}', f'login {self.SYSTEM}'),
                               (f'app {self.PATH}', 'app '),
                               (f'login {self.PATH}', f'login {self.PATH}:/home/crowbar/.local/bin'),
-                              (f'login {self.PATH}', f'login {self.VOID}:/home/crowbar/.local/bin'),
+                              (f'login {self.PATH}', f'login {self.SYSTEM}:/home/crowbar/.local/bin'),
                               (f'home {self.HOME}', 'home /home/alex'),
                               (f'home {self.HOME}', 'home ')):
             self.assertFalse(ok(good.replace(before, after)), after)
@@ -1043,9 +1042,9 @@ class PersonPathChecks(unittest.TestCase):
         self.assertIn('bash -l', command)
         good = f'home {self.HOME}\ncommand {self.PATH}\nlogin {self.PATH}\n'
         self.assertTrue(ok(good))
-        for before, after in ((f'command {self.PATH}', f'command {self.SSHD}'),
-                              (f'login {self.PATH}', f'login {self.VOID}'),
-                              (f'command {self.PATH}', f'command {self.PATH}:{self.VOID}'),
+        for before, after in ((f'command {self.PATH}', f'command {self.SYSTEM}'),
+                              (f'login {self.PATH}', f'login {self.SYSTEM}'),
+                              (f'command {self.PATH}', f'command {self.PATH}:{self.SYSTEM}'),
                               (f'home {self.HOME}', 'home ')):
             self.assertFalse(ok(good.replace(before, after)), after)
         self.assertFalse(ok(''))
@@ -1182,11 +1181,13 @@ class SessionBusChecks(unittest.TestCase):
 
     def test_the_profile_script_puts_the_persons_local_bin_first_once(self):
         me = os.getuid()
-        void = boot_checks.SYSTEM_PATH
-        self.assertEqual(self.login(me, path=True, PATH=void), [boot_checks.person_path('/home/alex')])
-        self.assertEqual(self.login(me, path=True, PATH=boot_checks.person_path('/home/alex')),
-                         [boot_checks.person_path('/home/alex')])
-        self.assertEqual(self.login(me + 1, path=True, PATH=void), [void])
+        system, person = boot_checks.SYSTEM_PATH, boot_checks.person_path('/home/alex')
+        self.assertEqual(self.login(me, path=True, PATH=system), [person])
+        self.assertEqual(self.login(me, path=True, PATH=person), [person])
+        self.assertEqual(self.login(me, path=True, PATH=f'{system}:/home/alex/.local/bin'),
+                         [f'/home/alex/.local/bin:{system}:/home/alex/.local/bin'])
+        self.assertEqual(self.login(me + 1, path=True, PATH=system), [system])
+        self.assertEqual(self.login(me, path=True, HOME='', PATH=system), [system])
 
     def test_the_profile_script_gives_the_person_alone_their_runtime_directory_and_bus(self):
         me = os.getuid()

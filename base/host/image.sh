@@ -130,6 +130,7 @@ chroot "$R" chown -R "$PERSON:$PERSON" "/home/$PERSON/.ssh"
 install -D -m 644 "$DESKTOP/crowbar-session.sh" "$R/etc/profile.d/crowbar-session.sh"
 sed -i "s/@PERSON_UID@/$PERSON_UID/g" "$R/etc/profile.d/crowbar-session.sh"
 PERSON_HOME=$(chroot "$R" getent passwd "$PERSON" | cut -d: -f6)
+test -n "$PERSON_HOME"
 printf 'Match User %s\n    SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus PATH=%s/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin\n' \
   "$PERSON" "$PERSON_UID" "$PERSON_UID" "$PERSON_HOME" > "$R/etc/ssh/sshd_config.d/20-crowbaros-person.conf"
 # The portal (ADR 0041): GTK's backend opens file pickers, and ours reports

@@ -174,7 +174,9 @@ person's session bus answers them at `/run/user/1003/bus` as the launcher
 started it, in the apps' environment, comes back from the same launcher after
 a kill, and refuses root, the shell's account, and the compositor's, that a
 login shell and a command over SSH as the person find the bus, and a login
-shell as the shell's account does not, that the portal offers the person
+shell as the shell's account does not, that a login shell at a console and
+over SSH, a command over SSH, and Lever, which the launcher starts as an app,
+each have the person's `~/.local/bin` first on the launcher's `PATH`, that the portal offers the person
 GTK's file picker and no portal Base gives no backend, and answers them with
 the colour scheme of the appearance they saved, dark and then light, tells
 apps of each change once, and takes no settings from GTK's backend, that
