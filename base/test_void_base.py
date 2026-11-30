@@ -999,6 +999,58 @@ class LeverChecks(unittest.TestCase):
         self.assertFalse(boot_checks.lever_is_small('0\n'))
 
 
+class PersonPathChecks(unittest.TestCase):
+    """A login at a console or over SSH, and an app the launcher started,
+    have the person's `~/.local/bin` first on one PATH (issue #462)."""
+
+    HOME = '/home/crowbar'
+    PATH = '/home/crowbar/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin'
+    # What a login at a console or over SSH had before: the system's alone.
+    SYSTEM = '/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin'
+
+    def setUp(self):
+        self.checks = {name: (command, ok, bool(as_person))
+                       for name, command, ok, *as_person in boot_checks.CHECKS}
+
+    def test_the_persons_path_is_the_launchers(self):
+        self.assertEqual(boot_checks.person_path(self.HOME), self.PATH)
+        # However app.rs spells the home, its PATH ends in the system's.
+        launcher = (Path(__file__).parent / 'helpers/src/launcher/app.rs').read_text()
+        self.assertIn('/.local/bin:' + boot_checks.SYSTEM_PATH + '"', launcher)
+
+    def test_a_console_login_and_an_app_share_one_path(self):
+        command, ok, as_person = self.checks[
+            "a console login and an app the launcher started have the person's ~/.local/bin first on one PATH"]
+        self.assertFalse(as_person)
+        self.assertIn('su -l "$u"', command)
+        self.assertIn('/environ', command)
+        good = f'home {self.HOME}\nlogin {self.PATH}\napp {self.PATH}\n'
+        self.assertTrue(ok(good))
+        for before, after in ((f'login {self.PATH}', f'login {self.SYSTEM}'),
+                              (f'app {self.PATH}', 'app '),
+                              (f'login {self.PATH}', f'login {self.PATH}:/home/crowbar/.local/bin'),
+                              (f'login {self.PATH}', f'login {self.SYSTEM}:/home/crowbar/.local/bin'),
+                              (f'home {self.HOME}', 'home /home/alex'),
+                              (f'home {self.HOME}', 'home ')):
+            self.assertFalse(ok(good.replace(before, after)), after)
+        self.assertFalse(ok(good + f'login {self.PATH}\n'))
+        self.assertFalse(ok(''))
+
+    def test_a_command_and_a_login_shell_over_ssh_share_the_launchers_path(self):
+        command, ok, as_person = self.checks[
+            "a command and a login shell over SSH as the person have ~/.local/bin first on the launcher's PATH"]
+        self.assertTrue(as_person)
+        self.assertIn('bash -l', command)
+        good = f'home {self.HOME}\ncommand {self.PATH}\nlogin {self.PATH}\n'
+        self.assertTrue(ok(good))
+        for before, after in ((f'command {self.PATH}', f'command {self.SYSTEM}'),
+                              (f'login {self.PATH}', f'login {self.SYSTEM}'),
+                              (f'command {self.PATH}', f'command {self.PATH}:{self.SYSTEM}'),
+                              (f'home {self.HOME}', 'home ')):
+            self.assertFalse(ok(good.replace(before, after)), after)
+        self.assertFalse(ok(''))
+
+
 class SessionBusChecks(unittest.TestCase):
     """The person's session bus, which the launcher starts (ADR 0041)."""
 
@@ -1106,23 +1158,37 @@ class SessionBusChecks(unittest.TestCase):
         self.assertIn('install -D -m 644 "$DESKTOP/crowbar-session.sh" "$R/etc/profile.d/crowbar-session.sh"', script)
         self.assertIn('s/@PERSON_UID@/$PERSON_UID/g', script)
         self.assertIn('Match User %s', script)
-        self.assertIn('SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus',
-                      script)
+        self.assertIn('SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus'
+                      f' PATH=%s/.local/bin:{boot_checks.SYSTEM_PATH}', script)
         pipewire = (rootfs.HERE / 'desktop/pipewire-run').read_text()
         self.assertIn('DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS"', pipewire)
 
-    def login(self, uid, **env):
+    def login(self, uid, path=False, **env):
         """What a login shell gets from the profile script, with the person's
-        user ID set to `uid`."""
+        user ID set to `uid`: its runtime directory and bus, or with `path`,
+        its PATH, as an exported variable a command it runs would see."""
         text = (rootfs.HERE / 'desktop/crowbar-session.sh').read_text().replace('@PERSON_UID@', str(uid))
+        show = ('sh -c \'echo "$PATH"\'' if path
+                else 'echo "$XDG_RUNTIME_DIR"; echo "$DBUS_SESSION_BUS_ADDRESS"')
+        env = {'PATH': '/usr/bin:/bin', 'HOME': '/home/alex', **env}
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / 'crowbar-session.sh'
             script.write_text(text)
             out = subprocess.run(
-                ['env', '-i', 'PATH=/usr/bin:/bin', *(f'{k}={v}' for k, v in env.items()), 'sh', '-c',
-                 f'. {script}; echo "$XDG_RUNTIME_DIR"; echo "$DBUS_SESSION_BUS_ADDRESS"'],
+                ['/usr/bin/env', '-i', *(f'{k}={v}' for k, v in env.items()), '/bin/sh', '-c',
+                 f'. {script}; {show}'],
                 text=True, capture_output=True, check=True).stdout
         return out.splitlines()
+
+    def test_the_profile_script_puts_the_persons_local_bin_first_once(self):
+        me = os.getuid()
+        system, person = boot_checks.SYSTEM_PATH, boot_checks.person_path('/home/alex')
+        self.assertEqual(self.login(me, path=True, PATH=system), [person])
+        self.assertEqual(self.login(me, path=True, PATH=person), [person])
+        self.assertEqual(self.login(me, path=True, PATH=f'{system}:/home/alex/.local/bin'),
+                         [f'/home/alex/.local/bin:{system}:/home/alex/.local/bin'])
+        self.assertEqual(self.login(me + 1, path=True, PATH=system), [system])
+        self.assertEqual(self.login(me, path=True, HOME='', PATH=system), [system])
 
     def test_the_profile_script_gives_the_person_alone_their_runtime_directory_and_bus(self):
         me = os.getuid()
