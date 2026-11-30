@@ -11,10 +11,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 use crate::events::{Event, Sender};
@@ -242,6 +239,44 @@ pub struct Catalog {
     pub icons: HashMap<String, Arc<Vec<u8>>>,
 }
 
+/// Whether a read of the launcher's entries runs, and whether another was
+/// asked for since it last began one.
+#[derive(Debug, Default, PartialEq)]
+struct Reads {
+    reading: bool,
+    again: bool,
+}
+
+impl Reads {
+    /// A read is asked for. True if the caller is to start the reading
+    /// thread; otherwise the thread that runs reads once more.
+    fn ask(&mut self) -> bool {
+        self.again = true;
+        !std::mem::replace(&mut self.reading, true)
+    }
+
+    /// The reading thread, before each read: true to read, or false, and
+    /// no read runs, when none was asked for since it last began one.
+    fn next(&mut self) -> bool {
+        if std::mem::take(&mut self.again) {
+            return true;
+        }
+        self.reading = false;
+        false
+    }
+}
+
+/// The one state of the launcher's reads, behind one lock, so a read asked
+/// for is never missed between them.
+static READS: Mutex<Reads> = Mutex::new(Reads {
+    reading: false,
+    again: false,
+});
+
+fn reads() -> std::sync::MutexGuard<'static, Reads> {
+    READS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Reads the system's entries and asks the launcher service for the
 /// person's, on a thread of its own, and sends what it found as
 /// `Event::Apps`. A call while a read runs has that thread read once more
@@ -249,50 +284,42 @@ pub struct Catalog {
 /// When the launcher service cannot answer, nothing is sent, and the shell
 /// keeps the list it has.
 pub fn refresh(client: LauncherClient, tx: Sender) {
-    static READING: AtomicBool = AtomicBool::new(false);
-    static AGAIN: AtomicBool = AtomicBool::new(false);
-    AGAIN.store(true, Ordering::Release);
-    if READING.swap(true, Ordering::AcqRel) {
+    if !reads().ask() {
         return;
     }
-    /// Lets the next call read, however the thread ends.
+    /// Lets the next call read if the thread ends in a panic.
     struct Reading;
     impl Drop for Reading {
         fn drop(&mut self) {
-            READING.store(false, Ordering::Release);
+            if std::thread::panicking() {
+                *reads() = Reads::default();
+            }
         }
     }
     std::thread::spawn(move || {
-        loop {
-            let reading = Reading;
-            while AGAIN.swap(false, Ordering::AcqRel) {
-                let system = discover();
-                let person = match client.launcher_entries() {
-                    Ok(person) => person,
-                    Err(error) => {
-                        log::warn!("SHELL person-entries error={error}");
-                        continue;
-                    }
-                };
-                let apps = merge(&person.entries, system, &locale());
-                log::info!(
-                    "SHELL apps total={} person={} icons={}",
-                    apps.len(),
-                    person.entries.len(),
-                    person.icons.len()
-                );
-                let catalog = Catalog {
-                    apps,
-                    icons: person.icons,
-                };
-                if tx.send(Event::Apps(catalog)).is_err() {
-                    return;
+        let _reading = Reading;
+        while reads().next() {
+            let system = discover();
+            let person = match client.launcher_entries() {
+                Ok(person) => person,
+                Err(error) => {
+                    log::warn!("SHELL person-entries error={error}");
+                    continue;
                 }
-            }
-            drop(reading);
-            // A call that came after the last read, and found this one reading.
-            if !AGAIN.load(Ordering::Acquire) || READING.swap(true, Ordering::AcqRel) {
-                break;
+            };
+            let apps = merge(&person.entries, system, &locale());
+            log::info!(
+                "SHELL apps total={} person={} icons={}",
+                apps.len(),
+                person.entries.len(),
+                person.icons.len()
+            );
+            let catalog = Catalog {
+                apps,
+                icons: person.icons,
+            };
+            if tx.send(Event::Apps(catalog)).is_err() {
+                return;
             }
         }
     });
@@ -511,5 +538,22 @@ mod tests {
         assert_eq!(entry.icon_name, "foot");
         assert_eq!(entry.builtin_icon(), Some("terminal"));
         assert_eq!(system("gimp.desktop", "GIMP").icon_name, "");
+    }
+
+    #[test]
+    fn a_read_asked_for_while_one_runs_is_never_missed() {
+        let mut reads = Reads::default();
+        // The first call starts the thread, which reads.
+        assert!(reads.ask());
+        assert!(reads.next());
+        // A call during that read starts no thread, and the thread reads again.
+        assert!(!reads.ask());
+        assert!(!reads.ask());
+        assert!(reads.next());
+        // With none asked for since, the thread stops, and no read runs.
+        assert!(!reads.next());
+        assert_eq!(reads, Reads::default());
+        // The next call starts a thread again.
+        assert!(reads.ask());
     }
 }

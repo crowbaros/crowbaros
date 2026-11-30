@@ -526,11 +526,35 @@ impl Stamp {
     }
 }
 
-/// Icon files already drawn, or found not to draw, in time or at all, by
-/// the file and its version.
-static DRAWN: Mutex<Option<HashMap<PathBuf, Drawn>>> = Mutex::new(None);
-/// The version of an icon file drawn, and its pixels, if it could be drawn.
-type Drawn = (Stamp, Option<Vec<u8>>);
+/// Icon files drawing, drawn, or found not to draw, by the file and its
+/// version.
+static DRAWN: Mutex<Option<HashMap<PathBuf, (Stamp, Known)>>> = Mutex::new(None);
+
+/// What is known of one version of an icon file.
+#[derive(Clone)]
+enum Known {
+    /// A drawing of it runs on a thread of its own, which records what it
+    /// drew when it ends.
+    Drawing,
+    /// Its pixels, or nothing if it cannot be drawn, or took longer to draw
+    /// than one reply waits in all.
+    Drawn(Option<Vec<u8>>),
+}
+
+/// Records what is known of a version of an icon file, unless a newer
+/// version of it is known already.
+fn record(key: PathBuf, stamp: Stamp, known: Known) {
+    if let Ok(mut memory) = DRAWN.lock() {
+        let memory = memory.get_or_insert_default();
+        if memory.get(&key).is_some_and(|(seen, _)| *seen != stamp) && matches!(known, Known::Drawn(_)) {
+            return;
+        }
+        if memory.len() >= MAX_REMEMBERED {
+            memory.clear();
+        }
+        memory.insert(key, (stamp, known));
+    }
+}
 /// Icon names in none of the icon folders, with the folders' version then.
 static MISSING: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 /// Icons still drawing, on threads of their own, after the replies that
@@ -554,11 +578,12 @@ fn remember<K: Eq + Hash, V>(memory: &Mutex<Option<HashMap<K, V>>>, key: K, valu
     }
 }
 
-/// How a drawing ended.
+/// How a drawing went, as far as one reply waited for it.
 enum Drawing {
     /// It finished: the pixels, or nothing if the file cannot be drawn.
     Done(Option<Vec<u8>>),
-    /// It took longer than the reply's time for drawing had left.
+    /// It goes on past the reply's time for drawing, and records what it
+    /// draws for a later reply.
     Late,
     /// It was not started: the reply's time is spent, or too many drawings
     /// that ran late have not yet ended.
@@ -619,13 +644,15 @@ impl<'a> Lookup<'a> {
             let stamp = Stamp::of(&info);
             let key = folder.join(&relative);
             let known = DRAWN.lock().ok()?.get_or_insert_default().get(&key).cloned();
-            if let Some((seen, drawn)) = known
-                && seen == stamp
-            {
-                match drawn {
-                    Some(_) => return drawn,
-                    None => continue,
+            match known {
+                Some((seen, Known::Drawn(Some(pixels)))) if seen == stamp => return Some(pixels),
+                Some((seen, Known::Drawn(None))) if seen == stamp => continue,
+                // Drawing for an earlier reply: it is not started again.
+                Some((seen, Known::Drawing)) if seen == stamp => {
+                    self.deferred += 1;
+                    return None;
                 }
+                _ => {}
             }
             let svg = relative.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
             let owner = if system { Owner::System } else { Owner::Either };
@@ -635,23 +662,13 @@ impl<'a> Lookup<'a> {
                 owner,
                 if svg { MAX_SVG_BYTES } else { MAX_PNG_BYTES },
             ) else {
-                remember(&DRAWN, key, (stamp, None));
+                record(key, stamp, Known::Drawn(None));
                 continue;
             };
-            match self.draw(bytes, svg) {
-                Drawing::Done(drawn) => {
-                    remember(&DRAWN, key, (stamp, drawn.clone()));
-                    if drawn.is_some() {
-                        return drawn;
-                    }
-                }
-                // Once is enough: this version of the file is not drawn again.
-                Drawing::Late => {
-                    remember(&DRAWN, key, (stamp, None));
-                    self.deferred += 1;
-                    return None;
-                }
-                Drawing::NotStarted => {
+            match self.draw(key, stamp, bytes, svg) {
+                Drawing::Done(Some(pixels)) => return Some(pixels),
+                Drawing::Done(None) => continue,
+                Drawing::Late | Drawing::NotStarted => {
                     self.deferred += 1;
                     return None;
                 }
@@ -664,22 +681,24 @@ impl<'a> Lookup<'a> {
     }
 
     /// Draws on a thread of its own, and waits for it only as long as the
-    /// reply's time for drawing lasts.
-    fn draw(&mut self, bytes: Vec<u8>, svg: bool) -> Drawing {
+    /// reply's time for drawing lasts. The thread records what it drew for
+    /// this version of the file, however long it takes: pixels, or nothing
+    /// if the file cannot be drawn or took longer than one reply waits in all.
+    fn draw(&mut self, key: PathBuf, stamp: Stamp, bytes: Vec<u8>, svg: bool) -> Drawing {
         let left = self.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() || LATE.load(Ordering::Acquire) >= MAX_LATE {
             return Drawing::NotStarted;
         }
-        // Waiting, given up on, or drawn: whichever of the reply and the
+        // Waiting, given up on, or finished: whichever of the reply and the
         // drawing's thread comes second knows a late drawing has ended.
         const WAITING: u8 = 0;
         const GIVEN_UP: u8 = 1;
-        const DRAWN: u8 = 2;
-        /// Marks the drawing drawn however its thread ends, and counts a late one ended.
+        const FINISHED: u8 = 2;
+        /// Marks the drawing finished however its thread ends, and counts a late one ended.
         struct Ends(Arc<AtomicU8>);
         impl Drop for Ends {
             fn drop(&mut self) {
-                if self.0.swap(DRAWN, Ordering::AcqRel) == GIVEN_UP {
+                if self.0.swap(FINISHED, Ordering::AcqRel) == GIVEN_UP {
                     LATE.fetch_sub(1, Ordering::AcqRel);
                 }
             }
@@ -688,12 +707,22 @@ impl<'a> Lookup<'a> {
         let ends = Ends(state.clone());
         let (tx, rx) = mpsc::channel();
         let draw = self.places.draw;
+        let budget = self.places.draw_budget;
+        // Marked before the thread starts, so the thread's own record comes after it.
+        record(key.clone(), stamp, Known::Drawing);
+        let thread_key = key.clone();
         let started = std::thread::Builder::new().name("icon".into()).spawn(move || {
             let ends = ends;
-            let _ = tx.send(draw(&bytes, svg));
+            let began = Instant::now();
+            let drawn = draw(&bytes, svg).filter(|_| began.elapsed() <= budget);
+            record(thread_key, stamp, Known::Drawn(drawn.clone()));
+            let _ = tx.send(drawn);
             drop(ends);
         });
         if started.is_err() {
+            if let Ok(mut memory) = DRAWN.lock() {
+                memory.get_or_insert_default().remove(&key);
+            }
             return Drawing::NotStarted;
         }
         match rx.recv_timeout(left) {
@@ -1383,12 +1412,27 @@ mod tests {
         assert_eq!(centre(&pixels(&second, "zz-present")), [255, 0, 0, 255]);
     }
 
+    /// How many times `slow` was asked to draw an icon marked slow.
+    static SLOW_DRAWINGS: AtomicUsize = AtomicUsize::new(0);
+
     /// Draws as usual, but takes two seconds over an icon marked slow.
     fn slow(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
         if bytes.windows(4).any(|w| w == b"SLOW") {
+            SLOW_DRAWINGS.fetch_add(1, Ordering::AcqRel);
             std::thread::sleep(Duration::from_secs(2));
         }
         draw(bytes, svg)
+    }
+
+    fn quick_reply(places: &Places) -> Value {
+        let started = Instant::now();
+        let reply = reply(places, PATH).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            started.elapsed()
+        );
+        reply
     }
 
     #[test]
@@ -1401,25 +1445,55 @@ mod tests {
         let mut places = home.places();
         places.draw_budget = Duration::from_millis(200);
         places.draw = slow;
-        let started = Instant::now();
-        let first = reply(&places, PATH).unwrap();
-        assert!(
-            started.elapsed() < Duration::from_millis(1000),
-            "{:?}",
-            started.elapsed()
-        );
-        // The slow one ran out of time, and the fast one was left for later.
+        // The slow one runs on past the reply, and the fast one is left for later.
+        let first = quick_reply(&places);
         assert_eq!(first["icons"], json!({}));
         assert_eq!(first["deferred"], 2);
-        let started = Instant::now();
-        let second = reply(&places, PATH).unwrap();
-        assert!(
-            started.elapsed() < Duration::from_millis(1000),
-            "{:?}",
-            started.elapsed()
-        );
+        // The slow one, still drawing, is not started again.
+        let second = quick_reply(&places);
         assert_eq!(second["icons"].get("a-slow"), None);
         assert_eq!(centre(&pixels(&second, "b-fast")), [255, 0, 0, 255]);
+        assert_eq!(second["deferred"], 1);
+        // Once it ends, having taken longer than a reply waits in all, it is
+        // known not to draw, and is not tried again.
+        std::thread::sleep(Duration::from_millis(2300));
+        let third = quick_reply(&places);
+        assert_eq!(third["icons"].get("a-slow"), None);
+        assert_eq!(centre(&pixels(&third, "b-fast")), [255, 0, 0, 255]);
+        assert_eq!(third["deferred"], 0);
+        assert_eq!(SLOW_DRAWINGS.load(Ordering::Acquire), 1);
+    }
+
+    /// Draws as usual, after as many milliseconds as the icon is marked with.
+    fn timed(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
+        let text = String::from_utf8_lossy(bytes);
+        if let Some(ms) = text.split("MS=").nth(1).and_then(|rest| rest.split(' ').next()) {
+            std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+        }
+        draw(bytes, svg)
+    }
+
+    #[test]
+    fn an_icon_that_misses_one_replys_time_comes_in_a_later_reply() {
+        let home = Fixture::new();
+        home.entry("a.desktop", "Icon=a-300\n");
+        home.entry("b.desktop", "Icon=b-300\n");
+        home.write("pixmaps/a-300.svg", RED_SVG.replace("<rect", "<!-- MS=300 --><rect"));
+        home.write("pixmaps/b-300.svg", RED_SVG.replace("<rect", "<!-- MS=300 --><rect"));
+        let mut places = home.places();
+        places.draw_budget = Duration::from_millis(500);
+        places.draw = timed;
+        // The first takes 300 ms of the 500; the second, started with 200 left,
+        // runs on past the reply.
+        let first = quick_reply(&places);
+        assert_eq!(centre(&pixels(&first, "a-300")), [255, 0, 0, 255]);
+        assert_eq!(first["icons"].get("b-300"), None);
+        assert_eq!(first["deferred"], 1);
+        std::thread::sleep(Duration::from_millis(500));
+        // It recorded what it drew, and both come back.
+        let second = quick_reply(&places);
+        assert_eq!(centre(&pixels(&second, "a-300")), [255, 0, 0, 255]);
+        assert_eq!(centre(&pixels(&second, "b-300")), [255, 0, 0, 255]);
         assert_eq!(second["deferred"], 0);
     }
 

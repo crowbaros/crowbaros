@@ -68,12 +68,13 @@ The request never holds the launcher service for long. It looks up at most
 512 icon names. A name found in no icon folder is remembered, and costs no
 lookup until a file is added to or removed from one of the folders it is
 looked for in. Each icon is drawn on a thread of its own, and one reply waits
-for drawing 300 ms in all: an icon not drawn by then is left out, counted in
-`deferred`, and drawn for a later reply. A drawing that ran out of time, or
-failed, is remembered for that version of its file, and not tried again. At
+for drawing 300 ms in all. An icon not drawn by then is left out and counted
+in `deferred`; its drawing goes on, is not started again while it runs, and
+records what it drew, so a later reply has it. What is drawn is remembered for
+that version of its file. A file that cannot be drawn, or whose drawing took
+longer than 300 ms itself, is remembered as such, and not tried again. At
 most four drawings run on after their replies stopped waiting; past that,
-none is started until one ends. A drawn icon is remembered for the version
-of its file. The whole reply is at most 4 MiB. What does not fit is left
+none is started until one ends. The whole reply is at most 4 MiB. What does not fit is left
 out, and `omitted` counts the entries left out for the reply's bounds.
 
 ## Build and test
