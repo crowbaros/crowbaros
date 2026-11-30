@@ -78,14 +78,15 @@ def _open_launcher(session):
 
 
 def _in_theme(session, theme):
+    # Recorded, not stopped at, so a shell without the change is captured too.
     read = _open_launcher(session)
-    session.check(f"the shell lists the person's entry in {theme}", 'person=1' in read, read or 'no SHELL apps line')
+    session.record(f"the shell lists the person's entry in {theme}", 'person=1' in read, read or 'no SHELL apps line')
     session.capture(f'launcher-entries-{theme}')
     session.type('sample')
     time.sleep(1)
     icon = session.region(f'launcher-entries-{theme}-filtered', *FIRST_ICON)
     found = _magenta(icon)
-    session.check(f"the person's entry is drawn with its own icon in {theme}", found > 60,
+    session.record(f"the person's entry is drawn with its own icon in {theme}", found > 60,
                   f'{found} magenta pixels where the first result\'s icon is')
     session.key('ret')
     client = None
@@ -94,7 +95,7 @@ def _in_theme(session, theme):
                               timeout=20)
     except TimeoutError:
         pass
-    session.check(f"the person's entry starts from the launcher in {theme}", bool(client),
+    session.record(f"the person's entry starts from the launcher in {theme}", bool(client),
                   f"window {client['address']} of class {client['class']}" if client else 'no window')
     if client:
         time.sleep(1)
