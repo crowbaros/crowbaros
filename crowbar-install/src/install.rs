@@ -264,6 +264,19 @@ fn update_one(cx: &Context, name: &str, record: &Record) -> Result<(), String> {
     }
     println!("{}", found.describe());
     let lock = cx.home.lock()?;
+    // The release was looked up with no lock held; another run may have
+    // removed or installed the app meanwhile.
+    match cx.home.record(name)? {
+        Some(now) if now == *record => {}
+        None => {
+            println!("{name} was removed while its update was looked up, so it is not installed again.");
+            return Ok(());
+        }
+        Some(_) => {
+            println!("{name} was installed again while its update was looked up, so it is left as it now is.");
+            return Ok(());
+        }
+    }
     put_in_place(cx, &found, &release, &lock)
 }
 

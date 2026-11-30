@@ -111,6 +111,17 @@ impl<'a> Journal<'a> {
     /// Begins an install of `app`, writing its journal before anything else.
     pub fn begin(home: &'a Home, app: &str, _lock: &Lock) -> Result<Journal<'a>, String> {
         check_name(app)?;
+        // A journal kept because what it names could not all be put back is
+        // the only record of that: no install writes over it. The lock is
+        // held, so none can be made between this look and the write.
+        if home.apps_dir()?.kind(file_name(app).as_ref()).is_some() {
+            return Err(format!(
+                "{app} is not installed now: what its last install changed could not all be put back yet, \
+                 and its journal, {}, is kept until it can be. Once what was in the way is put right, the next \
+                 run finishes putting it back, and {app} can be installed again",
+                home.show(&home.apps().join(file_name(app)))
+            ));
+        }
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -641,8 +652,13 @@ pub mod tests {
         let away = dir.path().join("bin-away");
         fs::rename(home.bin(), &away).unwrap();
         std::os::unix::fs::symlink(&away, home.bin()).unwrap();
-        drop(home.lock().unwrap());
-        assert!(home.apps().join(".journal-codex.json").exists());
+        {
+            let lock = home.lock().unwrap();
+            assert!(home.apps().join(".journal-codex.json").exists());
+            // No install writes over the journal kept.
+            let error = Journal::begin(&home, "codex", &lock).err().unwrap();
+            assert!(error.contains("is kept until it can be"), "{error}");
+        }
         assert_eq!(home.record("codex").unwrap().unwrap().asset, "codex-1");
         // Back within reach, the next lock finishes.
         fs::remove_file(home.bin()).unwrap();

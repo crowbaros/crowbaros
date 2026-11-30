@@ -41,7 +41,9 @@ crowbar-install --remove codex     # remove the app, and keep its settings and d
 - **Update.** For each installed app that does not update itself, it reads
   the latest release and compares the version number in its tag with the one
   the app reports. Where they differ, the release is installed as above. An
-  app that updates itself is left to, and the command says so.
+  app that updates itself is left to, and the command says so. An app
+  removed, or installed again, by another run while its release was looked
+  up is left as it then is.
 - **Remove.** The app's folder and its links go. What the app keeps in the
   home of its own, such as `~/.codex`, stays.
 - **A name with no recipe.** It says so, and whether Void's repositories
@@ -137,7 +139,9 @@ is deleted, and a part that cannot be is said and left to the next run.
 If anything fails before the record, everything is put back as it was. A
 part that cannot be put back, such as a link in a `~/.local/bin` that is
 out of reach, is said plainly, and the journal is kept, so the next run
-that takes the lock finishes the job. A journal only names the places an
+that takes the lock finishes the job. Until then, that app cannot be
+installed or updated, and the command says why; other apps, and
+`--list`, are not held up. A journal only names the places an
 install writes, each written plainly and at its own depth, such as
 `.local/bin/<name>`; a link it adds is removed again only if it is still
 the app's, and a path that is not one of those is never followed.
@@ -157,7 +161,9 @@ A folder a tarball holds is made with mode 0755, whatever mode the tarball
 gives it, so what goes in it can be written and the app can be removed. It
 is made one part at a time inside the staging folder, with no link
 followed: a tarball that makes a link and then a folder through it is
-refused, and nothing outside the app's folder is made or changed.
+refused, and nothing outside the app's folder is made or changed. That
+holds for a link the tarball points inside the app's folder too: with
+`lib -> lib64`, a folder entry `lib/sub/` is refused.
 
 ## Build and test
 

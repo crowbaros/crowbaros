@@ -30,6 +30,10 @@ fn asset() -> String {
 struct StandIn {
     port: u16,
     routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    /// While set, a request for the latest release waits; `waiting` says
+    /// one does.
+    held: Arc<std::sync::atomic::AtomicBool>,
+    waiting: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl StandIn {
@@ -38,6 +42,9 @@ impl StandIn {
         let port = listener.local_addr().unwrap().port();
         let routes: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
         let served = routes.clone();
+        let held: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let waiting: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let (held_here, waiting_here) = (held.clone(), waiting.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -53,6 +60,12 @@ impl StandIn {
                     }
                 }
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+                if path.ends_with("/releases/latest") {
+                    while held_here.load(Ordering::SeqCst) {
+                        waiting_here.store(true, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
                 let body = served.lock().unwrap().get(&path).cloned();
                 let (status, body) = match body {
                     Some(body) => ("200 OK", body),
@@ -66,7 +79,12 @@ impl StandIn {
                 let _ = stream.write_all(&body);
             }
         });
-        StandIn { port, routes }
+        StandIn {
+            port,
+            routes,
+            held,
+            waiting,
+        }
     }
 
     fn api(&self) -> String {
@@ -698,6 +716,12 @@ fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
     assert!(out.contains("could not all be put back"), "{out}");
     assert!(out.contains("is a symbolic link"), "{out}");
     assert!(!out.contains("is back in place"), "{out}");
+    // Installing again meanwhile is refused, and keeps the journal.
+    let out = person.fails(&["codex"]);
+    assert!(out.contains(".journal-codex.json, is kept until it can be"), "{out}");
+    assert!(!out.contains("Downloading"), "{out}");
+    let out = person.fails(&["--update", "codex"]);
+    assert!(out.contains("is kept until it can be"), "{out}");
     // Back within reach, the next run finishes.
     std::fs::remove_file(&bin).unwrap();
     std::fs::rename(&away, &bin).unwrap();
@@ -727,4 +751,51 @@ fn a_command_of_the_person_s_own_where_a_dropped_link_was_stays_on_reinstall() {
     person.ok(&["codex"]);
     assert_eq!(std::fs::read_to_string(&extra).unwrap(), "#!/bin/sh\necho mine\n");
     assert_eq!(person.codex_says(), "codex-cli 0.2.0");
+}
+
+#[test]
+fn an_update_finds_the_app_removed_while_its_release_was_looked_up_and_leaves_it() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    person.stand_in.publish("0.2.0", None, None);
+    person.stand_in.held.store(true, Ordering::SeqCst);
+    let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
+    let update = Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
+        .arg("--update")
+        .env_clear()
+        .env("HOME", person.home())
+        .env("PATH", path)
+        .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.shipped())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while !person.stand_in.waiting.load(Ordering::SeqCst) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "the update never asked"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Removed from another terminal while the update waits on its release.
+    person.ok(&["--remove", "codex"]);
+    person.stand_in.held.store(false, Ordering::SeqCst);
+    let out = update.wait_with_output().unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("codex was removed while its update was looked up"),
+        "{said}"
+    );
+    assert!(!said.contains("Downloading"), "{said}");
+    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
