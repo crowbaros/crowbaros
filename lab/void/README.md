@@ -189,3 +189,11 @@ in Studio Settings. Each reading is inside the demo's window, found by what its
 opening changed on the dark desktop, so the shell's colours count for nothing. A file picker asked for through the portal, as an app asks,
 opens, and returns the file typed into it. Captures of each are in the run's
 directory, as `portal-*.png`.
+
+`desktop_check.py --only launcher` unlocks the same way and runs the
+person's own launcher entry alone
+([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
+It writes an entry and its SVG icon in the person's home, with the shell
+running, then in Dark and in Light opens the launcher, sees the shell read the
+person's entry, finds the entry's own icon on the first result, and starts it
+with Enter. Captures are in the run's directory, as `launcher-entries-*.png`.
