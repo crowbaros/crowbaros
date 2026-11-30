@@ -6,9 +6,8 @@
 
 use super::controller::{AgentController, AgentEffect, AgentIntent, FocusTarget, ThreadAction};
 use super::types::{
-    AgentCommand, AgentEvent, CommandInfo, DirEntry, DirListing, EffortInfo, Mark, ModeInfo,
-    ModelInfo, Offer, Request, RequestAnswer, RequestState, StatusInfo, ThreadSummary, Turn,
-    TurnState,
+    AgentCommand, AgentEvent, CommandInfo, DirEntry, DirListing, EffortInfo, Mark, ModeInfo, ModelInfo, Offer, Request,
+    RequestAnswer, RequestState, StatusInfo, ThreadSummary, Turn, TurnState,
 };
 
 fn status(free_hosted_models: bool, models_chosen: bool) -> StatusInfo {
@@ -108,9 +107,7 @@ fn send_and_reconcile_draft_clears_exact_and_keeps_typed_ahead_suffix() {
     )));
 
     // Person types ahead before Lever acknowledges Sent.
-    let _ = ctrl.handle_intent(AgentIntent::DraftChanged(
-        "explain this\nand also check tests".into(),
-    ));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("explain this\nand also check tests".into()));
     let effects = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-1".into(),
         turn: 1,
@@ -149,11 +146,7 @@ fn disconnect_clears_in_flight_submitted_so_later_draft_is_not_wiped() {
         thread: "t-1".into(),
         turn: 1,
     });
-    assert!(
-        !effects
-            .iter()
-            .any(|e| matches!(e, AgentEffect::SetComposerText(_)))
-    );
+    assert!(!effects.iter().any(|e| matches!(e, AgentEffect::SetComposerText(_))));
     assert_eq!(ctrl.current_draft(), "hello");
 }
 
@@ -177,9 +170,7 @@ fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_r
     assert!(ctrl.state().sign_in_launched);
     assert!(effects.contains(&AgentEffect::LaunchSignIn));
 
-    let _ = ctrl.handle_intent(AgentIntent::SignInLaunchResult(Err(
-        "no terminal available".into(),
-    )));
+    let _ = ctrl.handle_intent(AgentIntent::SignInLaunchResult(Err("no terminal available".into())));
     assert!(!ctrl.state().sign_in_launched);
     assert_eq!(ctrl.state().error.as_deref(), Some("no terminal available"));
 
@@ -378,9 +369,7 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
 
     // Typing a name updates the folder because `place` is attached.
     let effects = ctrl.handle_intent(AgentIntent::ProjectNameChanged("notes".into()));
-    assert!(effects.contains(&AgentEffect::SetProjectFolderText(
-        "~/Projects/notes".into()
-    )));
+    assert!(effects.contains(&AgentEffect::SetProjectFolderText("~/Projects/notes".into())));
 
     // Toggling browse sends ListDirs and Dirs populates listing + home.
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleProjectBrowse));

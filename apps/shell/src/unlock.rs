@@ -34,9 +34,7 @@ impl UnlockClient {
         std::thread::spawn(move || {
             let result = socket
                 .context("No unlock helper")
-                .and_then(|path| {
-                    UnixStream::connect(path).context("The unlock helper is not running")
-                })
+                .and_then(|path| UnixStream::connect(path).context("The unlock helper is not running"))
                 .and_then(|stream| ask_unlock_helper(stream, password));
             log::info!("SHELL unlock ok={}", result.is_ok());
             let _ = tx.send(Event::Unlock(result.map_err(|e| e.to_string())));
@@ -91,10 +89,7 @@ mod tests {
     fn the_unlock_helper_hears_the_password_and_its_answer_is_said() {
         for (reply, expected) in [
             ("{\"ok\":true}\n", Ok(())),
-            (
-                "{\"ok\":false,\"error\":\"Wrong password\"}\n",
-                Err("Wrong password"),
-            ),
+            ("{\"ok\":false,\"error\":\"Wrong password\"}\n", Err("Wrong password")),
             ("{\"ok\":true}", Err("The unlock helper did not answer")),
         ] {
             let (ours, theirs) = UnixStream::pair().unwrap();

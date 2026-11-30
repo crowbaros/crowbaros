@@ -44,7 +44,7 @@ impl LockLayout {
         let clock_size = (h * 0.138).clamp(64., 140.);
         let date_size = (h * 0.025).clamp(16., 25.);
         let login_gap = (h * 0.115).clamp(36., 120.);
-        let field_width = (w - left_pad * 2.0).min(370.0).max(260.0);
+        let field_width = (w - left_pad * 2.0).clamp(260.0, 370.0);
         let logo_width = (w * 0.145).clamp(186., 236.);
         Self {
             left_pad,
@@ -82,11 +82,7 @@ fn gecos_display_name(gecos: &str) -> Option<String> {
     (!first.is_empty()).then(|| first.to_string())
 }
 
-fn person_label_from(
-    env_person: Option<&str>,
-    env_user: Option<&str>,
-    passwd: Option<&str>,
-) -> String {
+fn person_label_from(env_person: Option<&str>, env_user: Option<&str>, passwd: Option<&str>) -> String {
     if let Some(name) = env_person.map(str::trim).filter(|s| !s.is_empty()) {
         return name.to_string();
     }
@@ -104,10 +100,10 @@ fn person_label_from(
         })
         .collect();
     if let Some(user) = env_user.map(str::trim).filter(|u| !is_service_account(u)) {
-        if let Some((_, _, gecos)) = entries.iter().find(|(n, _, _)| *n == user) {
-            if let Some(display) = gecos_display_name(gecos) {
-                return display;
-            }
+        if let Some((_, _, gecos)) = entries.iter().find(|(n, _, _)| *n == user)
+            && let Some(display) = gecos_display_name(gecos)
+        {
+            return display;
         }
         return user.to_string();
     }
@@ -122,15 +118,9 @@ fn person_label_from(
 
 pub fn person_label() -> String {
     let env_person = std::env::var("CROWBAR_PERSON").ok();
-    let env_user = std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .ok();
+    let env_user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok();
     let passwd = std::fs::read_to_string("/etc/passwd").ok();
-    person_label_from(
-        env_person.as_deref(),
-        env_user.as_deref(),
-        passwd.as_deref(),
-    )
+    person_label_from(env_person.as_deref(), env_user.as_deref(), passwd.as_deref())
 }
 
 /// The lock screen: shown while the compositor has the session locked, and
@@ -180,10 +170,7 @@ impl LockScreen {
             }
             "escape" => self.password.clear(),
             _ => match &k.key_char {
-                Some(c)
-                    if !c.chars().any(char::is_control)
-                        && self.password.len() + c.len() <= Self::MAX_PASSWORD =>
-                {
+                Some(c) if !c.chars().any(char::is_control) && self.password.len() + c.len() <= Self::MAX_PASSWORD => {
                     self.password.push_str(c)
                 }
                 _ => return,
@@ -226,9 +213,7 @@ impl Render for LockScreen {
                 .w(px(bg_w))
                 .h(px(bg_h))
                 .object_fit(ObjectFit::Fill),
-            None => img(asset("nightwatch.png"))
-                .size_full()
-                .object_fit(ObjectFit::Cover),
+            None => img(asset("nightwatch.png")).size_full().object_fit(ObjectFit::Cover),
         };
         let logo = ImageSource::Resource(Resource::Embedded(
             if studio {
@@ -309,12 +294,7 @@ impl Render for LockScreen {
                                                     .justify_center()
                                                     .child(icon("user", LOCK_FROST, 20.)),
                                             )
-                                            .child(
-                                                div()
-                                                    .text_size(px(20.))
-                                                    .text_color(rgb(LOCK_FROST))
-                                                    .child(person),
-                                            ),
+                                            .child(div().text_size(px(20.)).text_color(rgb(LOCK_FROST)).child(person)),
                                     )
                                     .when(with_password, |d| {
                                         let border = if error.is_some() {
@@ -403,20 +383,12 @@ impl Render for LockScreen {
                                                             btn.bg(rgb(accent))
                                                                 .cursor_pointer()
                                                                 .hover(|s| s.opacity(0.85))
-                                                                .child(icon(
-                                                                    "arrow",
-                                                                    p.on_accent,
-                                                                    18.,
-                                                                ))
+                                                                .child(icon("arrow", p.on_accent, 18.))
                                                         })
                                                         .when(!can_submit, |btn| {
-                                                            btn.child(icon(
-                                                                "arrow", LOCK_STEEL, 18.,
-                                                            ))
+                                                            btn.child(icon("arrow", LOCK_STEEL, 18.))
                                                         })
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.submit(cx)
-                                                        })),
+                                                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                                                 ),
                                         )
                                         .child(
@@ -427,28 +399,17 @@ impl Render for LockScreen {
                                                 .items_center()
                                                 .gap(px(8.))
                                                 .when_some(error.clone(), |row, message| {
-                                                    row.child(
-                                                        div()
-                                                            .size(px(6.))
-                                                            .rounded_full()
-                                                            .bg(rgb(LOCK_ERROR)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(13.))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(LOCK_ERROR))
-                                                            .child(message),
-                                                    )
+                                                    row.child(div().size(px(6.)).rounded_full().bg(rgb(LOCK_ERROR)))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(13.))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(rgb(LOCK_ERROR))
+                                                                .child(message),
+                                                        )
                                                 })
                                                 .when(error.is_none() && busy, |row| {
-                                                    row.child(
-                                                        div()
-                                                            .size(px(6.))
-                                                            .rounded_full()
-                                                            .bg(rgb(accent)),
-                                                    )
-                                                    .child(
+                                                    row.child(div().size(px(6.)).rounded_full().bg(rgb(accent))).child(
                                                         div()
                                                             .text_size(px(12.))
                                                             .text_color(rgb(LOCK_MUTED))
@@ -487,9 +448,7 @@ impl Render for LockScreen {
                                                         .child("Unlock"),
                                                 )
                                                 .child(icon("arrow", p.on_accent, 18.))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.submit(cx)
-                                                })),
+                                                .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                                         )
                                         .child(
                                             div()
@@ -566,8 +525,7 @@ pub fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        LockLayout, MAX_VISIBLE_DOTS, lock_screen_changes, nightwatch_size, person_label_from,
-        visible_password_dots,
+        LockLayout, MAX_VISIBLE_DOTS, lock_screen_changes, nightwatch_size, person_label_from, visible_password_dots,
     };
     use crate::compositor;
     use crate::ui::Assets;
@@ -635,17 +593,13 @@ mod tests {
             person_label_from(Some("Alex"), Some("crowbar-shell"), Some(passwd)),
             "Alex"
         );
-        assert_eq!(
-            person_label_from(None, Some("crowbar-shell"), Some(passwd)),
-            "Person"
-        );
+        assert_eq!(person_label_from(None, Some("crowbar-shell"), Some(passwd)), "Person");
         let with_lab = format!("{passwd}crowbar:x:1003:1003::/home/crowbar:/bin/bash\n");
         assert_eq!(
             person_label_from(None, Some("crowbar-shell"), Some(&with_lab)),
             "crowbar"
         );
-        let with_human =
-            format!("{passwd}jason:x:1003:1003:Jason Alexander,,,:/home/jason:/bin/bash\n");
+        let with_human = format!("{passwd}jason:x:1003:1003:Jason Alexander,,,:/home/jason:/bin/bash\n");
         assert_eq!(
             person_label_from(None, Some("crowbar-shell"), Some(&with_human)),
             "Jason Alexander"

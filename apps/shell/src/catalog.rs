@@ -46,12 +46,8 @@ impl AppEntry {
     pub fn matches_class(&self, class: &str) -> bool {
         !class.is_empty()
             && ((!self.wm_class.is_empty() && self.wm_class.eq_ignore_ascii_case(class))
-                || self
-                    .id
-                    .trim_end_matches(".desktop")
-                    .eq_ignore_ascii_case(class)
-                || (self.id.eq_ignore_ascii_case("chromium.desktop")
-                    && class.eq_ignore_ascii_case("chromium-browser")))
+                || self.id.trim_end_matches(".desktop").eq_ignore_ascii_case(class)
+                || (self.id.eq_ignore_ascii_case("chromium.desktop") && class.eq_ignore_ascii_case("chromium-browser")))
     }
 }
 
@@ -78,9 +74,7 @@ fn unescape(s: &str) -> String {
 }
 
 fn executable(value: &str) -> bool {
-    let valid = |p: &Path| {
-        fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
+    let valid = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     if value.contains('/') {
         return valid(Path::new(value));
     }
@@ -100,10 +94,11 @@ fn parse_with(id: String, path: PathBuf, text: &str, locale: &str, runs: impl Fn
             main = line == "[Desktop Entry]";
             continue;
         }
-        if main && !line.starts_with('#') {
-            if let Some((key, value)) = line.split_once('=') {
-                fields.insert(key.trim(), value.trim());
-            }
+        if main
+            && !line.starts_with('#')
+            && let Some((key, value)) = line.split_once('=')
+        {
+            fields.insert(key.trim(), value.trim());
         }
     }
     let get = |key: &str| fields.get(key).copied().unwrap_or("");
@@ -124,14 +119,10 @@ fn parse_with(id: String, path: PathBuf, text: &str, locale: &str, runs: impl Fn
     }
     let localized = |key: &str| {
         let lang = locale.split('_').next().unwrap_or(locale);
-        [
-            format!("{key}[{locale}]"),
-            format!("{key}[{lang}]"),
-            key.to_string(),
-        ]
-        .iter()
-        .find_map(|key| fields.get(key.as_str()).map(|s| unescape(s)))
-        .unwrap_or_default()
+        [format!("{key}[{locale}]"), format!("{key}[{lang}]"), key.to_string()]
+            .iter()
+            .find_map(|key| fields.get(key.as_str()).map(|s| unescape(s)))
+            .unwrap_or_default()
     };
     let name = localized("Name");
     if name.is_empty() {
@@ -159,10 +150,10 @@ fn files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>
         let p = entry.path();
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
             files(root, &p, depth + 1, out);
-        } else if p.extension().is_some_and(|e| e == "desktop") {
-            if let Ok(rel) = p.strip_prefix(root) {
-                out.push((rel.to_string_lossy().replace('/', "-"), p));
-            }
+        } else if p.extension().is_some_and(|e| e == "desktop")
+            && let Ok(rel) = p.strip_prefix(root)
+        {
+            out.push((rel.to_string_lossy().replace('/', "-"), p));
         }
     }
 }
@@ -182,10 +173,8 @@ pub fn discover() -> Vec<AppEntry> {
         .unwrap_or_else(|| home.join(".local/share"));
     let mut roots = vec![data];
     roots.extend(
-        env::split_paths(
-            &env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into()),
-        )
-        .filter(|p| p.is_absolute()),
+        env::split_paths(&env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into()))
+            .filter(|p| p.is_absolute()),
     );
     let locale = locale();
     let mut apps = Vec::new();
@@ -203,10 +192,10 @@ pub fn discover() -> Vec<AppEntry> {
             if !fs::metadata(&path).is_ok_and(|m| m.len() <= 65536) {
                 continue;
             }
-            if let Ok(text) = fs::read_to_string(&path) {
-                if let Some(app) = parse(id, path, &text, &locale) {
-                    apps.push(app);
-                }
+            if let Ok(text) = fs::read_to_string(&path)
+                && let Some(app) = parse(id, path, &text, &locale)
+            {
+                apps.push(app);
             }
         }
     }

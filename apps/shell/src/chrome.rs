@@ -5,7 +5,9 @@
 use gpui::{prelude::*, *};
 
 use crate::{
-    agent, appearance, calendar, catalog::AppEntry, compositor, launcher, lock, quick_settings,
+    agent, appearance, calendar,
+    catalog::AppEntry,
+    compositor, launcher, lock, quick_settings,
     ui::{Model, asset, icon},
 };
 
@@ -31,11 +33,7 @@ pub fn background_asset(preferences: &appearance::Preferences) -> Option<&'stati
 }
 
 pub fn occupied_workspaces(clients: &[compositor::Client]) -> Vec<i32> {
-    let mut ids: Vec<i32> = clients
-        .iter()
-        .map(|c| c.workspace.id)
-        .filter(|id| *id > 0)
-        .collect();
+    let mut ids: Vec<i32> = clients.iter().map(|c| c.workspace.id).filter(|id| *id > 0).collect();
     ids.sort();
     ids.dedup();
     ids
@@ -116,13 +114,7 @@ pub fn render_mark_pill(mark: agent::Mark, p: appearance::Palette) -> Option<Sta
                 .text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text))
-                .child(
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(rgb(p.accent)),
-                )
+                .child(div().size(px(7.)).rounded_full().border_2().border_color(rgb(p.accent)))
                 .child("Waiting"),
         ),
         agent::Mark::Done => Some(
@@ -229,9 +221,7 @@ impl Render for Bar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
-        let mark = ImageSource::Resource(Resource::Embedded(
-            bar_mark_asset(&m.preferences).into(),
-        ));
+        let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
         let active = m.snapshot.workspace;
         let title = if m.snapshot.connected {
             m.snapshot.active.title.clone()
@@ -283,67 +273,62 @@ impl Render for Bar {
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(p.surface)))
                             .child(img(mark).size(px(15.)).object_fit(ObjectFit::Contain))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                launcher::toggle(this.model.clone(), cx)
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx))),
                     )
                     .child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line)))
-                    .child(div().flex().items_center().gap(px(2.)).children(
-                        workspaces.into_iter().map(|id| {
-                            let has_windows = occupied.contains(&id);
-                            let attention = wanting.contains(&id);
-                            let selected = active == id;
-                            let ws_compositor = compositor.clone();
-                            div()
-                                .id(("workspace", id as usize))
-                                .relative()
-                                .border_b_2()
-                                .border_color(if attention || selected {
-                                    rgb(p.accent)
-                                } else {
-                                    rgba(0x00000000)
-                                })
-                                .w(px(18.))
-                                .h(px(17.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_size(px(11.))
-                                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                .bg(rgb(if selected { p.accent } else { p.canvas }))
-                                .text_color(rgb(if selected {
-                                    p.on_accent
-                                } else if has_windows {
-                                    p.text
-                                } else {
-                                    p.muted
-                                }))
-                                .hover(move |s| {
-                                    s.bg(rgb(if selected { p.accent } else { p.surface }))
-                                })
-                                .child(id.to_string())
-                                .when(has_windows && !selected && !attention, |d| {
-                                    d.child(
-                                        div()
-                                            .absolute()
-                                            .left_0()
-                                            .right_0()
-                                            .bottom(px(0.))
-                                            .flex()
-                                            .justify_center()
-                                            .child(
-                                                div()
-                                                    .size(px(3.))
-                                                    .rounded_full()
-                                                    .bg(rgb(p.muted)),
-                                            ),
-                                    )
-                                })
-                                .on_click(move |_, _, _| ws_compositor.focus_workspace(id))
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(workspaces.into_iter().map(|id| {
+                                let has_windows = occupied.contains(&id);
+                                let attention = wanting.contains(&id);
+                                let selected = active == id;
+                                let ws_compositor = compositor.clone();
+                                div()
+                                    .id(("workspace", id as usize))
+                                    .relative()
+                                    .border_b_2()
+                                    .border_color(if attention || selected {
+                                        rgb(p.accent)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .w(px(18.))
+                                    .h(px(17.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                    .bg(rgb(if selected { p.accent } else { p.canvas }))
+                                    .text_color(rgb(if selected {
+                                        p.on_accent
+                                    } else if has_windows {
+                                        p.text
+                                    } else {
+                                        p.muted
+                                    }))
+                                    .hover(move |s| s.bg(rgb(if selected { p.accent } else { p.surface })))
+                                    .child(id.to_string())
+                                    .when(has_windows && !selected && !attention, |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .left_0()
+                                                .right_0()
+                                                .bottom(px(0.))
+                                                .flex()
+                                                .justify_center()
+                                                .child(div().size(px(3.)).rounded_full().bg(rgb(p.muted))),
+                                        )
+                                    })
+                                    .on_click(move |_, _, _| ws_compositor.focus_workspace(id))
+                            })),
+                    )
                     .when(!title.is_empty(), |d| {
                         d.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line))).child(
                             div()
@@ -372,9 +357,7 @@ impl Render for Bar {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(clock)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        calendar::toggle(this.model.clone(), cx)
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),
             )
             .child(
                 div()
@@ -384,9 +367,7 @@ impl Render for Bar {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
-                    .when_some(render_mark_pill(m.agent.state().mark, p), |d, pill| {
-                        d.child(pill)
-                    })
+                    .when_some(render_mark_pill(m.agent.state().mark, p), |d, pill| d.child(pill))
                     .child(
                         div()
                             .id("theme-switcher")
@@ -399,9 +380,9 @@ impl Render for Bar {
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(p.surface)))
                             .child(icon("palette", p.muted, 15.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                appearance::toggle_theme_switcher(this.model.clone(), cx)
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, _, cx| appearance::toggle_theme_switcher(this.model.clone(), cx)),
+                            ),
                     )
                     .child(
                         div()
@@ -431,16 +412,10 @@ impl Render for Bar {
                             .hover(move |s| s.bg(rgb(p.surface)))
                             .child(icon(
                                 "settings",
-                                if quick_settings_open {
-                                    p.accent
-                                } else {
-                                    p.muted
-                                },
+                                if quick_settings_open { p.accent } else { p.muted },
                                 13.5,
                             ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                quick_settings::toggle(this.model.clone(), cx)
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| quick_settings::toggle(this.model.clone(), cx))),
                     ),
             )
     }
@@ -454,12 +429,7 @@ pub struct Dock {
 pub fn activate_pin(model: &Entity<Model>, id: &str, cx: &mut App) {
     let m = model.read(cx);
     if let Some(app) = m.apps.iter().find(|a| a.id == id) {
-        if let Some(client) = m
-            .snapshot
-            .clients
-            .iter()
-            .find(|c| app.matches_class(&c.class))
-        {
+        if let Some(client) = m.snapshot.clients.iter().find(|c| app.matches_class(&c.class)) {
             m.compositor.focus_window(client.address.clone());
         } else {
             m.launcher_client
@@ -475,8 +445,7 @@ impl Render for Dock {
         let apps = m.apps.clone();
         let snapshot = m.snapshot.clone();
         let hovered = self.hovered;
-        let mut pins: Vec<(&'static str, &'static str, Option<&'static str>)> =
-            vec![("apps", "Applications", None)];
+        let mut pins: Vec<(&'static str, &'static str, Option<&'static str>)> = vec![("apps", "Applications", None)];
         if apps.iter().any(|a| a.id == "com.crowbaros.Files.desktop") {
             pins.push(("files", "Files", Some("com.crowbaros.Files.desktop")))
         }
@@ -486,15 +455,8 @@ impl Render for Dock {
         if apps.iter().any(|a| a.id == "foot.desktop") {
             pins.push(("terminal", "Terminal", Some("foot.desktop")))
         }
-        if apps
-            .iter()
-            .any(|a| a.id == "com.crowbaros.StudioSettings.desktop")
-        {
-            pins.push((
-                "settings",
-                "Settings",
-                Some("com.crowbaros.StudioSettings.desktop"),
-            ))
+        if apps.iter().any(|a| a.id == "com.crowbaros.StudioSettings.desktop") {
+            pins.push(("settings", "Settings", Some("com.crowbaros.StudioSettings.desktop")))
         }
         div()
             .size_full()
@@ -547,31 +509,28 @@ impl Render for Dock {
                                 }
                             }
                         };
-                        let indicator = div()
-                            .h(px(4.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .map(|slot| match state {
-                                DockPinState::Focused { attention } => slot.child(
-                                    div()
-                                        .w(px(12.))
-                                        .h(px(2.))
-                                        .rounded(px(1.))
-                                        .bg(rgb(if attention { p.accent } else { p.focus })),
-                                ),
-                                DockPinState::Running { attention: true } => slot.child(
-                                    div()
-                                        .w(px(12.))
-                                        .h(px(2.))
-                                        .rounded(px(1.))
-                                        .bg(rgb(p.accent)),
-                                ),
-                                DockPinState::Running { attention: false } => slot.child(
-                                    div().size(px(4.)).rounded_full().bg(rgb(p.muted)),
-                                ),
-                                DockPinState::Idle => slot,
-                            });
+                        let indicator =
+                            div()
+                                .h(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .map(|slot| match state {
+                                    DockPinState::Focused { attention } => {
+                                        slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(if attention {
+                                            p.accent
+                                        } else {
+                                            p.focus
+                                        })))
+                                    }
+                                    DockPinState::Running { attention: true } => {
+                                        slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(p.accent)))
+                                    }
+                                    DockPinState::Running { attention: false } => {
+                                        slot.child(div().size(px(4.)).rounded_full().bg(rgb(p.muted)))
+                                    }
+                                    DockPinState::Idle => slot,
+                                });
                         div()
                             .id(ic)
                             .w(px(36.))
@@ -614,10 +573,7 @@ impl Render for Dock {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DockPinState, background_asset, bar_mark_asset, bar_workspaces, dock_pin_state,
-        occupied_workspaces,
-    };
+    use super::{DockPinState, background_asset, bar_mark_asset, bar_workspaces, dock_pin_state, occupied_workspaces};
     use crate::appearance::{Preferences, Theme, Wallpaper};
     use crate::catalog::AppEntry;
     use crate::compositor;
@@ -653,10 +609,7 @@ mod tests {
 
     #[test]
     fn background_asset_follows_wallpaper_and_studio_neutral_canvas() {
-        assert_eq!(
-            background_asset(&Preferences::default()),
-            Some("wallpaper.png")
-        );
+        assert_eq!(background_asset(&Preferences::default()), Some("wallpaper.png"));
         assert_eq!(
             background_asset(&Preferences {
                 wallpaper: Wallpaper::Nightwatch,

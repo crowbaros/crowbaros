@@ -14,8 +14,7 @@ use std::path::Path;
 
 use super::state::{AgentState, ModePick, SettingPick};
 use super::types::{
-    AgentCommand, AgentEvent, DirEntry, DirListing, ListSnapshot, Mark, RequestView,
-    draft_after_send, request_view,
+    AgentCommand, AgentEvent, DirEntry, DirListing, ListSnapshot, Mark, RequestView, draft_after_send, request_view,
 };
 use crate::slash::{self, Menu, MenuKind, Resolve, Run, Take, Wants};
 
@@ -228,11 +227,7 @@ pub struct AgentController {
 }
 
 impl AgentController {
-    pub fn new(
-        configured: bool,
-        last_model: Option<String>,
-        last_effort: Option<String>,
-    ) -> Self {
+    pub fn new(configured: bool, last_model: Option<String>, last_effort: Option<String>) -> Self {
         let mut state = AgentState::new(configured);
         state.last_model = last_model;
         state.last_effort = last_effort;
@@ -322,11 +317,7 @@ impl AgentController {
 
     /// Pure read-only calculation of the open slash menu, if any.
     pub fn menu(&self) -> Option<Menu> {
-        if self.state.needs_model_choice()
-            || self.state.list_view
-            || self.confirm_delete
-            || self.project_form_open()
-        {
+        if self.state.needs_model_choice() || self.state.list_view || self.confirm_delete || self.project_form_open() {
             return None;
         }
         if self.dismissed.as_deref() == Some(self.current_draft.as_str()) {
@@ -379,9 +370,7 @@ impl AgentController {
         let mut effects = Vec::new();
         let is_sent = matches!(
             event,
-            AgentEvent::Sent { .. }
-                | AgentEvent::SteerTaken { .. }
-                | AgentEvent::QueueTaken { .. }
+            AgentEvent::Sent { .. } | AgentEvent::SteerTaken { .. } | AgentEvent::QueueTaken { .. }
         );
         let is_disconnected = matches!(event, AgentEvent::Disconnected);
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
@@ -409,10 +398,7 @@ impl AgentController {
                 | AgentEvent::Interrupted { .. }
                 | AgentEvent::Resumed(_)
                 | AgentEvent::Recovered(_)
-                | AgentEvent::Connected {
-                    resumed: Some(_),
-                    ..
-                }
+                | AgentEvent::Connected { resumed: Some(_), .. }
         );
         let turn_ended = matches!(
             event,
@@ -430,8 +416,7 @@ impl AgentController {
         let changed = self.state.apply(event, self.drawer_up);
         let sign_in_finished =
             self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched && self.state.error.is_none();
-        let needs_status_refresh =
-            changed && (turn_ended || (is_sent && !self.state.harness_started));
+        let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started));
         if needs_status_refresh && self.state.configured {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
         }
@@ -482,13 +467,9 @@ impl AgentController {
             if let Some((key, submitted_text)) = self.submitted.take() {
                 let new_key = draft_key(&self.state);
                 let open_input = self.drawer_up.then_some(self.current_draft.as_str());
-                if let Some(next) = reconcile_draft_on_sent(
-                    &mut self.drafts,
-                    &key,
-                    &new_key,
-                    &submitted_text,
-                    open_input,
-                ) {
+                if let Some(next) =
+                    reconcile_draft_on_sent(&mut self.drafts, &key, &new_key, &submitted_text, open_input)
+                {
                     if self.dismissed.as_deref().is_some_and(|closed| closed != next) {
                         self.dismissed = None;
                     }
@@ -507,9 +488,7 @@ impl AgentController {
 
         if self.drawer_up {
             self.reconcile_ui(&mut effects);
-            if sign_in_finished
-                && !effects.iter().any(|e| matches!(e, AgentEffect::AgentKeyboard(true)))
-            {
+            if sign_in_finished && !effects.iter().any(|e| matches!(e, AgentEffect::AgentKeyboard(true))) {
                 effects.push(AgentEffect::AgentKeyboard(true));
             }
         }
@@ -537,11 +516,7 @@ impl AgentController {
                         next: self.state.mark,
                     });
                 }
-                let draft = self
-                    .drafts
-                    .get(&draft_key(&self.state))
-                    .cloned()
-                    .unwrap_or_default();
+                let draft = self.drafts.get(&draft_key(&self.state)).cloned().unwrap_or_default();
                 self.current_draft = draft.clone();
                 if !draft.is_empty() {
                     effects.push(AgentEffect::SetComposerText(draft));
@@ -682,8 +657,7 @@ impl AgentController {
                         .unwrap_or(0) as isize;
                     let rows = menu.rail.len() as isize;
                     if rows > 0 {
-                        self.provider =
-                            Some(menu.rail[(at + by).rem_euclid(rows) as usize].id.clone());
+                        self.provider = Some(menu.rail[(at + by).rem_euclid(rows) as usize].id.clone());
                         self.reconcile_ui(&mut effects);
                         effects.push(AgentEffect::NotifyDrawer);
                     }
@@ -851,12 +825,9 @@ impl AgentController {
                 self.asked_offer = false;
             }
             if self.last_menu_kind == Some(MenuKind::Efforts) {
-                self.asked_efforts
-                    .retain(|m| self.state.efforts.contains_key(m));
+                self.asked_efforts.retain(|m| self.state.efforts.contains_key(m));
             }
-            if self.last_menu_kind == Some(MenuKind::Commands)
-                && self.state.harness_commands().is_empty()
-            {
+            if self.last_menu_kind == Some(MenuKind::Commands) && self.state.harness_commands().is_empty() {
                 self.asked_commands = None;
             }
             self.last_menu_kind = menu_kind;
@@ -923,10 +894,7 @@ impl AgentController {
 
         let list_open = menu.is_some();
         let rail_open = menu.as_ref().is_some_and(|m| !m.rail.is_empty());
-        effects.push(AgentEffect::SyncComposerMenu {
-            list_open,
-            rail_open,
-        });
+        effects.push(AgentEffect::SyncComposerMenu { list_open, rail_open });
     }
 
     /// Applies a `ThreadAction`. Returns `true` when it ran reconciliation and
@@ -967,15 +935,9 @@ impl AgentController {
                     _ => None,
                 };
                 if self.state.select_thread(thread.clone()) && self.state.configured {
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select {
-                        thread,
-                    }));
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
                 }
-                let draft = self
-                    .drafts
-                    .get(&draft_key(&self.state))
-                    .cloned()
-                    .unwrap_or_default();
+                let draft = self.drafts.get(&draft_key(&self.state)).cloned().unwrap_or_default();
                 self.set_composer_text(draft, effects);
                 self.expanded_acts.clear();
                 self.whole_acts.clear();
@@ -990,9 +952,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::AskMakeProject => {
-                let can_open = self.state.thread.is_some()
-                    && self.state.connected
-                    && !self.state.mode_locked();
+                let can_open = self.state.thread.is_some() && self.state.connected && !self.state.mode_locked();
                 if !can_open {
                     return false;
                 }
@@ -1036,9 +996,7 @@ impl AgentController {
                     self.project.browse_open = true;
                     self.project.browse_loading = true;
                     let start = browse_start_path(&self.project.folder);
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs {
-                        path: start,
-                    }));
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: start }));
                 } else {
                     self.project.error = Some("The Agent is not reachable right now.".into());
                 }
@@ -1064,11 +1022,8 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::ProjectFolder));
             }
             ThreadAction::ConfirmMakeProject => {
-                let validated = validate_project_form(
-                    &self.project.name,
-                    &self.project.folder,
-                    self.project.place.as_deref(),
-                );
+                let validated =
+                    validate_project_form(&self.project.name, &self.project.folder, self.project.place.as_deref());
                 let (req_name, req_place, req_path) = match validated {
                     Ok(triple) => triple,
                     Err(why) => {
@@ -1159,9 +1114,7 @@ impl AgentController {
                     if enabled {
                         self.state.sign_in_launched = false;
                     }
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
-                        enabled,
-                    }));
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels { enabled }));
                 }
             }
             ThreadAction::SignIn => {
@@ -1197,10 +1150,7 @@ impl AgentController {
     }
 
     fn take(&mut self, menu: &Menu, effects: &mut Vec<AgentEffect>) {
-        let Some(item) = menu
-            .items
-            .get(self.highlight.min(menu.items.len().saturating_sub(1)))
-        else {
+        let Some(item) = menu.items.get(self.highlight.min(menu.items.len().saturating_sub(1))) else {
             return;
         };
         match item.take.clone() {
@@ -1284,19 +1234,14 @@ impl AgentController {
                 if self.state.configured
                     && let ModePick::SetThread { thread, mode } = pick
                 {
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetMode {
-                        thread,
-                        mode,
-                    }));
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetMode { thread, mode }));
                 }
             }
             Run::PickDefaultMode(mode) => {
                 self.set_composer_text("", effects);
                 self.state.error = None;
                 if self.state.configured {
-                    effects.push(AgentEffect::SendLeverCommand(
-                        AgentCommand::SetDefaultMode { mode },
-                    ));
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetDefaultMode { mode }));
                 }
             }
             Run::SetFreeModels(enabled) => {
@@ -1358,11 +1303,7 @@ impl AgentController {
     }
 
     fn enter(&mut self, effects: &mut Vec<AgentEffect>) {
-        if self.state.needs_model_choice()
-            || self.state.list_view
-            || self.confirm_delete
-            || self.project_form_open()
-        {
+        if self.state.needs_model_choice() || self.state.list_view || self.confirm_delete || self.project_form_open() {
             return;
         }
         if let Some(menu) = self.menu()
@@ -1393,10 +1334,8 @@ impl AgentController {
             return;
         }
         if self.state.no_models_available() {
-            self.state.missing_model = Some(
-                "No Model is available. Turn on OpenCode's free hosted Models or sign in to a provider."
-                    .into(),
-            );
+            self.state.missing_model =
+                Some("No Model is available. Turn on OpenCode's free hosted Models or sign in to a provider.".into());
             effects.push(AgentEffect::SyncAgentView);
             effects.push(AgentEffect::NotifyDrawer);
             return;
@@ -1454,11 +1393,7 @@ impl AgentController {
             turn.requests
                 .iter()
                 .find(|req| request_view(&turn.state, req) == RequestView::Waiting)
-                .and_then(|req| {
-                    req.answers
-                        .get(place)
-                        .map(|a| (req.id.clone(), a.answer.clone()))
-                })
+                .and_then(|req| req.answers.get(place).map(|a| (req.id.clone(), a.answer.clone())))
         });
         if let Some((request, answer)) = found {
             self.answer_request(request, answer, effects);
@@ -1547,12 +1482,7 @@ pub fn list_for_key(menu: &Menu, draft: &str) -> String {
         slash::Typed::Command { arg, .. } => arg.to_string(),
         slash::Typed::Words => String::new(),
     };
-    format!(
-        "{:?}|{named}|{:?}|{}",
-        menu.kind,
-        menu.provider,
-        menu.items.is_empty()
-    )
+    format!("{:?}|{named}|{:?}|{}", menu.kind, menu.provider, menu.items.is_empty())
 }
 
 /// Joins a base place (`~/Projects`, `~/Code`, `/home/crowbar`, etc.) with a project name when given.
@@ -1578,11 +1508,7 @@ pub fn browse_start_path(folder: &str) -> Option<String> {
 pub type ProjectFormResult = Result<(Option<String>, Option<String>, Option<String>), String>;
 
 /// Validates the inline "Make this a project" form and returns `(name, place, path)` for Lever.
-pub fn validate_project_form(
-    name: &str,
-    folder: &str,
-    place: Option<&str>,
-) -> ProjectFormResult {
+pub fn validate_project_form(name: &str, folder: &str, place: Option<&str>) -> ProjectFormResult {
     let name = name.trim();
     if let Some(place) = place {
         if name.is_empty() {
@@ -1615,10 +1541,7 @@ pub fn validate_project_form(
 /// Formats an absolute path using `~` only when Lever has supplied the person's
 /// actual home directory.
 pub fn display_folder_path(path: &str, known_home: Option<&str>) -> String {
-    if let Some(home) = known_home
-        .map(|h| h.trim_end_matches('/'))
-        .filter(|h| !h.is_empty())
-    {
+    if let Some(home) = known_home.map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()) {
         if path == home {
             return "~".into();
         }

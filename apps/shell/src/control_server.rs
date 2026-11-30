@@ -23,36 +23,28 @@ use crate::events::{Event, Sender};
 use crate::launcher_client::LauncherClient;
 
 fn runtime() -> Result<PathBuf> {
-    let dir = PathBuf::from(
-        std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?,
-    )
-    .join("crowbaros-shell");
+    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?)
+        .join("crowbaros-shell");
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     Ok(dir)
 }
 
 pub fn send(command: &str) -> Result<()> {
-    let mut s = UnixStream::connect(runtime()?.join("control.sock"))
-        .context("CrowbarOS shell is not running")?;
+    let mut s = UnixStream::connect(runtime()?.join("control.sock")).context("CrowbarOS shell is not running")?;
     s.set_write_timeout(Some(Duration::from_secs(1)))?;
     s.write_all(command.as_bytes())?;
     Ok(())
 }
 
-pub fn server(
-    tx: Sender,
-    compositor: CompositorClient,
-    agent_view: Arc<Mutex<AgentViewSnapshot>>,
-) -> Result<File> {
+pub fn server(tx: Sender, compositor: CompositorClient, agent_view: Arc<Mutex<AgentViewSnapshot>>) -> Result<File> {
     let dir = runtime()?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(dir.join("lock"))?;
-    lock.try_lock()
-        .context("CrowbarOS shell is already running")?;
+    lock.try_lock().context("CrowbarOS shell is already running")?;
     let path = dir.join("control.sock");
     if path.exists() {
         fs::remove_file(&path)?
@@ -121,24 +113,15 @@ fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Valu
             }
         }
         "configure_output" => {
-            const ALLOWED: &[&str] = &[
-                "op", "name", "width", "height", "refresh", "x", "y", "scale",
-            ];
+            const ALLOWED: &[&str] = &["op", "name", "width", "height", "refresh", "x", "y", "scale"];
             if let Some(extra) = map.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
                 return err(&format!("configure_output takes no field {extra:?}"));
             }
-            let Some(name) = map
-                .get("name")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-            else {
+            let Some(name) = map.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
                 return err("configure_output requires a non-empty output name");
             };
             let mut clean = serde_json::Map::new();
-            clean.insert(
-                "op".into(),
-                serde_json::Value::String("configure_output".into()),
-            );
+            clean.insert("op".into(), serde_json::Value::String("configure_output".into()));
             clean.insert("name".into(), serde_json::Value::String(name.into()));
             for field in ["width", "height", "refresh", "x", "y", "scale"] {
                 if let Some(val) = map.get(field) {
@@ -176,15 +159,9 @@ fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Valu
                 return err(&format!("configure_input takes no field {extra:?}"));
             }
             let mut clean = serde_json::Map::new();
-            clean.insert(
-                "op".into(),
-                serde_json::Value::String("configure_input".into()),
-            );
+            clean.insert("op".into(), serde_json::Value::String("configure_input".into()));
             if let Some(val) = map.get("layout") {
-                let Some(s) = val
-                    .as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= 32)
-                else {
+                let Some(s) = val.as_str().filter(|s| !s.is_empty() && s.len() <= 32) else {
                     return err("layout must be a non-empty layout name");
                 };
                 clean.insert("layout".into(), serde_json::Value::String(s.into()));
@@ -223,10 +200,7 @@ fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Valu
                 return err(&format!("configure_power takes no field {extra:?}"));
             }
             let mut clean = serde_json::Map::new();
-            clean.insert(
-                "op".into(),
-                serde_json::Value::String("configure_power".into()),
-            );
+            clean.insert("op".into(), serde_json::Value::String("configure_power".into()));
             for field in ["lock_after_secs", "suspend_after_secs"] {
                 if let Some(val) = map.get(field) {
                     let Some(n) = val.as_u64() else {
@@ -261,16 +235,10 @@ fn restore_preference(kind: &str, saved: serde_json::Value, adapter: &dyn Adapte
                 "natural_scroll",
             ],
         ),
-        "power" => (
-            "configure_power",
-            &["lock_after_secs", "suspend_after_secs"],
-        ),
+        "power" => ("configure_power", &["lock_after_secs", "suspend_after_secs"]),
         _ => bail!("Unknown preference kind"),
     };
-    let mut request = saved
-        .as_object()
-        .context("Preferences must be an object")?
-        .clone();
+    let mut request = saved.as_object().context("Preferences must be an object")?.clone();
     if request.remove("schema_version") != Some(serde_json::json!(1))
         || request.len() != fields.len()
         || fields.iter().any(|field| !request.contains_key(*field))
@@ -299,15 +267,11 @@ fn restore_saved_preferences(compositor: &CompositorClient, launcher: &LauncherC
         let saved = loop {
             match launcher.saved_preferences(kind) {
                 Ok(prefs) => break Ok(prefs),
-                Err(_) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(100))
-                }
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
                 Err(error) => break Err(error),
             }
         };
-        let result = saved.and_then(|prefs| {
-            restore_preference(kind, prefs, compositor.adapter()?.as_ref())
-        });
+        let result = saved.and_then(|prefs| restore_preference(kind, prefs, compositor.adapter()?.as_ref()));
         match result {
             Ok(()) => log::info!("SHELL preferences restored kind={kind}"),
             Err(error) => log::warn!("Could not restore {kind} preferences: {error}"),
@@ -457,9 +421,7 @@ mod tests {
         const INPUT_CFG: &[&str] = &[
             r#"{"reply":"input_config","layout":"us","repeat_rate":25,"repeat_delay":200,"pointer_speed":0,"natural_scroll":false}"#,
         ];
-        const POWER_CFG: &[&str] = &[
-            r#"{"reply":"power_config","lock_after_secs":300,"suspend_after_secs":0}"#,
-        ];
+        const POWER_CFG: &[&str] = &[r#"{"reply":"power_config","lock_after_secs":300,"suspend_after_secs":0}"#];
         let (compositor, peer) = scripted(vec![
             (r#"{"op":"outputs"}"#, OUTPUTS),
             (
@@ -527,10 +489,7 @@ mod tests {
             r#"{"op":"configure_power","lock_after_secs":-5}"#,
         ] {
             let reply = handle_display_request(disallowed, &compositor);
-            assert_eq!(
-                reply["reply"], "error",
-                "expected refusal for {disallowed}"
-            );
+            assert_eq!(reply["reply"], "error", "expected refusal for {disallowed}");
         }
 
         peer.join().unwrap();

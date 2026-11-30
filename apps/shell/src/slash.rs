@@ -122,9 +122,7 @@ impl Own {
                 Some("This thread has not begun.".into())
             }
             Own::Project if state.mode_locked() => Some(WORKING.into()),
-            Own::Delete if state.can_stop() => {
-                Some("Stop the turn before deleting the thread.".into())
-            }
+            Own::Delete if state.can_stop() => Some("Stop the turn before deleting the thread.".into()),
             Own::New | Own::Threads if state.sending || state.loading => {
                 Some("One moment: the thread is still opening.".into())
             }
@@ -302,10 +300,14 @@ fn score(query: &str, name: &str, description: &str, loose: bool) -> Option<u32>
         let mut letters = name.chars().flat_map(char::to_lowercase);
         query.chars().all(|wanted| letters.any(|c| c == wanted))
     };
-    [rank(name, 0), rank(description, 20), (loose && in_order()).then_some(100)]
-        .into_iter()
-        .flatten()
-        .min()
+    [
+        rank(name, 0),
+        rank(description, 20),
+        (loose && in_order()).then_some(100),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
 }
 
 /// Keeps the items `query` finds, best first, and in their own order where
@@ -406,7 +408,9 @@ fn commands(query: &str, state: &AgentState) -> Menu {
     Menu {
         kind: MenuKind::Commands,
         title: None,
-        note: items.is_empty().then(|| "No command by that name. Enter sends it to the Agent as it is.".into()),
+        note: items
+            .is_empty()
+            .then(|| "No command by that name. Enter sends it to the Agent as it is.".into()),
         items,
         rail: Vec::new(),
         provider: None,
@@ -438,16 +442,14 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
     // Always ask Lever once when `/model` opens so reopening picks up any
     // Models added out-of-band (for example after `crowbar-agent login`).
     menu.wants = Some(Wants::Offer);
-    if !state.offer_known {
-        if state.models.is_empty() {
-            menu.note = Some(
-                state
-                    .modes_error
-                    .clone()
-                    .unwrap_or_else(|| "Reading the Models…".into()),
-            );
-            return menu;
-        }
+    if !state.offer_known && state.models.is_empty() {
+        menu.note = Some(
+            state
+                .modes_error
+                .clone()
+                .unwrap_or_else(|| "Reading the Models…".into()),
+        );
+        return menu;
     }
     if state.models.is_empty() {
         menu.note = Some(
@@ -480,7 +482,10 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
         .filter(|m| searching || picked.as_deref() == Some(m.provider.as_deref().unwrap_or("")))
         .map(|m| {
             let detail = if searching {
-                m.provider_name.clone().or_else(|| m.provider.clone()).unwrap_or_default()
+                m.provider_name
+                    .clone()
+                    .or_else(|| m.provider.clone())
+                    .unwrap_or_default()
             } else {
                 String::new()
             };
@@ -562,16 +567,15 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
     if !state.offer_known {
         menu.wants = Some(Wants::Offer);
         if state.modes.is_empty() {
-            menu.note = Some(
-                state
-                    .modes_error
-                    .clone()
-                    .unwrap_or_else(|| "Reading the modes…".into()),
-            );
+            menu.note = Some(state.modes_error.clone().unwrap_or_else(|| "Reading the modes…".into()));
             return menu;
         }
     }
-    let current = if starting { state.default_mode.clone() } else { state.shown_mode() };
+    let current = if starting {
+        state.default_mode.clone()
+    } else {
+        state.shown_mode()
+    };
     let items: Vec<(Item, String)> = state
         .modes
         .iter()
@@ -583,7 +587,13 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
             } else {
                 Run::PickMode(mode.id.clone())
             };
-            let (item, _) = choice(&mode.id, name.clone(), mode_says(&mode.id).into(), Some(&mode.id) == current.as_ref(), run);
+            let (item, _) = choice(
+                &mode.id,
+                name.clone(),
+                mode_says(&mode.id).into(),
+                Some(&mode.id) == current.as_ref(),
+                run,
+            );
             (item, format!("{name} {}", mode.id))
         })
         .collect();
@@ -684,7 +694,9 @@ pub fn resolve(text: &str, state: &AgentState) -> Resolve {
         return Resolve::Send;
     };
     let named = |item: &&Item| {
-        item.id.strip_prefix("choice:").is_some_and(|id| id.eq_ignore_ascii_case(arg))
+        item.id
+            .strip_prefix("choice:")
+            .is_some_and(|id| id.eq_ignore_ascii_case(arg))
             || item.label.eq_ignore_ascii_case(arg)
     };
     let found = menu.items.iter().find(named).or(match menu.items.as_slice() {
@@ -722,7 +734,10 @@ mod tests {
         state.harnesses = vec!["OpenCode".into()];
         state.offer_known = true;
         state.modes = ["ask-first", "full-access", "plan"]
-            .map(|id| ModeInfo { id: id.into(), name: String::new() })
+            .map(|id| ModeInfo {
+                id: id.into(),
+                name: String::new(),
+            })
             .to_vec();
         state.default_mode = Some("ask-first".into());
         state.models = vec![
@@ -732,8 +747,16 @@ mod tests {
         ];
         state.default_model = Some("acme/small".into());
         state.commands = vec![
-            CommandInfo { name: "review".into(), description: "review changes".into(), hint: None },
-            CommandInfo { name: "compact".into(), description: "Compact the session".into(), hint: None },
+            CommandInfo {
+                name: "review".into(),
+                description: "review changes".into(),
+                hint: None,
+            },
+            CommandInfo {
+                name: "compact".into(),
+                description: "Compact the session".into(),
+                hint: None,
+            },
         ];
         state
     }
@@ -749,8 +772,20 @@ mod tests {
         assert_eq!(typed("/"), Typed::Name(""));
         assert_eq!(typed("/mo"), Typed::Name("mo"));
         assert_eq!(typed("/mode "), Typed::Command { name: "mode", arg: "" });
-        assert_eq!(typed("/mode  plan "), Typed::Command { name: "mode", arg: "plan" });
-        assert_eq!(typed("/review the last commit"), Typed::Command { name: "review", arg: "the last commit" });
+        assert_eq!(
+            typed("/mode  plan "),
+            Typed::Command {
+                name: "mode",
+                arg: "plan"
+            }
+        );
+        assert_eq!(
+            typed("/review the last commit"),
+            Typed::Command {
+                name: "review",
+                arg: "the last commit"
+            }
+        );
         // A path is words, and so is a slash with a space after it, or a
         // message of more than one line.
         assert_eq!(typed("/etc/hosts is wrong"), Typed::Words);
@@ -781,7 +816,10 @@ mod tests {
             ]
         );
         let review = &menu.items[8];
-        assert_eq!((review.tag.as_deref(), review.detail.as_str()), (Some("OpenCode"), "review changes"));
+        assert_eq!(
+            (review.tag.as_deref(), review.detail.as_str()),
+            (Some("OpenCode"), "review changes")
+        );
         assert_eq!(review.take, Take::Fill("/review ".into()));
         assert_eq!(review.id, "command:review");
         assert_eq!(menu.items[0].take, Take::Fill("/model ".into()));
@@ -795,12 +833,37 @@ mod tests {
     fn typing_narrows_the_list_by_name_first_and_then_by_what_a_command_does() {
         let state = ready();
         let found = |text: &str| -> Vec<String> {
-            menu(text, &state, None).unwrap().items.into_iter().map(|i| i.label).collect()
+            menu(text, &state, None)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|i| i.label)
+                .collect()
         };
         // The start of a name comes before its middle.
         // `/effort` and `/sign-in` are found last, by what they do: they say Model.
-        assert_eq!(found("/mo"), ["/model", "/mode", "/default-mode", "/free-models", "/effort", "/sign-in"]);
-        assert_eq!(found("/mode"), ["/mode", "/model", "/default-mode", "/free-models", "/effort", "/sign-in"]);
+        assert_eq!(
+            found("/mo"),
+            [
+                "/model",
+                "/mode",
+                "/default-mode",
+                "/free-models",
+                "/effort",
+                "/sign-in"
+            ]
+        );
+        assert_eq!(
+            found("/mode"),
+            [
+                "/mode",
+                "/model",
+                "/default-mode",
+                "/free-models",
+                "/effort",
+                "/sign-in"
+            ]
+        );
         assert_eq!(found("/MODEL"), ["/model", "/free-models", "/effort", "/sign-in"]);
         // A word after a dash counts as a start, and letters in order find
         // a name with others between.
@@ -819,7 +882,11 @@ mod tests {
         state.thread = Some("t-1".into());
         state.mode = Some("ask-first".into());
         let idle = menu("/", &state, None).unwrap();
-        assert!(labels(&idle).contains(&"/project") && labels(&idle).contains(&"/archive") && labels(&idle).contains(&"/delete"));
+        assert!(
+            labels(&idle).contains(&"/project")
+                && labels(&idle).contains(&"/archive")
+                && labels(&idle).contains(&"/delete")
+        );
         assert!(!labels(&idle).contains(&"/stop"));
 
         // While it works: Stop is offered, and the thread's settings rest.
@@ -833,7 +900,10 @@ mod tests {
             .collect();
         assert_eq!(refused, ["/model", "/effort", "/mode", "/new", "/threads", "/project"]);
         assert!(matches!(&working.items[0].take, Take::Refuse(why) if why.contains("/stop")));
-        assert_eq!(resolve("/mode plan", &state), Resolve::Refuse(Own::Mode.refusal(&state).unwrap()));
+        assert_eq!(
+            resolve("/mode plan", &state),
+            Resolve::Refuse(Own::Mode.refusal(&state).unwrap())
+        );
 
         // Out of reach, only the list of threads is at hand.
         state.sending = false;
@@ -841,7 +911,10 @@ mod tests {
         let away = menu("/", &state, None).unwrap();
         let own = away.items.iter().filter(|item| item.tag.is_none());
         assert!(own.clone().count() >= 7);
-        assert!(own.into_iter().all(|item| item.refusal.is_some() == (item.label != "/threads")));
+        assert!(
+            own.into_iter()
+                .all(|item| item.refusal.is_some() == (item.label != "/threads"))
+        );
     }
 
     #[test]
@@ -849,9 +922,17 @@ mod tests {
         let mut state = ready();
         state.thread = Some("t-1".into());
         state.thread_commands = Some(vec![
-            CommandInfo { name: "deploy".into(), description: String::new(), hint: Some("where to".into()) },
+            CommandInfo {
+                name: "deploy".into(),
+                description: String::new(),
+                hint: Some("where to".into()),
+            },
             // One named as a command of the drawer's is the drawer's.
-            CommandInfo { name: "new".into(), description: "the harness's".into(), hint: None },
+            CommandInfo {
+                name: "new".into(),
+                description: "the harness's".into(),
+                hint: None,
+            },
         ]);
         let menu = menu("/", &state, None).unwrap();
         let harness: Vec<(&str, &str)> = menu
@@ -868,7 +949,10 @@ mod tests {
         let mut state = ready();
         let list = menu("/model ", &state, None).unwrap();
         assert_eq!(list.kind, MenuKind::Models);
-        assert_eq!(list.rail.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["ACME", "OTHER"]);
+        assert_eq!(
+            list.rail.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["ACME", "OTHER"]
+        );
         // It opens on the provider of the Model the thread is at, on that Model.
         assert_eq!(list.provider.as_deref(), Some("acme"));
         assert_eq!(labels(&list), ["Small", "Large"]);
@@ -877,23 +961,38 @@ mod tests {
         assert_eq!(list.items[1].id, "choice:acme/large");
 
         let other = menu("/model ", &state, Some("other")).unwrap();
-        assert_eq!((other.provider.as_deref(), labels(&other)), (Some("other"), vec!["Tiny"]));
+        assert_eq!(
+            (other.provider.as_deref(), labels(&other)),
+            (Some("other"), vec!["Tiny"])
+        );
 
         // A search hides the rail, and says each Model's provider.
         let found = menu("/model ti", &state, Some("acme")).unwrap();
         assert!(found.rail.is_empty());
-        assert_eq!((labels(&found), found.items[0].detail.as_str()), (vec!["Tiny"], "OTHER"));
+        assert_eq!(
+            (labels(&found), found.items[0].detail.as_str()),
+            (vec!["Tiny"], "OTHER")
+        );
         assert_eq!(labels(&menu("/model acme/l", &state, None).unwrap()), ["Large"]);
-        assert_eq!(menu("/model zzz", &state, None).unwrap().note.as_deref(), Some("No Model by that name."));
+        assert_eq!(
+            menu("/model zzz", &state, None).unwrap().note.as_deref(),
+            Some("No Model by that name.")
+        );
 
         // Before Lever has said what the harness offers, the list asks.
         state.offer_known = false;
         state.models.clear();
         let unread = menu("/model ", &state, None).unwrap();
-        assert_eq!((unread.wants, unread.note.as_deref()), (Some(Wants::Offer), Some("Reading the Models…")));
+        assert_eq!(
+            (unread.wants, unread.note.as_deref()),
+            (Some(Wants::Offer), Some("Reading the Models…"))
+        );
         state.offer_known = true;
         state.missing_model = Some("No Model is available.".into());
-        assert_eq!(menu("/model ", &state, None).unwrap().note.as_deref(), Some("No Model is available."));
+        assert_eq!(
+            menu("/model ", &state, None).unwrap().note.as_deref(),
+            Some("No Model is available.")
+        );
     }
 
     #[test]
@@ -906,17 +1005,29 @@ mod tests {
         state.efforts.insert(
             "acme/small".into(),
             ["low", "high", "default"]
-                .map(|id| EffortInfo { id: id.into(), name: id.to_uppercase() })
+                .map(|id| EffortInfo {
+                    id: id.into(),
+                    name: id.to_uppercase(),
+                })
                 .to_vec(),
         );
         state.pending_effort = Some("high".into());
         let list = menu("/effort ", &state, None).unwrap();
-        assert_eq!((labels(&list), list.start(), list.wants.clone()), (vec!["LOW", "HIGH", "DEFAULT"], 1, None));
-        assert_eq!(resolve("/effort low", &state), Resolve::Run(Run::PickEffort("low".into())));
+        assert_eq!(
+            (labels(&list), list.start(), list.wants.clone()),
+            (vec!["LOW", "HIGH", "DEFAULT"], 1, None)
+        );
+        assert_eq!(
+            resolve("/effort low", &state),
+            Resolve::Run(Run::PickEffort("low".into()))
+        );
 
         // A Model with none says so, in the list of commands too.
         state.efforts.insert("acme/small".into(), Vec::new());
-        assert_eq!(menu("/effort ", &state, None).unwrap().note.as_deref(), Some("Small has no effort levels."));
+        assert_eq!(
+            menu("/effort ", &state, None).unwrap().note.as_deref(),
+            Some("Small has no effort levels.")
+        );
         let commands = menu("/eff", &state, None).unwrap();
         assert!(matches!(&commands.items[0].take, Take::Refuse(why) if why == "Small has no effort levels."));
     }
@@ -927,16 +1038,28 @@ mod tests {
         state.thread = Some("t-1".into());
         state.mode = Some("plan".into());
         let list = menu("/mode ", &state, None).unwrap();
-        assert_eq!((labels(&list), list.start()), (vec!["Ask first", "Full access", "Plan"], 2));
+        assert_eq!(
+            (labels(&list), list.start()),
+            (vec!["Ask first", "Full access", "Plan"], 2)
+        );
         assert_eq!(list.items[0].detail, "Asks before a command or an edit");
         assert_eq!(labels(&menu("/mode fu", &state, None).unwrap()), ["Full access"]);
         // New threads start in Ask first or Full access alone.
         let starting = menu("/default-mode ", &state, None).unwrap();
-        assert_eq!((labels(&starting), starting.start()), (vec!["Ask first", "Full access"], 0));
-        assert_eq!(starting.items[1].take, Take::Run(Run::PickDefaultMode("full-access".into())));
+        assert_eq!(
+            (labels(&starting), starting.start()),
+            (vec!["Ask first", "Full access"], 0)
+        );
+        assert_eq!(
+            starting.items[1].take,
+            Take::Run(Run::PickDefaultMode("full-access".into()))
+        );
 
         state.modes.clear();
-        assert_eq!(menu("/mode ", &state, None).unwrap().note.as_deref(), Some("This harness offers no modes."));
+        assert_eq!(
+            menu("/mode ", &state, None).unwrap().note.as_deref(),
+            Some("This harness offers no modes.")
+        );
         state.offer_known = false;
         assert_eq!(menu("/mode ", &state, None).unwrap().wants, Some(Wants::Offer));
     }
@@ -947,12 +1070,27 @@ mod tests {
         state.thread = Some("t-1".into());
         state.mode = Some("ask-first".into());
         assert_eq!(resolve("hello there", &state), Resolve::Send);
-        assert_eq!(resolve("/mode plan", &state), Resolve::Run(Run::PickMode("plan".into())));
-        assert_eq!(resolve("/mode Full Access", &state), Resolve::Run(Run::PickMode("full-access".into())));
+        assert_eq!(
+            resolve("/mode plan", &state),
+            Resolve::Run(Run::PickMode("plan".into()))
+        );
+        assert_eq!(
+            resolve("/mode Full Access", &state),
+            Resolve::Run(Run::PickMode("full-access".into()))
+        );
         // The one choice the words find is the choice.
-        assert_eq!(resolve("/mode fu", &state), Resolve::Run(Run::PickMode("full-access".into())));
-        assert_eq!(resolve("/model other/tiny", &state), Resolve::Run(Run::PickModel("other/tiny".into())));
-        assert_eq!(resolve("/default-mode full-access", &state), Resolve::Run(Run::PickDefaultMode("full-access".into())));
+        assert_eq!(
+            resolve("/mode fu", &state),
+            Resolve::Run(Run::PickMode("full-access".into()))
+        );
+        assert_eq!(
+            resolve("/model other/tiny", &state),
+            Resolve::Run(Run::PickModel("other/tiny".into()))
+        );
+        assert_eq!(
+            resolve("/default-mode full-access", &state),
+            Resolve::Run(Run::PickDefaultMode("full-access".into()))
+        );
         assert_eq!(resolve("/mode", &state), Resolve::Fill("/mode ".into()));
         assert_eq!(resolve("/new", &state), Resolve::Run(Run::New));
         assert_eq!(resolve("/threads", &state), Resolve::Run(Run::Threads));
@@ -960,10 +1098,19 @@ mod tests {
         assert_eq!(resolve("/archive", &state), Resolve::Run(Run::Archive));
         assert_eq!(resolve("/delete", &state), Resolve::Run(Run::Delete));
         // What cannot be carried out says why, and changes nothing.
-        assert_eq!(resolve("/mode nope", &state), Resolve::Refuse("No mode by that name.".into()));
-        assert_eq!(resolve("/model a", &state), Resolve::Refuse("More than one choice fits “a”.".into()));
+        assert_eq!(
+            resolve("/mode nope", &state),
+            Resolve::Refuse("No mode by that name.".into())
+        );
+        assert_eq!(
+            resolve("/model a", &state),
+            Resolve::Refuse("More than one choice fits “a”.".into())
+        );
         assert_eq!(resolve("/stop", &state), Resolve::Refuse("Nothing is working.".into()));
-        assert_eq!(resolve("/new now", &state), Resolve::Refuse("/new takes nothing after it.".into()));
+        assert_eq!(
+            resolve("/new now", &state),
+            Resolve::Refuse("/new takes nothing after it.".into())
+        );
         // What is no command of the drawer's is the harness's to read.
         assert_eq!(resolve("/review the last commit", &state), Resolve::Send);
         assert_eq!(resolve("/nothing-known", &state), Resolve::Send);
@@ -998,8 +1145,14 @@ mod tests {
         assert_eq!(list.kind, MenuKind::FreeModels);
         assert_eq!(labels(&list), ["On", "Off"]);
         assert_eq!(list.start(), 1);
-        assert_eq!(resolve("/free-models on", &state), Resolve::Run(Run::SetFreeModels(true)));
-        assert_eq!(resolve("/free-models off", &state), Resolve::Run(Run::SetFreeModels(false)));
+        assert_eq!(
+            resolve("/free-models on", &state),
+            Resolve::Run(Run::SetFreeModels(true))
+        );
+        assert_eq!(
+            resolve("/free-models off", &state),
+            Resolve::Run(Run::SetFreeModels(false))
+        );
         assert_eq!(resolve("/sign-in", &state), Resolve::Run(Run::SignIn));
         assert!(is_drawer_command("/free-models on"));
         assert!(is_drawer_command("/sign-in"));
