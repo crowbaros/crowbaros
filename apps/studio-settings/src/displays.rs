@@ -74,10 +74,7 @@ impl OutputDraft {
             return None;
         }
         let mut obj = serde_json::Map::new();
-        obj.insert(
-            "op".into(),
-            serde_json::Value::String("configure_output".into()),
-        );
+        obj.insert("op".into(), serde_json::Value::String("configure_output".into()));
         obj.insert("name".into(), serde_json::Value::String(live.name.clone()));
         if self.width != live.width || self.height != live.height || self.refresh != live.refresh {
             obj.insert("width".into(), serde_json::json!(self.width));
@@ -191,16 +188,8 @@ pub fn arrange_relative(drafts: &mut [OutputDraft], selected: usize, side: Relat
         return;
     }
     let anchor = if selected == 0 { 1 } else { 0 };
-    let (anchor_w, anchor_h) = logical_size(
-        drafts[anchor].width,
-        drafts[anchor].height,
-        drafts[anchor].scale,
-    );
-    let (sel_w, sel_h) = logical_size(
-        drafts[selected].width,
-        drafts[selected].height,
-        drafts[selected].scale,
-    );
+    let (anchor_w, anchor_h) = logical_size(drafts[anchor].width, drafts[anchor].height, drafts[anchor].scale);
+    let (sel_w, sel_h) = logical_size(drafts[selected].width, drafts[selected].height, drafts[selected].scale);
     let (ax, ay) = (drafts[anchor].x, drafts[anchor].y);
     let (nx, ny) = match side {
         RelativeSide::Left => (ax - sel_w, ay),
@@ -222,12 +211,7 @@ pub fn arrange_relative(drafts: &mut [OutputDraft], selected: usize, side: Relat
 }
 
 /// Projects logical display rectangles into a centered preview canvas.
-pub fn project_diagram(
-    drafts: &[OutputDraft],
-    canvas_w: f32,
-    canvas_h: f32,
-    pad: f32,
-) -> Vec<DiagramRect> {
+pub fn project_diagram(drafts: &[OutputDraft], canvas_w: f32, canvas_h: f32, pad: f32) -> Vec<DiagramRect> {
     if drafts.is_empty() {
         return Vec::new();
     }
@@ -240,14 +224,8 @@ pub fn project_diagram(
         .collect();
     let min_x = boxes.iter().map(|b| b.0).fold(f32::INFINITY, f32::min);
     let min_y = boxes.iter().map(|b| b.1).fold(f32::INFINITY, f32::min);
-    let max_x = boxes
-        .iter()
-        .map(|b| b.0 + b.2)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let max_y = boxes
-        .iter()
-        .map(|b| b.1 + b.3)
-        .fold(f32::NEG_INFINITY, f32::max);
+    let max_x = boxes.iter().map(|b| b.0 + b.2).fold(f32::NEG_INFINITY, f32::max);
+    let max_y = boxes.iter().map(|b| b.1 + b.3).fold(f32::NEG_INFINITY, f32::max);
     let span_w = (max_x - min_x).max(1.0);
     let span_h = (max_y - min_y).max(1.0);
     let avail_w = (canvas_w - 2.0 * pad).max(1.0);
@@ -275,11 +253,7 @@ pub fn fetch_outputs_at(path: &Path) -> Result<Vec<OutputInfo>, DisplayError> {
 }
 
 #[cfg(test)]
-pub fn apply_changes_at(
-    path: &Path,
-    live: &[OutputInfo],
-    drafts: &[OutputDraft],
-) -> Result<Vec<String>, DisplayError> {
+pub fn apply_changes_at(path: &Path, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, DisplayError> {
     SocketFulcrumControl::at(path).apply_outputs(live, drafts)
 }
 
@@ -294,10 +268,7 @@ mod tests {
     fn temp_socket_path(label: &str) -> PathBuf {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        PathBuf::from("/tmp").join(format!(
-            "cb-disp-{}-{label}-{id}.sock",
-            std::process::id(),
-        ))
+        PathBuf::from("/tmp").join(format!("cb-disp-{}-{label}-{id}.sock", std::process::id(),))
     }
 
     fn sample_output(name: &str, w: i32, h: i32, x: i32, y: i32, scale: i32) -> OutputInfo {
@@ -409,10 +380,7 @@ mod tests {
     fn arrange_relative_normalizes_negative_origins() {
         let out0 = sample_output("DP-1", 1920, 1080, 0, 0, 120);
         let out1 = sample_output("HDMI-A-1", 2560, 1440, 1920, 0, 240); // logical 1280x720
-        let mut drafts = vec![
-            OutputDraft::from_output(&out0),
-            OutputDraft::from_output(&out1),
-        ];
+        let mut drafts = vec![OutputDraft::from_output(&out0), OutputDraft::from_output(&out1)];
 
         arrange_relative(&mut drafts, 1, RelativeSide::Left);
         assert_eq!((drafts[1].x, drafts[1].y), (0, 0));
@@ -431,10 +399,7 @@ mod tests {
     fn project_diagram_fits_and_centers_displays() {
         let out0 = sample_output("DP-1", 1920, 1080, 0, 0, 120);
         let out1 = sample_output("HDMI-A-1", 1920, 1080, 1920, 0, 120);
-        let drafts = vec![
-            OutputDraft::from_output(&out0),
-            OutputDraft::from_output(&out1),
-        ];
+        let drafts = vec![OutputDraft::from_output(&out0), OutputDraft::from_output(&out1)];
         let rects = project_diagram(&drafts, 560.0, 148.0, 16.0);
         assert_eq!(rects.len(), 2);
         assert!(rects[0].x >= 15.9 && rects[0].y >= 15.9);

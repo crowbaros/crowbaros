@@ -46,9 +46,7 @@ impl Backends {
             network: Arc::new(SystemNetworkBackend),
             bluetooth: Arc::new(SystemBluetoothBackend),
             audio: Arc::new(SystemAudioBackend),
-            motion_connect: Arc::new(|| {
-                session::Session::connect().map(|s| Box::new(s) as Box<dyn Motion>)
-            }),
+            motion_connect: Arc::new(|| session::Session::connect().map(|s| Box::new(s) as Box<dyn Motion>)),
             collect_system_info: Arc::new(system_info::collect),
             default_apps_paths: DefaultAppsPaths::for_user(),
         }
@@ -220,14 +218,10 @@ impl Pages {
     }
 
     pub fn has_unsaved_edits(&self) -> bool {
-        PageId::ALL
-            .iter()
-            .any(|&id| self.active(id).has_unsaved_edits())
+        PageId::ALL.iter().any(|&id| self.active(id).has_unsaved_edits())
     }
 
     pub fn any_save_busy(&self) -> bool {
-        PageId::ALL
-            .iter()
-            .any(|&id| self.active(id).blocks_close())
+        PageId::ALL.iter().any(|&id| self.active(id).blocks_close())
     }
 }

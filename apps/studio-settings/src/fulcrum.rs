@@ -55,11 +55,7 @@ impl FulcrumError {
 /// Port abstracting Fulcrum's live settings bridge for displays, input, and power.
 pub trait FulcrumControl: Send + Sync {
     fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError>;
-    fn apply_outputs(
-        &self,
-        live: &[OutputInfo],
-        drafts: &[OutputDraft],
-    ) -> Result<Vec<String>, DisplayError>;
+    fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, DisplayError>;
     fn load_input_config(&self) -> Result<InputSettings, FulcrumError>;
     fn configure_input(&self, settings: &InputSettings) -> Result<(), FulcrumError>;
     fn load_power_config(&self) -> Result<PowerSettings, FulcrumError>;
@@ -74,9 +70,7 @@ pub struct SocketFulcrumControl {
 
 impl SocketFulcrumControl {
     pub fn from_env() -> Self {
-        Self {
-            explicit_path: None,
-        }
+        Self { explicit_path: None }
     }
 
     #[cfg(test)]
@@ -105,35 +99,27 @@ pub fn exchange_at(
     unavailable_msg: &str,
     default_reject_msg: &str,
 ) -> Result<Value, FulcrumError> {
-    let reply: Value =
-        line_exchange_with_timeouts(path, request, max_reply, READ_TIMEOUT, WRITE_TIMEOUT)
-            .map_err(|err| match err {
-                LineError::Connect(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::NotFound
-                            | ErrorKind::ConnectionRefused
-                            | ErrorKind::PermissionDenied
-                    ) =>
-                {
-                    FulcrumError::Unavailable(unavailable_msg.into())
-                }
-                LineError::Connect(e) => {
-                    FulcrumError::Failed(format!("Could not reach Fulcrum settings bridge: {e}"))
-                }
-                LineError::Oversized { limit } => FulcrumError::Failed(format!(
-                    "Fulcrum settings bridge reply exceeded maximum size of {limit} bytes."
-                )),
-                LineError::Incomplete => FulcrumError::Failed(
-                    "Fulcrum settings bridge returned an incomplete reply.".into(),
-                ),
-                LineError::Json(e) => {
-                    FulcrumError::Failed(format!("Invalid Fulcrum settings bridge reply: {e}"))
-                }
-                LineError::Io(e) => {
-                    FulcrumError::Failed(format!("Could not talk to Fulcrum settings bridge: {e}"))
-                }
-            })?;
+    let reply: Value = line_exchange_with_timeouts(path, request, max_reply, READ_TIMEOUT, WRITE_TIMEOUT).map_err(
+        |err| match err {
+            LineError::Connect(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied
+                ) =>
+            {
+                FulcrumError::Unavailable(unavailable_msg.into())
+            }
+            LineError::Connect(e) => FulcrumError::Failed(format!("Could not reach Fulcrum settings bridge: {e}")),
+            LineError::Oversized { limit } => FulcrumError::Failed(format!(
+                "Fulcrum settings bridge reply exceeded maximum size of {limit} bytes."
+            )),
+            LineError::Incomplete => {
+                FulcrumError::Failed("Fulcrum settings bridge returned an incomplete reply.".into())
+            }
+            LineError::Json(e) => FulcrumError::Failed(format!("Invalid Fulcrum settings bridge reply: {e}")),
+            LineError::Io(e) => FulcrumError::Failed(format!("Could not talk to Fulcrum settings bridge: {e}")),
+        },
+    )?;
 
     if reply["reply"].as_str() == Some("error") {
         let message = reply["message"].as_str().unwrap_or(default_reject_msg);
@@ -157,9 +143,7 @@ impl FulcrumControl for SocketFulcrumControl {
         .map_err(FulcrumError::into_display_error)?;
 
         if reply["reply"].as_str() != Some("outputs") {
-            return Err(DisplayError::Failed(
-                "Unexpected reply when reading displays.".into(),
-            ));
+            return Err(DisplayError::Failed("Unexpected reply when reading displays.".into()));
         }
         #[derive(serde::Deserialize)]
         struct OutputsReply {
@@ -170,11 +154,7 @@ impl FulcrumControl for SocketFulcrumControl {
         Ok(parsed.outputs)
     }
 
-    fn apply_outputs(
-        &self,
-        live: &[OutputInfo],
-        drafts: &[OutputDraft],
-    ) -> Result<Vec<String>, DisplayError> {
+    fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, DisplayError> {
         let path = self
             .resolve_path("Display controls are available on the CrowbarOS Fulcrum desktop.")
             .map_err(FulcrumError::into_display_error)?;
@@ -202,8 +182,7 @@ impl FulcrumControl for SocketFulcrumControl {
     }
 
     fn load_input_config(&self) -> Result<InputSettings, FulcrumError> {
-        let path =
-            self.resolve_path("Fulcrum settings bridge is not available in this session.")?;
+        let path = self.resolve_path("Fulcrum settings bridge is not available in this session.")?;
         let reply = exchange_at(
             &path,
             &json!({ "op": "input_config" }),
@@ -228,8 +207,7 @@ impl FulcrumControl for SocketFulcrumControl {
     }
 
     fn configure_input(&self, settings: &InputSettings) -> Result<(), FulcrumError> {
-        let path =
-            self.resolve_path("Fulcrum settings bridge is not available in this session.")?;
+        let path = self.resolve_path("Fulcrum settings bridge is not available in this session.")?;
         let clean = settings.clone().clamped();
         let reply = exchange_at(
             &path,
@@ -254,8 +232,7 @@ impl FulcrumControl for SocketFulcrumControl {
     }
 
     fn load_power_config(&self) -> Result<PowerSettings, FulcrumError> {
-        let path =
-            self.resolve_path("Fulcrum settings bridge is not available in this session.")?;
+        let path = self.resolve_path("Fulcrum settings bridge is not available in this session.")?;
         let reply = exchange_at(
             &path,
             &json!({ "op": "power_config" }),
@@ -277,8 +254,7 @@ impl FulcrumControl for SocketFulcrumControl {
     }
 
     fn configure_power(&self, settings: &PowerSettings) -> Result<(), FulcrumError> {
-        let path =
-            self.resolve_path("Fulcrum settings bridge is not available in this session.")?;
+        let path = self.resolve_path("Fulcrum settings bridge is not available in this session.")?;
         let clean = settings.clone().clamped();
         let reply = exchange_at(
             &path,
@@ -310,10 +286,7 @@ mod tests {
     fn short_socket_path(label: &str) -> PathBuf {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        PathBuf::from("/tmp").join(format!(
-            "cb-fulcrum-{}-{label}-{id}.sock",
-            std::process::id()
-        ))
+        PathBuf::from("/tmp").join(format!("cb-fulcrum-{}-{label}-{id}.sock", std::process::id()))
     }
 
     #[test]
@@ -380,8 +353,7 @@ mod tests {
                         let _ = stream.write_all(huge.as_bytes());
                     }
                     "error" => {
-                        let _ = stream
-                            .write_all(b"{\"reply\":\"error\",\"message\":\"invalid layout\"}\n");
+                        let _ = stream.write_all(b"{\"reply\":\"error\",\"message\":\"invalid layout\"}\n");
                     }
                     _ => {
                         let _ = stream.write_all(b"{\"reply\":\"unexpected\"}\n");

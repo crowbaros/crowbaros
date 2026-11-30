@@ -5,10 +5,8 @@
 //! `net.connman.iwd.Agent` D-Bus callback and are never written to logs, error
 //! strings, files, or command-line arguments.
 
-use crate::dbus_props::{
-    PropMap, fetch_managed_objects, get_bool, get_object_path, get_string, is_service_missing,
-};
 pub use crate::dbus_props::ManagedObjects;
+use crate::dbus_props::{PropMap, fetch_managed_objects, get_bool, get_object_path, get_string, is_service_missing};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -218,10 +216,7 @@ pub struct InterfaceInfo {
     pub is_wireless: bool,
 }
 
-pub fn parse_ip_addr_json(
-    raw: &str,
-    wireless_ifaces: &HashSet<String>,
-) -> Result<Vec<InterfaceInfo>, String> {
+pub fn parse_ip_addr_json(raw: &str, wireless_ifaces: &HashSet<String>) -> Result<Vec<InterfaceInfo>, String> {
     let links: Vec<IpLinkJson> =
         serde_json::from_str(raw).map_err(|e| format!("Could not parse `ip -j addr` output: {e}"))?;
     let mut out = Vec::new();
@@ -233,8 +228,7 @@ pub fn parse_ip_addr_json(
         if link.link_type != "ether" {
             continue;
         }
-        let has_carrier = link.flags.iter().any(|f| f == "LOWER_UP")
-            && !link.flags.iter().any(|f| f == "NO-CARRIER");
+        let has_carrier = link.flags.iter().any(|f| f == "LOWER_UP") && !link.flags.iter().any(|f| f == "NO-CARRIER");
         let state = match link.operstate.to_ascii_uppercase().as_str() {
             "UP" => LinkState::Up,
             "DOWN" | "LOWERLAYERDOWN" | "NOTPRESENT" => LinkState::Down,
@@ -331,13 +325,11 @@ pub fn parse_iwd_objects(
         let Some(ssid) = get_string(net_props, "Name") else {
             continue;
         };
-        let security = WifiSecurity::from_iwd(
-            &get_string(net_props, "Type").unwrap_or_else(|| "psk".into()),
-        );
+        let security = WifiSecurity::from_iwd(&get_string(net_props, "Type").unwrap_or_else(|| "psk".into()));
         let known_network_path = get_object_path(net_props, "KnownNetwork");
         let known = known_network_path.is_some();
-        let connected = get_bool(net_props, "Connected").unwrap_or(false)
-            || connected_path.as_deref() == Some(path.as_str());
+        let connected =
+            get_bool(net_props, "Connected").unwrap_or(false) || connected_path.as_deref() == Some(path.as_str());
         if connected {
             connected_ssid = Some(ssid.clone());
         }
@@ -383,12 +375,9 @@ pub fn map_iwd_error(raw: &str) -> String {
         "A Wi-Fi operation is already in progress.".into()
     } else if lower.contains("net.connman.iwd.busy") {
         "Wi-Fi adapter is busy. Try again in a moment.".into()
-    } else if lower.contains("net.connman.iwd.invalidarguments")
-        || lower.contains("net.connman.iwd.invalidformat")
-    {
+    } else if lower.contains("net.connman.iwd.invalidarguments") || lower.contains("net.connman.iwd.invalidformat") {
         "Passphrase format was rejected by the network.".into()
-    } else if lower.contains("net.connman.iwd.canceled") || lower.contains("net.connman.iwd.aborted")
-    {
+    } else if lower.contains("net.connman.iwd.canceled") || lower.contains("net.connman.iwd.aborted") {
         "Wi-Fi connection was canceled.".into()
     } else if lower.contains("net.connman.iwd.failed") {
         "Could not connect to this Wi-Fi network. Check the passphrase and signal.".into()
@@ -436,8 +425,7 @@ pub fn fetch_network() -> NetworkSnapshot {
 }
 
 fn fetch_iwd_raw() -> Result<(ManagedObjects, HashMap<String, i16>), String> {
-    let conn = Connection::system()
-        .map_err(|_| "System D-Bus is unavailable on this machine.".to_string())?;
+    let conn = Connection::system().map_err(|_| "System D-Bus is unavailable on this machine.".to_string())?;
     let objects = fetch_managed_objects(&conn, IWD_DEST).map_err(|err| {
         if is_service_missing(&err) {
             "Wi-Fi service (iwd) is not running.".to_string()
@@ -449,12 +437,8 @@ fn fetch_iwd_raw() -> Result<(ManagedObjects, HashMap<String, i16>), String> {
     let mut ordered = HashMap::new();
     for (path, ifaces) in &objects {
         if ifaces.contains_key("net.connman.iwd.Station")
-            && let Ok(station_proxy) =
-                Proxy::new(&conn, IWD_DEST, path.as_str(), "net.connman.iwd.Station")
-            && let Ok(list) = station_proxy.call::<_, _, Vec<(OwnedObjectPath, i16)>>(
-                "GetOrderedNetworks",
-                &(),
-            )
+            && let Ok(station_proxy) = Proxy::new(&conn, IWD_DEST, path.as_str(), "net.connman.iwd.Station")
+            && let Ok(list) = station_proxy.call::<_, _, Vec<(OwnedObjectPath, i16)>>("GetOrderedNetworks", &())
         {
             for (net_path, strength) in list {
                 ordered.insert(net_path.as_str().to_string(), strength);
@@ -466,8 +450,7 @@ fn fetch_iwd_raw() -> Result<(ManagedObjects, HashMap<String, i16>), String> {
 }
 
 pub fn scan_wifi(device_path: &str) -> Result<(), NetworkError> {
-    let conn = Connection::system()
-        .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
+    let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
     let proxy = Proxy::new(&conn, IWD_DEST, device_path, "net.connman.iwd.Station")
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
     match proxy.call::<_, _, ()>("Scan", &()) {
@@ -478,8 +461,7 @@ pub fn scan_wifi(device_path: &str) -> Result<(), NetworkError> {
 }
 
 pub fn disconnect_wifi(device_path: &str) -> Result<(), NetworkError> {
-    let conn = Connection::system()
-        .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
+    let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
     let proxy = Proxy::new(&conn, IWD_DEST, device_path, "net.connman.iwd.Station")
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
     proxy
@@ -488,15 +470,9 @@ pub fn disconnect_wifi(device_path: &str) -> Result<(), NetworkError> {
 }
 
 pub fn forget_wifi(known_network_path: &str) -> Result<(), NetworkError> {
-    let conn = Connection::system()
+    let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
+    let proxy = Proxy::new(&conn, IWD_DEST, known_network_path, "net.connman.iwd.KnownNetwork")
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
-    let proxy = Proxy::new(
-        &conn,
-        IWD_DEST,
-        known_network_path,
-        "net.connman.iwd.KnownNetwork",
-    )
-    .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
     proxy
         .call::<_, _, ()>("Forget", &())
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))
@@ -515,10 +491,7 @@ impl IwdPassphraseAgent {
     }
 
     fn request_passphrase(&self, _network: ObjectPath<'_>) -> zbus::fdo::Result<String> {
-        let mut guard = self
-            .passphrase
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.passphrase.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard
             .take()
             .ok_or_else(|| zbus::fdo::Error::Failed("No passphrase supplied".into()))
@@ -532,8 +505,7 @@ impl IwdPassphraseAgent {
 }
 
 pub fn connect_wifi(network_path: &str, passphrase: Option<String>) -> Result<(), NetworkError> {
-    let conn = Connection::system()
-        .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
+    let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
 
     let mut agent_registered = false;
     if let Some(secret) = passphrase {
@@ -545,8 +517,8 @@ pub fn connect_wifi(network_path: &str, passphrase: Option<String>) -> Result<()
             .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
         let mgr = Proxy::new(&conn, IWD_DEST, "/net/connman/iwd", "net.connman.iwd.AgentManager")
             .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
-        let path = ObjectPath::try_from(IWD_AGENT_PATH)
-            .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
+        let path =
+            ObjectPath::try_from(IWD_AGENT_PATH).map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
         mgr.call::<_, _, ()>("RegisterAgent", &(path,))
             .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
         agent_registered = true;
@@ -557,8 +529,7 @@ pub fn connect_wifi(network_path: &str, passphrase: Option<String>) -> Result<()
     let connect_result = net_proxy.call::<_, _, ()>("Connect", &());
 
     if agent_registered {
-        if let Ok(mgr) =
-            Proxy::new(&conn, IWD_DEST, "/net/connman/iwd", "net.connman.iwd.AgentManager")
+        if let Ok(mgr) = Proxy::new(&conn, IWD_DEST, "/net/connman/iwd", "net.connman.iwd.AgentManager")
             && let Ok(path) = ObjectPath::try_from(IWD_AGENT_PATH)
         {
             let _ = mgr.call::<_, _, ()>("UnregisterAgent", &(path,));
@@ -583,9 +554,7 @@ mod tests {
     }
 
     fn owned_path(p: &str) -> OwnedValue {
-        Value::from(ObjectPath::try_from(p).unwrap())
-            .try_to_owned()
-            .unwrap()
+        Value::from(ObjectPath::try_from(p).unwrap()).try_to_owned().unwrap()
     }
 
     #[test]
@@ -672,10 +641,7 @@ mod tests {
             )]),
         );
 
-        let ordered = HashMap::from([
-            (net1.as_str().to_string(), -5200),
-            (net2.as_str().to_string(), -7100),
-        ]);
+        let ordered = HashMap::from([(net1.as_str().to_string(), -5200), (net2.as_str().to_string(), -7100)]);
         let addrs = HashMap::from([("wlan0".to_string(), vec!["192.0.2.10/24".to_string()])]);
 
         let WifiState::Available(station) = parse_iwd_objects(&objects, &ordered, &addrs) else {

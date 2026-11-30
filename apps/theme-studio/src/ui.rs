@@ -298,7 +298,7 @@ impl Studio {
                                 s.candidates = loaded.candidates;
                                 s.chosen_accent = s.candidates[0];
                                 s.colors = extract::palette_from_accent(s.chosen_accent, s.appearance);
-                                for p in loaded.pixels.chunks_exact_mut(4) {
+                                for p in loaded.pixels.as_chunks_mut::<4>().0 {
                                     p.swap(0, 2);
                                 }
                                 s.preview = Some(Arc::new(RenderImage::new([image::Frame::new(loaded.pixels)])));
@@ -318,6 +318,8 @@ impl Studio {
         })
         .detach();
     }
+    // Each argument is one fact about the control; a struct for them would only rename them.
+    #[allow(clippy::too_many_arguments)]
     fn control(
         &mut self,
         id: impl Into<ElementId>,

@@ -399,14 +399,12 @@ impl SavedState {
         if self.persist_blocked {
             return Err("Saved preferences could not be loaded; existing file left unchanged.".into());
         }
-        let mut json = serde_json::to_vec_pretty(self)
-            .map_err(|e| format!("Could not serialize preferences: {e}"))?;
+        let mut json = serde_json::to_vec_pretty(self).map_err(|e| format!("Could not serialize preferences: {e}"))?;
         json.push(b'\n');
         if json.len() as u64 > MAX_STATE_BYTES {
             return Err("Preferences exceed the 256 KiB limit; changes were not saved.".into());
         }
-        crowbar_fs::write_private_atomic(path, &json)
-            .map_err(|e| format!("Could not save preferences: {e}"))
+        crowbar_fs::write_private_atomic(path, &json).map_err(|e| format!("Could not save preferences: {e}"))
     }
 
     pub fn try_toggle_pin(&mut self, dir: &Path) -> Result<bool, String> {
@@ -418,8 +416,8 @@ impl SavedState {
             return Ok(false);
         }
         self.pinned.push(dir.to_path_buf());
-        let fits = serde_json::to_vec_pretty(self)
-            .is_ok_and(|json| (json.len() as u64).saturating_add(1) <= MAX_STATE_BYTES);
+        let fits =
+            serde_json::to_vec_pretty(self).is_ok_and(|json| (json.len() as u64).saturating_add(1) <= MAX_STATE_BYTES);
         if !fits {
             self.pinned.pop();
             return Err("Too many pinned folders to save preferences (256 KiB limit).".into());

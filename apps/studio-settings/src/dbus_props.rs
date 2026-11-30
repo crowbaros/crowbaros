@@ -39,9 +39,7 @@ pub fn get_object_path(props: &PropMap, key: &str) -> Option<String> {
 
 pub fn is_service_missing(err: &zbus::Error) -> bool {
     let text = err.to_string();
-    text.contains("ServiceUnknown")
-        || text.contains("NameHasNoOwner")
-        || text.contains("No such file or directory")
+    text.contains("ServiceUnknown") || text.contains("NameHasNoOwner") || text.contains("No such file or directory")
 }
 
 pub fn fetch_managed_objects(conn: &Connection, dest: &str) -> Result<ManagedObjects, zbus::Error> {
@@ -72,10 +70,7 @@ mod tests {
         assert_eq!(get_bool(&props, "Powered"), Some(true));
         assert_eq!(get_i16(&props, "RSSI"), Some(-55));
         assert_eq!(get_u8(&props, "Percentage"), Some(82));
-        assert_eq!(
-            get_object_path(&props, "Adapter").as_deref(),
-            Some("/org/bluez/hci0")
-        );
+        assert_eq!(get_object_path(&props, "Adapter").as_deref(), Some("/org/bluez/hci0"));
 
         // Wrong type or missing key returns None safely.
         assert_eq!(get_string(&props, "Powered"), None);

@@ -4,15 +4,13 @@
 
 use crate::Settings;
 use crate::async_state::AsyncState;
-use crate::network::{
-    LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation,
-};
+use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation};
 use crate::pages::SettingsPage;
 use crate::pages::common::{message_card, page_button, page_header, tab_focus, unavailable_card};
 use crate::theme::Palette;
 use crowbar_ui::{
-    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, TextInput,
-    TextInputEvent, action_chip, badge, card, divider, section_header,
+    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, TextInput, TextInputEvent,
+    action_chip, badge, card, divider, section_header,
 };
 use gpui::{Context, Div, Entity, FocusHandle, Focusable, FontWeight, Subscription, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
@@ -53,10 +51,7 @@ impl NetworkState {
     }
 
     pub fn can_submit_passphrase(&self, is_empty: bool, is_composing: bool) -> bool {
-        self.wifi_prompt.is_some()
-            && !self.async_state.is_in_flight()
-            && !is_empty
-            && !is_composing
+        self.wifi_prompt.is_some() && !self.async_state.is_in_flight() && !is_empty && !is_composing
     }
 
     pub fn begin_refresh(&mut self) -> bool {
@@ -84,8 +79,7 @@ impl NetworkState {
             }
             Err(err) => {
                 let msg = err.message().to_string();
-                self.async_state
-                    .finish_mutation_err(msg.clone(), fail_status);
+                self.async_state.finish_mutation_err(msg.clone(), fail_status);
                 Err(msg)
             }
         }
@@ -98,10 +92,9 @@ impl NetworkState {
             "Reading network interfaces…".into()
         } else if let Some(net) = self.async_state.value() {
             match &net.wifi {
-                WifiState::Available(st) if st.connected_ssid.is_some() => format!(
-                    "Wi-Fi connected · {}",
-                    st.connected_ssid.as_deref().unwrap_or("")
-                ),
+                WifiState::Available(st) if st.connected_ssid.is_some() => {
+                    format!("Wi-Fi connected · {}", st.connected_ssid.as_deref().unwrap_or(""))
+                }
                 WifiState::Available(_) => {
                     if net.ethernet.iter().any(|e| e.state == LinkState::Up) {
                         "Ethernet connected · Wi-Fi ready".into()
@@ -141,21 +134,13 @@ fn run_network_mutation(
 }
 
 impl NetworkPage {
-    pub fn new(
-        backend: Arc<dyn NetworkBackend>,
-        window: &mut Window,
-        cx: &mut Context<Settings>,
-    ) -> Self {
-        let passphrase_input = cx.new(|cx| {
-            TextInput::new_masked("Type passphrase…", MAX_WIFI_PASSPHRASE, cx)
-        });
+    pub fn new(backend: Arc<dyn NetworkBackend>, window: &mut Window, cx: &mut Context<Settings>) -> Self {
+        let passphrase_input = cx.new(|cx| TextInput::new_masked("Type passphrase…", MAX_WIFI_PASSPHRASE, cx));
         let passphrase_sub = cx.subscribe_in(
             &passphrase_input,
             window,
             |this: &mut Settings, _, event, window, cx| {
-                this.pages
-                    .network
-                    .handle_passphrase_event(*event, window, cx);
+                this.pages.network.handle_passphrase_event(*event, window, cx);
             },
         );
         Self {
@@ -178,12 +163,7 @@ impl NetworkPage {
         });
     }
 
-    fn handle_passphrase_event(
-        &mut self,
-        event: TextInputEvent,
-        window: &mut Window,
-        cx: &mut Context<Settings>,
-    ) {
+    fn handle_passphrase_event(&mut self, event: TextInputEvent, window: &mut Window, cx: &mut Context<Settings>) {
         match event {
             TextInputEvent::Changed => {
                 cx.notify();
@@ -226,18 +206,13 @@ impl NetworkPage {
 
     fn submit_passphrase(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) {
         let input = self.passphrase_input.read(cx);
-        if !self
-            .state
-            .can_submit_passphrase(input.is_empty(), input.is_composing())
-        {
+        if !self.state.can_submit_passphrase(input.is_empty(), input.is_composing()) {
             return;
         }
         let Some(prompt) = self.state.wifi_prompt.clone() else {
             return;
         };
-        let secret = self
-            .passphrase_input
-            .update(cx, |input, cx| input.take_text(cx));
+        let secret = self.passphrase_input.update(cx, |input, cx| input.take_text(cx));
         self.connect_wifi_network(prompt.network_path, prompt.ssid, Some(secret), window, cx);
     }
 
@@ -338,13 +313,7 @@ impl NetworkPage {
         );
     }
 
-    fn wifi_station_card(
-        &self,
-        station: &WifiStation,
-        p: Palette,
-        window: &Window,
-        cx: &Context<Settings>,
-    ) -> Div {
+    fn wifi_station_card(&self, station: &WifiStation, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let dev_path_scan = station.device_path.clone();
         let dev_path_disc = station.device_path.clone();
         let is_connected = station.connected_ssid.is_some();
@@ -360,96 +329,85 @@ impl NetworkPage {
         };
         let scan_focus_click = self.scan_focus.clone();
 
-        let mut wifi_card = card(p).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_SECTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Wi-Fi"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(TEXT_TECHNICAL))
-                                        .text_color(rgb(p.muted))
-                                        .child(station.device_name.clone()),
-                                )
-                                .child(badge(state_badge, p, is_connected)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SUPPORTING))
-                                .text_color(rgb(p.muted))
-                                .child(if let Some(ssid) = &station.connected_ssid {
+        let mut wifi_card =
+            card(p).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(TEXT_SECTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Wi-Fi"),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(TEXT_TECHNICAL))
+                                            .text_color(rgb(p.muted))
+                                            .child(station.device_name.clone()),
+                                    )
+                                    .child(badge(state_badge, p, is_connected)),
+                            )
+                            .child(div().text_size(px(TEXT_SUPPORTING)).text_color(rgb(p.muted)).child(
+                                if let Some(ssid) = &station.connected_ssid {
                                     if station.addresses.is_empty() {
                                         format!("Connected to {ssid}")
                                     } else {
-                                        format!(
-                                            "Connected to {ssid} · {}",
-                                            station.addresses.join(", ")
-                                        )
+                                        format!("Connected to {ssid} · {}", station.addresses.join(", "))
                                     }
                                 } else {
-                                    "Choose a network below or scan to discover nearby access points."
-                                        .into()
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .when(is_connected, |d| {
-                            d.child(
-                                action_chip("wifi-disconnect-top", "Disconnect", p, false)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pages
-                                            .network
-                                            .disconnect_wifi_station(dev_path_disc.clone(), cx);
-                                    })),
-                            )
-                        })
-                        .child(
-                            page_button(
-                                "wifi-scan",
-                                &self.scan_focus,
-                                if station.scanning || busy {
-                                    "Scanning…"
-                                } else {
-                                    "Scan"
+                                    "Choose a network below or scan to discover nearby access points.".into()
                                 },
-                                p,
-                                window,
-                                false,
-                                !busy && station.powered,
-                            )
-                            .h(px(32.))
-                            .px_3()
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                w.focus(&scan_focus_click);
-                                this.pages
-                                    .network
-                                    .trigger_wifi_scan(dev_path_scan.clone(), cx);
-                            })),
-                        ),
-                ),
-        );
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(is_connected, |d| {
+                                d.child(action_chip("wifi-disconnect-top", "Disconnect", p, false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.pages.network.disconnect_wifi_station(dev_path_disc.clone(), cx);
+                                    }),
+                                ))
+                            })
+                            .child(
+                                page_button(
+                                    "wifi-scan",
+                                    &self.scan_focus,
+                                    if station.scanning || busy {
+                                        "Scanning…"
+                                    } else {
+                                        "Scan"
+                                    },
+                                    p,
+                                    window,
+                                    false,
+                                    !busy && station.powered,
+                                )
+                                .h(px(32.))
+                                .px_3()
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    w.focus(&scan_focus_click);
+                                    this.pages.network.trigger_wifi_scan(dev_path_scan.clone(), cx);
+                                })),
+                            ),
+                    ),
+            );
 
         if let Some(prompt) = &self.state.wifi_prompt {
             let input_read = self.passphrase_input.read(cx);
@@ -457,75 +415,67 @@ impl NetworkPage {
             let can_submit = self
                 .state
                 .can_submit_passphrase(input_read.is_empty(), input_read.is_composing());
-            wifi_card = wifi_card.child(
-                div()
-                    .p_4()
-                    .rounded(px(10.))
-                    .bg(rgb(p.canvas))
-                    .border_1()
-                    .border_color(rgb(p.accent))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(section_header(
-                        format!("Connect to {}", prompt.ssid),
-                        Some("Enter the WPA2/WPA3 passphrase. Passphrases are never logged."),
-                        p,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(self.passphrase_input.clone())
-                            .child(
-                                action_chip(
-                                    "wifi-passphrase-reveal",
-                                    if show_passphrase { "Hide" } else { "Show" },
-                                    p,
-                                    show_passphrase,
-                                )
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    let handle = this.pages.network.passphrase_input.update(
-                                        cx,
-                                        |input, cx| {
+            wifi_card =
+                wifi_card.child(
+                    div()
+                        .p_4()
+                        .rounded(px(10.))
+                        .bg(rgb(p.canvas))
+                        .border_1()
+                        .border_color(rgb(p.accent))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(section_header(
+                            format!("Connect to {}", prompt.ssid),
+                            Some("Enter the WPA2/WPA3 passphrase. Passphrases are never logged."),
+                            p,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(self.passphrase_input.clone())
+                                .child(
+                                    action_chip(
+                                        "wifi-passphrase-reveal",
+                                        if show_passphrase { "Hide" } else { "Show" },
+                                        p,
+                                        show_passphrase,
+                                    )
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        let handle = this.pages.network.passphrase_input.update(cx, |input, cx| {
                                             let next_masked = !input.is_masked();
                                             input.set_masked(next_masked, cx);
                                             input.focus_handle(cx)
-                                        },
-                                    );
-                                    w.focus(&handle);
-                                    cx.notify();
-                                })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                action_chip("wifi-prompt-cancel", "Cancel", p, false).on_click(
-                                    cx.listener(|this, _, w, cx| {
-                                        this.pages.network.clear_prompt(Some(w), cx);
+                                        });
+                                        w.focus(&handle);
                                         cx.notify();
-                                    }),
+                                    })),
                                 ),
-                            )
-                            .child(
-                                action_chip(
-                                    "wifi-prompt-submit",
-                                    "Connect",
-                                    p,
-                                    can_submit,
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    action_chip("wifi-prompt-cancel", "Cancel", p, false).on_click(cx.listener(
+                                        |this, _, w, cx| {
+                                            this.pages.network.clear_prompt(Some(w), cx);
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.pages.network.submit_passphrase(Some(w), cx);
-                                })),
-                            ),
-                    ),
-            );
+                                .child(action_chip("wifi-prompt-submit", "Connect", p, can_submit).on_click(
+                                    cx.listener(|this, _, w, cx| {
+                                        this.pages.network.submit_passphrase(Some(w), cx);
+                                    }),
+                                )),
+                        ),
+                );
         }
 
         if station.networks.is_empty() {
@@ -538,13 +488,9 @@ impl NetworkPage {
         } else {
             let mut list = div().flex().flex_col();
             for (i, net) in station.networks.iter().enumerate() {
-                list = list.child(divider(p)).child(self.wifi_network_row(
-                    i,
-                    net,
-                    &station.device_path,
-                    p,
-                    cx,
-                ));
+                list = list
+                    .child(divider(p))
+                    .child(self.wifi_network_row(i, net, &station.device_path, p, cx));
             }
             wifi_card = wifi_card.child(list);
         }
@@ -593,9 +539,7 @@ impl NetworkPage {
                             )
                             .child(badge(net.security.label(), p, false))
                             .when(net.connected, |d| d.child(badge("Connected", p, true)))
-                            .when(!net.connected && net.known, |d| {
-                                d.child(badge("Saved", p, false))
-                            }),
+                            .when(!net.connected && net.known, |d| d.child(badge("Saved", p, false))),
                     )
                     .child(
                         div()
@@ -612,38 +556,31 @@ impl NetworkPage {
                     .gap_2()
                     .when_some(known_path, |d, kp| {
                         d.child(
-                            action_chip(("wifi-forget", index), "Forget", p, false).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.pages.network.forget_wifi_network(
-                                        kp.clone(),
-                                        ssid_forget.clone(),
-                                        cx,
-                                    );
-                                }),
-                            ),
+                            action_chip(("wifi-forget", index), "Forget", p, false).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.pages
+                                        .network
+                                        .forget_wifi_network(kp.clone(), ssid_forget.clone(), cx);
+                                },
+                            )),
                         )
                     })
                     .child(if net.connected {
-                        action_chip(("wifi-disconnect", index), "Disconnect", p, false).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.pages
-                                    .network
-                                    .disconnect_wifi_station(dev_path.clone(), cx);
-                            }),
-                        )
+                        action_chip(("wifi-disconnect", index), "Disconnect", p, false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.pages.network.disconnect_wifi_station(dev_path.clone(), cx);
+                            },
+                        ))
                     } else {
-                        action_chip(("wifi-connect", index), "Connect", p, true).on_click(
-                            cx.listener(move |this, _, window, cx| {
+                        action_chip(("wifi-connect", index), "Connect", p, true).on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 if this.pages.network.state.async_state.is_in_flight() {
                                     return;
                                 }
                                 if needs_pass {
-                                    this.pages.network.open_prompt(
-                                        net_path.clone(),
-                                        ssid.clone(),
-                                        window,
-                                        cx,
-                                    );
+                                    this.pages
+                                        .network
+                                        .open_prompt(net_path.clone(), ssid.clone(), window, cx);
                                 } else {
                                     this.pages.network.connect_wifi_network(
                                         net_path.clone(),
@@ -653,8 +590,8 @@ impl NetworkPage {
                                         cx,
                                     );
                                 }
-                            }),
-                        )
+                            },
+                        ))
                     }),
             )
     }

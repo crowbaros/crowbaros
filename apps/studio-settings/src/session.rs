@@ -64,18 +64,13 @@ fn command(args: &[&str]) -> Result<String, String> {
         if start.elapsed() > Duration::from_secs(2) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(
-                "The desktop did not respond. Your preferences were not saved; try again.".into(),
-            );
+            return Err("The desktop did not respond. Your preferences were not saved; try again.".into());
         }
         thread::sleep(Duration::from_millis(20));
     }
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     if !output.status.success() {
-        return Err(
-            "Could not update desktop motion. Check that Hyprland is running, then try again."
-                .into(),
-        );
+        return Err("Could not update desktop motion. Check that Hyprland is running, then try again.".into());
     }
     String::from_utf8(output.stdout).map_err(|e| e.to_string())
 }
@@ -106,8 +101,7 @@ impl Hyprland {
     pub fn connect() -> Result<Self, String> {
         let instances: serde_json::Value =
             serde_json::from_str(&command(&["instances", "-j"])?).map_err(|e| e.to_string())?;
-        let display = std::env::var("WAYLAND_DISPLAY")
-            .map_err(|_| "No Wayland desktop is available.".to_string())?;
+        let display = std::env::var("WAYLAND_DISPLAY").map_err(|_| "No Wayland desktop is available.".to_string())?;
         let matches: Vec<_> = instances
             .as_array()
             .ok_or("Invalid desktop response.")?
@@ -115,9 +109,7 @@ impl Hyprland {
             .filter(|i| i["wl_socket"].as_str() == Some(&display))
             .collect();
         if matches.len() != 1 {
-            return Err(
-                "Could not identify this Hyprland session. Preferences were not saved.".into(),
-            );
+            return Err("Could not identify this Hyprland session. Preferences were not saved.".into());
         }
         Ok(Self {
             instance: matches[0]["instance"]
@@ -129,13 +121,7 @@ impl Hyprland {
 }
 impl Motion for Hyprland {
     fn reduced(&self) -> Result<bool, String> {
-        let output = command(&[
-            "-i",
-            &self.instance,
-            "getoption",
-            "animations:enabled",
-            "-j",
-        ])?;
+        let output = command(&["-i", &self.instance, "getoption", "animations:enabled", "-j"])?;
         let value: serde_json::Value = serde_json::from_str(&output).map_err(|e| e.to_string())?;
         value["bool"]
             .as_bool()
@@ -150,14 +136,10 @@ impl Motion for Hyprland {
         };
         let result = command(&["-i", &self.instance, "eval", expression])?;
         if result.trim() != "ok" {
-            return Err(
-                "The desktop rejected the motion setting. Preferences were not saved.".into(),
-            );
+            return Err("The desktop rejected the motion setting. Preferences were not saved.".into());
         }
         if self.reduced()? != reduced {
-            return Err(
-                "The desktop did not apply the motion setting. Preferences were not saved.".into(),
-            );
+            return Err("The desktop did not apply the motion setting. Preferences were not saved.".into());
         }
         Ok(())
     }
