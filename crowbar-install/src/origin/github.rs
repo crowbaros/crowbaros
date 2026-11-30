@@ -52,6 +52,7 @@ fn parse(text: &str, origin: String) -> Result<Release, String> {
             .into_iter()
             .map(|a| Asset {
                 name: a.name,
+                key: None,
                 url: a.browser_download_url,
                 digest: a.digest,
             })

@@ -1,8 +1,10 @@
-//! How a checked download becomes the app's folder: a tarball, or one bare
-//! program, unpacked; or an AppImage, kept whole (`appimage`).
+//! How a checked download becomes the app's folder: a tarball, one bare
+//! program, or a Debian package's files, unpacked; or an AppImage, kept
+//! whole (`appimage`).
 
 pub mod appimage;
 pub mod binary;
+pub mod deb;
 pub mod tarball;
 
 use std::path::Path;
@@ -15,6 +17,7 @@ pub fn unpack(format: Format, download: &Path, asset: &str, into: &Path) -> Resu
     match format {
         Format::Tarball => tarball::unpack(download, into),
         Format::Binary => binary::unpack(download, asset, into),
+        Format::Deb => deb::unpack(download, into),
         // Kept whole, never unpacked: see `appimage`.
         Format::Appimage => Err("an AppImage is kept whole, not unpacked".into()),
     }

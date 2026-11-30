@@ -25,6 +25,7 @@ mod tests {
     fn asset(digest: Option<&str>) -> Asset {
         Asset {
             name: "codex.tar.gz".into(),
+            key: None,
             url: "https://example.org/codex.tar.gz".into(),
             digest: digest.map(String::from),
         }

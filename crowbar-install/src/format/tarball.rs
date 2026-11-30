@@ -2,6 +2,7 @@
 //! must stay inside the app's folder, and none may be a device or a pipe.
 
 use std::fs::File;
+use std::io::Read;
 use std::path::{Component, Path};
 
 use flate2::read::GzDecoder;
@@ -19,10 +20,17 @@ pub fn unpack(download: &Path, into: &Path) -> Result<(), String> {
 /// As `unpack`, refusing a tarball whose files hold more than `limit`
 /// bytes in all, before the file that would pass it is written.
 fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String> {
-    let mut total: u64 = 0;
     let file = File::open(download).map_err(|e| format!("cannot open {}: {e}", download.display()))?;
+    unpack_tar(GzDecoder::new(file), into, limit, &|_| true)
+}
+
+/// Unpacks the tar archive `tar` reads into `into`, as `unpack` does,
+/// passing over each entry whose path, with no `./` before it, `keep`
+/// refuses, and what is under it.
+pub fn unpack_tar(tar: impl Read, into: &Path, limit: u64, keep: &dyn Fn(&Path) -> bool) -> Result<(), String> {
+    let mut total: u64 = 0;
     std::fs::create_dir_all(into).map_err(|e| format!("cannot make {}: {e}", into.display()))?;
-    let mut archive = Archive::new(GzDecoder::new(file));
+    let mut archive = Archive::new(tar);
     archive.set_preserve_permissions(false);
     archive.set_unpack_xattrs(false);
     let entries = archive
@@ -47,6 +55,13 @@ fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String
             return Err(format!(
                 "the tarball holds {RECORD}, the name crowbar-install keeps for itself"
             ));
+        }
+        let plain: std::path::PathBuf = path
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .collect();
+        if !keep(&plain) {
+            continue;
         }
         match entry.header().entry_type() {
             EntryType::Regular | EntryType::Directory | EntryType::Symlink | EntryType::Link => {}

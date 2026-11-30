@@ -28,7 +28,7 @@ pub fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
         .collect();
     match &recipe.checksum {
         Checksum::Sums { file } | Checksum::Manifest { file, .. } => names.push(with_version(file, &version)),
-        Checksum::GithubDigest {} => {}
+        Checksum::GithubDigest {} | Checksum::Apt {} => {}
     }
     Ok(Release {
         origin: url.to_string(),
@@ -37,6 +37,7 @@ pub fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
             .map(|name| Asset {
                 url: format!("{url}/{name}"),
                 name,
+                key: None,
                 digest: None,
             })
             .collect(),

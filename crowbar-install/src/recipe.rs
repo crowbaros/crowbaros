@@ -59,6 +59,9 @@ pub enum Format {
     Appimage,
     /// One program, plain or compressed with zstd.
     Binary,
+    /// A Debian package from a vendor's apt repository: its files, and none
+    /// of its scripts, unpacked into the app's folder.
+    Deb,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,6 +71,14 @@ pub struct Origin {
     pub github: Option<String>,
     /// A vendor's own site, for an app not released on GitHub.
     pub url: Option<String>,
+    /// A vendor's apt repository, for an app it publishes as a `.deb`.
+    pub apt: Option<String>,
+    /// The apt repository's suite, such as `stable`.
+    pub suite: Option<String>,
+    /// The apt repository's component, such as `main`.
+    pub component: Option<String>,
+    /// The package to take from the apt repository.
+    pub package: Option<String>,
     /// The file on a vendor's site that holds the latest version, a path
     /// under `url`.
     pub latest: Option<String>,
@@ -87,6 +98,8 @@ pub enum Checksum {
     Sums { file: String },
     /// A named field in a JSON manifest in the same release.
     Manifest { file: String, field: Field },
+    /// The SHA-256 an apt repository's index gives the package.
+    Apt {},
 }
 
 /// Where in a JSON manifest the SHA-256 is: keys joined by `.`, the same
@@ -114,9 +127,14 @@ impl Field {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Desktop {
-    /// For an AppImage, the launcher entry at its top to take, where it
-    /// holds more than one.
+    /// The launcher entry to take: for an AppImage, one at its top; for a
+    /// `.deb`, one in its `usr/share/applications`. Needed only where there
+    /// is more than one.
     pub entry: Option<String>,
+    /// For a `.deb` that keeps its icons outside the hicolor theme, where
+    /// each size is in the app's folder: a path in which `{size}` stands
+    /// for the edge, such as `opt/google/chrome/product_logo_{size}.png`.
+    pub icons: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -255,9 +273,31 @@ impl Recipe {
             (_, true) => return Err("`version` names no command".into()),
         }
         let origin = &self.origin;
-        match (&origin.github, &origin.url) {
-            (Some(repository), None) => check_repository(repository)?,
-            (None, Some(url)) => {
+        let apt_keys = [
+            ("suite", &origin.suite),
+            ("component", &origin.component),
+            ("package", &origin.package),
+        ];
+        if origin.apt.is_none()
+            && let Some((key, _)) = apt_keys.iter().find(|(_, value)| value.is_some())
+        {
+            return Err(format!("`origin.{key}` is for an apt repository (`origin.apt`)"));
+        }
+        match (&origin.github, &origin.url, &origin.apt) {
+            (None, None, Some(apt)) => {
+                check_site(apt).map_err(|e| e.replace("`origin.url`", "`origin.apt`"))?;
+                for (key, value) in apt_keys {
+                    let value = value
+                        .as_deref()
+                        .ok_or_else(|| format!("`origin.apt` needs `origin.{key}`"))?;
+                    check_apt_word(value).map_err(|e| format!("`origin.{key}`: {e}"))?;
+                }
+                if origin.api.is_some() || origin.latest.is_some() {
+                    return Err("`origin.api` and `origin.latest` are not for an apt repository".into());
+                }
+            }
+            (Some(repository), None, None) => check_repository(repository)?,
+            (None, Some(url), None) => {
                 check_site(url)?;
                 if origin.api.is_some() {
                     return Err("`origin.api` is for GitHub, not a vendor's site".into());
@@ -270,16 +310,32 @@ impl Recipe {
                     None => {}
                 }
             }
-            _ => return Err("`origin` must name one of `github` and `url`".into()),
+            _ => return Err("`origin` must name one of `github`, `url`, and `apt`".into()),
+        }
+        // A `.deb` comes from an apt repository, and is checked against its
+        // index, and nothing else is.
+        let apt = origin.apt.is_some();
+        if apt != (self.format == Format::Deb) {
+            return Err(
+                "a `.deb` (`format = \"deb\"`) comes from an apt repository (`origin.apt`), and only a `.deb` does"
+                    .into(),
+            );
+        }
+        if apt != (self.checksum == Checksum::Apt {}) {
+            return Err(
+                "an apt repository's package is checked against its index (`checksum.source = \"apt\"`), and only such a package is".into(),
+            );
         }
         if origin.github.is_some() && origin.latest.is_some() {
             return Err("`origin.latest` is for a vendor's site (`origin.url`)".into());
         }
         // On GitHub a release's file is named; on a vendor's site it is a
-        // path under the site.
-        let check_file = |file: &str| match origin.url {
-            Some(_) => check_site_path(file),
-            None => check_file_name(file),
+        // path under the site; in an apt repository it is the package's
+        // Debian architecture.
+        let check_file = |file: &str| match (&origin.url, apt) {
+            (_, true) => check_apt_word(file),
+            (Some(_), false) => check_site_path(file),
+            (None, false) => check_file_name(file),
         };
         if self.assets.is_empty() {
             return Err("`assets` names no file".into());
@@ -295,7 +351,7 @@ impl Recipe {
             check_file(file).map_err(|e| format!("`assets.{machine}`: {e}"))?;
         }
         match &self.checksum {
-            Checksum::GithubDigest {} => {}
+            Checksum::GithubDigest {} | Checksum::Apt {} => {}
             Checksum::Sums { file } => check_file(file).map_err(|e| format!("`checksum.file`: {e}"))?,
             Checksum::Manifest { file, field } => {
                 check_file(file).map_err(|e| format!("`checksum.file`: {e}"))?;
@@ -333,6 +389,14 @@ impl Recipe {
                 return Err(format!("`desktop.entry`: {entry:?} is not a launcher entry's name"));
             }
         }
+        if let Some(icons) = self.desktop.as_ref().and_then(|d| d.icons.as_deref()) {
+            check_relative(icons).map_err(|e| format!("`desktop.icons`: {e}"))?;
+            if !icons.contains("{size}") {
+                return Err(format!(
+                    "`desktop.icons`: {icons:?} has no `{{size}}` for the icon's edge"
+                ));
+            }
+        }
         for (name, target) in &self.links {
             check_name(name).map_err(|e| format!("`links`: {e}"))?;
             check_relative(target).map_err(|e| format!("`links.{name}`: {e}"))?;
@@ -358,6 +422,9 @@ impl Recipe {
     /// left is named, so the person knows the recipe is not at fault.
     pub fn check_supported(&self) -> Result<(), String> {
         let not_yet = |what: String| Err(format!("{what} is not supported yet"));
+        if self.desktop.as_ref().is_some_and(|d| d.icons.is_some()) && self.format != Format::Deb {
+            return Err("`desktop.icons` is for a `.deb`, whose icons are files in the app's folder".into());
+        }
         if self.format == Format::Appimage {
             if !self.links.is_empty() {
                 return Err("an AppImage's recipe links no program: the app starts from its launcher entry".into());
@@ -369,7 +436,12 @@ impl Recipe {
             }
             return Ok(());
         }
-        if self.desktop.is_some() {
+        if self.format == Format::Deb && self.install.is_some() {
+            return Err(
+                "a `.deb`'s recipe names no install step (`[install]`): none of a package's scripts run".into(),
+            );
+        }
+        if self.desktop.is_some() && self.format != Format::Deb {
             return not_yet("a launcher entry and icons for a tarball or a bare binary (`[desktop]`)".into());
         }
         let program = &self.version[0];
@@ -501,6 +573,18 @@ fn check_site_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A word of an apt repository's address or index: a suite, a component,
+/// a package, or an architecture. Plain characters only, so nothing changes
+/// the address asked.
+fn check_apt_word(word: &str) -> Result<(), String> {
+    let plain = word.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
+    if word.is_empty() || word.starts_with('.') || !plain {
+        Err(format!("{word:?} is not a word an apt repository names"))
+    } else {
+        Ok(())
+    }
+}
+
 fn check_repository(repository: &str) -> Result<(), String> {
     let ok_part = |part: &str| {
         !part.is_empty()
@@ -540,6 +624,99 @@ mod tests {
     pub const T3_CODE: &str = include_str!("../recipes/t3-code.toml");
 
     pub const CLAUDE_CODE: &str = include_str!("../recipes/claude-code.toml");
+    pub const GOOGLE_CHROME: &str = include_str!("../recipes/google-chrome.toml");
+
+    #[test]
+    fn the_shipped_google_chrome_recipe_reads_and_is_supported() {
+        let recipe = parse(GOOGLE_CHROME).unwrap();
+        recipe.check_supported().unwrap();
+        assert_eq!(recipe.format, Format::Deb);
+        assert_eq!(recipe.checksum, Checksum::Apt {});
+        assert!(!recipe.updates_itself);
+        assert_eq!(
+            recipe.origin.apt.as_deref(),
+            Some("https://dl.google.com/linux/chrome/deb")
+        );
+        assert_eq!(recipe.origin.package.as_deref(), Some("google-chrome-stable"));
+        assert_eq!(recipe.asset("x86_64").unwrap(), "amd64");
+        assert_eq!(recipe.asset("aarch64").unwrap(), "arm64");
+        assert_eq!(
+            recipe.links_for("x86_64")["google-chrome"],
+            "opt/google/chrome/google-chrome"
+        );
+        let desktop = recipe.desktop.unwrap();
+        assert_eq!(desktop.entry.as_deref(), Some("google-chrome.desktop"));
+        assert_eq!(
+            desktop.icons.as_deref(),
+            Some("opt/google/chrome/product_logo_{size}.png")
+        );
+    }
+
+    #[test]
+    fn a_deb_comes_from_an_apt_repository_checked_against_its_index_and_nothing_else_does() {
+        for (from, to, what) in [
+            ("format = \"deb\"", "format = \"tarball\"", "only a `.deb` does"),
+            (
+                "source = \"apt\"",
+                "source = \"github-digest\"",
+                "checked against its index",
+            ),
+            ("suite = \"stable\"\n", "", "needs `origin.suite`"),
+            (
+                "package = \"google-chrome-stable\"",
+                "package = \"../x\"",
+                "`origin.package`",
+            ),
+            (
+                "component = \"main\"",
+                "component = \"main/../x\"",
+                "`origin.component`",
+            ),
+            ("x86_64 = \"amd64\"", "x86_64 = \"amd64/../x\"", "`assets.x86_64`"),
+            (
+                "apt = \"https://dl.google.com/linux/chrome/deb\"",
+                "apt = \"ftp://example.org\"",
+                "`origin.apt`",
+            ),
+            (
+                "apt = \"https://dl.google.com/linux/chrome/deb\"",
+                "apt = \"https://example.org\"\nlatest = \"latest\"",
+                "not for an apt repository",
+            ),
+            (
+                "icons = \"opt/google/chrome/product_logo_{size}.png\"",
+                "icons = \"logo.png\"",
+                "`{size}`",
+            ),
+            (
+                "icons = \"opt/google/chrome/product_logo_{size}.png\"",
+                "icons = \"../{size}.png\"",
+                "`desktop.icons`",
+            ),
+        ] {
+            assert!(GOOGLE_CHROME.contains(from), "{from}");
+            let error = parse(&GOOGLE_CHROME.replace(from, to)).unwrap_err();
+            assert!(error.contains(what), "{to}: {error}");
+        }
+        let github = CODEX.replace("format = \"tarball\"", "format = \"deb\"");
+        assert!(parse(&github).unwrap_err().contains("apt repository"));
+        let stray = CODEX.replace("[origin]\n", "[origin]\nsuite = \"stable\"\n");
+        assert!(
+            parse(&stray)
+                .unwrap_err()
+                .contains("`origin.suite` is for an apt repository")
+        );
+    }
+
+    #[test]
+    fn a_deb_s_recipe_names_no_install_step_and_only_a_deb_names_icons() {
+        let step = format!("{GOOGLE_CHROME}\n[install]\nrun = [\"x\"]\ncreates = [\".local/bin/x\"]\n");
+        let error = parse(&step).unwrap().check_supported().unwrap_err();
+        assert!(error.contains("names no install step"), "{error}");
+        let icons = T3_CODE.replace("[desktop]", "[desktop]\nicons = \"x_{size}.png\"");
+        let error = parse(&icons).unwrap().check_supported().unwrap_err();
+        assert!(error.contains("`desktop.icons` is for a `.deb`"), "{error}");
+    }
 
     #[test]
     fn the_shipped_claude_code_recipe_reads_and_is_supported() {
