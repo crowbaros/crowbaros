@@ -110,3 +110,18 @@ fn wayland_axis_frames_do_not_require_an_axis_source() {
     assert!(frame.contains("scroll_delta(continuous, discrete)"));
     assert_eq!(frame.matches("PlatformInput::ScrollWheel").count(), 1);
 }
+
+/// `patches/gpui-0.2.2-path-words.patch`: a slash is part of a word where
+/// GPUI wraps a line, so a short path is not split at one.
+#[test]
+fn a_slash_is_part_of_a_word_where_a_line_wraps() {
+    let wrapper = read(&shell().join("gpui-source/src/text_system/line_wrapper.rs"));
+    let (_, is_word_char) = wrapper
+        .split_once("pub(crate) fn is_word_char(c: char) -> bool {")
+        .expect("LineWrapper::is_word_char is in src/text_system/line_wrapper.rs");
+    let (body, _) = is_word_char.split_once("\n    }\n").expect("is_word_char ends");
+    assert!(body.contains("c == '/' ||"), "a slash is not a word character");
+    // The layout that draws wrapped text asks the same question.
+    let layout = read(&shell().join("gpui-source/src/text_system/line_layout.rs"));
+    assert!(layout.contains("LineWrapper::is_word_char(ch)"));
+}

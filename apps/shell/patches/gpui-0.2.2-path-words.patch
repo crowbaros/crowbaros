@@ -1,0 +1,22 @@
+--- a/src/text_system/line_wrapper.rs
++++ b/src/text_system/line_wrapper.rs
+@@ -185,6 +185,9 @@
+         // e.g. `a-b`, `var_name`, `I'm`, '@mention`, `#hashtag`, `100%`, `3.1415`,
+         // `2^3`, `a~b`, `a=1`, `Self::new`, etc.
+         matches!(c, '-' | '_' | '.' | '\'' | '$' | '%' | '@' | '#' | '^' | '~' | ',' | '=' | ':') ||
++        // A path is one word, so that `~/.bashrc` is not left with its `~` on one line and
++        // the rest on the next. One longer than the line still breaks, where the line ends.
++        c == '/' ||
+         // `⋯` character is special used in Zed, to keep this at the end of the line.
+         matches!(c, '⋯')
+     }
+@@ -654,7 +657,8 @@
+ 
+         // URL case
+         assert_word("github.com");
+-        assert_not_word("zed-industries/zed");
++        assert_word("zed-industries/zed");
++        assert_word("~/.bashrc");
+         assert_not_word("zed-industries\\zed");
+         assert_not_word("a=1&b=2");
+         assert_not_word("foo?b=2");
