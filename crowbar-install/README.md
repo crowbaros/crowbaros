@@ -140,8 +140,10 @@ If anything fails before the record, everything is put back as it was. A
 part that cannot be put back, such as a link in a `~/.local/bin` that is
 out of reach, is said plainly, and the journal is kept, so the next run
 that takes the lock finishes the job. Until then, that app cannot be
-installed or updated, and the command says why; other apps, and
-`--list`, are not held up. A journal only names the places an
+installed, updated, or removed, and the command says why; other apps, and
+`--list`, are not held up. The app's own folder is put back last, once
+all else is, and nothing else the lock does touches an app whose journal
+is kept. A journal only names the places an
 install writes, each written plainly and at its own depth, such as
 `.local/bin/<name>`; a link it adds is removed again only if it is still
 the app's, and a path that is not one of those is never followed.

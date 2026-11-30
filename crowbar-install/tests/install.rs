@@ -721,7 +721,10 @@ fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
     assert!(out.contains(".journal-codex.json, is kept until it can be"), "{out}");
     assert!(!out.contains("Downloading"), "{out}");
     let out = person.fails(&["--update", "codex"]);
-    assert!(out.contains("is kept until it can be"), "{out}");
+    assert!(out.contains("codex is not installed"), "{out}");
+    assert!(!out.contains("Downloading"), "{out}");
+    let out = person.fails(&["--remove", "codex"]);
+    assert!(out.contains("codex is not removed now"), "{out}");
     // Back within reach, the next run finishes.
     std::fs::remove_file(&bin).unwrap();
     std::fs::rename(&away, &bin).unwrap();
@@ -798,4 +801,49 @@ fn an_update_finds_the_app_removed_while_its_release_was_looked_up_and_leaves_it
     assert!(!said.contains("Downloading"), "{said}");
     assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
     assert_eq!(person.files_in_local(), Vec::<String>::new());
+}
+
+#[test]
+fn remove_leaves_an_app_whose_journal_is_kept() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    // A journal that cannot be finished yet: what it names is out of reach.
+    let bin = person.home().join(".local/bin");
+    let away = person.root.join("bin-away");
+    std::fs::rename(&bin, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &bin).unwrap();
+    let journal = person.app().with_file_name(".journal-codex.json");
+    std::fs::write(
+        &journal,
+        "{\"id\":\"kept\",\"entries\":[{\"path\":\".local/bin/codex\",\"had\":true}]}",
+    )
+    .unwrap();
+    let out = person.fails(&["--remove", "codex"]);
+    assert!(out.contains("codex is not removed now"), "{out}");
+    assert!(out.contains(".journal-codex.json, is kept until it can be"), "{out}");
+    assert!(journal.exists());
+    assert!(person.app().join(".crowbar-install.json").exists());
+}
+
+#[test]
+fn an_update_whose_old_release_cannot_be_cleared_is_not_brought_back_by_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    // The first release made a read-only folder of its own as it ran.
+    let ro = person.app().join("runtime");
+    std::fs::create_dir_all(ro.join("cache")).unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    person.stand_in.publish("0.2.0", None, None);
+    person.ok(&["codex"]);
+    let _ = person.run(&["--remove", "codex"]);
+    let out = person.ok(&["--list"]);
+    let backup = person.app().with_file_name(".backup-codex").join("runtime");
+    let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o755));
+    let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755));
+    assert!(!out.contains("codex-cli 0.1.0"), "the release before came back: {out}");
 }

@@ -285,6 +285,7 @@ fn update_one(cx: &Context, name: &str, record: &Record) -> Result<(), String> {
 pub fn remove(cx: &Context, name: &str) -> Result<(), String> {
     crate::recipe::check_name(name)?;
     let _lock = cx.home.lock()?;
+    crate::journal::refuse_while_kept(&cx.home, name, "removed")?;
     let record = cx
         .home
         .record(name)?

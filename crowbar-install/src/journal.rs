@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::beneath;
 use crate::recipe::check_name;
+#[cfg(test)]
+use crate::store::RECORD;
 use crate::store::{Home, Lock, Record};
 
 /// Where in the apps' folder an app's journal is.
@@ -114,14 +116,7 @@ impl<'a> Journal<'a> {
         // A journal kept because what it names could not all be put back is
         // the only record of that: no install writes over it. The lock is
         // held, so none can be made between this look and the write.
-        if home.apps_dir()?.kind(file_name(app).as_ref()).is_some() {
-            return Err(format!(
-                "{app} is not installed now: what its last install changed could not all be put back yet, \
-                 and its journal, {}, is kept until it can be. Once what was in the way is put right, the next \
-                 run finishes putting it back, and {app} can be installed again",
-                home.show(&home.apps().join(file_name(app)))
-            ));
-        }
+        refuse_while_kept(home, app, "installed")?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -228,6 +223,27 @@ impl Drop for Journal<'_> {
     }
 }
 
+/// Whether a journal of `app`'s is still in the apps' folder.
+pub fn kept(home: &Home, app: &str) -> bool {
+    home.apps_dir()
+        .is_ok_and(|apps| apps.kind(file_name(app).as_ref()).is_some())
+}
+
+/// Refuses to change `app`, saying why, while a journal of its is kept: it
+/// is the only record of what its last install changed, until the next run
+/// can finish with it. Called with the lock held.
+pub fn refuse_while_kept(home: &Home, app: &str, what: &str) -> Result<(), String> {
+    if !kept(home, app) {
+        return Ok(());
+    }
+    Err(format!(
+        "{app} is not {what} now: what its last install changed could not all be put right yet, and its \
+         journal, {}, is kept until it can be. Once what was in the way is put right, the next run finishes \
+         with it, and {app} can be {what} again",
+        home.show(&home.apps().join(file_name(app)))
+    ))
+}
+
 /// Says whether an install was put back whole, or what could not be.
 fn report_undone(app: &str, problems: Vec<String>, stopped: bool) {
     if problems.is_empty() {
@@ -326,7 +342,11 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
             problems.push(e);
         }
     }
-    if let Err(e) = home.put_back(app) {
+    // The app's folder comes back once all else has; until then the journal
+    // is kept, and with it the folder set aside.
+    if problems.is_empty()
+        && let Err(e) = home.put_back(app)
+    {
         problems.push(e);
     }
     if problems.is_empty()
@@ -659,7 +679,17 @@ pub mod tests {
             let error = Journal::begin(&home, "codex", &lock).err().unwrap();
             assert!(error.contains("is kept until it can be"), "{error}");
         }
-        assert_eq!(home.record("codex").unwrap().unwrap().asset, "codex-1");
+        // Nothing of the app's folder is put back until the rest is: the old
+        // folder waits, set aside, and the new one, with no record, stays.
+        assert!(home.record("codex").unwrap().is_none());
+        assert!(home.backup("codex").join(RECORD).exists());
+        // A lock meanwhile leaves both to the journal, and serves other apps.
+        fs::create_dir_all(home.app("tool")).unwrap();
+        home.write_record("tool", &record("t")).unwrap();
+        drop(home.lock().unwrap());
+        assert!(home.backup("codex").join(RECORD).exists());
+        assert!(home.app("codex").is_dir());
+        assert!(home.installed().unwrap().contains_key("tool"));
         // Back within reach, the next lock finishes.
         fs::remove_file(home.bin()).unwrap();
         fs::rename(&away, home.bin()).unwrap();

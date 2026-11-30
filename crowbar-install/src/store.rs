@@ -103,6 +103,8 @@ impl Home {
             };
             if crate::recipe::check_name(app).is_err() {
                 eprintln!("crowbar-install: {name} is not an app's set-aside folder, so it is left as it is");
+            } else if crate::journal::kept(self, app) {
+                // The journal kept is what decides for this app, next time.
             } else if self.backup(app).exists() {
                 self.recover(app)?;
             }
@@ -113,6 +115,8 @@ impl Home {
             }
             if crate::recipe::check_name(name).is_err() {
                 eprintln!("crowbar-install: {name} is not an app's folder, so it is left as it is");
+            } else if crate::journal::kept(self, name) {
+                // The journal kept is what decides for this app, next time.
             } else if let Err(e) = self.remove_app(name) {
                 eprintln!("crowbar-install: {e}");
             }
@@ -142,7 +146,7 @@ impl Home {
         Ok(())
     }
 
-    fn backup(&self, name: &str) -> PathBuf {
+    pub fn backup(&self, name: &str) -> PathBuf {
         self.apps().join(format!("{BACKUP}{name}"))
     }
 
