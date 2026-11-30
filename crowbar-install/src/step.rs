@@ -201,11 +201,11 @@ pub fn run(
         Ok(status) => Some(format!("{name}'s install step failed ({status})")),
         Err(e) => Some(format!("{name}'s install step did not run to its end: {e}")),
     };
+    // Whether what was there before is put back is the journal's to say:
+    // not while anything the step left still runs.
     match failed {
         None => Ok(()),
-        Some(why) => Err(format!(
-            "{why}, so {name} is not installed, and what was there before it ran is put back"
-        )),
+        Some(why) => Err(format!("{why}, so {name} is not installed")),
     }
 }
 
@@ -240,9 +240,6 @@ fn ignored(signal: libc::c_int) -> bool {
     }
 }
 
-/// Runs the command in a process group of its own, so that at the end of
-/// `timeout`, or when crowbar-install is stopped by Ctrl-C, a hang-up, or
-/// SIGTERM, the step and every process it started are stopped together.
 /// Waits up to `wait` for the child to end, and reaps it. Whether it did.
 fn reap_within(child: &mut std::process::Child, wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
@@ -257,6 +254,9 @@ fn reap_within(child: &mut std::process::Child, wait: Duration) -> bool {
     }
 }
 
+/// Runs the command in a process group of its own, so that at the end of
+/// `timeout`, or when crowbar-install is stopped by Ctrl-C, a hang-up, or
+/// SIGTERM, the step and every process it started are stopped together.
 fn wait_in_own_group(
     mut command: Command,
     timeout: Duration,
@@ -296,7 +296,9 @@ fn wait_in_own_group(
     if let Err(e) = started(known) {
         // SAFETY: kill(2) on the group the child leads.
         unsafe { libc::kill(-group, libc::SIGKILL) };
-        let _ = child.wait();
+        // Bounded, as at the time limit: one that will not go is the
+        // journal's to keep.
+        reap_within(&mut child, reap_wait);
         put_back_handlers();
         return Err(e);
     }
@@ -390,6 +392,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.starts_with("tool's install step failed"), "{error}");
+        // Whether anything is put back is not the step's to say.
+        assert!(!error.contains("put back"), "{error}");
     }
 
     #[test]

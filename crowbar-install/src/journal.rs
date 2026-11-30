@@ -268,7 +268,11 @@ impl Drop for Journal<'_> {
                 report_kept(&self.app, &e);
                 return;
             }
-            report_undone(&self.app, undo(self.home, &self.app, &self.entries), false);
+            let problems = undo(self.home, &self.app, &self.entries);
+            if problems.is_empty() && self.entries.iter().any(|entry| entry.by_step) {
+                println!("What was there before {}'s install step ran is put back.", self.app);
+            }
+            report_undone(&self.app, problems, false);
         }
     }
 }

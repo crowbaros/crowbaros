@@ -995,10 +995,16 @@ fn an_install_step_that_fails_partway_leaves_nothing_it_made_and_the_app_not_ins
     let out = person.fails(&["claude-code"]);
     assert!(out.contains("cannot finish"), "{out}");
     assert!(
-        out.contains(
-            "claude-code's install step failed (exit status: 3), so claude-code is not installed, \
-             and what was there before it ran is put back"
-        ),
+        out.contains("claude-code's install step failed (exit status: 3), so claude-code is not installed"),
+        "{out}"
+    );
+    // The journal, not the step, says what was put back, and it was.
+    assert!(
+        out.contains("What was there before claude-code's install step ran is put back."),
+        "{out}"
+    );
+    assert!(
+        !out.contains("so claude-code is not installed, and what was there"),
         "{out}"
     );
     assert_eq!(person.files_in_local(), Vec::<String>::new());
