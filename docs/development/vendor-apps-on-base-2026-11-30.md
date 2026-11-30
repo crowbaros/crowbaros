@@ -5,18 +5,30 @@ removed on Base in the graphical guest, with `crowbar-install`, against its
 vendor's real release ([issue #463](https://github.com/crowbaros/crowbaros/issues/463),
 [ADR 0040](../adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
 
+There were two runs, each on its own image. In the first, Codex installed but
+did not start. Its recipe was then changed in #489 to take Codex's package, and
+in [the second run](#the-second-run-codex-after-its-recipe-was-fixed) Codex
+installed and started. The second run also installed, listed, and removed
+Claude Code and T3 Code again.
+
 ## What was seen
 
 | | Codex | Claude Code | T3 Code |
 | --- | --- | --- | --- |
 | Install, checked against its origin's SHA-256 | Yes, `rust-v0.172.0` | Yes, `2.1.332`, through its own install step | Yes, `v0.1.13` |
 | Version, as the app reports it | `codex-cli 0.172.0` | `2.1.332 (Claude Code)` | `0.1.13` |
-| Starts | **No**: refused as shown below; starts with `--no-daemon` | Yes, in a new terminal | Yes, from the launcher, in Dark and Light |
+| Starts | First run: **no**, refused as shown below; starts with `--no-daemon`. Second run, from Codex's package: **yes**, in Dark and Light | First run: yes, in a new terminal. Not started in the second | First run: yes, from the launcher, in Dark and Light. Not started in the second |
 | In `--list` | Yes | Yes | Yes |
 | `--remove` | Yes, `~/.codex` kept | Yes, `~/.claude` and `~/.claude.json` kept | Yes, the app's own data kept |
 
+Install, `--list`, and `--remove` worked for each app in both runs.
+
 In a new terminal, `codex --version` and `claude --version` ran. T3 Code was
 in the launcher with its own icon, and gone from it after removal.
+
+The sections up to [the second run](#the-second-run-codex-after-its-recipe-was-fixed)
+are the first run, as first written, apart from pointers to the second run in
+Codex's section and in the list of what failed.
 
 ## What the image was built from
 
@@ -60,6 +72,9 @@ new terminal, Void's `foot`, opened from the shell's launcher by typing
 "terminal" and Enter. T3 Code was started from the launcher.
 
 ## Codex
+
+The second run, with the recipe taking Codex's package, is
+[below](#the-second-run-codex-after-its-recipe-was-fixed).
 
 ```text
 $ crowbar-install codex
@@ -318,6 +333,8 @@ ended with 0. `~/.local/share/crowbaros/apps` then held only `.lock`.
 
 ## What failed, what could not be run, and what was done differently
 
+These are the first run's. The second run's are [at its end](#what-the-second-run-did-not-do).
+
 - **Codex did not start as installed**, as [its section](#codex) shows. This
   record does not say which file its recipe should take.
 - **The installs, `--list`, `--update`, and `--remove` ran over SSH** in a
@@ -343,3 +360,129 @@ ended with 0. `~/.local/share/crowbaros/apps` then held only `.lock`.
 - **The desktop check and Base's boot checks were not run.** The image was
   built for this record alone.
 - **One run.** Each step was seen in one boot of one image.
+
+## The second run: Codex after its recipe was fixed
+
+The first run's Codex took the bare `codex-x86_64-unknown-linux-musl.tar.gz`,
+and Codex looks for its package's layout around its program. For the second
+run, #489's recipe took `codex-package-<arch>-unknown-linux-musl.tar.gz`, as
+Codex's own installer does, and links `codex` to the package's `bin/codex`. #492 and #494
+were stacked on it again, with no other change.
+
+Base was built again, from a second local branch, never pushed: `main` with
+the same three branches merged at their new heads, with no conflict. Its
+last merge was the local commit `a3a0721f`.
+
+| What | First run | Second run |
+| --- | --- | --- |
+| `main` | `169a5f04154201ccf638affa4e204013e212aa36` | the same |
+| #485 | `252100951196b05e5760c4217635b9d7450cf7ab` | the same |
+| #486 | `0a772aaa1cdd745eef2d620f9b83b26f9388387f` | the same |
+| #489 | `0e559b684d73f16d13411d66779eac9580658a87` | `bb579d816b072beba0d3edd11af35d7bdd108686` |
+| #492 | `37fc1c6f3ef641c080f03d19e1167e3a94271961` | `19a6ac9d53c65d49ee8da8549b44b0ed8d8e7e68` |
+| #494 | `f2b71c5fef4c7626fed4b04b3db84750cfc3cbce` | `32ff21c19b18c00054aed97afa4bc88463f2e41f` |
+
+The image was built and booted as the first was. The person's password
+unlocked the desktop, and Dark was written to the person's appearance file,
+as Studio Settings writes it. The install ran over SSH in a login
+shell started fresh as the person, from 07:08 UTC:
+
+```text
+$ crowbar-install codex
+Using CrowbarOS's recipe /usr/share/crowbaros/recipes/codex.toml.
+Codex, OpenAI's coding agent for the terminal
+  Origin:  https://github.com/openai/codex, release rust-v0.172.0
+  File:    codex-package-x86_64-unknown-linux-musl.tar.gz
+  SHA-256: 63e3b00065ed7f62166d0522e17f663cb866a31d80d03e63365482ed34a1d991 (GitHub's digest of the file)
+Downloading https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-package-x86_64-unknown-linux-musl.tar.gz
+The download matches its SHA-256.
+No signature was checked: crowbar-install checks none yet.
+Installed codex in ~/.local/share/crowbaros/apps/codex.
+Linked ~/.local/bin/codex.
+```
+
+The command ended with 0. `~/.local/bin/codex` linked to
+`~/.local/share/crowbaros/apps/codex/bin/codex`. The app's folder held the
+package: `bin/codex`, `bin/codex-code-mode-host`, `bin/codex-exec-server`,
+`codex-package.json`, `codex-path/rg`, and `codex-resources/` with `bwrap`
+and `voice`, beside the install's record.
+
+Then, in a new terminal opened from the launcher, in Dark, in this order:
+
+- `codex --version` printed `codex-cli 0.172.0`.
+- `codex` alone **started**, with no error, at Codex's own screen asking how
+  to sign in. Nobody signed in. Ctrl-C left it, back to the prompt, and no
+  `codex` of the terminal's was left running.
+- `crowbar-install --list` printed `codex  codex-cli 0.172.0`.
+- `codex --version` again printed `codex-cli 0.172.0`.
+
+That terminal was then closed from outside, with `pkill`. Light was saved in
+Studio Settings, and a second new terminal ran `codex --version`, then `codex`
+alone, which started as in Dark and was left with Ctrl-C. Codex clears the
+terminal when it starts, so the capture after it shows only what came next:
+
+```text
+$ codex --version
+codex-cli 0.172.0
+$ crowbar-install --list
+codex  codex-cli 0.172.0
+$ crowbar-install --remove codex
+Removed the link ~/.local/bin/codex.
+Removed ~/.local/share/crowbaros/apps/codex.
+codex's own settings and data in your home are kept.
+$ crowbar-install --list
+No vendor apps are installed.
+```
+
+| | Dark | Light |
+| --- | --- | --- |
+| `codex` starts | ![codex at its sign-in screen, in a dark terminal](assets/vendor-apps-on-base-2026-11-30/11-second-run-dark-codex-starts.jpg) | ![codex at its sign-in screen, in a light terminal](assets/vendor-apps-on-base-2026-11-30/13-second-run-light-codex-starts.jpg) |
+| After it, in the same terminal | ![codex --version and crowbar-install --list in a dark terminal](assets/vendor-apps-on-base-2026-11-30/12-second-run-dark-version-and-list.jpg) | ![codex --version, --list, --remove codex, and --list in a light terminal](assets/vendor-apps-on-base-2026-11-30/14-second-run-light-version-list-remove.jpg) |
+
+
+### What Codex left after `--remove`
+
+`codex` was no longer on `PATH`, and `~/.local/bin` and
+`~/.local/share/crowbaros/apps` held nothing of it. Two things of Codex's own
+stayed, both made by Codex as it ran, not by the install:
+
+- **Its background server kept running**, started by the first `codex` two
+  minutes before, from Codex's own copy:
+
+  ```text
+  /home/crowbar/.codex/packages/app-server-daemon/releases/0.172.0-x86_64-unknown-linux-musl/bin/codex app-server --listen unix:// --analytics-default-enabled --managed-daemon
+  /home/crowbar/.codex/packages/app-server-daemon/releases/0.172.0-x86_64-unknown-linux-musl/bin/codex app-server daemon pid-update-loop
+  ```
+
+- **Its copy of the package**, at
+  `~/.codex/packages/app-server-daemon/releases/0.172.0-x86_64-unknown-linux-musl/`,
+  the one release in `~/.codex/packages`, which came to 504 MB in all.
+  Codex copied the whole folder, so the copy also holds `crowbar-install`'s
+  record of the install, `.crowbar-install.json`.
+
+Both are in `~/.codex`, Codex's own data, which `--remove` keeps.
+
+### Claude Code and T3 Code again
+
+On the same image, as the person in a login shell, `crowbar-install
+claude-code` and `crowbar-install t3-code` each showed its origin, its
+SHA-256, matching, and the "No signature was checked" line, the same as in
+the first run, and installed. `claude --version` printed
+`2.1.332 (Claude Code)`. `--list` printed:
+
+```text
+claude-code  2.1.332 (Claude Code)
+t3-code      0.1.13
+```
+
+`--remove` of each printed what the first run's did and ended with 0, and
+`--list` then printed `No vendor apps are installed.`
+
+### What the second run did not do
+
+- **Claude Code and T3 Code were not started**, and T3 Code was not looked at
+  in the launcher.
+- **`--update` was not run.**
+- **Nobody signed in** to Codex.
+- **The desktop check and Base's boot checks were not run.**
+- **One run.** Each step was seen in one boot of the second image.
