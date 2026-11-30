@@ -11,6 +11,8 @@ name = "crowbar-install"
 path = "src/main.rs"
 
 [dependencies]
+# Reads an AppImage's squashfs in this process, so nothing in it runs at install.
+backhand = { version = "0.25", default-features = false, features = ["gzip", "zstd", "xz"] }
 flate2 = "1"
 # std cannot read the effective user ID, which tells the command it runs as
 # root, nor signal a process group, which stops a version command or a

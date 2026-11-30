@@ -1,6 +1,7 @@
 //! How a checked download becomes the app's folder: a tarball, or one bare
-//! program. An AppImage follows.
+//! program, unpacked; or an AppImage, kept whole (`appimage`).
 
+pub mod appimage;
 pub mod binary;
 pub mod tarball;
 
@@ -14,6 +15,7 @@ pub fn unpack(format: Format, download: &Path, asset: &str, into: &Path) -> Resu
     match format {
         Format::Tarball => tarball::unpack(download, into),
         Format::Binary => binary::unpack(download, asset, into),
-        other => Err(format!("the format `{}` is not supported yet", other.name())),
+        // Kept whole, never unpacked: see `appimage`.
+        Format::Appimage => Err("an AppImage is kept whole, not unpacked".into()),
     }
 }

@@ -597,14 +597,14 @@ fn a_recipe_with_an_unknown_or_missing_key_is_refused_by_the_key_s_name() {
 }
 
 #[test]
-fn a_format_not_supported_yet_is_refused_before_anything_is_fetched() {
+fn a_part_not_supported_yet_is_refused_before_anything_is_fetched() {
     let person = Person::new();
     person.write_recipe(
         &person.person_recipes(),
-        &person.recipe().replace("format = \"tarball\"", "format = \"appimage\""),
+        &format!("{}\n[desktop]\nentry = \"codex.desktop\"\n", person.recipe()),
     );
     let out = person.fails(&["codex"]);
-    assert!(out.contains("the format `appimage` is not supported yet"), "{out}");
+    assert!(out.contains("(`[desktop]`) is not supported yet"), "{out}");
     assert!(!out.contains("Origin:"), "{out}");
 }
 

@@ -378,6 +378,7 @@ class BuildFixture(unittest.TestCase):
             (image, [('TARGET', self.work / 'target'), ('BASE_DISK', self.work / 'base.raw'),
                      ('BUILD_ROOT', self.work / 'buildroot'), ('KEY', self.work / 'id_ed25519'),
                      ('preflight', lambda **kw: None), ('opencode', lambda: Path('/opencode')),
+                     ('appimage_runtime', lambda: Path('/appimage-runtime')),
                      ('ACCOUNT_FILE', Path(temporary.name) / 'account.json')]),
         ]:
             for name, value in patches:
@@ -518,12 +519,15 @@ class Desktop(BuildFixture):
         _, person = self.image_step()
         self.assertEqual(person['LAB_PACKAGES'], '')
         self.assertEqual(person['STUB_MODEL'], '')
+        self.assertEqual(person['APPIMAGE_RUNTIME'], '')
         self.assertEqual(person['OPENCODE'], '/opencode')
         self.commands.clear()
         self.envs.clear()
         image.build(lab_account=True)
         _, lab = self.image_step()
-        self.assertEqual(lab['LAB_PACKAGES'].split(), ['python3', 'wl-clipboard', 'libadwaita-demo'])
+        self.assertEqual(lab['LAB_PACKAGES'].split(),
+                         ['python3', 'wl-clipboard', 'libadwaita-demo', 'squashfs-tools'])
+        self.assertEqual(lab['APPIMAGE_RUNTIME'], '/appimage-runtime')
         self.assertEqual(lab['XBPS'], '/xbps-static/usr/bin')
         self.assertTrue(lab['STUB_MODEL'].endswith('lab/void/stub_model.py'))
         self.assertEqual(lab['OPENCODE'], '/opencode')
@@ -2087,6 +2091,78 @@ class CrowbarInstallChecks(unittest.TestCase):
         self.assertFalse(ok('No vendor apps are installed.\nrc 0\n'))
         self.assertFalse(ok(refused.replace('rc 1', 'rc 0')))
         self.assertFalse(ok(''))
+
+
+class AppImageChecks(unittest.TestCase):
+    """An AppImage in Base (ADR 0040): Base names `fuse`, the lab's image
+    holds a pinned AppImage runtime, and the boot check runs a small AppImage
+    made with it as the person, through FUSE."""
+    NAME = 'the person runs an AppImage, its squashfs mounted through FUSE'
+    FILE = '/tmp/tmp.Ab12Cd/check.AppImage'
+    GOOD = (f'uid {image.PERSON_UID}\n'
+            'fusermount root 4755\n'
+            'device 666\n'
+            'mksquashfs-rc 0\n'
+            f'file {FILE}\n'
+            'rc 0\n'
+            f'run apprun uid {image.PERSON_UID}\n'
+            f'run appimage {FILE}\n'
+            'run mounted fuse.check.AppImage\n'
+            'run payload read through FUSE\n'
+            'run appdir /tmp/.mount_checkAbCdEf\n'
+            'left 0\n')
+
+    def setUp(self):
+        self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
+
+    def test_base_names_fuse_and_only_the_lab_s_image_holds_a_pinned_runtime(self):
+        self.assertIn('fuse', rootfs.CFG['packages'])
+        self.assertIn('squashfs-tools', rootfs.CFG['lab_packages'])
+        self.assertNotIn('squashfs-tools', rootfs.CFG['packages'])
+        self.assertEqual(len(rootfs.CFG['appimage_runtime_sha256']), 64)
+        self.assertTrue(rootfs.CFG['appimage_runtime_url'].startswith(
+            'https://github.com/AppImage/type2-runtime/releases/download/'))
+        self.assertNotIn('/continuous/', rootfs.CFG['appimage_runtime_url'])
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('install -D -m 644 "$APPIMAGE_RUNTIME" "$R/usr/local/lib/crowbar-lab/appimage-runtime"',
+                      script)
+        self.assertNotIn('chmod u-s', script)
+
+    def test_the_check_runs_as_the_person_with_no_password(self):
+        command, _, as_person = self.checks[self.NAME]
+        self.assertEqual(as_person, ['person'])
+        self.assertEqual(command, (rootfs.HERE / 'checks/appimage_check.sh').read_text())
+        self.assertIn('/usr/local/lib/crowbar-lab/appimage-runtime', command)
+        self.assertNotIn('sudo', command)
+        subprocess.run(['sh', '-n', str(rootfs.HERE / 'checks/appimage_check.sh')], check=True)
+        self.assertIn('sh -n base/checks/appimage_check.sh',
+                      (rootfs.ROOT / '.github/workflows/ci.yml').read_text())
+
+    def test_what_the_person_s_run_should_show_passes(self):
+        _, ok, _ = self.checks[self.NAME]
+        self.assertTrue(ok(self.GOOD))
+
+    def test_a_step_that_went_wrong_fails(self):
+        _, ok, _ = self.checks[self.NAME]
+        for before, after in (
+                (f'uid {image.PERSON_UID}\nfusermount', 'uid 0\nfusermount'),
+                ('fusermount root 4755', 'fusermount root 755'),
+                ('fusermount root 4755', 'fusermount crowbar 4755'),
+                ('device 666', 'device 600'),
+                ('mksquashfs-rc 0', 'mksquashfs-rc 1'),
+                ('rc 0\nrun', 'rc 127\nrun'),
+                (f'run apprun uid {image.PERSON_UID}', 'run apprun uid 0'),
+                (f'run appimage {self.FILE}', 'run appimage /elsewhere.AppImage'),
+                ('run mounted fuse.check.AppImage', 'run mounted '),
+                ('run mounted fuse.check.AppImage', 'run mounted squashfs'),
+                ('run payload read through FUSE', 'run payload '),
+                ('run appdir /tmp/.mount_checkAbCdEf', 'run appdir /tmp/squashfs-root'),
+                ('left 0', 'left 1')):
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, self.GOOD)
+                self.assertFalse(ok(self.GOOD.replace(before, after, 1)))
+        self.assertFalse(ok(''))
+        self.assertFalse(ok('rc 0\nrun fusermount: mount failed: Operation not permitted\n'))
 
 
 if __name__ == '__main__':

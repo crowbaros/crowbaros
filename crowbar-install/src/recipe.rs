@@ -28,7 +28,9 @@ pub struct Recipe {
     /// Whether the app keeps itself up to date, so `--update` leaves it.
     pub updates_itself: bool,
     /// The command that prints the app's version. Its first word is one of
-    /// the programs in `links`.
+    /// the programs in `links`. An AppImage names none: its version is read
+    /// from its launcher entry.
+    #[serde(default)]
     pub version: Vec<String>,
     pub origin: Origin,
     /// The file to take from a release, for each machine: an architecture,
@@ -42,7 +44,7 @@ pub struct Recipe {
     /// The vendor's own install step, run after the download is checked.
     pub install: Option<InstallStep>,
     /// What the app's launcher entry and icons are made from.
-    pub desktop: Option<toml::Table>,
+    pub desktop: Option<Desktop>,
     /// The place for the signature a release carries. It is read, and no
     /// signature is checked yet: each install says so.
     pub signature: Option<toml::Table>,
@@ -57,16 +59,6 @@ pub enum Format {
     Appimage,
     /// One program, plain or compressed with zstd.
     Binary,
-}
-
-impl Format {
-    pub fn name(self) -> &'static str {
-        match self {
-            Format::Tarball => "tarball",
-            Format::Appimage => "appimage",
-            Format::Binary => "binary",
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,6 +108,15 @@ impl Field {
                 .ok_or_else(|| format!("`checksum.field` names no field for {machine}")),
         }
     }
+}
+
+/// What an app's launcher entry and icons are made from.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Desktop {
+    /// For an AppImage, the launcher entry at its top to take, where it
+    /// holds more than one.
+    pub entry: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -244,8 +245,14 @@ impl Recipe {
         if self.description.trim().is_empty() || self.description.contains('\n') {
             return Err("`description` must be one line".into());
         }
-        if self.version.is_empty() {
-            return Err("`version` names no command".into());
+        match (self.format, self.version.is_empty()) {
+            (Format::Appimage, false) => {
+                return Err(
+                    "an AppImage's version is read from its launcher entry, so its recipe names no `version`".into(),
+                );
+            }
+            (Format::Appimage, true) | (_, false) => {}
+            (_, true) => return Err("`version` names no command".into()),
         }
         let origin = &self.origin;
         match (&origin.github, &origin.url) {
@@ -320,6 +327,12 @@ impl Recipe {
                 }
             }
         }
+        if let Some(entry) = self.desktop.as_ref().and_then(|d| d.entry.as_deref()) {
+            check_file_name(entry).map_err(|e| format!("`desktop.entry`: {e}"))?;
+            if !entry.ends_with(".desktop") {
+                return Err(format!("`desktop.entry`: {entry:?} is not a launcher entry's name"));
+            }
+        }
         for (name, target) in &self.links {
             check_name(name).map_err(|e| format!("`links`: {e}"))?;
             check_relative(target).map_err(|e| format!("`links.{name}`: {e}"))?;
@@ -346,10 +359,18 @@ impl Recipe {
     pub fn check_supported(&self) -> Result<(), String> {
         let not_yet = |what: String| Err(format!("{what} is not supported yet"));
         if self.format == Format::Appimage {
-            return not_yet(format!("the format `{}`", self.format.name()));
+            if !self.links.is_empty() {
+                return Err("an AppImage's recipe links no program: the app starts from its launcher entry".into());
+            }
+            if self.install.is_some() {
+                return Err(
+                    "an AppImage's recipe names no install step (`[install]`): the AppImage is kept whole".into(),
+                );
+            }
+            return Ok(());
         }
         if self.desktop.is_some() {
-            return not_yet("a launcher entry and icons (`[desktop]`)".into());
+            return not_yet("a launcher entry and icons for a tarball or a bare binary (`[desktop]`)".into());
         }
         let program = &self.version[0];
         match &self.install {
@@ -516,6 +537,8 @@ mod tests {
     use super::*;
 
     pub const CODEX: &str = include_str!("../recipes/codex.toml");
+    pub const T3_CODE: &str = include_str!("../recipes/t3-code.toml");
+
     pub const CLAUDE_CODE: &str = include_str!("../recipes/claude-code.toml");
 
     #[test]
@@ -740,18 +763,45 @@ mod tests {
 
     #[test]
     fn the_parts_left_for_later_are_refused_as_not_supported_yet() {
-        let recipe = parse(&CODEX.replace("format = \"tarball\"", "format = \"appimage\"")).unwrap();
-        let error = recipe.check_supported().unwrap_err();
-        assert!(
-            error.contains("`appimage`") && error.ends_with("is not supported yet"),
-            "{error}"
-        );
         let recipe = parse(&format!("{CODEX}\n[desktop]\nentry = \"x.desktop\"\n")).unwrap();
         let error = recipe.check_supported().unwrap_err();
         assert!(
             error.contains("`[desktop]`") && error.ends_with("is not supported yet"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn the_shipped_t3_code_recipe_reads_and_is_supported() {
+        let recipe = parse(T3_CODE).unwrap();
+        recipe.check_supported().unwrap();
+        assert_eq!(recipe.format, Format::Appimage);
+        assert_eq!(recipe.origin.github.as_deref(), Some("pingdotgg/t3code"));
+        assert_eq!(recipe.checksum, Checksum::GithubDigest {});
+        assert!(recipe.updates_itself);
+        assert_eq!(recipe.asset("x86_64").unwrap(), "T3-Code-x86_64.AppImage");
+        assert_eq!(recipe.asset("aarch64").unwrap(), "T3-Code-arm64.AppImage");
+        assert_eq!(recipe.desktop.unwrap().entry.as_deref(), Some("t3code.desktop"));
+        assert!(recipe.version.is_empty() && recipe.links.is_empty());
+    }
+
+    #[test]
+    fn an_appimage_s_recipe_names_no_version_and_links_no_program() {
+        let error = parse(&format!("version = [\"t3code\"]\n{T3_CODE}")).unwrap_err();
+        assert!(error.contains("names no `version`"), "{error}");
+        let recipe = parse(&format!("{T3_CODE}\n[links]\nt3code = \"t3-code.AppImage\"\n")).unwrap();
+        assert!(recipe.check_supported().unwrap_err().contains("links no program"));
+        let recipe = parse(&format!(
+            "{T3_CODE}\n[install]\nrun = [\"t3code\"]\ncreates = [\".local/bin/t3code\"]\n"
+        ))
+        .unwrap();
+        assert!(recipe.check_supported().unwrap_err().contains("names no install step"));
+        for entry in ["../x.desktop", "x.txt", ""] {
+            let text = T3_CODE.replace("entry = \"t3code.desktop\"", &format!("entry = {entry:?}"));
+            assert!(parse(&text).unwrap_err().contains("`desktop.entry`"), "{entry}");
+        }
+        let error = parse(&T3_CODE.replace("[desktop]", "[desktop]\nicon = \"x\"")).unwrap_err();
+        assert!(error.contains("`icon`"), "{error}");
     }
 
     #[test]

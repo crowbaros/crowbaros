@@ -47,6 +47,8 @@ enum Taken {
     /// A path an install step makes, under `check_creates`: a file or a
     /// folder.
     Made,
+    /// A launcher's entry or icon: a file, never a folder.
+    Launcher,
 }
 
 /// The parts of a path from the home, if it is written plainly: joined by
@@ -69,6 +71,12 @@ fn taken(path: &str, by_step: bool) -> Option<Taken> {
     }
     match plain_parts(path)?.as_slice() {
         [".local", "bin", _] => Some(Taken::Link),
+        [".local", "share", "applications", entry] if entry.ends_with(".desktop") => Some(Taken::Launcher),
+        [".local", "share", "icons", icon] | [".local", "share", "icons", "hicolor", _, "apps", icon]
+            if icon.ends_with(".png") || icon.ends_with(".svg") =>
+        {
+            Some(Taken::Launcher)
+        }
         _ => None,
     }
 }
@@ -183,17 +191,32 @@ impl<'a> Journal<'a> {
         if self.entries.iter().any(|entry| entry.path == path) {
             return Ok(());
         }
-        if taken(path, by_step).is_none() {
+        let Some(kind) = taken(path, by_step) else {
             return Err(format!("~/{path} is not a path an install may take over"));
-        }
+        };
         let (folder, name) = split(path);
         let dir = beneath::dir(self.home.root(), folder, false)?;
-        let had = dir.as_ref().is_some_and(|dir| dir.kind(name).is_some());
+        let there = dir.as_ref().and_then(|dir| dir.kind(name));
+        // A link's place holds a link, and a launcher's a file; anything else
+        // there is not the app's, and is left as it is.
+        let fits = match (kind, there) {
+            (_, None) | (Taken::Made, _) => true,
+            (Taken::Link, Some(found)) => found == beneath::Kind::Link,
+            (Taken::Launcher, Some(found)) => found == beneath::Kind::File,
+        };
+        if !fits {
+            eprintln!(
+                "crowbar-install: ~/{path} is not the {} the app put there, so it is left as it is",
+                if kind == Taken::Link { "link" } else { "file" }
+            );
+            return Ok(());
+        }
+        let had = there.is_some();
         let backup = backup_name(name);
         if let Some(dir) = dir.as_ref().filter(|_| had) {
             // What an earlier run left set aside goes first, so the journal
             // never names a path whose set-aside copy is not this run's.
-            dir.remove_all(&backup)?;
+            remove(kind, dir, &backup)?;
         }
         self.entries.push(Entry {
             path: path.to_string(),
@@ -342,6 +365,16 @@ fn report_undone(app: &str, problems: Vec<String>, stopped: bool) {
     }
 }
 
+/// Removes `name` from `dir` as an install of this kind may: a folder with
+/// all it holds only where an install step makes one; a link's or a
+/// launcher's place, a file or a link alone, never a folder.
+fn remove(kind: Taken, dir: &beneath::Dir, name: &OsStr) -> Result<bool, String> {
+    match kind {
+        Taken::Made => dir.remove_all(name),
+        Taken::Link | Taken::Launcher => dir.remove_file(name),
+    }
+}
+
 fn split(path: &str) -> (&Path, &OsStr) {
     let path = Path::new(path);
     (
@@ -354,10 +387,13 @@ fn split(path: &str) -> (&Path, &OsStr) {
 /// What cannot be removed is said, and the journal kept.
 fn clean_up(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
     let mut problems = Vec::new();
-    for entry in entries.iter().filter(|e| e.had && e.taken().is_some()) {
+    for entry in entries.iter().filter(|e| e.had) {
+        let Some(kind) = entry.taken() else {
+            continue;
+        };
         let (folder, name) = split(&entry.path);
         if let Err(e) = beneath::dir(home.root(), folder, false).and_then(|dir| match dir {
-            Some(dir) => dir.remove_all(&backup_name(name)).map(|_| ()),
+            Some(dir) => remove(kind, &dir, &backup_name(name)).map(|_| ()),
             None => Ok(()),
         }) {
             problems.push(e);
@@ -400,7 +436,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
             }
         };
         let backup = backup_name(name);
-        if dir.kind(name) == Some(beneath::Kind::Dir) && kind == Taken::Link {
+        if dir.kind(name) == Some(beneath::Kind::Dir) && kind != Taken::Made {
             problems.push(format!(
                 "{shown} is a folder, which no install makes there, so it is left"
             ));
@@ -409,7 +445,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
         let result = if entry.had {
             // Not set aside yet, it is still the one that was there.
             if dir.kind(&backup).is_some() {
-                dir.remove_all(name).and_then(|_| dir.rename(&backup, name))
+                remove(kind, &dir, name).and_then(|_| dir.rename(&backup, name))
             } else {
                 Ok(())
             }
@@ -417,7 +453,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
             // Not this install's link: someone's own, put there since.
             Ok(())
         } else {
-            dir.remove_all(name).map(|_| ())
+            remove(kind, &dir, name).map(|_| ())
         };
         if let Err(e) = result {
             problems.push(e);
@@ -510,6 +546,8 @@ pub mod tests {
             version: vec!["codex".into()],
             creates: Vec::new(),
             install_id: String::new(),
+            appimage: None,
+            desktop: Vec::new(),
         }
     }
 
@@ -695,8 +733,8 @@ pub mod tests {
         let dir = TestDir::new();
         let home = Home::at(dir.path());
         fs::create_dir_all(home.bin()).unwrap();
-        fs::write(home.bin().join("codex"), "current").unwrap();
-        fs::write(home.bin().join(".codex.crowbar-install-backup"), "stale").unwrap();
+        std::os::unix::fs::symlink("current", home.bin().join("codex")).unwrap();
+        std::os::unix::fs::symlink("stale", home.bin().join(".codex.crowbar-install-backup")).unwrap();
         {
             let lock = home.lock().unwrap();
             let mut journal = Journal::begin(&home, "codex", &lock).unwrap();
@@ -706,8 +744,8 @@ pub mod tests {
             std::mem::forget(journal);
         }
         drop(home.lock().unwrap());
-        assert_eq!(fs::read_to_string(home.bin().join("codex")).unwrap(), "current");
-        assert!(!home.bin().join(".codex.crowbar-install-backup").exists());
+        assert_eq!(fs::read_link(home.bin().join("codex")).unwrap(), Path::new("current"));
+        assert!(fs::symlink_metadata(home.bin().join(".codex.crowbar-install-backup")).is_err());
     }
 
     #[test]
@@ -820,5 +858,45 @@ pub mod tests {
         assert!(sleeper.wait().unwrap().code().is_none());
         assert!(!home.root().join(".local/share/codex").exists());
         assert!(!home.apps().join(".journal-codex.json").exists());
+    }
+
+    #[test]
+    fn a_launcher_path_is_taken_only_as_a_file_at_its_own_depth() {
+        for path in [
+            ".local/share/applications/t3-code.desktop",
+            ".local/share/icons/t3-code.png",
+            ".local/share/icons/hicolor/64x64/apps/t3-code.png",
+        ] {
+            assert_eq!(taken(path, false), Some(Taken::Launcher), "{path}");
+        }
+        for path in [
+            ".local/share/applications/.",
+            ".local/share/icons/.",
+            ".local/share/icons/hicolor",
+            ".local/share/icons/hicolor/64x64",
+            ".local/share/icons/hicolor/64x64/apps",
+            ".local/share/applications",
+        ] {
+            assert_eq!(taken(path, false), None, "{path}");
+        }
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        let apps = home.icons().join("hicolor/64x64/apps");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join("other.png"), "another app's").unwrap();
+        fs::create_dir_all(home.applications()).unwrap();
+        fs::write(home.applications().join("other.desktop"), "another app's").unwrap();
+        left(
+            &home,
+            "x",
+            &[
+                (".local/share/icons/hicolor", false),
+                (".local/share/icons/.", false),
+                (".local/share/applications/.", false),
+            ],
+        );
+        drop(home.lock().unwrap());
+        assert_eq!(fs::read_to_string(apps.join("other.png")).unwrap(), "another app's");
+        assert!(home.applications().join("other.desktop").exists());
     }
 }

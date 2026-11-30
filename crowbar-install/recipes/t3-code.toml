@@ -1,0 +1,17 @@
+description = "T3 Code, a desktop app for coding agents"
+format = "appimage"
+# Its own updater replaces the AppImage in place, at the same name.
+updates_itself = true
+
+[origin]
+github = "pingdotgg/t3code"
+
+[assets]
+x86_64 = "T3-Code-x86_64.AppImage"
+aarch64 = "T3-Code-arm64.AppImage"
+
+[checksum]
+source = "github-digest"
+
+[desktop]
+entry = "t3code.desktop"

@@ -814,6 +814,29 @@ def crowbar_install_refuses_root(out):
 CROWBAR_INSTALL_CHECK = (rootfs.HERE / "checks/crowbar_install_check.sh").read_text()
 
 
+def person_runs_an_appimage(out):
+    """Whether the AppImage check saw, as the person: `fusermount` owned by
+    root and setuid, `/dev/fuse` open to every account, and a small AppImage
+    made with the lab's runtime that ran with no error. Its AppRun ran as
+    the person, from that AppImage, with the squashfs mounted through FUSE
+    and a file read from it, and the mount was gone after."""
+    lines = labelled(out)
+    run = labelled("\n".join(lines.get("run", [])))
+    uid = str(image.PERSON_UID)
+    file = only(lines, "file")
+    return (only(lines, "uid") == uid and only(lines, "fusermount") == "root 4755"
+            and only(lines, "device") == "666" and only(lines, "mksquashfs-rc") == "0"
+            and only(lines, "rc") == "0" and only(run, "apprun") == f"uid {uid}"
+            and file is not None and only(run, "appimage") == file
+            and (only(run, "mounted") or "").startswith("fuse")
+            and only(run, "payload") == "read through FUSE"
+            and (only(run, "appdir") or "").startswith("/tmp/.mount_")
+            and only(lines, "left") == "0")
+
+
+APPIMAGE_CHECK = (rootfs.HERE / "checks/appimage_check.sh").read_text()
+
+
 OPENCODE_STUB_CHECK_PATH = rootfs.HERE / "checks/opencode_stub_check.sh"
 OPENCODE_STUB_CHECK = (
     f"PERSON_UID={image.PERSON_UID}\n"
@@ -1011,6 +1034,11 @@ CHECKS = [
     ("crowbar-install refuses to run as root",
      "/usr/local/bin/crowbar-install --list 2>&1; echo \"rc $?\"",
      lambda out: crowbar_install_refuses_root(out)),
+    # An AppImage, as a vendor's app comes (ADR 0040): the person runs one
+    # through FUSE, with Base's setuid fusermount, and no password.
+    ("the person runs an AppImage, its squashfs mounted through FUSE",
+     APPIMAGE_CHECK,
+     lambda out: person_runs_an_appimage(out), "person"),
     ("OpenCode answers through Lever against the stub Model, asks before a command, and runs it as the person once answered",
      OPENCODE_STUB_CHECK,
      lambda out: opencode_stub_turn_ok(out)),

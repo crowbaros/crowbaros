@@ -91,6 +91,32 @@ def userns():
             f"--map-groups=1:{gids[0]}:{gids[1]}"]
 
 
+def pinned_file(url, pin):
+    """Where the file at `url` is kept in the cache, downloaded once for its
+    pin, its SHA-256. A file that does not match the pin is refused, and one
+    in the cache that does not is removed."""
+    CACHE.mkdir(parents=True, exist_ok=True)
+    kept = CACHE / f"{pin}-{url.rsplit('/', 1)[1]}"
+    if not kept.exists():
+        # Downloaded to a file of this build's own, checked there, and moved
+        # into place: two builds never write one file, and a download that is
+        # not the pinned file is never kept.
+        handle, part = tempfile.mkstemp(prefix=kept.name + ".", dir=CACHE)
+        os.close(handle)
+        part = Path(part)
+        try:
+            run("curl", "-fL", "--retry", "3", "-o", part, url)
+            if sha256(part) != pin:
+                raise SystemExit(f"{url} did not match the pinned SHA-256; the download was refused")
+            part.replace(kept)
+        finally:
+            part.unlink(missing_ok=True)
+    if sha256(kept) != pin:
+        kept.unlink(missing_ok=True)
+        raise SystemExit(f"{kept} did not match the pinned SHA-256; it was removed")
+    return kept
+
+
 def pinned(name, url, pin, holds):
     """Where the archive at `url` is unpacked, which holds the file `holds`.
     Downloads and unpacks it once for each pin, its SHA-256, and refuses an
@@ -103,24 +129,7 @@ def pinned(name, url, pin, holds):
     witness = target / holds
     if witness.exists():
         return target
-    tarball = CACHE / f"{pin}-{url.rsplit('/', 1)[1]}"
-    if not tarball.exists():
-        # Downloaded to a file of this build's own, checked there, and moved
-        # into place: two builds never write one file, and a download that is
-        # not the pinned archive is never kept.
-        handle, part = tempfile.mkstemp(prefix=tarball.name + ".", dir=CACHE)
-        os.close(handle)
-        part = Path(part)
-        try:
-            run("curl", "-fL", "--retry", "3", "-o", part, url)
-            if sha256(part) != pin:
-                raise SystemExit(f"{url} did not match the pinned SHA-256; the download was refused")
-            part.replace(tarball)
-        finally:
-            part.unlink(missing_ok=True)
-    if sha256(tarball) != pin:
-        tarball.unlink(missing_ok=True)
-        raise SystemExit(f"{tarball} did not match the pinned SHA-256; it was removed")
+    tarball = pinned_file(url, pin)
     # Unpacked beside its place and moved there whole, so an unpacking that
     # stops partway is never taken for the archive's contents.
     unpacking = Path(tempfile.mkdtemp(prefix=target.name + ".", dir=CACHE))

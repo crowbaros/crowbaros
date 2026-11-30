@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::format::appimage::{self, AppImage};
 use crate::journal::Journal;
 use crate::origin::{self, Release};
 use crate::recipe::{Format, Found, Places, with_version};
-use crate::store::{Home, Lock, Record, STAGED};
-use crate::{checksum, fetch, format, machine, step, version, void};
+use crate::store::{AppImageRecord, Home, Lock, Record, STAGED};
+use crate::{checksum, desktop_entry, fetch, format, launcher, machine, step, version, void};
 
 pub struct Context {
     pub home: Home,
@@ -55,9 +56,57 @@ impl Context {
 pub fn install(cx: &Context, name: &str) -> Result<(), String> {
     let found = cx.recipe(name)?;
     found.recipe.check_supported()?;
+    check_home(cx, &found)?;
     let release = origin::release(&found.recipe)?;
     let lock = cx.home.lock()?;
     put_in_place(cx, &found, &release, &lock)
+}
+
+/// Refuses, before anything is written, a home whose path the app's
+/// launcher entry could not hold safely: its `Exec` line names the AppImage
+/// by its full path.
+fn check_home(cx: &Context, found: &Found) -> Result<(), String> {
+    if found.recipe.format == Format::Appimage {
+        desktop_entry::exec_argument(&kept_appimage(cx, &found.name))?;
+    }
+    Ok(())
+}
+
+/// Where an app's AppImage is kept, under its fixed name.
+fn kept_appimage(cx: &Context, name: &str) -> std::path::PathBuf {
+    cx.home.app(name).join(appimage::file_name(name))
+}
+
+/// An AppImage made ready in the staging folder: the file in the app's
+/// folder, the entry it was read from, and the launcher's files.
+struct StagedAppImage {
+    record: AppImageRecord,
+    files: launcher::Files,
+}
+
+/// Moves the checked AppImage into the staged app folder under its fixed
+/// name, runnable, and reads its launcher entry and icons out of it. The
+/// entry is made to start the AppImage where it will be kept.
+fn stage_appimage(cx: &Context, found: &Found, download: &Path, staged: &Path) -> Result<StagedAppImage, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let name = &found.name;
+    let file = appimage::file_name(name);
+    std::fs::create_dir_all(staged).map_err(|e| format!("cannot make {}: {e}", staged.display()))?;
+    let path = staged.join(&file);
+    std::fs::rename(download, &path).map_err(|e| format!("cannot move the download into place: {e}"))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("cannot make the AppImage runnable: {e}"))?;
+    let image = AppImage::open(&path)?;
+    let named = found.recipe.desktop.as_ref().and_then(|d| d.entry.as_deref());
+    let (entry, text) = image.entry(named)?;
+    let icons = desktop_entry::value(&text, "Icon").map_or_else(Vec::new, |icon| image.icons(icon));
+    let icon = (!icons.is_empty()).then_some(name.as_str());
+    let rewritten = desktop_entry::rewrite(&text, &kept_appimage(cx, name), icon)
+        .map_err(|e| format!("the AppImage's launcher entry {entry} is refused: {e}"))?;
+    Ok(StagedAppImage {
+        record: AppImageRecord { file, entry },
+        files: launcher::files(&cx.home, name, rewritten, icons),
+    })
 }
 
 /// Downloads the recipe's file from this release, checks it, and puts the
@@ -109,11 +158,25 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
     }
 
     let staged = staging.path.join(STAGED);
-    format::unpack(recipe.format, &download, &asset.name, &staged)?;
-    match std::fs::remove_file(&download) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot remove the download: {e}")),
-        _ => {}
-    }
+    let appimage = if recipe.format == Format::Appimage {
+        Some(stage_appimage(cx, found, &download, &staged)?)
+    } else {
+        format::unpack(recipe.format, &download, &asset.name, &staged)?;
+        match std::fs::remove_file(&download) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("cannot remove the download: {e}"));
+            }
+            _ => {}
+        }
+        None
+    };
+    let (appimage, desktop) = match appimage {
+        Some(staged) => (Some(staged.record), staged.files),
+        None => (None, Vec::new()),
+    };
+    let ours = replacing.as_ref().map_or(&[][..], |old| &old.desktop[..]);
+    launcher::check_free(&cx.home, &desktop, ours)?;
+    let desktop_paths: Vec<_> = desktop.iter().map(|(path, _)| path.clone()).collect();
     let links = recipe.links_for(cx.arch);
     for (link, target) in &links {
         check_program(&staged, target).map_err(|e| format!("cannot link {link}: {e}"))?;
@@ -174,6 +237,8 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
             .as_ref()
             .map(|step| step.creates.clone())
             .unwrap_or_default(),
+        appimage,
+        desktop: desktop_paths.clone(),
         install_id: String::new(),
     };
 
@@ -186,6 +251,12 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
         journal.take(&format!(".local/bin/{link}"))?;
         linked.push(cx.home.link(link, name, target)?);
     }
+    // The launcher's files too: each is in the journal, and what is there
+    // set aside, before it is written.
+    for path in &desktop_paths {
+        journal.take(&path.to_string_lossy())?;
+    }
+    launcher::write(&cx.home, &desktop)?;
     if let Some(old) = &replacing {
         for link in old.links.keys().filter(|link| !links.contains_key(*link)) {
             // Only a link still the app's goes; a person's own command put
@@ -199,11 +270,25 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
         for path in old.creates.iter().filter(|path| !record.creates.contains(path)) {
             journal.take_for_step(path)?;
         }
+        for path in old.desktop.iter().filter(|p| !desktop_paths.contains(p)) {
+            journal.take(&path.to_string_lossy())?;
+        }
     }
     journal.commit(&mut record)?;
     println!("Installed {name} in {}.", cx.home.show(&cx.home.app(name)));
     for path in &linked {
         println!("Linked {}.", cx.home.show(path));
+    }
+    if !desktop.is_empty() {
+        let icons = desktop_paths.iter().filter(|p| launcher::is_icon(&cx.home, p)).count();
+        let entry = launcher::shown_entry(&cx.home, &desktop_paths).unwrap_or_default();
+        match icons {
+            0 => println!("Wrote its launcher entry {entry}. The AppImage holds no icon for it."),
+            n => println!(
+                "Wrote its launcher entry {entry}, and {n} icons in {}.",
+                cx.home.show(&cx.home.icons())
+            ),
+        }
     }
     if let Some(old) = &replacing {
         for path in old.creates.iter().filter(|path| !record.creates.contains(path)) {
@@ -244,8 +329,12 @@ fn on_path(bin: &Path) -> bool {
     std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|p| p == bin))
 }
 
-/// What the app says its version is.
+/// What the app says its version is. An AppImage's is the one its launcher
+/// entry gives, read from the AppImage as it is now.
 fn reported_version(cx: &Context, name: &str, record: &Record) -> Result<String, String> {
+    if let Some(image) = &record.appimage {
+        return appimage::version(&cx.home.app(name).join(&image.file), &image.entry);
+    }
     let (program, args) = record
         .version
         .split_first()
@@ -318,6 +407,7 @@ fn update_one(cx: &Context, name: &str, record: &Record) -> Result<(), String> {
         return Ok(());
     }
     found.recipe.check_supported()?;
+    check_home(cx, &found)?;
     let release = origin::release(&found.recipe)?;
     let latest = version::number(&release.tag);
     let reported = reported_version(cx, name, record);
@@ -387,6 +477,10 @@ pub fn remove(cx: &Context, name: &str) -> Result<(), String> {
         if cx.home.remove(path)? {
             println!("Removed ~/{path}, which {name}'s install step made.");
         }
+    }
+    let removed = launcher::remove(&cx.home, &record.desktop)?;
+    if removed > 0 {
+        println!("Removed its launcher entry and icons, {removed} files.");
     }
     let folder = cx.home.app(name);
     cx.home.remove_app(name)?;
