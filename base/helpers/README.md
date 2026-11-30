@@ -79,8 +79,11 @@ or whose thread ended in a panic, is remembered as such, and not tried
 again. At most four drawings run on after their replies stopped waiting;
 past that, none is started until one ends. A `TryExec` program is looked
 for only in the person's home and the system's `/usr`, `/bin`, and `/sbin`,
-which answer at once: a full path anywhere else is taken to be there, so its
-entry is listed, and a folder on the `PATH` anywhere else is passed over. The
+which answer at once, by a path of plain names, one part at a time, following
+no link. A link at the end is read, not followed, and the program it names is
+looked for the same way, once. A look that would leave those folders, by a
+path elsewhere, a `..`, or a link, is not made: a full path is then taken to
+be there, so its entry is listed, and a folder on the `PATH` is passed over. The
 person's entries and the icon folders are still read on the launcher
 service's own thread, so a home on a file system that stalls can still hold
 it. The whole reply is at most 4 MiB. What does not fit is left out, and

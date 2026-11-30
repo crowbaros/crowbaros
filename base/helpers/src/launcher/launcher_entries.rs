@@ -69,8 +69,8 @@ const MAX_REMEMBERED: usize = 1024;
 
 /// Draws a PNG, or an SVG when the flag says so, into the icon square.
 pub type Draw = fn(&[u8], bool) -> Option<Vec<u8>>;
-/// Whether a program is an executable file, as `runs` says.
-pub type Probe = fn(&Path) -> bool;
+/// What a path is, following no link at its end, as `lstat` says.
+pub type Lstat = fn(&Path) -> io::Result<std::fs::Metadata>;
 /// Reads an icon file, as `read_owned` does.
 pub type ReadIcon = fn(File, Owners, Owner, u64) -> Result<Vec<u8>, String>;
 
@@ -103,8 +103,8 @@ pub struct Places {
     /// How many icons are still drawing after the replies that asked for
     /// them stopped waiting: `LATE`, counted across every reply.
     pub late: &'static AtomicUsize,
-    /// What says whether a `TryExec` program is there.
-    pub probe: Probe,
+    /// What looks at one part of a `TryExec` program's path.
+    pub lstat: Lstat,
     /// What reads an icon file.
     pub read: ReadIcon,
     /// What draws an icon.
@@ -123,20 +123,71 @@ impl Places {
             pixmaps: "/usr/share/pixmaps".into(),
             draw_budget: DRAW_BUDGET,
             late: &LATE,
-            probe: runs,
+            lstat,
             read: read_owned,
             draw,
         }
     }
 
     /// Whether a program's path is in the person's home or the system's own
-    /// folders of programs, which answer at once. A path anywhere else, as
-    /// on a mount that may hang, is never looked at.
+    /// folders of programs, which answer at once, by its plain names alone:
+    /// a path with `..` or `.` in it may lead anywhere, as to a mount that
+    /// hangs, and is never looked at.
     fn quick_to_look_at(&self, program: &Path) -> bool {
-        program.starts_with(&self.home)
-            || ["/usr", "/bin", "/sbin"]
-                .iter()
-                .any(|folder| program.starts_with(folder))
+        let plain = program.is_absolute()
+            && program
+                .components()
+                .skip(1)
+                .all(|part| matches!(part, Component::Normal(_)));
+        plain
+            && (program.starts_with(&self.home)
+                || ["/usr", "/bin", "/sbin"]
+                    .iter()
+                    .any(|folder| program.starts_with(folder)))
+    }
+
+    /// Looks for a program one part of its path at a time, following no
+    /// link, so no look leaves the folders that answer at once. A link at its
+    /// end is read, not followed, and the program it names is looked for the
+    /// same way, once. Anything else that would lead elsewhere is not known.
+    fn look_for(&self, program: &Path, links_left: u8) -> Found {
+        if !self.quick_to_look_at(program) {
+            return Found::NotKnown;
+        }
+        let parts: Vec<_> = program.components().skip(1).collect();
+        let mut prefix = PathBuf::from("/");
+        for (index, part) in parts.iter().enumerate() {
+            prefix.push(part);
+            let info = match (self.lstat)(&prefix) {
+                Ok(info) => info,
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                    return Found::Missing;
+                }
+                Err(_) => return Found::NotKnown,
+            };
+            let last = index + 1 == parts.len();
+            if info.file_type().is_symlink() {
+                if !last || links_left == 0 {
+                    return Found::NotKnown;
+                }
+                let Ok(target) = std::fs::read_link(&prefix) else {
+                    return Found::NotKnown;
+                };
+                let target = match prefix.parent() {
+                    Some(folder) if target.is_relative() => folder.join(target),
+                    _ => target,
+                };
+                return self.look_for(&target, links_left - 1);
+            }
+            if last {
+                return if info.is_file() && info.permissions().mode() & 0o111 != 0 {
+                    Found::Runs
+                } else {
+                    Found::Missing
+                };
+            }
+        }
+        Found::Missing
     }
 
     fn owners(&self) -> Owners {
@@ -290,23 +341,34 @@ fn desktop_keys(text: &str) -> Keys<'_> {
     keys
 }
 
+/// What a look for a program found.
+#[derive(Debug, PartialEq)]
+enum Found {
+    /// An executable file.
+    Runs,
+    /// Nothing, or no executable file.
+    Missing,
+    /// Not known: the look would have led out of the folders that answer at once.
+    NotKnown,
+}
+
 /// Whether `program` is an executable file, by its full path or on the
-/// person's `PATH`, as the launcher sees it. Only a path in the person's
-/// home or the system's own folders of programs is looked at. A full path
-/// anywhere else is taken to be there, so a mount that hangs holds nothing
-/// up, and a folder on the `PATH` anywhere else is passed over.
+/// person's `PATH`, as the launcher sees it. Only the person's home and the
+/// system's own folders of programs are looked in, following no link out of
+/// them (`Places::look_for`). A full path whose look is not known is taken
+/// to be there, so a mount that hangs holds nothing up. On the `PATH`, only
+/// a program found counts.
 fn executable(program: &str, path: &str, places: &Places) -> bool {
     if program.contains('/') {
         let program = Path::new(program);
-        return program.is_absolute() && (!places.quick_to_look_at(program) || (places.probe)(program));
+        return program.is_absolute() && places.look_for(program, 1) != Found::Missing;
     }
-    std::env::split_paths(path)
-        .any(|dir| dir.is_absolute() && places.quick_to_look_at(&dir) && (places.probe)(&dir.join(program)))
+    std::env::split_paths(path).any(|dir| places.look_for(&dir.join(program), 1) == Found::Runs)
 }
 
-/// Whether a path is an executable file.
-pub fn runs(program: &Path) -> bool {
-    std::fs::metadata(program).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+/// What a path is, following no link at its end.
+pub fn lstat(path: &Path) -> io::Result<std::fs::Metadata> {
+    std::fs::symlink_metadata(path)
 }
 
 /// Opens a directory, then each part of `relative` beneath it with no
@@ -925,7 +987,7 @@ mod tests {
                 draw_budget: Duration::from_secs(60),
                 // Each fixture its own, so one test's late drawings hold up no other's.
                 late: Box::leak(Box::new(AtomicUsize::new(0))),
-                probe: runs,
+                lstat,
                 read: read_owned,
                 draw,
             }
@@ -1507,8 +1569,12 @@ mod tests {
     }
 
     fn quick_reply(places: &Places) -> Value {
+        quick_reply_with(places, PATH)
+    }
+
+    fn quick_reply_with(places: &Places, path: &str) -> Value {
         let started = Instant::now();
-        let reply = reply(places, PATH).unwrap();
+        let reply = reply(places, path).unwrap();
         assert!(
             started.elapsed() < Duration::from_millis(1000),
             "{:?}",
@@ -1657,42 +1723,110 @@ mod tests {
         assert_eq!(second["deferred"], 1);
     }
 
+    /// How many times `stalled_lstat` was asked to look where a look hangs.
+    static STALLED_LOOKS: AtomicUsize = AtomicUsize::new(0);
+
     /// Looks as usual, but first stalls for two seconds over a path that says
     /// so, as a look at a mount that hangs would.
-    fn stalled_probe(program: &Path) -> bool {
-        if program.to_string_lossy().contains("stalls") {
+    fn stalled_lstat(path: &Path) -> io::Result<std::fs::Metadata> {
+        if path.to_string_lossy().contains("stalls") {
+            STALLED_LOOKS.fetch_add(1, Ordering::AcqRel);
             std::thread::sleep(Duration::from_secs(2));
         }
-        runs(program)
+        lstat(path)
+    }
+
+    fn listed_ids(reply: &Value) -> Vec<String> {
+        reply["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["text"].is_string())
+            .map(|e| e["id"].as_str().unwrap().to_string())
+            .collect()
     }
 
     #[test]
     fn a_try_exec_program_where_a_look_may_hang_holds_no_reply_and_is_taken_to_be_there() {
         let home = Fixture::new();
         home.entry("mounted.desktop", "TryExec=/mnt/crowbar-stalls/tool\n");
+        // A way out of the quick folders by `..`.
+        home.entry("dotdot.desktop", "TryExec=/usr/../mnt/crowbar-stalls/tool\n");
+        let inside = home.home().join("bin/../../mnt/crowbar-stalls/tool");
+        home.entry("homedotdot.desktop", &format!("TryExec={}\n", inside.display()));
         // In the home a program is looked for, and missing, hides its entry.
         home.entry(
             "missing.desktop",
             &format!("TryExec={}\n", home.home().join("bin/none").display()),
         );
         let mut places = home.places();
-        places.probe = stalled_probe;
+        places.lstat = stalled_lstat;
         for _ in 0..2 {
             let reply = quick_reply(&places);
-            let entries = reply["entries"].as_array().unwrap();
-            assert_eq!(entries[0], json!({"id": "missing.desktop", "hidden": true}));
-            assert_eq!(entries[1]["id"], "mounted.desktop");
-            assert!(entries[1]["text"].is_string(), "{}", entries[1]);
+            assert_eq!(
+                listed_ids(&reply),
+                ["dotdot.desktop", "homedotdot.desktop", "mounted.desktop"]
+            );
+            assert!(
+                reply["entries"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!({"id": "missing.desktop", "hidden": true}))
+            );
         }
-        // A folder on the PATH elsewhere is passed over, not looked in.
+        // A folder on the PATH elsewhere, or with `..` in it, is passed over.
         home.entry("bare.desktop", "TryExec=tool\n");
-        let started = Instant::now();
-        let reply = reply(&places, "/mnt/crowbar-stalls/bin").unwrap();
-        assert!(
-            started.elapsed() < Duration::from_millis(1000),
-            "{:?}",
-            started.elapsed()
-        );
+        let reply = quick_reply_with(&places, "/mnt/crowbar-stalls/bin:/usr/../mnt/crowbar-stalls/bin");
         assert_eq!(reply["entries"][0], json!({"id": "bare.desktop", "hidden": true}));
+        assert_eq!(STALLED_LOOKS.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_link_in_the_home_to_where_a_look_may_hang_is_read_not_followed() {
+        let home = Fixture::new();
+        let bin = home.home().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // A link to a program on a mount that hangs: taken to be there.
+        std::os::unix::fs::symlink("/mnt/crowbar-stalls/tool", bin.join("away")).unwrap();
+        // A link onward, by a name with `..` in it: not followed either.
+        std::os::unix::fs::symlink("../../../../mnt/crowbar-stalls/tool", bin.join("up")).unwrap();
+        // A link to a program in the home is looked for there, once.
+        let real = home.write("home/apps/tool", "#!/bin/sh\n");
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&real, bin.join("here")).unwrap();
+        std::os::unix::fs::symlink(home.home().join("apps/gone"), bin.join("gone")).unwrap();
+        // A link to a link is not followed twice.
+        std::os::unix::fs::symlink(bin.join("away"), bin.join("twice")).unwrap();
+        for name in ["away", "up", "here", "gone", "twice"] {
+            home.entry(
+                &format!("{name}.desktop"),
+                &format!("TryExec={}\n", bin.join(name).display()),
+            );
+        }
+        home.entry("bare-away.desktop", "TryExec=away\n");
+        home.entry("bare-here.desktop", "TryExec=here\n");
+        let mut places = home.places();
+        places.lstat = stalled_lstat;
+        let reply = quick_reply_with(&places, &bin.display().to_string());
+        // On the PATH only a program found counts; by full path, one not known is taken to be there.
+        assert_eq!(
+            listed_ids(&reply),
+            [
+                "away.desktop",
+                "bare-here.desktop",
+                "here.desktop",
+                "twice.desktop",
+                "up.desktop"
+            ]
+        );
+        let hidden: Vec<_> = reply["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["hidden"] == true)
+            .map(|e| e["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(hidden, ["bare-away.desktop", "gone.desktop"]);
+        assert_eq!(STALLED_LOOKS.load(Ordering::Acquire), 0);
     }
 }
