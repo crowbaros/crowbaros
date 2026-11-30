@@ -97,15 +97,16 @@ Every key:
 | `links.<program>` | for a tarball | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. |
 | `[install]` | no | The vendor's own install step, run after the download is checked: `run`, the program and its arguments, and `creates`, what it makes in the home, so removing the app undoes it. |
 | `[desktop]` | no | What the app's launcher entry and icons are made from, for an app with a window. |
-| `[signature]` | no | Kept for a signature the release carries. |
+| `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
 ### What this version installs
 
 This version installs a tarball from a release on GitHub, checked against
 GitHub's digest or a file of checksums. A recipe that asks for the rest, an
 AppImage, a bare binary, an origin other than GitHub, a checksum from a
-manifest, an install step, a launcher entry, or a signature, is refused as
-not supported yet, naming the part. A shipped recipe exists only for what
+manifest, an install step, or a launcher entry, is refused as not supported
+yet, naming the part. A signature it names is not checked, and the install
+says so. A shipped recipe exists only for what
 this version installs.
 
 ## What it keeps

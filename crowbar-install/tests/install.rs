@@ -383,6 +383,27 @@ fn list_shows_the_version_the_app_reports_and_update_installs_a_newer_release() 
 }
 
 #[test]
+fn update_does_not_install_again_the_file_installed_when_the_tag_has_no_version() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["codex"]);
+    // The same file, under a tag with no version number in it.
+    {
+        let mut routes = person.stand_in.routes.lock().unwrap();
+        let latest = "/repos/openai/codex/releases/latest".to_string();
+        let text = String::from_utf8(routes[&latest].clone()).unwrap();
+        routes.insert(latest, text.replace("\"rust-v0.1.0\"", "\"nightly\"").into_bytes());
+    }
+    let out = person.ok(&["--update"]);
+    assert!(
+        out.contains("codex is up to date: the release nightly is the one installed."),
+        "{out}"
+    );
+    assert!(!out.contains("Downloading"), "{out}");
+}
+
+#[test]
 fn update_leaves_an_app_that_updates_itself() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());

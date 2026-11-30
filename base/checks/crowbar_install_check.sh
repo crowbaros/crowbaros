@@ -69,7 +69,6 @@ $NAME = "tool"
 RECIPE
 
 echo "uid $(id -u)"
-echo "found $(command -v crowbar-install)"
 echo "shipped $(stat -c '%U %a' /usr/share/crowbaros/recipes/codex.toml)"
 out=$("$PROGRAM" "$NAME" </dev/null 2>&1)
 echo "install-rc $?"

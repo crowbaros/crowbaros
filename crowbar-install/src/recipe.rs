@@ -38,7 +38,8 @@ pub struct Recipe {
     pub install: Option<InstallStep>,
     /// What the app's launcher entry and icons are made from.
     pub desktop: Option<toml::Table>,
-    /// Reserved for the signature a release carries. No signature is checked yet.
+    /// The place for the signature a release carries. It is read, and no
+    /// signature is checked yet: each install says so.
     pub signature: Option<toml::Table>,
 }
 
@@ -147,7 +148,10 @@ impl Places {
         let file = format!("{name}.toml");
         let person = self.person.join(&file);
         let shipped = self.shipped.join(&file);
-        let (path, mine, replaces) = match (person.is_file(), shipped.is_file()) {
+        // Anything at the person's path is theirs, even a link that leads
+        // nowhere: it is read, and refused if it cannot be, never passed over.
+        let theirs = std::fs::symlink_metadata(&person).is_ok();
+        let (path, mine, replaces) = match (theirs, shipped.is_file()) {
             (true, true) => (person, true, Some(shipped)),
             (true, false) => (person, true, None),
             (false, true) => (shipped, false, None),
@@ -245,9 +249,6 @@ impl Recipe {
         }
         if self.desktop.is_some() {
             return not_yet("a launcher entry and icons (`[desktop]`)".into());
-        }
-        if self.signature.is_some() {
-            return not_yet("checking a signature (`[signature]`)".into());
         }
         if self.links.is_empty() {
             return Err("a tarball's recipe must link at least one program (`links`)".into());
@@ -402,7 +403,6 @@ mod tests {
         for (table, what) in [
             ("[install]\nrun = [\"x\"]\ncreates = []\n", "`[install]`"),
             ("[desktop]\nentry = \"x.desktop\"\n", "`[desktop]`"),
-            ("[signature]\nsigstore = \"x.sigstore\"\n", "`[signature]`"),
         ] {
             let recipe = parse(&format!("{CODEX}\n{table}")).unwrap();
             let error = recipe.check_supported().unwrap_err();
@@ -411,6 +411,13 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_signature_has_its_place_and_is_not_refused() {
+        let recipe = parse(&format!("{CODEX}\n[signature]\nsigstore = \"x.sigstore\"\n")).unwrap();
+        recipe.check_supported().unwrap();
+        assert!(recipe.signature.is_some());
     }
 
     #[test]
@@ -457,5 +464,9 @@ mod tests {
         assert!(places.find("nothing").unwrap().is_none());
         std::fs::write(person.join("codex.toml"), "broken = ").unwrap();
         assert!(places.find("codex").is_err());
+        std::fs::remove_file(person.join("codex.toml")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("gone.toml"), person.join("codex.toml")).unwrap();
+        let error = places.find("codex").err().unwrap();
+        assert!(error.contains("cannot read the recipe"), "{error}");
     }
 }

@@ -680,6 +680,8 @@ def crowbar_install_works(out):
     lines = labelled(out)
     install = [line.strip() for line in lines.get("install-out", [])]
     home = only(lines, "home") or ""
+    shown = next((i for i, line in enumerate(install) if line.startswith("SHA-256: ")), None)
+    fetched = next((i for i, line in enumerate(install) if line.startswith("Downloading ")), None)
     return (only(lines, "uid") == str(image.PERSON_UID)
             and only(lines, "shipped") == "root 644"
             and only(lines, "install-rc") == "0"
@@ -687,6 +689,7 @@ def crowbar_install_works(out):
             and any(line.startswith("Origin:  http://127.0.0.1:") for line in install)
             and any(re.fullmatch(r"SHA-256: [0-9a-f]{64} \(GitHub's digest of the file\)", line)
                     for line in install)
+            and shown is not None and fetched is not None and shown < fetched
             and "The download matches its SHA-256." in install
             and any(line.startswith("No signature was checked") for line in install)
             and not any("password" in line.lower() for line in install)

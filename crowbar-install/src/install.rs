@@ -83,7 +83,11 @@ fn put_in_place(cx: &Context, found: &Found, release: &Release, lock: &Lock) -> 
         ));
     }
     println!("The download matches its SHA-256.");
-    println!("No signature was checked: crowbar-install checks none yet.");
+    if recipe.signature.is_some() {
+        println!("No signature was checked: the recipe names one, and crowbar-install checks none yet.");
+    } else {
+        println!("No signature was checked: crowbar-install checks none yet.");
+    }
 
     let staged = staging.path.join("app");
     format::unpack(recipe.format, &download, &staged)?;
@@ -213,11 +217,27 @@ fn update_one(cx: &Context, name: &str, record: &Record) -> Result<(), String> {
     found.recipe.check_supported()?;
     let release = origin::release(&found.recipe)?;
     let latest = version::number(&release.tag);
-    match reported_version(cx, name, record) {
-        Ok(line) if latest.is_some() && version::number(&line) == latest => {
-            println!("{name} is up to date: {line}");
-            return Ok(());
-        }
+    let reported = reported_version(cx, name, record);
+    if let Ok(line) = &reported
+        && latest.is_some()
+        && version::number(line) == latest
+    {
+        println!("{name} is up to date: {line}");
+        return Ok(());
+    }
+    // A tag with no version number, or one the app writes another way, is
+    // not installed again when its file is the one installed.
+    let asset = release.asset(found.recipe.asset(cx.arch)?)?;
+    if asset.name == record.asset
+        && checksum::expected(&found.recipe.checksum, &release, asset)?.sha256 == record.sha256
+    {
+        println!(
+            "{name} is up to date: the release {} is the one installed.",
+            release.tag
+        );
+        return Ok(());
+    }
+    match reported {
         Ok(line) => println!("{name} reports {line}; the latest release is {}.", release.tag),
         Err(e) => println!("{name} gives no version ({e}); the latest release is {}.", release.tag),
     }

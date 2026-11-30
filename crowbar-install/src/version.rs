@@ -52,8 +52,17 @@ pub fn number(text: &str) -> Option<&str> {
 
 /// What the app prints when asked its version: the first line it writes.
 pub fn reported(program: &Path, args: &[String]) -> Result<String, String> {
+    reported_within(program, args, TIMEOUT)
+}
+
+/// The same, given at most `timeout`. The app runs in a process group of
+/// its own, so a process it leaves behind holding its output is stopped
+/// with it, and the wait ends.
+fn reported_within(program: &Path, args: &[String], timeout: Duration) -> Result<String, String> {
+    use std::os::unix::process::CommandExt;
     let child = Command::new(program)
         .args(args)
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -64,17 +73,19 @@ pub fn reported(program: &Path, args: &[String]) -> Result<String, String> {
     let waiter = std::thread::spawn(move || {
         let _ = send.send(child.wait_with_output());
     });
-    let output = match receive.recv_timeout(TIMEOUT) {
+    let output = match receive.recv_timeout(timeout) {
         Ok(output) => output.map_err(|e| e.to_string())?,
         Err(_) => {
-            // SAFETY: kill(2) on the child's own process ID, which is still
-            // its until the waiting thread reaps it.
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-            let _ = waiter.join();
+            // SAFETY: kill(2) on the process group the child leads, which
+            // Linux gives no new process while any process is still in it.
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+            // The waiting thread ends once the group's pipes close; it is
+            // not waited for, in case a process left the group.
+            drop(waiter);
             return Err(format!(
                 "{} did not say its version in {} seconds",
                 program.display(),
-                TIMEOUT.as_secs()
+                timeout.as_secs()
             ));
         }
     };
@@ -123,5 +134,14 @@ mod tests {
         let failing = ["-c".to_string(), "echo broken >&2; exit 3".to_string()];
         assert!(reported(Path::new("/bin/sh"), &failing).unwrap_err().contains("broken"));
         assert!(reported(Path::new("/nonexistent/app"), &[]).is_err());
+    }
+
+    #[test]
+    fn an_app_that_leaves_a_process_holding_its_output_is_stopped_in_time() {
+        let start = std::time::Instant::now();
+        let args = ["-c".to_string(), "sleep 60 & sleep 60".to_string()];
+        let error = reported_within(Path::new("/bin/sh"), &args, Duration::from_secs(1)).unwrap_err();
+        assert!(error.contains("did not say its version"), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

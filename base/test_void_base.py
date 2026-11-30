@@ -1848,7 +1848,6 @@ class CrowbarInstallChecks(unittest.TestCase):
     ROOT = 'crowbar-install refuses to run as root'
     HOME = '/home/crowbar'
     GOOD = (f'uid {image.PERSON_UID}\n'
-            'found \n'
             'shipped root 644\n'
             'install-rc 0\n'
             f'install-out Using your recipe {HOME}/.config/crowbaros/recipes/crowbar-check-tool.toml.\n'
@@ -1913,6 +1912,7 @@ class CrowbarInstallChecks(unittest.TestCase):
                 ('The download matches its SHA-256.', 'The download was not checked.'),
                 ('install-out No signature was checked', 'install-out A signature was checked'),
                 ('install-out Linked', 'install-out Password: \ninstall-out Linked'),
+                ("install-out A stand-in tool", "install-out Downloading early\ninstall-out A stand-in tool"),
                 ('run crowbar-check-tool 1.0.0', 'run '),
                 (f'link {self.HOME}/.local/share/crowbaros/apps/', 'link /opt/'),
                 ('list crowbar-check-tool  crowbar-check-tool 1.0.0', 'list '),
