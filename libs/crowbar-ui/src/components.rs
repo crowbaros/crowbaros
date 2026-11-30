@@ -123,6 +123,8 @@ pub fn button<'a>(
 }
 
 /// Keyboard-activatable (`Enter`/`Space`) and clickable CrowbarOS [`button`].
+// Each argument is one fact about the button; a struct for them would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub fn action_button<'a, F>(
     id: impl Into<ElementId>,
     focus_handle: impl Into<Option<&'a FocusHandle>>,

@@ -146,6 +146,8 @@ impl Calc {
         self.input.read(cx).focus_handle(cx).focus(w);
         cx.notify();
     }
+    // Each argument is one fact about the control; a struct for them would only rename them.
+    #[allow(clippy::too_many_arguments)]
     fn control(
         &mut self,
         id: impl Into<gpui::ElementId>,

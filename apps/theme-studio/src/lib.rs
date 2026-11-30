@@ -26,6 +26,10 @@ pub fn command(args: &[String], store: &ThemeStore) -> Result<String, String> {
         _ => Err("Usage: --list-themes | --apply-theme ID [BACKGROUND] | --cycle-background | --extract IMAGE NAME dark|light [BACKGROUND ...]".into()),
     }
 }
+
+#[cfg(feature = "ui")]
+pub use crowbar_ui::DraftGuard as DraftState;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,6 +53,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(feature = "ui")]
-pub use crowbar_ui::DraftGuard as DraftState;
