@@ -1,0 +1,43 @@
+# Claude Code, Anthropic's coding agent for the terminal. CrowbarOS never
+# bundles it: its licence does not let an OS pass it on (ADR 0036). This
+# recipe downloads it from Anthropic's own site when the person asks.
+#
+# Each release is one program, compressed with zstd, with its SHA-256 in a
+# JSON manifest beside it. Once that file is checked, the program's own
+# install step places it in ~/.local/share/claude and links
+# ~/.local/bin/claude to it, and it updates itself from there. Its settings
+# and sign-in are in ~/.claude and ~/.claude.json, which removing it leaves.
+description = "Claude Code, Anthropic's coding agent for the terminal"
+format = "binary"
+updates_itself = true
+version = ["claude", "--version"]
+
+[origin]
+url = "https://downloads.claude.ai/claude-code-releases"
+latest = "latest"
+
+[assets]
+x86_64 = "{version}/linux-x64/claude.zst"
+aarch64 = "{version}/linux-arm64/claude.zst"
+x86_64-musl = "{version}/linux-x64-musl/claude.zst"
+aarch64-musl = "{version}/linux-arm64-musl/claude.zst"
+
+[checksum]
+source = "manifest"
+file = "{version}/manifest.zst.json"
+
+[checksum.field]
+x86_64 = "platforms.linux-x64.checksum"
+aarch64 = "platforms.linux-arm64.checksum"
+x86_64-musl = "platforms.linux-x64-musl.checksum"
+aarch64-musl = "platforms.linux-arm64-musl.checksum"
+
+# The version is given, so the step installs the program that was checked
+# and fetches no other.
+[install]
+run = ["claude", "install", "{version}"]
+creates = [".local/bin/claude", ".local/share/claude", ".local/state/claude", ".cache/claude"]
+
+# Anthropic signs each manifest with PGP. It is not checked yet.
+[signature]
+pgp = "{version}/manifest.zst.json.sig"

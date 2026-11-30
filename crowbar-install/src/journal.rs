@@ -44,6 +44,9 @@ fn backup_name(name: &OsStr) -> std::ffi::OsString {
 enum Taken {
     /// A link in `~/.local/bin`: a file, never a folder.
     Link,
+    /// A path an install step makes, under `check_creates`: a file or a
+    /// folder.
+    Made,
 }
 
 /// The parts of a path from the home, if it is written plainly: joined by
@@ -60,15 +63,14 @@ fn plain_parts(path: &str) -> Option<Vec<&str>> {
 /// What an install may take over at this path from the home: one of the
 /// places an install writes, at its exact depth. A journal that names any
 /// other path is not followed.
-fn taken(path: &str) -> Option<Taken> {
+fn taken(path: &str, by_step: bool) -> Option<Taken> {
+    if by_step {
+        return crate::recipe::check_creates(path).is_ok().then_some(Taken::Made);
+    }
     match plain_parts(path)?.as_slice() {
         [".local", "bin", _] => Some(Taken::Link),
         _ => None,
     }
-}
-
-fn allowed(path: &str) -> bool {
-    taken(path).is_some()
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -76,12 +78,24 @@ struct Entry {
     path: String,
     /// Whether anything was there, and is set aside.
     had: bool,
+    /// Whether a vendor's install step makes it, as `install.creates` lists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_step: bool,
+}
+
+impl Entry {
+    fn taken(&self) -> Option<Taken> {
+        taken(&self.path, self.by_step)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct Written {
     id: String,
     entries: Vec<Entry>,
+    /// The process group of a vendor's install step while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<crate::step::Group>,
 }
 
 /// An install under way, until `commit`. Dropped before that, it is undone.
@@ -90,7 +104,10 @@ pub struct Journal<'a> {
     app: String,
     id: String,
     entries: Vec<Entry>,
+    step: Option<crate::step::Group>,
     done: bool,
+    /// How long stopping what its step left may take.
+    stop_wait: std::time::Duration,
     /// For a test: what removing what was set aside reports.
     #[cfg(test)]
     pub clean_up_fails: bool,
@@ -126,7 +143,9 @@ impl<'a> Journal<'a> {
             app: app.to_string(),
             id: format!("{}-{nanos}", std::process::id()),
             entries: Vec::new(),
+            step: None,
             done: false,
+            stop_wait: crate::step::STOP_WAIT,
             #[cfg(test)]
             clean_up_fails: false,
             #[cfg(test)]
@@ -140,6 +159,7 @@ impl<'a> Journal<'a> {
         let text = serde_json::to_string(&Written {
             id: self.id.clone(),
             entries: self.entries.clone(),
+            step: self.step,
         })
         .map_err(|e| e.to_string())?;
         let apps = self.home.apps_dir()?;
@@ -151,10 +171,19 @@ impl<'a> Journal<'a> {
     /// anything there. Undone, what the install put there goes and what was
     /// set aside comes back. A folder on the way that is a link is refused.
     pub fn take(&mut self, path: &str) -> Result<(), String> {
+        self.take_as(path, false)
+    }
+
+    /// Takes over a path a vendor's install step makes, as `take` does.
+    pub fn take_for_step(&mut self, path: &str) -> Result<(), String> {
+        self.take_as(path, true)
+    }
+
+    fn take_as(&mut self, path: &str, by_step: bool) -> Result<(), String> {
         if self.entries.iter().any(|entry| entry.path == path) {
             return Ok(());
         }
-        if !allowed(path) {
+        if taken(path, by_step).is_none() {
             return Err(format!("~/{path} is not a path an install may take over"));
         }
         let (folder, name) = split(path);
@@ -169,6 +198,7 @@ impl<'a> Journal<'a> {
         self.entries.push(Entry {
             path: path.to_string(),
             had,
+            by_step,
         });
         self.save()?;
         #[cfg(test)]
@@ -179,6 +209,19 @@ impl<'a> Journal<'a> {
             dir.rename(name, &backup)?;
         }
         Ok(())
+    }
+
+    /// This install's id, which its vendor's install step carries.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Writes down the process group of the vendor's install step, as soon
+    /// as it runs, so that a run stopped meanwhile has it stopped by the
+    /// next, before what it made is undone.
+    pub fn step_started(&mut self, group: crate::step::Group) -> Result<(), String> {
+        self.step = Some(group);
+        self.save()
     }
 
     /// Puts the staged folder where the app lives; the folder that was there
@@ -218,7 +261,18 @@ impl Drop for Journal<'_> {
     fn drop(&mut self) {
         if !self.done {
             self.done = true;
-            report_undone(&self.app, undo(self.home, &self.app, &self.entries), false);
+            // A step that failed, or ran out of time, or ended well before a
+            // check after it failed, may have left processes that still
+            // write; they are stopped before anything is put back.
+            if let Err(e) = stop_step(&self.app, self.step, &self.id, &self.entries, self.stop_wait) {
+                report_kept(&self.app, &e);
+                return;
+            }
+            let problems = undo(self.home, &self.app, &self.entries);
+            if problems.is_empty() && self.entries.iter().any(|entry| entry.by_step) {
+                println!("What was there before this install of {} began is put back.", self.app);
+            }
+            report_undone(&self.app, problems, false);
         }
     }
 }
@@ -242,6 +296,33 @@ pub fn refuse_while_kept(home: &Home, app: &str, what: &str) -> Result<(), Strin
          with it, and {app} can be {what} again",
         home.show(&home.apps().join(file_name(app)))
     ))
+}
+
+/// Stops what is left of the install's step, if it had one, before it is
+/// undone.
+fn stop_step(
+    app: &str,
+    step: Option<crate::step::Group>,
+    id: &str,
+    entries: &[Entry],
+    wait: std::time::Duration,
+) -> Result<(), String> {
+    if step.is_none() && !entries.iter().any(|entry| entry.by_step) {
+        return Ok(());
+    }
+    if crate::step::stop_left(step, id, wait)? {
+        eprintln!("crowbar-install: {app}'s install step had left processes running, and they are stopped");
+    }
+    Ok(())
+}
+
+/// Says that an install is not put back yet, and why: its journal is kept
+/// for the next run.
+fn report_kept(app: &str, why: &str) {
+    eprintln!(
+        "crowbar-install: {app}'s last install is not put back yet: {why}. Its journal is kept, and the next \
+         run tries again"
+    );
 }
 
 /// Says whether an install was put back whole, or what could not be.
@@ -273,7 +354,7 @@ fn split(path: &str) -> (&Path, &OsStr) {
 /// What cannot be removed is said, and the journal kept.
 fn clean_up(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
     let mut problems = Vec::new();
-    for entry in entries.iter().filter(|e| e.had && allowed(&e.path)) {
+    for entry in entries.iter().filter(|e| e.had && e.taken().is_some()) {
         let (folder, name) = split(&entry.path);
         if let Err(e) = beneath::dir(home.root(), folder, false).and_then(|dir| match dir {
             Some(dir) => dir.remove_all(&backup_name(name)).map(|_| ()),
@@ -302,7 +383,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
     let mut problems = Vec::new();
     for entry in entries.iter().rev() {
         let shown = format!("~/{}", entry.path);
-        let Some(kind) = taken(&entry.path) else {
+        let Some(kind) = entry.taken() else {
             problems.push(format!(
                 "{shown} is not a path an install takes over, so it is left as it is"
             ));
@@ -374,6 +455,12 @@ pub fn recover(home: &Home, app: &str) -> Result<(), String> {
         home.put_back(app)?;
         return apps.remove_file(file_name(app).as_ref()).map(|_| ());
     };
+    // A step the stopped run started is stopped first, so nothing it does
+    // after this lands on what is put back.
+    if let Err(e) = stop_step(app, written.step, &written.id, &written.entries, crate::step::STOP_WAIT) {
+        report_kept(app, &e);
+        return Ok(());
+    }
     let committed = !written.id.is_empty()
         && home
             .record(app)
@@ -421,6 +508,7 @@ pub mod tests {
             sha256: "0".repeat(64),
             links: BTreeMap::from([("codex".to_string(), format!("codex-{version}"))]),
             version: vec!["codex".into()],
+            creates: Vec::new(),
             install_id: String::new(),
         }
     }
@@ -540,10 +628,12 @@ pub mod tests {
         assert!(journal.take(".local/bin/../../.bashrc").is_err());
         drop(journal);
         let written = Written {
+            step: None,
             id: "x".into(),
             entries: vec![Entry {
                 path: ".bashrc".into(),
                 had: false,
+                by_step: false,
             }],
         };
         fs::write(
@@ -559,12 +649,14 @@ pub mod tests {
     /// Writes a journal by hand, as a run stopped partway would leave it.
     fn left(home: &Home, id: &str, entries: &[(&str, bool)]) {
         let written = Written {
+            step: None,
             id: id.into(),
             entries: entries
                 .iter()
                 .map(|(path, had)| Entry {
                     path: path.to_string(),
                     had: *had,
+                    by_step: false,
                 })
                 .collect(),
         };
@@ -586,9 +678,9 @@ pub mod tests {
             ".local/bin/x/y",
             ".local/./bin/x",
         ] {
-            assert!(!allowed(path), "{path}");
+            assert!(taken(path, false).is_none(), "{path}");
         }
-        assert!(allowed(".local/bin/codex"));
+        assert!(taken(".local/bin/codex", false).is_some());
         let dir = TestDir::new();
         let home = Home::at(dir.path());
         fs::create_dir_all(home.bin()).unwrap();
@@ -697,5 +789,36 @@ pub mod tests {
         assert!(!home.apps().join(".journal-codex.json").exists());
         assert_eq!(installed(&home), ("codex-1".into(), home.app("codex").join("codex-1")));
         assert!(!home.bin().join(".codex.crowbar-install-backup").exists());
+    }
+
+    #[test]
+    fn what_a_step_left_running_past_the_wait_keeps_the_journal_and_nothing_is_put_back() {
+        let dir = TestDir::new();
+        let home = Home::at(dir.path());
+        let mut sleeper;
+        {
+            let lock = home.lock().unwrap();
+            let mut journal = Journal::begin(&home, "codex", &lock).unwrap();
+            journal.take_for_step(".local/share/codex").unwrap();
+            fs::create_dir_all(home.root().join(".local/share/codex")).unwrap();
+            sleeper = std::process::Command::new("sleep")
+                .arg("30")
+                .env(crate::step::MARKER, journal.id())
+                .spawn()
+                .unwrap();
+            crate::step::wait_until_marked(sleeper.id(), journal.id());
+            journal.stop_wait = std::time::Duration::ZERO;
+            drop(journal);
+            assert!(home.apps().join(".journal-codex.json").exists());
+            assert!(
+                home.root().join(".local/share/codex").is_dir(),
+                "nothing is put back yet"
+            );
+        }
+        // The next run stops it, then puts things back.
+        drop(home.lock().unwrap());
+        assert!(sleeper.wait().unwrap().code().is_none());
+        assert!(!home.root().join(".local/share/codex").exists());
+        assert!(!home.apps().join(".journal-codex.json").exists());
     }
 }

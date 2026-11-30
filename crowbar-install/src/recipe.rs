@@ -14,6 +14,10 @@ pub const SHIPPED_OVERRIDE: &str = "CROWBAR_INSTALL_SHIPPED_RECIPES";
 
 /// The architectures a recipe may name a file for, as Rust names them.
 pub const ARCHITECTURES: &[&str] = &["x86_64", "aarch64"];
+/// What a machine's key in `assets` ends with when its file is for musl's
+/// libc: `x86_64-musl`. A machine with musl takes that file where a recipe
+/// names one, and its architecture's otherwise.
+pub const MUSL: &str = "-musl";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,7 +31,8 @@ pub struct Recipe {
     /// the programs in `links`.
     pub version: Vec<String>,
     pub origin: Origin,
-    /// The file to take from a release, for each architecture.
+    /// The file to take from a release, for each machine: an architecture,
+    /// or one with musl's libc, `<arch>-musl`.
     pub assets: BTreeMap<String, String>,
     pub checksum: Checksum,
     /// The programs linked into `~/.local/bin`: each name, and the file in
@@ -71,9 +76,13 @@ pub struct Origin {
     pub github: Option<String>,
     /// A vendor's own site, for an app not released on GitHub.
     pub url: Option<String>,
+    /// The file on a vendor's site that holds the latest version, a path
+    /// under `url`.
+    pub latest: Option<String>,
     /// Where GitHub's API answers. Only the tests name another.
     pub api: Option<String>,
-    /// One release, by its tag, in place of the latest.
+    /// One release, by its tag, in place of the latest. On a vendor's site,
+    /// its version.
     pub tag: Option<String>,
 }
 
@@ -84,21 +93,55 @@ pub enum Checksum {
     GithubDigest {},
     /// A file of checksums in the same release, one `<sha256>  <file>` a line.
     Sums { file: String },
-    /// A named field in a JSON manifest the vendor publishes.
-    Manifest { url: String, field: String },
+    /// A named field in a JSON manifest in the same release.
+    Manifest { file: String, field: Field },
+}
+
+/// Where in a JSON manifest the SHA-256 is: keys joined by `.`, the same
+/// for every machine or one for each machine the recipe names a file for.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Field {
+    One(String),
+    ByMachine(BTreeMap<String, String>),
+}
+
+impl Field {
+    pub fn for_machine(&self, machine: &str) -> Result<&str, String> {
+        match self {
+            Field::One(field) => Ok(field),
+            Field::ByMachine(fields) => fields
+                .get(machine)
+                .map(String::as_str)
+                .ok_or_else(|| format!("`checksum.field` names no field for {machine}")),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-// Read once the command runs a vendor's install step.
-#[allow(dead_code)]
 pub struct InstallStep {
-    /// The vendor's program and its arguments.
+    /// The vendor's program, a file in the app's folder, and its arguments.
+    /// `{version}` stands for the release's version.
     pub run: Vec<String>,
-    /// What the step creates, in the person's home, so that removing the
-    /// app can undo it.
+    /// What the step creates, as paths from the person's home, so that
+    /// removing the app can undo it.
     pub creates: Vec<String>,
 }
+
+/// Folders of the home that hold more than one app's files, which no
+/// install step may claim as its own.
+const SHARED: &[&str] = &[
+    ".cache",
+    ".config",
+    ".local",
+    ".local/bin",
+    ".local/lib",
+    ".local/share",
+    ".local/share/applications",
+    ".local/share/icons",
+    ".local/state",
+];
 
 /// A recipe as the command found it.
 pub struct Found {
@@ -204,29 +247,96 @@ impl Recipe {
         if self.version.is_empty() {
             return Err("`version` names no command".into());
         }
-        match (&self.origin.github, &self.origin.url) {
+        let origin = &self.origin;
+        match (&origin.github, &origin.url) {
             (Some(repository), None) => check_repository(repository)?,
-            (None, Some(_)) => {}
+            (None, Some(url)) => {
+                check_site(url)?;
+                if origin.api.is_some() {
+                    return Err("`origin.api` is for GitHub, not a vendor's site".into());
+                }
+                match &origin.latest {
+                    Some(latest) => check_site_path(latest).map_err(|e| format!("`origin.latest`: {e}"))?,
+                    None if origin.tag.is_none() => {
+                        return Err("`origin.url` needs `origin.latest`, the file that names the latest version, or `origin.tag`".into());
+                    }
+                    None => {}
+                }
+            }
             _ => return Err("`origin` must name one of `github` and `url`".into()),
         }
+        if origin.github.is_some() && origin.latest.is_some() {
+            return Err("`origin.latest` is for a vendor's site (`origin.url`)".into());
+        }
+        // On GitHub a release's file is named; on a vendor's site it is a
+        // path under the site.
+        let check_file = |file: &str| match origin.url {
+            Some(_) => check_site_path(file),
+            None => check_file_name(file),
+        };
         if self.assets.is_empty() {
             return Err("`assets` names no file".into());
         }
-        for (arch, file) in &self.assets {
-            if !ARCHITECTURES.contains(&arch.as_str()) {
+        for (machine, file) in &self.assets {
+            let arch = machine.strip_suffix(MUSL).unwrap_or(machine);
+            if !ARCHITECTURES.contains(&arch) {
                 return Err(format!(
-                    "unknown architecture `{arch}` in `assets`, expected one of {}",
+                    "unknown architecture `{machine}` in `assets`, expected one of {}, each with `{MUSL}` or without",
                     ARCHITECTURES.join(", ")
                 ));
             }
-            check_file_name(file).map_err(|e| format!("`assets.{arch}`: {e}"))?;
+            check_file(file).map_err(|e| format!("`assets.{machine}`: {e}"))?;
         }
-        if let Checksum::Sums { file } = &self.checksum {
-            check_file_name(file).map_err(|e| format!("`checksum.file`: {e}"))?;
+        match &self.checksum {
+            Checksum::GithubDigest {} => {}
+            Checksum::Sums { file } => check_file(file).map_err(|e| format!("`checksum.file`: {e}"))?,
+            Checksum::Manifest { file, field } => {
+                check_file(file).map_err(|e| format!("`checksum.file`: {e}"))?;
+                let fields: Vec<(&str, &str)> = match field {
+                    Field::One(field) => vec![("", field)],
+                    Field::ByMachine(fields) => {
+                        if let Some(machine) = self.assets.keys().find(|m| !fields.contains_key(*m)) {
+                            return Err(format!("`checksum.field` names no field for `{machine}`"));
+                        }
+                        if let Some(machine) = fields.keys().find(|m| !self.assets.contains_key(*m)) {
+                            return Err(format!(
+                                "`checksum.field.{machine}` is for a machine `assets` names no file for"
+                            ));
+                        }
+                        fields.iter().map(|(m, f)| (m.as_str(), f.as_str())).collect()
+                    }
+                };
+                for (machine, field) in fields {
+                    if field.is_empty() || field.split('.').any(str::is_empty) {
+                        let key = if machine.is_empty() {
+                            String::new()
+                        } else {
+                            format!(".{machine}")
+                        };
+                        return Err(format!(
+                            "`checksum.field{key}` must be keys joined by `.`, not {field:?}"
+                        ));
+                    }
+                }
+            }
         }
         for (name, target) in &self.links {
             check_name(name).map_err(|e| format!("`links`: {e}"))?;
             check_relative(target).map_err(|e| format!("`links.{name}`: {e}"))?;
+        }
+        if let Some(step) = &self.install {
+            let Some(program) = step.run.first() else {
+                return Err("`install.run` names no program".into());
+            };
+            check_relative(program).map_err(|e| format!("`install.run`: {e}"))?;
+            if step.creates.is_empty() {
+                return Err(
+                    "`install.creates` names nothing: list what the step makes, so removing the app can undo it".into(),
+                );
+            }
+            for path in &step.creates {
+                check_creates(path)?;
+            }
         }
         Ok(())
     }
@@ -235,31 +345,40 @@ impl Recipe {
     /// left is named, so the person knows the recipe is not at fault.
     pub fn check_supported(&self) -> Result<(), String> {
         let not_yet = |what: String| Err(format!("{what} is not supported yet"));
-        if self.format != Format::Tarball {
+        if self.format == Format::Appimage {
             return not_yet(format!("the format `{}`", self.format.name()));
-        }
-        if self.origin.url.is_some() {
-            return not_yet("an origin other than GitHub (`origin.url`)".into());
-        }
-        if matches!(self.checksum, Checksum::Manifest { .. }) {
-            return not_yet("a checksum from a JSON manifest (`checksum.source = \"manifest\"`)".into());
-        }
-        if self.install.is_some() {
-            return not_yet("a vendor's install step (`[install]`)".into());
         }
         if self.desktop.is_some() {
             return not_yet("a launcher entry and icons (`[desktop]`)".into());
         }
-        if self.links.is_empty() {
-            return Err("a tarball's recipe must link at least one program (`links`)".into());
+        let program = &self.version[0];
+        match &self.install {
+            None if self.links.is_empty() => {
+                Err("a recipe must link at least one program (`links`), or name an install step (`[install]`)".into())
+            }
+            None if !self.links.contains_key(program) => Err(format!(
+                "`version` starts with `{program}`, which is not one of the programs in `links`"
+            )),
+            Some(step) if !self.links.contains_key(program) && !step.makes_program(program) => Err(format!(
+                "`version` starts with `{program}`, which is neither one of the programs in `links` nor .local/bin/{program} in `install.creates`"
+            )),
+            _ => Ok(()),
         }
-        if !self.links.contains_key(&self.version[0]) {
-            return Err(format!(
-                "`version` starts with `{}`, which is not one of the programs in `links`",
-                self.version[0]
-            ));
+    }
+
+    /// The machine this one is, as `assets` names it: `<arch>-musl` with
+    /// musl's libc where the recipe names a file for that, else `<arch>`.
+    pub fn machine(&self, arch: &str, musl: bool) -> Result<String, String> {
+        let musl_key = format!("{arch}{MUSL}");
+        if musl && self.assets.contains_key(&musl_key) {
+            Ok(musl_key)
+        } else if self.assets.contains_key(arch) {
+            Ok(arch.to_string())
+        } else {
+            Err(format!(
+                "the recipe names no file for this machine's architecture, {arch}"
+            ))
         }
-        Ok(())
     }
 
     /// The file to take for this machine.
@@ -270,6 +389,12 @@ impl Recipe {
             .ok_or_else(|| format!("the recipe names no file for this machine's architecture, {arch}"))
     }
 
+    /// The name of the file to take for this machine from the release of
+    /// this version.
+    pub fn asset_of(&self, machine: &str, version: &str) -> Result<String, String> {
+        Ok(with_version(self.asset(machine)?, version))
+    }
+
     /// Each link's name and the file it points at, for this architecture.
     pub fn links_for(&self, arch: &str) -> BTreeMap<String, String> {
         self.links
@@ -277,6 +402,82 @@ impl Recipe {
             .map(|(name, target)| (name.clone(), target.replace("{arch}", arch)))
             .collect()
     }
+}
+
+impl InstallStep {
+    /// Whether the step makes `~/.local/bin/<program>`.
+    pub fn makes_program(&self, program: &str) -> bool {
+        makes_program(&self.creates, program)
+    }
+}
+
+/// Whether what an install step creates holds `~/.local/bin/<program>`.
+pub fn makes_program(creates: &[String], program: &str) -> bool {
+    creates.iter().any(|path| *path == format!(".local/bin/{program}"))
+}
+
+/// A path an install step makes, from the home, as `install.creates` and
+/// an install's record name it. It is written one way only, so it is
+/// compared, and removed, as it is written: parts joined by single `/`,
+/// none `.` or `..`, and no `/` at either end. It is under `.local` or
+/// `.cache`, and is not a folder other apps share.
+pub fn check_creates(path: &str) -> Result<(), String> {
+    let plain = !path.is_empty()
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..");
+    if !plain {
+        return Err(format!(
+            "`install.creates` names {path:?}: a path from the home is written plainly, its parts joined \
+             by single `/`, with no `.` or `..` part and no `/` at either end"
+        ));
+    }
+    let under = |folder: &str| path == folder || path.starts_with(&format!("{folder}/"));
+    if SHARED.contains(&path) || under(".local/share/crowbaros") || under(".config/crowbaros") {
+        return Err(format!(
+            "`install.creates` names {path}, which holds more than this app's files"
+        ));
+    }
+    if !path.starts_with(".local/") && !path.starts_with(".cache/") {
+        return Err(format!(
+            "`install.creates` names {path}: a step's files must be under .local or .cache, \
+             where the home keeps programs, their data, their state, and their caches"
+        ));
+    }
+    Ok(())
+}
+
+/// `{version}` in a recipe's text stands for the release's version.
+pub fn with_version(text: &str, version: &str) -> String {
+    text.replace("{version}", version)
+}
+
+fn check_site(url: &str) -> Result<(), String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    match rest {
+        Some(rest)
+            if !rest.is_empty()
+                && !rest.contains(['?', '#'])
+                && !rest.chars().any(|c| c.is_whitespace() || c.is_control()) =>
+        {
+            Ok(())
+        }
+        _ => Err(format!("`origin.url` must be a site's address, not {url:?}")),
+    }
+}
+
+/// A path under a vendor's site: plain parts, with nothing that would
+/// change the address asked.
+fn check_site_path(path: &str) -> Result<(), String> {
+    check_relative(path)?;
+    if path
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "?#%\\".contains(c))
+    {
+        return Err(format!("{path:?} is not a path under the site"));
+    }
+    Ok(())
 }
 
 fn check_repository(repository: &str) -> Result<(), String> {
@@ -315,6 +516,167 @@ mod tests {
     use super::*;
 
     pub const CODEX: &str = include_str!("../recipes/codex.toml");
+    pub const CLAUDE_CODE: &str = include_str!("../recipes/claude-code.toml");
+
+    #[test]
+    fn the_shipped_claude_code_recipe_reads_and_is_supported() {
+        let recipe = parse(CLAUDE_CODE).unwrap();
+        recipe.check_supported().unwrap();
+        assert_eq!(recipe.format, Format::Binary);
+        assert!(recipe.updates_itself);
+        assert_eq!(
+            recipe.origin.url.as_deref(),
+            Some("https://downloads.claude.ai/claude-code-releases")
+        );
+        assert_eq!(recipe.machine("x86_64", false).unwrap(), "x86_64");
+        assert_eq!(recipe.machine("x86_64", true).unwrap(), "x86_64-musl");
+        assert_eq!(recipe.machine("aarch64", true).unwrap(), "aarch64-musl");
+        assert_eq!(
+            recipe.asset_of("x86_64", "2.1.332").unwrap(),
+            "2.1.332/linux-x64/claude.zst"
+        );
+        let Checksum::Manifest { file, field } = &recipe.checksum else {
+            panic!("{:?}", recipe.checksum)
+        };
+        assert_eq!(file, "{version}/manifest.zst.json");
+        assert_eq!(
+            field.for_machine("x86_64-musl").unwrap(),
+            "platforms.linux-x64-musl.checksum"
+        );
+        let step = recipe.install.as_ref().unwrap();
+        assert_eq!(step.run, ["claude", "install", "{version}"]);
+        assert!(step.makes_program("claude"));
+        assert!(recipe.links.is_empty());
+        assert!(recipe.signature.is_some());
+    }
+
+    #[test]
+    fn a_machine_with_musl_takes_its_architecture_s_file_where_no_musl_one_is_named() {
+        let recipe = parse(CODEX).unwrap();
+        assert_eq!(recipe.machine("x86_64", true).unwrap(), "x86_64");
+        assert!(recipe.machine("riscv64", false).unwrap_err().contains("riscv64"));
+        let error = parse(&CODEX.replace("aarch64 =", "aarch64-glibc =")).unwrap_err();
+        assert!(error.contains("`aarch64-glibc`"), "{error}");
+    }
+
+    #[test]
+    fn a_vendor_s_site_needs_where_its_latest_version_is_and_paths_under_it() {
+        for (change, what) in [
+            (("latest = \"latest\"\n", ""), "`origin.latest`"),
+            (("latest = \"latest\"", "latest = \"../latest\""), "`origin.latest`"),
+            (("latest = \"latest\"", "latest = \"latest?x=1\""), "`origin.latest`"),
+            (
+                (
+                    "url = \"https://downloads.claude.ai/claude-code-releases\"",
+                    "url = \"ftp://example.org\"",
+                ),
+                "`origin.url`",
+            ),
+            (
+                (
+                    "x86_64 = \"{version}/linux-x64/claude.zst\"",
+                    "x86_64 = \"/etc/passwd\"",
+                ),
+                "`assets.x86_64`",
+            ),
+            (
+                ("file = \"{version}/manifest.zst.json\"", "file = \"../m.json\""),
+                "`checksum.file`",
+            ),
+        ] {
+            assert!(CLAUDE_CODE.contains(change.0), "{}", change.0);
+            let error = parse(&CLAUDE_CODE.replace(change.0, change.1)).unwrap_err();
+            assert!(error.contains(what), "{what}: {error}");
+        }
+        let pinned = CLAUDE_CODE.replace("latest = \"latest\"", "tag = \"2.1.332\"");
+        parse(&pinned).unwrap();
+        let both = CODEX.replace(
+            "github = \"openai/codex\"",
+            "github = \"openai/codex\"\nlatest = \"latest\"",
+        );
+        assert!(parse(&both).unwrap_err().contains("`origin.latest`"));
+    }
+
+    #[test]
+    fn a_manifest_s_field_is_named_for_every_machine_or_for_all() {
+        let missing = CLAUDE_CODE.replace("aarch64 = \"platforms.linux-arm64.checksum\"\n", "");
+        let error = parse(&missing).unwrap_err();
+        assert!(error.contains("no field for `aarch64`"), "{error}");
+        let extra = CLAUDE_CODE.replace("aarch64 = \"{version}/linux-arm64/claude.zst\"\n", "");
+        let error = parse(&extra).unwrap_err();
+        assert!(error.contains("`checksum.field.aarch64`"), "{error}");
+        let empty = CLAUDE_CODE.replace("platforms.linux-x64.checksum", "platforms..checksum");
+        assert!(parse(&empty).unwrap_err().contains("`checksum.field.x86_64`"));
+        let one = CODEX.replace(
+            "source = \"github-digest\"",
+            "source = \"manifest\"\nfile = \"manifest.json\"\nfield = \"sha256\"",
+        );
+        let recipe = parse(&one).unwrap();
+        recipe.check_supported().unwrap();
+        let Checksum::Manifest { field, .. } = &recipe.checksum else {
+            panic!()
+        };
+        assert_eq!(field.for_machine("aarch64").unwrap(), "sha256");
+        let old = CODEX.replace(
+            "source = \"github-digest\"",
+            "source = \"manifest\"\nurl = \"https://example.org/m.json\"\nfield = \"sha\"",
+        );
+        assert!(parse(&old).unwrap_err().contains("`url`"));
+    }
+
+    #[test]
+    fn an_install_step_lists_what_it_makes_and_never_a_folder_other_apps_share() {
+        let creates =
+            "creates = [\".local/bin/claude\", \".local/share/claude\", \".local/state/claude\", \".cache/claude\"]";
+        assert!(CLAUDE_CODE.contains(creates));
+        for (bad, what) in [
+            ("creates = []", "names nothing"),
+            ("creates = [\".local/share\"]", "holds more than this app's files"),
+            ("creates = [\".local/bin/\"]", "written plainly"),
+            ("creates = [\".local//bin\"]", "written plainly"),
+            ("creates = [\".local/./bin\"]", "written plainly"),
+            ("creates = [\".local/.\"]", "written plainly"),
+            ("creates = [\".cache/.\"]", "written plainly"),
+            ("creates = [\".cache/claude/..\"]", "written plainly"),
+            (
+                "creates = [\".local/share/crowbaros/x\"]",
+                "holds more than this app's files",
+            ),
+            ("creates = [\".cache\"]", "holds more than this app's files"),
+            (
+                "creates = [\".local/share/crowbaros/apps\"]",
+                "holds more than this app's files",
+            ),
+            ("creates = [\"../elsewhere\"]", "`install.creates`"),
+            ("creates = [\".ssh\"]", "must be under .local or .cache"),
+            (
+                "creates = [\".claude\", \".local/bin/claude\"]",
+                "must be under .local or .cache",
+            ),
+            ("creates = [\".localx/bin\"]", "must be under .local or .cache"),
+            ("creates = [\"/usr/bin/claude\"]", "`install.creates`"),
+        ] {
+            let error = parse(&CLAUDE_CODE.replace(creates, bad)).unwrap_err();
+            assert!(error.contains(what), "{bad}: {error}");
+        }
+        let error =
+            parse(&CLAUDE_CODE.replace("run = [\"claude\", \"install\", \"{version}\"]", "run = []")).unwrap_err();
+        assert!(error.contains("`install.run`"), "{error}");
+        let error = parse(&CLAUDE_CODE.replace("run = [\"claude\",", "run = [\"../claude\",")).unwrap_err();
+        assert!(error.contains("`install.run`"), "{error}");
+    }
+
+    #[test]
+    fn the_version_command_s_program_is_one_the_recipe_links_or_its_step_makes() {
+        let recipe = parse(&CLAUDE_CODE.replace("creates = [\".local/bin/claude\", ", "creates = [")).unwrap();
+        let error = recipe.check_supported().unwrap_err();
+        assert!(error.contains("nor .local/bin/claude in `install.creates`"), "{error}");
+        let recipe = parse(&format!("{CLAUDE_CODE}\n[links]\nclaude = \"claude\"\n")).unwrap();
+        recipe.check_supported().unwrap();
+        let bare = CLAUDE_CODE.split("# The version is given").next().unwrap();
+        let error = parse(bare).unwrap().check_supported().unwrap_err();
+        assert!(error.contains("or name an install step"), "{error}");
+    }
 
     #[test]
     fn the_shipped_codex_recipe_reads_and_is_supported() {
@@ -378,39 +740,18 @@ mod tests {
 
     #[test]
     fn the_parts_left_for_later_are_refused_as_not_supported_yet() {
-        for (change, what) in [
-            (("format = \"tarball\"", "format = \"appimage\""), "`appimage`"),
-            (("format = \"tarball\"", "format = \"binary\""), "`binary`"),
-            (
-                ("github = \"openai/codex\"", "url = \"https://example.org/releases\""),
-                "`origin.url`",
-            ),
-            (
-                (
-                    "source = \"github-digest\"",
-                    "source = \"manifest\"\nurl = \"https://example.org/m.json\"\nfield = \"sha\"",
-                ),
-                "manifest",
-            ),
-        ] {
-            let recipe = parse(&CODEX.replace(change.0, change.1)).unwrap();
-            let error = recipe.check_supported().unwrap_err();
-            assert!(
-                error.contains(what) && error.ends_with("is not supported yet"),
-                "{error}"
-            );
-        }
-        for (table, what) in [
-            ("[install]\nrun = [\"x\"]\ncreates = []\n", "`[install]`"),
-            ("[desktop]\nentry = \"x.desktop\"\n", "`[desktop]`"),
-        ] {
-            let recipe = parse(&format!("{CODEX}\n{table}")).unwrap();
-            let error = recipe.check_supported().unwrap_err();
-            assert!(
-                error.contains(what) && error.ends_with("is not supported yet"),
-                "{error}"
-            );
-        }
+        let recipe = parse(&CODEX.replace("format = \"tarball\"", "format = \"appimage\"")).unwrap();
+        let error = recipe.check_supported().unwrap_err();
+        assert!(
+            error.contains("`appimage`") && error.ends_with("is not supported yet"),
+            "{error}"
+        );
+        let recipe = parse(&format!("{CODEX}\n[desktop]\nentry = \"x.desktop\"\n")).unwrap();
+        let error = recipe.check_supported().unwrap_err();
+        assert!(
+            error.contains("`[desktop]`") && error.ends_with("is not supported yet"),
+            "{error}"
+        );
     }
 
     #[test]

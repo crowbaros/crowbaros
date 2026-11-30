@@ -60,14 +60,15 @@ pub fn reported(program: &Path, args: &[String]) -> Result<String, String> {
 /// with it, and the wait ends.
 fn reported_within(program: &Path, args: &[String], timeout: Duration) -> Result<String, String> {
     use std::os::unix::process::CommandExt;
-    let child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+        .stderr(Stdio::piped());
+    // The app may have been written a moment ago, by the install.
+    let child = crate::exec::spawn(&mut command).map_err(|e| format!("cannot run {}: {e}", program.display()))?;
     let pid = child.id();
     let (send, receive) = mpsc::channel();
     let waiter = std::thread::spawn(move || {

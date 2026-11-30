@@ -3,12 +3,15 @@
 
 mod beneath;
 mod checksum;
+mod exec;
 mod fetch;
 mod format;
 mod install;
 mod journal;
+mod machine;
 mod origin;
 mod recipe;
+mod step;
 mod store;
 #[cfg(test)]
 mod testdir;
