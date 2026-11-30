@@ -205,8 +205,8 @@ jobs:
     strategy:
       matrix:
         project: [apps/shell, apps/files, apps/editor, apps/monitor, apps/viewer, apps/calc, libs/crowbar-calc, apps/theme-studio, apps/studio-settings, libs/crowbar-ui]
-        # The projects that are formatted and lint-clean, which the Lint step
-        # keeps so. A project joins once it is.
+        # The Lint step runs for these projects. Add one once it passes
+        # cargo fmt --check and clippy.
         include:
           - project: apps/shell
             lint: true
