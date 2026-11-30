@@ -196,7 +196,7 @@ pub fn run(
             Ok(())
         });
     }
-    let failed = match wait_in_own_group(command, TIMEOUT, started) {
+    let failed = match wait_in_own_group(command, TIMEOUT, STOP_WAIT, started) {
         Ok(status) if status.success() => None,
         Ok(status) => Some(format!("{name}'s install step failed ({status})")),
         Err(e) => Some(format!("{name}'s install step did not run to its end: {e}")),
@@ -243,9 +243,24 @@ fn ignored(signal: libc::c_int) -> bool {
 /// Runs the command in a process group of its own, so that at the end of
 /// `timeout`, or when crowbar-install is stopped by Ctrl-C, a hang-up, or
 /// SIGTERM, the step and every process it started are stopped together.
+/// Waits up to `wait` for the child to end, and reaps it. Whether it did.
+fn reap_within(child: &mut std::process::Child, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    loop {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return true,
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
 fn wait_in_own_group(
     mut command: Command,
     timeout: Duration,
+    reap_wait: Duration,
     started: &mut dyn FnMut(Group) -> Result<(), String>,
 ) -> Result<ExitStatus, String> {
     // Stopping crowbar-install stops the step from the moment it starts. A
@@ -294,7 +309,15 @@ fn wait_in_own_group(
                 // SAFETY: kill(2) on the group the child leads, which Linux
                 // gives no new process while any is still in it.
                 unsafe { libc::kill(-group, libc::SIGKILL) };
-                let _ = child.wait();
+                // A process stuck in the kernel outlives even that, for a
+                // while: the wait for it is bounded too, and what is left is
+                // the journal's to keep.
+                if !reap_within(&mut child, reap_wait) {
+                    break Err(format!(
+                        "it took more than {} seconds, and is still there after it was stopped",
+                        timeout.as_secs()
+                    ));
+                }
                 break Err(format!(
                     "it took more than {} seconds and was stopped",
                     timeout.as_secs()
@@ -395,7 +418,7 @@ mod tests {
             .arg("-c")
             .arg(format!("sleep 60 & echo $! > '{}'; wait", pid_file.display()));
         let start = Instant::now();
-        let error = wait_in_own_group(command, Duration::from_secs(1), &mut |_| Ok(())).unwrap_err();
+        let error = wait_in_own_group(command, Duration::from_secs(1), STOP_WAIT, &mut |_| Ok(())).unwrap_err();
         assert!(error.contains("was stopped"), "{error}");
         assert!(start.elapsed() < Duration::from_secs(10));
         let pid = fs::read_to_string(&pid_file).unwrap();
@@ -443,5 +466,28 @@ mod tests {
         other.kill().unwrap();
         other.wait().unwrap();
         assert!(!stop_left(None, &id, STOP_WAIT).unwrap());
+    }
+
+    #[test]
+    fn a_step_still_there_after_its_time_is_up_is_left_to_the_journal_without_waiting_on_it() {
+        // A reap that finds it still there, as one stuck in the kernel would be.
+        let start = Instant::now();
+        let error = wait_in_own_group(
+            {
+                let mut command = Command::new("sleep");
+                command.arg("30");
+                command
+            },
+            Duration::from_millis(200),
+            Duration::ZERO,
+            &mut |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.contains("is still there after it was stopped"), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let mut sleeper = Command::new("sleep").arg("30").spawn().unwrap();
+        assert!(!reap_within(&mut sleeper, Duration::from_millis(50)));
+        sleeper.kill().unwrap();
+        assert!(reap_within(&mut sleeper, STOP_WAIT));
     }
 }
