@@ -246,12 +246,13 @@ impl State {
         }
     }
 
-    /// Returns the active Harness/Agent connection ID, if one is connected.
+    /// Returns the active, version-handshaken Harness/Agent connection ID, if
+    /// one is connected.
     pub(crate) fn active_agent_conn_id(&self) -> Option<u64> {
         self.controls
             .connections
             .iter()
-            .find(|(_, connection)| connection.kind == ChannelKind::Agent)
+            .find(|(_, connection)| connection.kind == ChannelKind::Agent && connection.versioned)
             .map(|(id, _)| *id)
     }
 
@@ -260,6 +261,11 @@ impl State {
         if let Some(connection) = self.controls.connections.get_mut(&id) {
             let mut buffer = [0u8; 4096];
             loop {
+                if connection.input.len() >= MAX_FRAME * 4 {
+                    log::warning!("closed a control connection: unread input exceeded {}", MAX_FRAME * 4);
+                    close = true;
+                    break;
+                }
                 match connection.stream.read(&mut buffer) {
                     Ok(0) => {
                         close = true;
@@ -272,9 +278,6 @@ impl State {
                         close = true;
                         break;
                     }
-                }
-                if connection.input.len() > MAX_FRAME * 4 {
-                    break;
                 }
             }
         }

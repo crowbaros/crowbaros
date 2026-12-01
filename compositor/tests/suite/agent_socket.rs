@@ -680,6 +680,26 @@ fn share_grants_require_real_human_input_on_the_agents_surface() {
     // Agent socket itself cannot grant shares.
     let agent_grant = agent.ask(r#"{"op":"grant_share","thread":"t-3","kind":"clipboard","scope":"once"}"#);
     assert!(agent_grant.starts_with(r#"{"reply":"error","#), "{agent_grant}");
+
+    // Without a connected Agent, grant_share is refused even with fresh human input.
+    drop(agent);
+    let mut refused_disconnected = false;
+    for _ in 0..40 {
+        compositor.with(|state| {
+            state.handle_key_from(InputSource::Human, KEY_ENTER, true, 40);
+            state.handle_key_from(InputSource::Human, KEY_ENTER, false, 41);
+        });
+        let resp = shell_control.ask(r#"{"op":"grant_share","thread":"t-4","kind":"clipboard","scope":"once"}"#);
+        if resp.contains("no Agent is connected") {
+            refused_disconnected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        refused_disconnected,
+        "grant_share must fail when no versioned Agent is connected"
+    );
 }
 
 #[test]

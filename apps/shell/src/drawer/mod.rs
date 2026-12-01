@@ -383,6 +383,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 {
                     log::warn!("Grant share failed: {err}");
                     let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        thread: Some(grant.thread),
                         request: None,
                         message: format!("Could not share clipboard: {err}"),
                     });
@@ -420,6 +421,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 {
                     log::warn!("Grant share before send failed: {err}");
                     let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        thread: Some(grant.thread),
                         request: None,
                         message: format!("Could not share clipboard: {err}"),
                     });
@@ -448,6 +450,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 {
                     log::warn!("Grant share before answering card failed: {err}");
                     let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        thread: Some(grant.thread),
                         request: Some(request),
                         message: format!("Could not share clipboard: {err}"),
                     });

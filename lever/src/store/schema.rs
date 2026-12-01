@@ -128,6 +128,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  text TEXT NOT NULL,\n\
                  context TEXT,\n\
                  from_surface INTEGER NOT NULL DEFAULT 0,\n\
+                 had_shares INTEGER NOT NULL DEFAULT 0,\n\
                  state TEXT NOT NULL,\n\
                  created_at INTEGER NOT NULL\n\
              );\n\
@@ -159,6 +160,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "threads", "needs_handoff", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "ignored_sessions", "thread_id", "TEXT")?;
     ensure_column(conn, "queued", "from_surface", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "queued", "had_shares", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "turns", "shares", "TEXT")?;
     ensure_column(conn, "steers", "shares", "TEXT")?;
 

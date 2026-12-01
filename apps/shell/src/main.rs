@@ -151,10 +151,17 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
-            Event::ShareGrantFailed { request, message } => {
+            Event::ShareGrantFailed {
+                thread,
+                request,
+                message,
+            } => {
                 let effects = model.update(cx, |m, _| {
-                    m.agent
-                        .handle_intent(AgentIntent::ShareGrantFailed { request, message })
+                    m.agent.handle_intent(AgentIntent::ShareGrantFailed {
+                        thread,
+                        request,
+                        message,
+                    })
                 });
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;

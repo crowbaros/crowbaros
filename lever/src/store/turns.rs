@@ -395,6 +395,7 @@ impl Store {
         text: &str,
         context: Option<&str>,
         from_surface: bool,
+        had_shares: bool,
         state: &str,
         now: i64,
     ) -> Result<QueuedRecord, String> {
@@ -402,8 +403,8 @@ impl Store {
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, state, created_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, state, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         id,
                         thread_id,
@@ -411,6 +412,7 @@ impl Store {
                         text,
                         context,
                         i64::from(from_surface),
+                        i64::from(had_shares),
                         state,
                         now
                     ],
@@ -423,6 +425,7 @@ impl Store {
             text: text.to_string(),
             context: context.and_then(|c| serde_json::from_str(c).ok()),
             from_surface,
+            had_shares,
             state: state.to_string(),
         })
     }
@@ -433,7 +436,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, context, from_surface, state FROM queued \
+                "SELECT turn_number, id, text, context, from_surface, had_shares, state FROM queued \
                  WHERE thread_id = ?1 AND (state = 'queued' OR (?2 AND state = 'dropped')) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -447,7 +450,8 @@ impl Store {
                         text: r.get(2)?,
                         context: raw_context.and_then(|s| serde_json::from_str(&s).ok()),
                         from_surface: r.get::<_, i64>(4)? != 0,
-                        state: r.get(5)?,
+                        had_shares: r.get::<_, i64>(5)? != 0,
+                        state: r.get(6)?,
                     },
                 ))
             })

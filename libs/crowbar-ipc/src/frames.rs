@@ -210,6 +210,20 @@ impl FrameDecoder {
         self.waiting.is_empty()
     }
 
+    /// Returns the number of additional bytes still needed to complete the next
+    /// frame header or body, or `None` if a complete frame is ready or invalid.
+    fn bytes_needed_for_next_frame(&self) -> Option<usize> {
+        if self.waiting.len() < 4 {
+            return Some(4 - self.waiting.len());
+        }
+        let header = self.waiting.first_chunk::<4>()?;
+        let len = u32::from_be_bytes(*header) as usize;
+        if len > self.limit {
+            return None;
+        }
+        (4 + len).checked_sub(self.waiting.len()).filter(|n| *n > 0)
+    }
+
     /// Returns the next complete frame payload, `Ok(None)` if more bytes are
     /// needed, or `Err(FrameTooLong)` as soon as a 4-byte header exceeds
     /// `self.limit`.
@@ -381,42 +395,25 @@ fn write_all_before(stream: &mut UnixStream, buf: &[u8], deadline: Instant) -> R
     Ok(())
 }
 
-/// Reads exactly `buf.len()` bytes before the monotonic `deadline`.
-fn read_exact_before(stream: &mut UnixStream, buf: &mut [u8], deadline: Instant) -> Result<(), FrameError> {
-    let mut read = 0;
-    while read < buf.len() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(FrameError::TimedOut);
-        }
-        stream
-            .set_read_timeout(Some(remaining.max(Duration::from_micros(1))))
-            .map_err(FrameError::Io)?;
-        match stream.read(&mut buf[read..]) {
-            Ok(0) => return Err(FrameError::Closed),
-            Ok(n) => read += n,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                return Err(FrameError::TimedOut);
-            }
-            Err(e) => return Err(FrameError::Io(e)),
-        }
-    }
-    Ok(())
-}
-
 /// Framed Unix stream client supporting both monotonic deadline I/O and
-/// long-lived blocking frame exchange.
+/// long-lived blocking frame exchange. Keeps an incremental [`FrameDecoder`]
+/// so a read that times out partway through a frame can resume cleanly on the
+/// next call without losing frame alignment.
 pub struct FramedStream {
     stream: UnixStream,
     max_frame: usize,
+    decoder: FrameDecoder,
 }
 
 impl FramedStream {
     /// Connects to `path` without blocking past `deadline`.
     pub fn connect_before(path: &Path, max_frame: usize, deadline: Instant) -> Result<Self, FrameError> {
         let stream = connect_sys::connect_before(path, deadline)?;
-        Ok(Self { stream, max_frame })
+        Ok(Self {
+            stream,
+            max_frame,
+            decoder: FrameDecoder::new(max_frame),
+        })
     }
 
     /// Wraps an already-connected blocking [`UnixStream`].
@@ -425,7 +422,11 @@ impl FramedStream {
     /// `SO_RCVTIMEO`/`SO_SNDTIMEO`; passing a non-blocking stream will surface
     /// `WouldBlock` as [`FrameError::TimedOut`].
     pub fn from_stream(stream: UnixStream, max_frame: usize) -> Self {
-        Self { stream, max_frame }
+        Self {
+            stream,
+            max_frame,
+            decoder: FrameDecoder::new(max_frame),
+        }
     }
 
     /// Performs the `{"version": version}` handshake within `deadline`.
@@ -448,20 +449,36 @@ impl FramedStream {
         write_all_before(&mut self.stream, &frame, deadline)
     }
 
-    /// Reads one raw frame payload before `deadline`.
+    /// Reads one raw frame payload before `deadline`. If `deadline` expires
+    /// mid-frame, already-read bytes remain buffered in `self.decoder` so a
+    /// subsequent read resumes without desynchronizing the stream.
     pub fn read_frame_bytes_before(&mut self, deadline: Instant) -> Result<Vec<u8>, FrameError> {
-        let mut header = [0u8; 4];
-        read_exact_before(&mut self.stream, &mut header, deadline)?;
-        let len = u32::from_be_bytes(header) as usize;
-        if len > self.max_frame {
-            return Err(FrameError::TooLong {
-                len,
-                limit: self.max_frame,
-            });
+        let mut chunk = [0u8; 8192];
+        loop {
+            if let Some(body) = self.decoder.next_frame()? {
+                return Ok(body);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(FrameError::TimedOut);
+            }
+            self.stream
+                .set_read_timeout(Some(remaining.max(Duration::from_micros(1))))
+                .map_err(FrameError::Io)?;
+            let want = self
+                .decoder
+                .bytes_needed_for_next_frame()
+                .map_or(chunk.len(), |need| need.min(chunk.len()));
+            match self.stream.read(&mut chunk[..want]) {
+                Ok(0) => return Err(FrameError::Closed),
+                Ok(n) => self.decoder.push(&chunk[..n]),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                    return Err(FrameError::TimedOut);
+                }
+                Err(e) => return Err(FrameError::Io(e)),
+            }
         }
-        let mut body = vec![0u8; len];
-        read_exact_before(&mut self.stream, &mut body, deadline)?;
-        Ok(body)
     }
 
     /// Reads and deserializes one JSON frame before `deadline`.
@@ -477,7 +494,25 @@ impl FramedStream {
 
     /// Reads and deserializes one JSON frame using the stream's current timeout settings.
     pub fn read_frame<T: DeserializeOwned>(&mut self) -> Result<T, FrameError> {
-        read_frame(&mut self.stream, self.max_frame)
+        if self.decoder.is_empty() {
+            return read_frame(&mut self.stream, self.max_frame);
+        }
+        let mut chunk = [0u8; 8192];
+        loop {
+            if let Some(body) = self.decoder.next_frame()? {
+                return Ok(serde_json::from_slice(&body)?);
+            }
+            let want = self
+                .decoder
+                .bytes_needed_for_next_frame()
+                .map_or(chunk.len(), |need| need.min(chunk.len()));
+            match self.stream.read(&mut chunk[..want]) {
+                Ok(0) => return Err(FrameError::Closed),
+                Ok(n) => self.decoder.push(&chunk[..n]),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(FrameError::from(e)),
+            }
+        }
     }
 
     pub fn into_inner(self) -> UnixStream {
@@ -638,5 +673,37 @@ mod tests {
     fn would_block_maps_to_timed_out() {
         let err = FrameError::from(io::Error::new(ErrorKind::WouldBlock, "timeout"));
         assert!(matches!(err, FrameError::TimedOut));
+    }
+
+    #[test]
+    fn framed_stream_preserves_partial_frame_across_timeout() {
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        let mut client = FramedStream::from_stream(reader, 1024);
+        let frame = encode_frame(&json!({ "reply": "late", "ok": true }));
+        let split = 7;
+
+        let sender = std::thread::spawn(move || {
+            writer.write_all(&frame[..split]).unwrap();
+            std::thread::sleep(Duration::from_millis(80));
+            writer.write_all(&frame[split..]).unwrap();
+            write_frame(&mut writer, &json!({ "reply": "next", "n": 2 })).unwrap();
+        });
+
+        let first = client.read_frame_before::<Value>(Instant::now() + Duration::from_millis(30));
+        assert!(
+            matches!(first, Err(FrameError::TimedOut)),
+            "expected mid-frame timeout: {first:?}"
+        );
+
+        let resumed: Value = client
+            .read_frame_before(Instant::now() + Duration::from_secs(2))
+            .expect("mid-frame timeout must preserve already-read bytes");
+        assert_eq!(resumed, json!({ "reply": "late", "ok": true }));
+
+        let second: Value = client
+            .read_frame_before(Instant::now() + Duration::from_secs(2))
+            .expect("subsequent frame stays aligned");
+        assert_eq!(second, json!({ "reply": "next", "n": 2 }));
+        sender.join().unwrap();
     }
 }

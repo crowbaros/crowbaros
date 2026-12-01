@@ -1161,7 +1161,16 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         "optimistic pending allowance must be reflected before SharesChanged returns"
     );
 
-    // Quick Enter BEFORE SharesChanged arrives still attaches the clipboard and
+    // An unrelated/stale `SharesChanged([])` arriving before Fulcrum processes
+    // this grant must NOT clear the pending allowance or defeat quick Enter/Clear.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    assert_eq!(
+        ctrl.current_clipboard_share(),
+        ClipboardShareMode::Allowance,
+        "stale empty SharesChanged must not clear an in-flight GrantShare"
+    );
+
+    // Quick Enter BEFORE confirming SharesChanged arrives still attaches the clipboard and
     // routes Send through the serialized share worker so it waits for GrantShare.
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("quick send after allow".into()));
     let quick_send = ctrl.handle_intent(AgentIntent::Enter);
@@ -1273,6 +1282,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
 
     // If Fulcrum refuses the grant (e.g. locked), the card clears `sending` and shows the error.
     let _ = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
+        thread: Some("t-clip".into()),
         request: Some("sh-1".into()),
         message: "Desktop is locked.".into(),
     });
@@ -1323,4 +1333,56 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         AgentEffect::RevokeShare { thread, kind, target }
             if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
     )));
+
+    // An ordinary permission card's `no-request` error must NOT revoke a
+    // separate Share card's grant queued behind it.
+    let _ = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: super::types::Request {
+            id: "req-perm".into(),
+            act: None,
+            subagent: None,
+            kind: "shell".into(),
+            title: "Run command".into(),
+            detail: String::new(),
+            path: None,
+            answers: vec![super::types::RequestAnswer {
+                answer: "once".into(),
+                name: "Once".into(),
+            }],
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+        },
+    });
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-second".into(),
+            kind: "clipboard".into(),
+            target: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerRequest {
+        request: "req-perm".into(),
+        answer: "once".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-second".into(),
+        answer: "once".into(),
+    });
+    let perm_err = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "Permission request no longer waits.".into(),
+    });
+    assert!(
+        !perm_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+        "permission card no-request must not revoke a queued Share card's grant"
+    );
 }

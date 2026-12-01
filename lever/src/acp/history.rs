@@ -355,8 +355,12 @@ impl HistoryBuilder {
         effort: Option<String>,
     ) -> (SessionHistory, Vec<String>, Vec<String>) {
         // Normalize any still-pending replayed acts to done since the historical
-        // turn already completed before import.
+        // turn already completed before import, and strip any share fences that
+        // may have spanned multiple unannotated user message chunks.
         for turn in &mut self.turns {
+            if turn.message.contains("<shared-clipboard>") || turn.message.contains("<shared-selection>") {
+                turn.message = crate::fulcrum::strip_share_fences(&turn.message);
+            }
             for act in &mut turn.acts {
                 if matches!(act.state.as_str(), "pending" | "working") {
                     act.state = "done".to_string();

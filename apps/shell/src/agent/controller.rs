@@ -9,7 +9,7 @@
 //! zero `Model`/entity mutations during paint, and the Agent UX is
 //! unit-testable in-process without GPUI.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::state::{AgentState, ModePick, SettingPick};
 use super::types::{
@@ -128,6 +128,7 @@ pub enum AgentIntent {
     ShareTakeHighlight(bool),
     /// A Fulcrum `grant_share` call failed while answering a card or sending.
     ShareGrantFailed {
+        thread: Option<String>,
         request: Option<String>,
         message: String,
     },
@@ -269,6 +270,21 @@ pub struct AgentRenderSnapshot {
     pub share_menu_open: bool,
 }
 
+/// In-flight permission or Share card answer tracked in FIFO order so a
+/// `no-request` / `not-shared` reply from Lever correlates to the exact card
+/// that failed rather than revoking an unrelated Share card's grant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PendingAnswer {
+    Permission {
+        request: String,
+    },
+    Share {
+        request: String,
+        thread: String,
+        had_allowance: bool,
+    },
+}
+
 /// Deep in-process MVU controller owning all Agent domain and drawer UI state.
 #[derive(Debug)]
 pub struct AgentController {
@@ -314,11 +330,10 @@ pub struct AgentController {
     /// Existing thread whose `SendWithShare(once)` is awaiting Lever's reply
     /// so a rejected send revokes the unused one-shot grant in Fulcrum.
     pending_once_send: Option<String>,
-    /// Inline Share card answers whose Fulcrum grant is in flight:
-    /// `(request_id, thread_id, had_existing_allowance)`. If Lever withdraws
-    /// the card or returns `no-request` before it completes, any newly added
-    /// grant is revoked.
-    pending_share_answer_grants: Vec<(String, String, bool)>,
+    /// In-flight permission and Share card answers tracked in FIFO order so
+    /// errors (`no-request`, `not-shared`) and withdrawals correlate to the
+    /// exact card that failed.
+    pending_answers: VecDeque<PendingAnswer>,
     asked_efforts: HashSet<String>,
     asked_commands: Option<Option<String>>,
     /// Lever was asked where the person's home is, on this connection.
@@ -364,7 +379,7 @@ impl AgentController {
             pending_share_seq: 0,
             pending_new_thread_share: None,
             pending_once_send: None,
-            pending_share_answer_grants: Vec::new(),
+            pending_answers: VecDeque::new(),
             asked_efforts: HashSet::new(),
             asked_commands: None,
             asked_home: false,
@@ -514,6 +529,12 @@ impl AgentController {
             AgentEvent::Error { code, .. } => Some(code.clone()),
             _ => None,
         };
+        let resolved_permission_request = match &event {
+            AgentEvent::Request { request, .. } if request.state != super::types::RequestState::Waiting => {
+                Some(request.id.clone())
+            }
+            _ => None,
+        };
         let resolved_share_request = match &event {
             AgentEvent::ShareRequest { request, .. } if request.state != super::types::RequestState::Waiting => Some((
                 request.id.clone(),
@@ -610,20 +631,30 @@ impl AgentController {
             }
         }
 
+        if let Some(req_id) = resolved_permission_request
+            && let Some(pos) = self
+                .pending_answers
+                .iter()
+                .position(|p| matches!(p, PendingAnswer::Permission { request } if request == &req_id))
+        {
+            self.pending_answers.remove(pos);
+        }
         if let Some((req_id, withdrawn)) = resolved_share_request
             && let Some(pos) = self
-                .pending_share_answer_grants
+                .pending_answers
                 .iter()
-                .position(|(id, _, _)| id == &req_id)
+                .position(|p| matches!(p, PendingAnswer::Share { request, .. } if request == &req_id))
+            && let Some(PendingAnswer::Share {
+                thread, had_allowance, ..
+            }) = self.pending_answers.remove(pos)
+            && withdrawn
+            && !had_allowance
         {
-            let (_, thread, had_allowance) = self.pending_share_answer_grants.remove(pos);
-            if withdrawn && !had_allowance {
-                effects.push(AgentEffect::RevokeShare {
-                    thread,
-                    kind: Some("clipboard".to_string()),
-                    target: None,
-                });
-            }
+            effects.push(AgentEffect::RevokeShare {
+                thread,
+                kind: Some("clipboard".to_string()),
+                target: None,
+            });
         }
 
         if is_disconnected {
@@ -645,8 +676,12 @@ impl AgentController {
                     target: None,
                 });
             }
-            for (_, thread, had_allowance) in self.pending_share_answer_grants.drain(..) {
-                if !had_allowance {
+            for pending in self.pending_answers.drain(..) {
+                if let PendingAnswer::Share {
+                    thread, had_allowance, ..
+                } = pending
+                    && !had_allowance
+                {
                     effects.push(AgentEffect::RevokeShare {
                         thread,
                         kind: Some("clipboard".to_string()),
@@ -673,9 +708,15 @@ impl AgentController {
                     target: None,
                 });
             }
-            if error_code.as_deref() == Some("no-request") {
-                for (_, thread, had_allowance) in self.pending_share_answer_grants.drain(..) {
-                    if !had_allowance {
+            match error_code.as_deref() {
+                Some("no-request") => {
+                    // Correlate FIFO to the front pending answer so an ordinary
+                    // permission card's `no-request` never revokes a Share card's grant.
+                    if let Some(PendingAnswer::Share {
+                        thread, had_allowance, ..
+                    }) = self.pending_answers.pop_front()
+                        && !had_allowance
+                    {
                         effects.push(AgentEffect::RevokeShare {
                             thread,
                             kind: Some("clipboard".to_string()),
@@ -683,6 +724,17 @@ impl AgentController {
                         });
                     }
                 }
+                Some("not-shared") => {
+                    // Fulcrum already had no grant; pop the front pending Share answer so it doesn't linger.
+                    if let Some(pos) = self
+                        .pending_answers
+                        .iter()
+                        .position(|p| matches!(p, PendingAnswer::Share { .. }))
+                    {
+                        self.pending_answers.remove(pos);
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -930,10 +982,15 @@ impl AgentController {
                 self.apply_action(action, &mut effects);
             }
             AgentIntent::SharesChanged(allowances) => {
-                let had_pending = !self.pending_clipboard_allowance.is_empty();
-                self.pending_clipboard_allowance.clear();
+                // Only clear pending allowances that Fulcrum has actually confirmed
+                // in this snapshot so a stale earlier `SharesChanged` (e.g. from a
+                // prior revoke or another thread) cannot defeat a queued grant.
+                let before_len = self.pending_clipboard_allowance.len();
+                self.pending_clipboard_allowance
+                    .retain(|tid| !allowances.iter().any(|a| a.thread == *tid && a.kind == "clipboard"));
+                let confirmed_pending = self.pending_clipboard_allowance.len() != before_len;
                 let prev_mark = self.state.mark;
-                let changed = self.state.set_allowances(allowances) || had_pending;
+                let changed = self.state.set_allowances(allowances) || confirmed_pending;
                 let mark_changed = self.state.mark != prev_mark;
                 if mark_changed {
                     effects.push(AgentEffect::LogMarkChange {
@@ -958,7 +1015,11 @@ impl AgentController {
                     effects.push(AgentEffect::RefreshWindows);
                 }
             }
-            AgentIntent::ShareGrantFailed { request, message } => {
+            AgentIntent::ShareGrantFailed {
+                thread,
+                request,
+                message,
+            } => {
                 if let Some((from, _)) = self.pending_new_thread_share.take() {
                     effects.push(AgentEffect::RevokeShare {
                         thread: from,
@@ -967,12 +1028,18 @@ impl AgentController {
                     });
                 }
                 if let Some(req_id) = request.as_deref() {
-                    self.pending_share_answer_grants.retain(|(id, _, _)| id != req_id);
+                    self.pending_answers
+                        .retain(|p| !matches!(p, PendingAnswer::Share { request, .. } if request == req_id));
                 } else {
-                    self.pending_once_send = None;
-                    if let Some(tid) = self.state.thread.as_deref() {
+                    let failed_tid = thread.as_deref().or(self.state.thread.as_deref());
+                    if let Some(tid) = failed_tid {
                         self.pending_clipboard_allowance.remove(tid);
                         self.clipboard_attach_on_next_send.remove(tid);
+                        if self.pending_once_send.as_deref() == Some(tid) {
+                            self.pending_once_send = None;
+                        }
+                    } else {
+                        self.pending_once_send = None;
                     }
                 }
                 self.state.share_grant_failed(request.as_deref(), message);
@@ -1920,6 +1987,9 @@ impl AgentController {
         if let Some(thread) = self.state.begin_answer(&request, &answer)
             && self.state.configured
         {
+            self.pending_answers.push_back(PendingAnswer::Permission {
+                request: request.clone(),
+            });
             effects.push(AgentEffect::LogRequestAnswer(answer.clone()));
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::Answer {
                 thread,
@@ -1942,8 +2012,11 @@ impl AgentController {
                 "once" | "allowance" => {
                     let had_allowance = self.state.has_clipboard_allowance(&thread)
                         || self.pending_clipboard_allowance.contains(&thread);
-                    self.pending_share_answer_grants
-                        .push((request.clone(), thread.clone(), had_allowance));
+                    self.pending_answers.push_back(PendingAnswer::Share {
+                        request: request.clone(),
+                        thread: thread.clone(),
+                        had_allowance,
+                    });
                     Some(ShareGrant {
                         thread: thread.clone(),
                         kind: "clipboard".to_string(),

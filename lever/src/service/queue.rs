@@ -87,10 +87,17 @@ impl Service {
         // is not taken and falls back to the queue, ambient context is computed
         // freshly at drain time from `from_surface`, while explicit one-shot
         // shares stay bound to the send-time attachment in memory.
-        let queued = match self
-            .store
-            .insert_queued(thread_id, turn, text, None, !is_person, "steering", unix_now())
-        {
+        let has_explicit_shares = !is_person && !shares.is_empty();
+        let queued = match self.store.insert_queued(
+            thread_id,
+            turn,
+            text,
+            None,
+            !is_person,
+            has_explicit_shares,
+            "steering",
+            unix_now(),
+        ) {
             Ok(queued) => queued,
             Err(err) => {
                 store_failed(log, &err);
@@ -99,6 +106,7 @@ impl Service {
         };
         let steer = self.turns.next_steer;
         self.turns.next_steer += 1;
+        let pre_strip_shares = attached.audits.clone();
         let saved_share_images = attached.images.clone();
         let (resolved_images, image_fallback_blocks) =
             self.resolve_share_images(thread_id, attached.images, &mut attached.audits);
@@ -136,6 +144,7 @@ impl Service {
             text: text.to_string(),
             context: ambient.record,
             shares: attached.audits,
+            pre_strip_shares,
             share_prompt: attached.prompt,
             share_images: saved_share_images,
             ambient_snapshot,
@@ -221,7 +230,7 @@ impl Service {
             thread_id,
             turn,
             stopped,
-            shares,
+            pre_strip_shares,
             share_prompt,
             share_images,
             mut queued,
@@ -242,14 +251,14 @@ impl Service {
                     .collect(),
             };
         }
-        if !stopped && (share_prompt.is_some() || !share_images.is_empty() || !shares.is_empty()) {
+        if !stopped && (share_prompt.is_some() || !share_images.is_empty() || !pre_strip_shares.is_empty()) {
             self.turns.queued_shares.insert(
                 queued.id.clone(),
                 AttachedSharePayload {
                     thread_id: thread_id.clone(),
                     prompt: share_prompt,
                     images: share_images,
-                    audits: shares,
+                    audits: pre_strip_shares,
                     pending_alias: None,
                 },
             );
@@ -271,10 +280,19 @@ impl Service {
         attached_shares: Option<AttachedSharePayload>,
         log: &mut Log,
     ) -> Effects {
-        let queued = match self
-            .store
-            .insert_queued(thread_id, turn, text, None, from_surface, "queued", unix_now())
-        {
+        let had_shares = attached_shares
+            .as_ref()
+            .is_some_and(|a| a.prompt.is_some() || !a.images.is_empty() || !a.audits.is_empty());
+        let queued = match self.store.insert_queued(
+            thread_id,
+            turn,
+            text,
+            None,
+            from_surface,
+            had_shares,
+            "queued",
+            unix_now(),
+        ) {
             Ok(queued) => queued,
             Err(err) => {
                 store_failed(log, &err);
@@ -432,8 +450,22 @@ impl Service {
             // explicit send-time Share payload held in memory for this item.
             let is_person = !(queued.from_surface || queued.context.is_some());
             let queued_share = self.turns.queued_shares.remove(&queued.id);
+            let effective_share = match queued_share.clone() {
+                Some(share) => Some(share),
+                None if queued.had_shares => Some(AttachedSharePayload {
+                    thread_id: thread_id.clone(),
+                    prompt: Some(
+                        "[Note: the clipboard attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or call read_clipboard if you still need it.]"
+                            .to_string(),
+                    ),
+                    images: Vec::new(),
+                    audits: Vec::new(),
+                    pending_alias: None,
+                }),
+                None => None,
+            };
             let value = json!({ "op": "send", "thread": thread_id, "text": queued.text });
-            let outcome = self.send_message_with_shares(0, is_person, &value, true, queued_share.clone(), log);
+            let outcome = self.send_message_with_shares(0, is_person, &value, true, effective_share, log);
             if outcome.reply.as_ref().is_none_or(|r| r["reply"] != "sent") {
                 // It waits still, and is tried again at the next pass.
                 if let Some(share) = queued_share {

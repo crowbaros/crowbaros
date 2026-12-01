@@ -105,6 +105,10 @@ pub struct QueuedRecord {
     /// True when queued from the Agent's surface (drawer), so draining it
     /// computes a fresh ambient baseline or delta from Fulcrum.
     pub from_surface: bool,
+    /// True when the person attached an explicit Share when queueing this
+    /// message (metadata only; raw payloads live strictly in memory and are
+    /// cleared on Lever restart).
+    pub had_shares: bool,
     /// `queued`, or `dropped` once a Stop withdrew it.
     pub state: String,
 }

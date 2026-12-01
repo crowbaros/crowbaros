@@ -123,6 +123,9 @@ pub(super) struct PendingSteer {
     pub(super) context: Option<Value>,
     /// Lightweight audit metadata for explicit Shares attached to this steer.
     pub(super) shares: Vec<ShareAudit>,
+    /// Pre-strip audit metadata preserved for `queue_untaken` fallback in case
+    /// volatile capture storage failed on steer dispatch but succeeds on drain.
+    pub(super) pre_strip_shares: Vec<ShareAudit>,
     /// In-memory share prompt block kept so a steer that falls back to the
     /// queue retains its exact send-time clipboard/selection payload.
     pub(super) share_prompt: Option<String>,
@@ -282,6 +285,12 @@ impl TurnTracker {
             queue.pop_front();
         }
         queue.push_back(audit);
+    }
+
+    pub(super) fn has_pending_share_audit(&self, thread_id: &str) -> bool {
+        self.share_audits
+            .iter()
+            .any(|((tid, _), queue)| tid == thread_id && !queue.is_empty())
     }
 
     pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<ShareAudit> {
@@ -933,7 +942,7 @@ impl Service {
         }
 
         self.catalog.pending_effort_threads.remove(thread_id);
-        // Bounded by `fulcrum::SNAPSHOT_TIMEOUT` (200 ms) so a stalled Fulcrum
+        // Bounded by `fulcrum::SNAPSHOT_TIMEOUT` (1 s) so a stalled Fulcrum
         // cannot hold up harness-event dispatch indefinitely.
         let ambient = self.ambient_desktop_context(!from_surface, thread_id, Some(&session_id));
         let mut share_audits = share_audits;

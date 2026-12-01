@@ -553,10 +553,10 @@ impl AcpHarness {
                 }
                 let share_key = (thread_id.to_string(), call_id.clone());
                 let is_share = crate::fulcrum::share_tool_kind(&clean_title).is_some();
-                if is_share && !matches!(tc.status, ToolCallStatus::Completed | ToolCallStatus::Failed) {
+                if is_share {
+                    // Keep classified through any late post-completion updates
+                    // (cleared per thread in `forget_session`).
                     self.share_tool_calls.insert(share_key);
-                } else if is_share {
-                    self.share_tool_calls.remove(&share_key);
                 }
                 let detail = (!is_share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
@@ -593,12 +593,6 @@ impl AcpHarness {
                     self.share_tool_calls.insert(share_key.clone());
                 }
                 let is_share = self.share_tool_calls.contains(&share_key);
-                if matches!(
-                    tcu.fields.status,
-                    Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
-                ) {
-                    self.share_tool_calls.remove(&share_key);
-                }
                 let detail = (!is_share)
                     .then(|| {
                         tool_detail(
@@ -736,10 +730,10 @@ impl AcpHarness {
                 }
                 let share_key = (thread_id.clone(), call_id.clone());
                 let is_share = crate::fulcrum::share_tool_kind(&tc.title).is_some();
-                if is_share && !matches!(tc.status, ToolCallStatus::Completed | ToolCallStatus::Failed) {
+                if is_share {
+                    // Keep classified through any late post-completion updates
+                    // (cleared per thread in `forget_session`).
                     self.share_tool_calls.insert(share_key);
-                } else if is_share {
-                    self.share_tool_calls.remove(&share_key);
                 }
                 let detail = (!is_share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
@@ -773,12 +767,6 @@ impl AcpHarness {
                     self.share_tool_calls.insert(share_key.clone());
                 }
                 let is_share = self.share_tool_calls.contains(&share_key);
-                if matches!(
-                    tcu.fields.status,
-                    Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
-                ) {
-                    self.share_tool_calls.remove(&share_key);
-                }
                 let detail = (!is_share)
                     .then(|| {
                         tool_detail(

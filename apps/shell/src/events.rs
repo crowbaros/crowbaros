@@ -52,6 +52,7 @@ pub enum Event {
     ShareTakeHighlightEnded(u64),
     /// A Fulcrum share grant failed while answering a Share card or sending a message.
     ShareGrantFailed {
+        thread: Option<String>,
         request: Option<String>,
         message: String,
     },

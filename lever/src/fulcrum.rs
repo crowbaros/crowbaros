@@ -584,12 +584,20 @@ impl FulcrumClient {
         parse_selection_reply(&reply)
     }
 
-    pub fn revoke_thread_shares(&mut self, thread: &str, timeout: Duration) {
-        let _ = self.exchange(
-            &json!({ "op": "revoke_thread_shares", "thread": thread }),
-            timeout,
-            true,
-        );
+    /// Revokes all Fulcrum shares for `thread`. If Fulcrum does not confirm
+    /// the revocation (`{"reply":"ok"}`) within `timeout` — for example after a
+    /// timeout while draining a late reply — drops the persistent connection
+    /// fail-closed so Fulcrum immediately clears all Allowances on disconnect.
+    pub fn revoke_thread_shares(&mut self, thread: &str, timeout: Duration) -> bool {
+        let req = json!({ "op": "revoke_thread_shares", "thread": thread });
+        match self.exchange(&req, timeout, true) {
+            Ok(reply) if reply.get("reply").and_then(Value::as_str) == Some("ok") => true,
+            _ => {
+                self.stream = None;
+                self.pending_late_replies = 0;
+                false
+            }
+        }
     }
 }
 
@@ -1361,6 +1369,38 @@ mod tests {
             1,
             "must not reconnect on transient timeout"
         );
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn unconfirmed_revoke_drops_connection_fail_closed() {
+        use crowbar_ipc::frames;
+        use std::os::unix::net::UnixListener;
+
+        let sock = std::path::PathBuf::from(format!("/tmp/lever-fulcrum-revoke-fail-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let ver: Value = frames::read_frame(&mut stream, 65536).unwrap();
+            assert_eq!(ver["version"], FULCRUM_VERSION);
+            frames::write_frame(&mut stream, &json!({ "version": FULCRUM_VERSION })).unwrap();
+            // Receive revoke_thread_shares and stall without answering until client drops socket.
+            let req: Value = frames::read_frame(&mut stream, 65536).unwrap();
+            assert_eq!(req["op"], "revoke_thread_shares");
+            let next: Result<Value, _> = frames::read_frame(&mut stream, 65536);
+            assert!(
+                matches!(next, Err(frames::FrameError::Closed)),
+                "unconfirmed revoke must drop the socket so Fulcrum clears grants fail-closed: {next:?}"
+            );
+        });
+
+        let mut client = FulcrumClient::new(sock.clone());
+        client.try_connect(Duration::from_secs(1));
+        assert!(!client.revoke_thread_shares("t-1", Duration::from_millis(40)));
+        assert!(client.stream.is_none());
+        server.join().unwrap();
         let _ = std::fs::remove_file(&sock);
     }
 }

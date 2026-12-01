@@ -3971,8 +3971,9 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         "ending turn must unblock paused MCP peer 60"
     );
 
-    // 2. Retroactive act sanitization in SQLite: generic update writes raw output,
-    // then follow-up update reveals `crowbar_read_clipboard` -> SQLite detail is wiped.
+    // 2. Placeholder-titled Act arriving after an MCP share read NEVER writes
+    // raw clipboard text to SQLite (even before the title arrives), AND late
+    // post-completion updates stay redacted.
     let _ = svc.handle_request(
         1,
         false,
@@ -3980,6 +3981,30 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         &json!({ "op": "send", "thread": tid, "text": "t2" }),
         &mut log,
     );
+    fulcrum.grant(&tid, "once");
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "LEAKED_CLIPBOARD_BEFORE_TITLE",
+        "bytes": 29,
+        "truncated": false
+    }));
+    let mcp_ok = svc.handle_request(
+        63,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(mcp_ok.reply.unwrap()["ok"], true);
+
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-retro".into(),
@@ -3989,6 +4014,28 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         state: Some("running".into()),
         detail: Some("LEAKED_CLIPBOARD_BEFORE_TITLE".into()),
     });
+    let first_act_effects = svc.on_harness_readable(&mut log);
+    let first_broadcast: String = first_act_effects
+        .broadcasts
+        .iter()
+        .map(|b| b.message.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !first_broadcast.contains("LEAKED_CLIPBOARD_BEFORE_TITLE"),
+        "placeholder act broadcast must redact before first SQLite write: {first_broadcast}"
+    );
+    let mid_resume = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    assert!(
+        !serde_json::to_string(&mid_resume)
+            .unwrap()
+            .contains("LEAKED_CLIPBOARD_BEFORE_TITLE"),
+        "raw clipboard text must NEVER reach SQLite before title arrives"
+    );
+
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-retro".into(),
@@ -3998,6 +4045,16 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         state: Some("done".into()),
         detail: Some("LEAKED_CLIPBOARD_BEFORE_TITLE".into()),
     });
+    // Late post-completion update omitting title must also remain redacted.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: false,
+        kind: None,
+        title: None,
+        state: Some("done".into()),
+        detail: Some("LATE_POST_COMPLETION_SECRET".into()),
+    });
     svc.on_harness_readable(&mut log);
     let resumed = svc
         .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
@@ -4005,8 +4062,8 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         .unwrap();
     let serialized = serde_json::to_string(&resumed).unwrap();
     assert!(
-        !serialized.contains("LEAKED_CLIPBOARD_BEFORE_TITLE"),
-        "retroactive share-tool identification must wipe earlier detail from SQLite: {serialized}"
+        !serialized.contains("LEAKED_CLIPBOARD_BEFORE_TITLE") && !serialized.contains("LATE_POST_COMPLETION_SECRET"),
+        "share act must keep raw clipboard text out of SQLite across initial and late updates: {serialized}"
     );
 
     // 3. Paused Share card expires via `share_request_timeout` on `on_wake`.
@@ -4073,4 +4130,92 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
             .any(|r| r.peer_id == 62 && r.message["ok"] == false),
         "last surface disconnect must unblock paused MCP peer 62"
     );
+}
+
+#[test]
+fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silent_omission() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "EPHEMERAL_QUEUED_SECRET",
+        "bytes": 23,
+        "truncated": false
+    }));
+
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let send1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "turn 1" }), &mut log);
+    let tid = send1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-r-1", "ask-first");
+
+    // Queue a second message with an attached clipboard share while turn 1 works.
+    handle.set_decline_steer(true);
+    fulcrum.grant(&tid, "once");
+    let queued = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "text": "summarize my clipboard",
+            "shares": [{ "kind": "clipboard", "scope": "once" }]
+        }),
+        &mut log,
+    );
+    assert_eq!(queued.reply.as_ref().unwrap()["reply"], "queued");
+
+    // Shut down Lever and restart a fresh Service against the SAME SQLite database.
+    svc.shutdown(&mut log).unwrap();
+    let db_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !db_bytes
+            .windows(b"EPHEMERAL_QUEUED_SECRET".len())
+            .any(|w| w == b"EPHEMERAL_QUEUED_SECRET"),
+        "raw queued clipboard payload must never be persisted to SQLite"
+    );
+
+    let (mut svc2, handle2, mut log2, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    // Send a follow-up or wake the queue: after restart, turn 1 was interrupted so
+    // sending or triggering drain runs the queued message with the restart-cleared note.
+    let _ = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "go ahead" }),
+        &mut log2,
+    );
+    // Drain the queued message (which sat ahead of "go ahead") on wake/session ready.
+    svc2.on_wake(&mut log2);
+    handle2.set_session_mode("ses-r-1", "ask-first");
+    handle2.push_event(HarnessEvent::Initialized);
+    svc2.on_harness_readable(&mut log2);
+    handle2.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "ses-r-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    svc2.on_harness_readable(&mut log2);
+
+    let (drained_text, drained_ctx) = handle2
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { text, context, .. } => Some((text, context)),
+            _ => None,
+        })
+        .expect("restarted service should drain queued message");
+    assert_eq!(drained_text, "summarize my clipboard");
+    let ctx = drained_ctx.as_deref().unwrap_or("");
+    assert!(
+        ctx.contains("cleared when Lever restarted"),
+        "restarted service must explicitly note that queued clipboard share was cleared: {ctx}"
+    );
+    assert!(!ctx.contains("EPHEMERAL_QUEUED_SECRET"));
 }

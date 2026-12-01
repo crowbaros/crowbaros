@@ -164,16 +164,12 @@ struct PendingShareRead {
 
 #[derive(Default)]
 pub(crate) struct Shares {
-    once: HashMap<(String, ShareTarget), Option<u64>>,
-    allowances: HashMap<(String, ShareTarget), Option<u64>>,
+    once: HashMap<(String, ShareTarget), u64>,
+    allowances: HashMap<(String, ShareTarget), u64>,
     last_human_input: Option<Instant>,
     pub(crate) yolo_mode: bool,
     next_read: u64,
     pending_reads: HashMap<u64, PendingShareRead>,
-}
-
-fn consumer_matches(bound: Option<u64>, conn_id: u64) -> bool {
-    bound.is_none_or(|id| id == conn_id)
 }
 
 impl Shares {
@@ -195,16 +191,10 @@ impl Shares {
             return true;
         }
         let key = (thread.to_string(), target.clone());
-        if self
-            .allowances
-            .get(&key)
-            .is_some_and(|bound| consumer_matches(*bound, conn_id))
-        {
+        if self.allowances.get(&key).is_some_and(|bound| *bound == conn_id) {
             return true;
         }
-        self.once
-            .get(&key)
-            .is_some_and(|bound| consumer_matches(*bound, conn_id))
+        self.once.get(&key).is_some_and(|bound| *bound == conn_id)
     }
 
     fn authorize(&mut self, conn_id: u64, thread: &str, target: &ShareTarget) -> bool {
@@ -212,18 +202,10 @@ impl Shares {
             return true;
         }
         let key = (thread.to_string(), target.clone());
-        if self
-            .allowances
-            .get(&key)
-            .is_some_and(|bound| consumer_matches(*bound, conn_id))
-        {
+        if self.allowances.get(&key).is_some_and(|bound| *bound == conn_id) {
             return true;
         }
-        if self
-            .once
-            .get(&key)
-            .is_some_and(|bound| consumer_matches(*bound, conn_id))
-        {
+        if self.once.get(&key).is_some_and(|bound| *bound == conn_id) {
             self.once.remove(&key);
             return true;
         }
@@ -300,7 +282,9 @@ impl State {
             return;
         }
         if source != InputSource::Human {
-            self.shares.clear_human_input();
+            if target.is_some_and(|surface| self.is_agent_surface_root(surface)) {
+                self.shares.clear_human_input();
+            }
             return;
         }
         if !pressed {
@@ -391,6 +375,9 @@ impl State {
         if !self.shares.has_recent_human_input(Instant::now()) {
             return Err("share grant requires recent real human input on the Agent's surface".into());
         }
+        let Some(consumer) = self.active_agent_conn_id() else {
+            return Err("cannot grant a share while no Agent is connected".into());
+        };
         let thread = parse_thread_id(request.get("thread"))?;
         let scope = match request.get("scope") {
             Some(Value::String(s)) if s == "once" => ShareScope::Once,
@@ -400,7 +387,6 @@ impl State {
         let target = self.parse_share_target(request.get("kind"), request.get("target"), true)?;
         // Each real human press authorizes at most one grant.
         self.shares.clear_human_input();
-        let consumer = self.active_agent_conn_id();
         let key = (thread.clone(), target.clone());
         match scope {
             ShareScope::Once => {
@@ -479,7 +465,7 @@ impl State {
         if thread.starts_with("pending:") {
             return Err("thread must not be a pending share key".into());
         }
-        let moved_once: Vec<(ShareTarget, Option<u64>)> = self
+        let moved_once: Vec<(ShareTarget, u64)> = self
             .shares
             .once
             .iter()
@@ -490,7 +476,7 @@ impl State {
             self.shares.once.remove(&(from.clone(), target.clone()));
             self.shares.once.insert((thread.clone(), target), consumer);
         }
-        let moved_allow: Vec<(ShareTarget, Option<u64>)> = self
+        let moved_allow: Vec<(ShareTarget, u64)> = self
             .shares
             .allowances
             .iter()
@@ -1064,8 +1050,10 @@ fn format_clipboard_reply(clip: &ClipboardPayload, selection: Option<&SelectionP
 }
 
 /// Decodes and validates PNG clipboard bytes with bounded memory/dimensions,
-/// downscales any image whose longest edge exceeds [`MAX_IMAGE_EDGE`] (1920px),
-/// and verifies the final PNG fits within [`CLIPBOARD_IMAGE_CAP`] (4 MiB).
+/// verifies the trailing `IEND` chunk, downscales any image whose longest edge
+/// exceeds [`MAX_IMAGE_EDGE`] (1920px), and verifies the final PNG fits within
+/// [`CLIPBOARD_IMAGE_CAP`] (4 MiB). Supports RGB/RGBA, indexed palette, and
+/// Grayscale/GrayscaleAlpha PNGs.
 fn decode_and_bound_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if !bytes.starts_with(&PNG_MAGIC) {
         return Err("clipboard image is not valid PNG data".to_string());
@@ -1095,27 +1083,66 @@ fn decode_and_bound_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
             "clipboard PNG dimensions {width}x{height} exceed decode limits"
         ));
     }
+    let rgba_bytes = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "clipboard PNG size overflow".to_string())?;
+    if rgba_bytes > MAX_IMAGE_DECODE_BYTES as u64 {
+        return Err("clipboard PNG RGBA buffer exceeds limit".to_string());
+    }
     let buf_size = reader
         .output_buffer_size()
         .ok_or_else(|| "clipboard PNG buffer size overflow".to_string())?;
     if buf_size > MAX_IMAGE_DECODE_BYTES {
         return Err("clipboard PNG decoded buffer exceeds limit".to_string());
     }
-    let mut rgba = vec![0u8; buf_size];
+    let mut decoded = vec![0u8; buf_size];
     let frame = reader
-        .next_frame(&mut rgba)
+        .next_frame(&mut decoded)
         .map_err(|err| format!("clipboard PNG frame decode failed: {err}"))?;
-    let expected = (frame.width as usize)
-        .checked_mul(frame.height as usize)
-        .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| "clipboard PNG size overflow".to_string())?;
-    if frame.color_type != png::ColorType::Rgba
-        || frame.bit_depth != png::BitDepth::Eight
-        || frame.buffer_size() < expected
-    {
-        return Err("clipboard PNG could not be normalized to RGBA8".to_string());
+    if frame.width != width || frame.height != height {
+        return Err(format!(
+            "clipboard PNG frame dimensions {}x{} do not match header {width}x{height}",
+            frame.width, frame.height
+        ));
     }
-    rgba.truncate(expected);
+    if frame.bit_depth != png::BitDepth::Eight {
+        return Err("clipboard PNG could not be normalized to 8-bit channels".to_string());
+    }
+    // Validate trailing chunks including `IEND` so truncated tails are rejected.
+    reader
+        .finish()
+        .map_err(|err| format!("clipboard PNG is truncated or malformed: {err}"))?;
+
+    let pixel_count = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| "clipboard PNG size overflow".to_string())?;
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => {
+            let expected = pixel_count
+                .checked_mul(4)
+                .ok_or_else(|| "clipboard PNG size overflow".to_string())?;
+            if frame.buffer_size() < expected {
+                return Err("clipboard PNG RGBA frame is truncated".to_string());
+            }
+            decoded.truncate(expected);
+            decoded
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let expected = pixel_count
+                .checked_mul(2)
+                .ok_or_else(|| "clipboard PNG size overflow".to_string())?;
+            if frame.buffer_size() < expected {
+                return Err("clipboard PNG grayscale frame is truncated".to_string());
+            }
+            let mut expanded = Vec::with_capacity(pixel_count * 4);
+            for &[g, a] in decoded[..expected].as_chunks::<2>().0 {
+                expanded.extend_from_slice(&[g, g, g, a]);
+            }
+            expanded
+        }
+        _ => return Err("clipboard PNG could not be normalized to RGBA8".to_string()),
+    };
 
     let longest = width.max(height);
     if longest <= MAX_IMAGE_EDGE && bytes.len() <= CLIPBOARD_IMAGE_CAP {
@@ -1187,6 +1214,8 @@ fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Stri
         let mut encoder = png::Encoder::new(&mut out, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
+        // Fast compression keeps main-thread PNG re-encoding quick for large downscaled images.
+        encoder.set_compression(png::Compression::Fast);
         let mut writer = encoder
             .write_header()
             .map_err(|err| format!("failed to encode PNG header: {err}"))?;
@@ -1275,16 +1304,14 @@ mod tests {
         let mut shares = Shares::default();
         assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard));
 
-        shares.once.insert(("t-1".into(), ShareTarget::Clipboard), Some(1));
+        shares.once.insert(("t-1".into(), ShareTarget::Clipboard), 1);
         // Wrong consumer connection cannot consume or authorize another peer's grant.
         assert!(!shares.is_authorized(2, "t-1", &ShareTarget::Clipboard));
         assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard));
         assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard));
         assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard));
 
-        shares
-            .allowances
-            .insert(("t-1".into(), ShareTarget::Clipboard), Some(1));
+        shares.allowances.insert(("t-1".into(), ShareTarget::Clipboard), 1);
         assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard));
         assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard));
         assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard));
@@ -1314,6 +1341,42 @@ mod tests {
         let small = encode_rgba_png(&small_rgba, 2, 2).unwrap();
         let kept = decode_and_bound_png(&small).unwrap();
         assert_eq!(kept, small);
+
+        // Complete image data with a truncated IEND tail must be rejected.
+        let truncated_tail = &small[..small.len() - 4];
+        assert!(
+            decode_and_bound_png(truncated_tail).is_err(),
+            "PNG with truncated IEND tail must be rejected"
+        );
+
+        // Valid grayscale PNG (small and oversized > 1920px) must succeed.
+        let mut gray_small = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut gray_small, 2, 2);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&[10, 80, 160, 240])
+                .unwrap();
+        }
+        assert_eq!(decode_and_bound_png(&gray_small).unwrap(), gray_small);
+
+        let mut gray_big = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut gray_big, 2400, 1200);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.set_compression(png::Compression::Fast);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&vec![128u8; 2400 * 1200])
+                .unwrap();
+        }
+        let gray_bounded = decode_and_bound_png(&gray_big).unwrap();
+        let gray_reader = png::Decoder::new(Cursor::new(&gray_bounded)).read_info().unwrap();
+        assert_eq!(gray_reader.info().width, 1920);
+        assert_eq!(gray_reader.info().height, 960);
 
         // Oversized 2400x1200 PNG is downscaled proportionally to 1920x960.
         let big_w = 2400u32;

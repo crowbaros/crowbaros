@@ -769,9 +769,12 @@ impl Service {
     }
 
     /// Sanitizes an act's `detail` before persisting to SQLite so raw clipboard
-    /// or primary selection contents returned by MCP can never enter the database.
-    /// Returns `(safe_detail, is_share_tool)` so callers can retroactively clear
-    /// any raw detail saved before the share tool's title arrived.
+    /// or primary selection contents returned by MCP can never enter the database
+    /// or its WAL. Keeps share-tool classification across late post-completion
+    /// updates until the thread is archived or deleted, and withholds detail on
+    /// placeholder-titled acts while an unconsumed MCP share audit is pending on
+    /// the thread so raw output cannot land in SQLite before the title arrives.
+    /// Returns `(safe_detail, replace_detail)`.
     pub(super) fn sanitize_share_act_detail(
         &mut self,
         thread_id: &str,
@@ -785,13 +788,21 @@ impl Service {
             .and_then(fulcrum::share_tool_kind)
             .or_else(|| self.turns.share_act_calls.get(&call_key).copied());
         let Some(kind) = detected else {
+            let is_placeholder_title = title.is_none_or(|t| {
+                let trimmed = t.trim();
+                trimmed.is_empty()
+                    || trimmed.eq_ignore_ascii_case("tool")
+                    || trimmed.eq_ignore_ascii_case("act")
+                    || trimmed.eq_ignore_ascii_case("mcp")
+            });
+            if is_placeholder_title && self.turns.has_pending_share_audit(thread_id) {
+                return (None, true);
+            }
             return (raw_detail.map(str::to_string), false);
         };
-        if matches!(state, Some("done" | "failed")) {
-            self.turns.share_act_calls.remove(&call_key);
-        } else {
-            self.turns.share_act_calls.insert(call_key, kind);
-        }
+        // Keep classified through any late post-completion updates (cleared on
+        // thread archive/delete via `clear_share_audits_for_thread`).
+        self.turns.share_act_calls.insert(call_key, kind);
         let detail = if state == Some("done") {
             self.turns
                 .take_share_audit(thread_id, kind)
