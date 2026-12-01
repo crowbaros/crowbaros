@@ -1,4 +1,4 @@
-//! Base's desktop helpers, one binary for all four: the unlock helper, the
+//! Base's desktop helpers, one binary for the unlock helper, snapshots, the
 //! launcher, the shell's connection to the compositor, and Ctrl+Alt+Del. See
 //! README.md.
 //!
@@ -12,6 +12,7 @@ mod keyring;
 mod launcher;
 mod request;
 mod shell_connect;
+mod snapshots;
 #[allow(unsafe_code)]
 mod sys;
 mod unlock;
@@ -28,9 +29,11 @@ enum Helper {
     Launcher,
     ShellConnect,
     CtrlAltDel,
+    Snapshots,
 }
 
-const HELPERS: [(&str, Helper); 4] = [
+const HELPERS: [(&str, Helper); 5] = [
+    ("snapshots", Helper::Snapshots),
     ("unlock", Helper::Unlock),
     ("launcher", Helper::Launcher),
     ("shell-connect", Helper::ShellConnect),
@@ -55,10 +58,11 @@ fn helper(args: &[String]) -> Option<(Helper, &[String])> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let Some((helper, rest)) = helper(&args) else {
-        eprintln!("usage: crowbar-helpers {{unlock | launcher | shell-connect | ctrl-alt-del}} [ARGS]");
+        eprintln!("usage: crowbar-helpers {{unlock | launcher | shell-connect | ctrl-alt-del | snapshots}} [ARGS]");
         return ExitCode::from(2);
     };
     let result = match helper {
+        Helper::Snapshots => snapshots::main(rest),
         Helper::Unlock => unlock::main(rest),
         Helper::Launcher => launcher::main(rest),
         Helper::ShellConnect => shell_connect::main(rest),
@@ -66,6 +70,7 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) if helper == Helper::Snapshots && error == "Cancelled" => ExitCode::from(3),
         Err(error) => {
             let name = HELPERS.iter().find(|(_, h)| *h == helper).map_or("", |(n, _)| n);
             eprintln!("crowbar-{name}: {error}");

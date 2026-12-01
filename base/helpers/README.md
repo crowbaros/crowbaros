@@ -1,11 +1,12 @@
 # The desktop's helpers
 
-The four small programs at the desktop's security boundaries, in one Rust
+The programs at the desktop's security boundaries, in one Rust
 binary, `crowbar-helpers`. Base installs it in `/usr/local/bin` with a link
 for each helper, and the binary takes the helper from the name it runs by:
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
+| `crowbar-snapshots` | root via sudo | Lists read-only system snapshots. For `create LABEL` or `rollback LABEL`, the helper names the target and reads confirmation from the controlling terminal. It verifies the permanent home and confines writes to Base’s private Btrfs store. |
 | `crowbar-unlock` | root | The compositor's unlock authority ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)). It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)): `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
 | `crowbar-launcher` | root, then the person | Binds the launcher's socket, becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, and starts the desktop entries the shell asks for with `gio launch`. Reads the person's saved appearance, Input, and Power preferences for the shell from fixed filenames, with bounded size and ownership checks, and reads and saves where the person left the Agent's surface (`drawer.json`: the drawer's width as a part of its display's, and whether the surface is a window, the only two values the shell may say), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. Takes requests from the shell's user ID alone. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. Every app, and the bus itself, gets the bus's address |
 | `crowbar-shell-connect` | the shell's account | Connects the shell to the compositor's sockets, checks the compositor's account serves them, and becomes the shell with both connections |
@@ -13,7 +14,7 @@ for each helper, and the binary takes the helper from the name it runs by:
 
 `crowbar-helpers <helper> [ARGS]` runs a helper by name.
 
-Each checks its peer with `SO_PEERCRED`. Their runit services are in
+The socket helpers check their peers with `SO_PEERCRED`. Their runit services are in
 [`../desktop/`](../desktop/).
 
 On its own socket a helper takes one line of JSON and answers with one. To

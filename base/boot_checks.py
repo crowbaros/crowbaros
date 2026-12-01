@@ -851,7 +851,7 @@ OPENCODE_STUB_CHECK = (
 CHECKS = [
     ("Void Linux", "cat /etc/os-release",
      lambda out: 'ID="void"' in out or "ID=void" in out),
-    ("kernel matches the boot menu", "uname -r; grep -o 'kernel [^)]*' /boot/grub/grub.cfg",
+    ("kernel matches the boot menu", "uname -r; grep -o 'kernel [^)]*' /boot/grub/crowbar-system.cfg",
      lambda out: out.split()[0] in out.split("kernel", 1)[1]),
     ("root is the labelled Btrfs", "findmnt -no SOURCE,FSTYPE,OPTIONS /",
      lambda out: "btrfs" in out and "rw" in out),

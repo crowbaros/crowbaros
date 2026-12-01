@@ -74,6 +74,9 @@ msg "Growing the root to fill its disk..."
 /usr/local/sbin/crowbar-grow-root || msg_warn "The root could not grow to fill its disk"
 GROW
 
+install -D -m 755 "$REPO_ROOT/base/system/snapshot-mounts" "$R/usr/local/sbin/crowbar-snapshot-mounts"
+install -m 644 "$REPO_ROOT/base/system/04-crowbar-snapshots.sh" "$R/etc/runit/core-services/04-crowbar-snapshots.sh"
+
 # The desktop. Three accounts: the compositor, which alone is in `_seatd`; the
 # shell; and the person's, with a home and a login shell, in `netdev` to join
 # Wi-Fi and `wheel` for sudo, whose password unlocks the desktop and as whom
@@ -100,8 +103,8 @@ install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 # in ~/.config/crowbaros/recipes take the place of one of the same name.
 install -d "$R/usr/share/crowbaros/recipes"
 install -m 644 "$REPO_ROOT"/crowbar-install/recipes/*.toml "$R/usr/share/crowbaros/recipes/"
-# The four helpers are one program, which takes the name it runs by.
-for helper in unlock launcher shell-connect ctrl-alt-del; do
+# The desktop helpers are one program, which takes the name it runs by.
+for helper in unlock launcher shell-connect ctrl-alt-del snapshots; do
   ln -sfn crowbar-helpers "$R/usr/local/bin/crowbar-$helper"
 done
 # The person's notification service, which their session bus starts on
@@ -224,15 +227,16 @@ fi
 
 # The boot menu, on the root.
 mkdir -p "$R/boot/grub"
-cat > "$R/boot/grub/grub.cfg" <<GRUB
+install -m 644 "$REPO_ROOT/base/system/snapshot-grub.cfg" "$R/boot/grub/grub.cfg"
+cat > "$R/boot/grub/crowbar-system.cfg" <<GRUB
 set timeout=2
 serial --unit=0 --speed=115200
 terminal_input console serial
 terminal_output console serial
 menuentry "CrowbarOS base (Void Linux, kernel $KVER)" {
     search --no-floppy --label $ROOT_LABEL --set=root
-    linux /boot/vmlinuz-$KVER root=LABEL=$ROOT_LABEL rw rootfstype=btrfs loglevel=4 console=tty0 console=ttyS0,115200 $KERNEL_ARGS
-    initrd /boot/initramfs-$KVER.img
+    linux \$crowbar_path/boot/vmlinuz-$KVER root=LABEL=$ROOT_LABEL rootflags=subvol=\$crowbar_subvol rw rootfstype=btrfs loglevel=4 console=tty0 console=ttyS0,115200 $KERNEL_ARGS
+    initrd \$crowbar_path/boot/initramfs-$KVER.img
 }
 GRUB
 
@@ -240,8 +244,8 @@ GRUB
 # the menu from it. Built with the guest's own GRUB.
 cat > "$R/tmp/early.cfg" <<EARLY
 search --no-floppy --label $ROOT_LABEL --set=root
-configfile (\$root)/boot/grub/grub.cfg
 EARLY
+cat "$REPO_ROOT/base/system/snapshot-grub.cfg" >> "$R/tmp/early.cfg"
 chroot "$R" grub-mkstandalone -O x86_64-efi -o /tmp/BOOTX64.EFI \
   --modules="part_gpt btrfs fat search search_label configfile linux normal serial terminal echo test gzio all_video efi_gop" \
   "boot/grub/grub.cfg=/tmp/early.cfg"
@@ -252,6 +256,12 @@ chroot "$R" mcopy -i /tmp/esp.img /tmp/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 mv "$R/tmp/esp.img" "$WORK/esp.img"
 rm -f "$R/tmp/early.cfg" "$R/tmp/BOOTX64.EFI"
 
+# No system root contains a live home. Stage 1 publishes this factory seed
+# in the permanent store before any service accepts a login.
+tar --numeric-owner --acls --xattrs -cpf "$R/.crowbar-factory-home.tar" -C "$R/home" .
+chmod 600 "$R/.crowbar-factory-home.tar"
+rm -rf "$R/home"
+mkdir -m 755 "$R/home"
 truncate -s "${ROOT_GIB}G" "$WORK/root.img"
 mkfs.btrfs -q -f -L "$ROOT_LABEL" --rootdir "$R" "$WORK/root.img"
 

@@ -40,12 +40,21 @@ are from before Void, and Base does not use them.
 
 ## Storage & Snapshots
 
-Open **Storage** in the sidebar for mounted volumes, available and total
-capacity, and the mounted Btrfs root and subvolume ID. Settings reads the
-kernel mount table with `findmnt` and checks the device IDs of `/` and
-`/home` as the desktop user. Refresh reads them again. On the current Base
-image, system files and `/home` share the top-level subvolume. This page is
-read-only. Snapshot inventory, creation, and rollback are tracked in #369.
+Open **Storage** to see mounted disks, free space, the Btrfs root and its
+read-only system snapshots. Each entry shows its creation time and the
+space Btrfs charges exclusively to it. Btrfs may temporarily have no size
+estimate while it rescans quotas.
+
+Enter a unique name and choose **Create snapshot…**, or choose **Restore…**
+beside the snapshot you want. Names start with a letter or digit and can
+also contain hyphens and underscores, up to 48 ASCII characters. In the
+terminal, authenticate with sudo if prompted, review the target, and type
+`yes` to confirm. Enter cancels. Studio Settings refreshes the inventory
+after the terminal closes.
+
+A staged restore takes effect at the next boot. The person's home stays
+mounted from its permanent subvolume, including changes made after staging.
+Older shared-home images can display storage usage but cannot stage a restore.
 
 ## Controls and preferences
 

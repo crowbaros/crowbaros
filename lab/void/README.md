@@ -197,3 +197,5 @@ It writes an entry and its SVG icon in the person's home, with the shell
 running, then in Dark and in Light opens the launcher, sees the shell read the
 person's entry, finds the entry's own icon on the first result, and starts it
 with Enter. Captures are in the run's directory, as `launcher-entries-*.png`.
+
+The focused `lab/void/desktop_check.py --only snapshots` check creates a named system snapshot, changes system and personal files, stages a restore and boots it. It checks that edits, additions and deletions in the person’s home all survive.

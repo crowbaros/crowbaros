@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: MIT
 
-use super::common::{message_card, page_header, tab_focus};
+use super::common::{message_card, page_action_button, page_header, tab_focus};
 use super::{SettingsPage, StorageCollector};
 use crate::Settings;
 use crate::async_state::AsyncState;
-use crate::storage::StorageReport;
+use crate::storage::{Action, StorageReport, valid_label};
 use crate::system_info::format_bytes;
 use crate::theme::Palette;
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, card, divider, section_header};
-use gpui::{Context, Div, FocusHandle, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TextInput, card, divider, section_header};
+use gpui::{Context, Div, Entity, FocusHandle, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 pub struct StoragePage {
     state: AsyncState<StorageReport>,
     collect: StorageCollector,
     refresh_focus: FocusHandle,
+    name: Entity<TextInput>,
+    create_focus: FocusHandle,
+    restore_focus: Vec<FocusHandle>,
 }
 
 impl StoragePage {
@@ -23,11 +26,85 @@ impl StoragePage {
             state: AsyncState::new(),
             collect,
             refresh_focus: tab_focus(cx),
+            name: cx.new(|cx| TextInput::new("Snapshot name", 48, cx)),
+            create_focus: tab_focus(cx),
+            restore_focus: Vec::new(),
         }
+    }
+
+    fn start(&mut self, action: Action, name: String, cx: &mut Context<Settings>) {
+        let Some(inventory) = self.state.value().and_then(|r| r.inventory.as_ref().ok()) else {
+            return;
+        };
+        if inventory.pending.is_some() || self.state.is_in_flight() {
+            return;
+        }
+        let exists = inventory.snapshots.iter().any(|s| s.label == name);
+        let reason = if !valid_label(&name) {
+            Some("Use 1–48 letters, digits, hyphens or underscores. Start with a letter or digit.")
+        } else if matches!(action, Action::Create) && exists {
+            Some("A snapshot already has this name.")
+        } else if matches!(action, Action::Rollback) && !exists {
+            Some("Refresh to see the available snapshots.")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            self.state.error = Some(reason.into());
+            cx.notify();
+            return;
+        }
+        self.state
+            .begin_mutation(format!("Confirm the request for '{name}' in the terminal."));
+        let collect = Arc::clone(&self.collect);
+        let task = cx.background_executor().spawn(async move {
+            let outcome = action.execute(&name);
+            (outcome, collect(), name)
+        });
+        cx.spawn(async move |this, cx| {
+            let (outcome, report, name) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.storage;
+                let status = match action {
+                    Action::Create => format!("Created '{name}'."),
+                    Action::Rollback => format!("Rollback to '{name}' is staged for the next boot."),
+                };
+                match report {
+                    Ok(report) => page
+                        .state
+                        .finish_mutation_ok(report, if outcome.is_ok() { status } else { String::new() }),
+                    Err(e) => page
+                        .state
+                        .finish_mutation_err(e, if outcome.is_ok() { status } else { String::new() }),
+                }
+                if let Err(e) = outcome {
+                    page.state.error = Some(e);
+                } else if matches!(action, Action::Create) {
+                    page.name.update(cx, |input, cx| input.clear(cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }
 
 impl SettingsPage for StoragePage {
+    fn blocks_close(&self) -> bool {
+        self.state.busy
+    }
+
+    fn prepare_render(&mut self, p: Palette, cx: &mut Context<Settings>) {
+        let inventory = self.state.value().and_then(|r| r.inventory.as_ref().ok());
+        let count = inventory.map_or(0, |i| i.snapshots.len());
+        self.restore_focus.resize_with(count, || tab_focus(cx));
+        self.name.update(cx, |input, _| {
+            input.set_palette(p);
+            input.set_disabled(self.state.is_in_flight() || inventory.is_none_or(|i| i.pending.is_some()));
+        });
+    }
+
     fn on_enter(&mut self, cx: &mut Context<Settings>) {
         self.refresh(cx);
     }
@@ -36,6 +113,7 @@ impl SettingsPage for StoragePage {
         if !self.state.begin_refresh() {
             return false;
         }
+        self.state.status.clear();
         let collect = Arc::clone(&self.collect);
         let task = cx.background_executor().spawn(async move { collect() });
         cx.notify();
@@ -62,6 +140,9 @@ impl SettingsPage for StoragePage {
     }
 
     fn footer_status(&self) -> String {
+        if !self.state.status.is_empty() {
+            return self.state.status.clone();
+        }
         if self.state.is_loading() {
             "Reading storage…".into()
         } else if let Some(report) = self.state.value() {
@@ -85,7 +166,7 @@ impl SettingsPage for StoragePage {
             "storage-refresh",
             &self.refresh_focus,
             self.state.is_loading(),
-            false,
+            self.state.busy,
             None,
             p,
             window,
@@ -117,6 +198,71 @@ impl SettingsPage for StoragePage {
                 .text_color(rgb(p.muted))
                 .child(report.snapshot_status()),
         );
+        match &report.inventory {
+            Err(reason) => snapshots = snapshots.child(reason.clone()),
+            Ok(inventory) => {
+                let enabled = !self.state.is_in_flight() && inventory.pending.is_none();
+                if let Some(name) = &inventory.pending {
+                    snapshots = snapshots.child(format!("Next boot: restore '{name}'. Your home will be preserved."));
+                }
+                snapshots = snapshots.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(self.name.clone()))
+                        .child(page_action_button(
+                            "snapshot-create",
+                            &self.create_focus,
+                            "Create snapshot…",
+                            p,
+                            window,
+                            true,
+                            enabled,
+                            |this, _, cx| {
+                                let name = this.pages.storage.name.read(cx).text().to_owned();
+                                this.pages.storage.start(Action::Create, name, cx);
+                            },
+                            cx,
+                        )),
+                );
+                if inventory.snapshots.is_empty() {
+                    snapshots = snapshots.child("No system snapshots yet.");
+                }
+                for (index, snapshot) in inventory.snapshots.iter().enumerate() {
+                    let name = snapshot.label.clone();
+                    let size = snapshot
+                        .exclusive_bytes
+                        .map_or_else(|| "Size delta unavailable".into(), |n| format!("{n} bytes exclusive"));
+                    snapshots = snapshots.child(divider(p)).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div().flex().flex_col().child(name.clone()).child(
+                                    div()
+                                        .text_color(rgb(p.muted))
+                                        .text_size(px(TEXT_LABEL))
+                                        .child(format!("{} · {size}", snapshot.created)),
+                                ),
+                            )
+                            .child(page_action_button(
+                                ("snapshot-restore", index),
+                                &self.restore_focus[index],
+                                "Restore…",
+                                p,
+                                window,
+                                false,
+                                enabled,
+                                move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
+                                cx,
+                            )),
+                    );
+                }
+            }
+        }
         let mut mounts = card(p).p_4().gap_2().child(section_header("Mounted volumes", None, p));
         for volume in &report.volumes {
             let capacity = match (volume.avail, volume.size) {
