@@ -1015,3 +1015,44 @@ fn opening_the_picker_again_asks_again_for_what_could_not_be_had() {
     assert_eq!(fetches(&second), 1);
     assert!(ctrl.state().modes_error.is_none());
 }
+
+#[test]
+fn the_drawer_learns_where_home_is_once_a_connection_so_folders_show_under_it() {
+    let mut ctrl = connected_controller();
+    let opened = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let asks = |effects: &[AgentEffect]| {
+        effects
+            .iter()
+            .filter(|e| matches!(e, AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: None })))
+            .count()
+    };
+    assert_eq!(asks(&opened), 1);
+    // Not again while the answer is on its way, nor once it has come.
+    assert_eq!(asks(&ctrl.handle_intent(AgentIntent::Action(ThreadAction::New))), 0);
+    let _ = ctrl.handle_event(AgentEvent::Dirs(DirListing {
+        path: "/home/crowbar".into(),
+        home: "/home/crowbar".into(),
+        parent: Some("/home".into()),
+        entries: Vec::new(),
+    }));
+    assert_eq!(ctrl.project().browse_home.as_deref(), Some("/home/crowbar"));
+    // A list that was not asked for by the project popup opens nothing.
+    assert!(!ctrl.project_form_open());
+    assert!(ctrl.project().browse_dir.is_none());
+    assert_eq!(asks(&ctrl.handle_intent(AgentIntent::Action(ThreadAction::List))), 0);
+
+    // The answer counts when it comes with the drawer put away, too.
+    let mut away = connected_controller();
+    let _ = away.handle_event(AgentEvent::Dirs(DirListing {
+        path: "/home/crowbar".into(),
+        home: "/home/crowbar".into(),
+        parent: Some("/home".into()),
+        entries: Vec::new(),
+    }));
+    assert_eq!(away.project().browse_home.as_deref(), Some("/home/crowbar"));
+    assert_eq!(asks(&away.handle_intent(AgentIntent::DrawerOpened)), 0);
+    // Put away and summoned again, the drawer still knows.
+    let _ = away.handle_intent(AgentIntent::DrawerClosed);
+    assert_eq!(asks(&away.handle_intent(AgentIntent::DrawerOpened)), 0);
+    assert_eq!(away.project().browse_home.as_deref(), Some("/home/crowbar"));
+}

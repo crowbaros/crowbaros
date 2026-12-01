@@ -213,7 +213,11 @@ historical behavior evidence, not a current Fedora workflow.
   thread's Model, the modes, a switch for free hosted Models, and **Sign
   in**. A pick there sets the thread as `/model`, `/effort`, and `/mode` do,
   and leaves what the message box holds. Escape, the control again, or a
-  click anywhere else puts the picker away. A thread in full access, which
+  click anywhere else puts the picker away. Tab moves through its
+  providers, Models, effort levels, and modes, and Enter picks the one the
+  keyboard is on. Its lists are no taller than the surface has room for,
+  and scroll past that. The picker shows over a list a slash in the
+  message box would bring up. A thread in full access, which
   asks nothing for what the person's account can do, shows its mode in the
   warning colour with a mark, in the box and in the picker. While a turn works, a message sent from
   the box goes into that turn where the thread's harness can take one, as
@@ -274,7 +278,7 @@ historical behavior evidence, not a current Fedora workflow.
   Thread navigation adds `new-thread`, `threads`,
   `thread:<id>`, `cancel-delete`, and `confirm-delete`. The project popup adds
   `project-source:new`, `project-source:folder`, `project-back`,
-  `project-search`, `project-name`, `confirm-make-project`,
+  `project-close`, `project-search`, `project-name`, `confirm-make-project`,
   `project-dir:<path>`, and `project-use-folder`. A control scrolled
   out of view is left out, but for a thread in the list beside the thread.
   While the surface is a window, `popped_out` is true, `drawer_output` is
@@ -301,11 +305,17 @@ historical behavior evidence, not a current Fedora workflow.
   field that narrows them. **New project** asks for a name and makes the
   folder in `~/Projects`, saying where before it does. **Local folder** lists
   the folders Lever can see, from `~/Projects`, to look through and narrow by
-  name, and **Use this folder** makes the thread's project the folder shown,
+  name. A path typed in full there, from `/` or from `~`, is one row that
+  goes to it, which reaches a hidden folder and one past the most Lever
+  lists. The row the keys are on is kept in view. **Use this folder** makes the thread's project the folder shown,
   with nothing inside it changed. Up, Down, and Enter move through and take a
-  way; Enter makes the named project; Escape goes back a step, and out of
-  the popup from its first; a click outside it closes it. The popup offers no
-  places up front.
+  way; Enter makes the named project; in the list of folders Up and Down move,
+  Enter opens the folder they are on, and Ctrl+Enter uses the folder shown;
+  Escape goes back a step, and out of the popup from its first; its close
+  control or a click outside it closes it. The popup offers no places up
+  front.
+- A folder under the person's home shows as `~`. Lever says where home is
+  with any list of folders, so the shell asks for one as it connects.
 - `/archive` hides a thread but keeps its record. `/delete` asks for
   confirmation; Escape cancels that confirmation. Stop active work before
   deleting it. Lever requests harness session deletion, and explains when the

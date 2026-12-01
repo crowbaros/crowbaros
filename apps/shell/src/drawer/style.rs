@@ -35,7 +35,7 @@ pub(crate) const GUTTER: f32 = 16.;
 pub(crate) const WIDE_FROM: f32 = 760.;
 pub(crate) const SIDEBAR_WIDTH: f32 = 288.;
 /// The widest a thread's column grows, so lines stay readable.
-pub(crate) const COLUMN_MAX: f32 = 760.;
+pub(crate) const COLUMN_MAX: f32 = 680.;
 
 /// How the drawer lays out at a width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

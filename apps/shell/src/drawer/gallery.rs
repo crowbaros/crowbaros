@@ -417,7 +417,7 @@ fn turn(number: u64, message: &str, answer: &str, state: TurnState, ago: (i64, i
 }
 
 fn answers() -> Vec<RequestAnswer> {
-    [("once", "Allow once"), ("always", "Always allow"), ("reject", "Reject")]
+    [("once", "Allow once"), ("always", "Always allow"), ("no", "Reject")]
         .into_iter()
         .map(|(answer, name)| RequestAnswer {
             answer: answer.into(),
@@ -747,6 +747,17 @@ fn threads(front: &str) -> AgentEvent {
     }
 }
 
+/// What Lever says of the person's home when the drawer asks, as it does
+/// on each connection.
+fn home() -> AgentEvent {
+    AgentEvent::Dirs(DirListing {
+        path: HOME.into(),
+        home: HOME.into(),
+        parent: Some("/home".into()),
+        entries: Vec::new(),
+    })
+}
+
 fn dirs() -> AgentEvent {
     // Lever lists the nearest folder that exists: for a project to be made
     // in ~/Projects, that is ~/Projects.
@@ -775,6 +786,7 @@ fn scene(name: &str) -> Scene {
         let front = if thread.working { "working" } else { "done" };
         vec![
             connected(Some(thread)),
+            home(),
             threads(front),
             offer(),
             efforts(),
@@ -795,7 +807,7 @@ fn scene(name: &str) -> Scene {
             then: vec![action(ThreadAction::List)],
         },
         "empty" => Scene {
-            events: vec![connected(None), threads("working"), offer()],
+            events: vec![connected(None), home(), threads("working"), offer()],
             then: vec![action(ThreadAction::New)],
         },
         "first-run" => Scene {

@@ -1,0 +1,81 @@
+--- a/src/text_system/line.rs
++++ b/src/text_system/line.rs
+@@ -472,11 +472,11 @@
+                         if glyph_origin.x == background_origin.x {
+                             background_origin.x -= max_glyph_size.width.half()
+                         }
+-                        window.paint_quad(fill(
+-                            Bounds {
+-                                origin: *background_origin,
+-                                size: size(glyph_origin.x - background_origin.x, line_height),
+-                            },
++                        window.paint_quad(run_background(
++                            *background_origin,
++                            glyph_origin.x - background_origin.x,
++                            line_height,
++                            layout,
+                             *background_color,
+                         ));
+                         background_origin.x = origin.x;
+@@ -532,11 +532,11 @@
+                     if background_origin.x == glyph_origin.x {
+                         background_origin.x -= max_glyph_size.width.half();
+                     };
+-                    window.paint_quad(fill(
+-                        Bounds {
+-                            origin: background_origin,
+-                            size: size(width, line_height),
+-                        },
++                    window.paint_quad(run_background(
++                        background_origin,
++                        width,
++                        line_height,
++                        layout,
+                         background_color,
+                     ));
+                 }
+@@ -554,11 +554,11 @@
+             if last_line_end_x == background_origin.x {
+                 background_origin.x -= max_glyph_size.width.half()
+             };
+-            window.paint_quad(fill(
+-                Bounds {
+-                    origin: background_origin,
+-                    size: size(last_line_end_x - background_origin.x, line_height),
+-                },
++            window.paint_quad(run_background(
++                background_origin,
++                last_line_end_x - background_origin.x,
++                line_height,
++                layout,
+                 background_color,
+             ));
+         }
+@@ -567,6 +567,27 @@
+     })
+ }
+ 
++/// The quad behind a run that has a background: as tall as the line's letters, not as the
++/// whole line, so that it does not join the same run's background on the line under it.
++fn run_background(
++    origin: Point<Pixels>,
++    width: Pixels,
++    line_height: Pixels,
++    layout: &LineLayout,
++    color: Hsla,
++) -> crate::PaintQuad {
++    let height = (layout.ascent + layout.descent).min(line_height);
++    let above = ((line_height - height) / 2.).floor();
++    fill(
++        Bounds {
++            origin: point(origin.x, origin.y + above),
++            size: size(width, height),
++        },
++        color,
++    )
++    .corner_radii(px(3.))
++}
++
+ fn aligned_origin_x(
+     origin: Point<Pixels>,
+     align_width: Pixels,

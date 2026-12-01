@@ -25,7 +25,7 @@ pub enum ActState {
 impl ActState {
     pub fn label(self) -> &'static str {
         match self {
-            ActState::Pending => "Pending",
+            ActState::Pending => "Waiting",
             ActState::Working => "Working…",
             ActState::Done => "Done",
             ActState::Failed => "Failed",
