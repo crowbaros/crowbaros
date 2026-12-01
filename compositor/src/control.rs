@@ -56,6 +56,8 @@ pub const VERSION: u32 = 1;
 pub const MAX_FRAME: usize = 4096;
 /// The most reply bytes that may wait for a connection that does not read.
 pub const MAX_PENDING: usize = 1024 * 1024;
+/// Larger pending reply budget for the Agent socket so base64 PNG replies fit.
+pub const AGENT_MAX_PENDING: usize = 8 * 1024 * 1024;
 /// How many control connections the shell may hold at once.
 pub const MAX_CONNECTIONS: usize = 4;
 
@@ -94,6 +96,8 @@ pub(crate) struct ControlConnection {
     writing: bool,
     /// The snapshot it was last sent as an event.
     told: Option<String>,
+    /// The active allowances JSON it was last sent as a `shares_changed` event.
+    told_shares: String,
     /// What it is sent while its `lock` waits for the displays to show the
     /// session locked, from that `lock`'s reply on, and the timer that ends
     /// the wait (see `lock.rs`).
@@ -124,7 +128,7 @@ pub fn window_id(surface: SurfaceId) -> String {
     format!("0x{surface:x}")
 }
 
-fn parse_window_id(text: &str) -> Option<SurfaceId> {
+pub(crate) fn parse_window_id(text: &str) -> Option<SurfaceId> {
     let digits = text.strip_prefix("0x")?;
     (!digits.is_empty() && digits.len() <= 16)
         .then(|| u64::from_str_radix(digits, 16).ok())
@@ -235,6 +239,7 @@ impl State {
                     output: Vec::new(),
                     writing: false,
                     told: None,
+                    told_shares: "[]".to_string(),
                     held: None,
                 },
             );
@@ -297,13 +302,15 @@ impl State {
             let kind = connection.kind;
             let reply = match std::str::from_utf8(&message) {
                 Ok(text) => match kind {
-                    ChannelKind::Shell => self.control_request(id, text),
-                    ChannelKind::Authority => self.authority_request(id, text),
-                    ChannelKind::Agent => self.agent_request(text),
+                    ChannelKind::Shell => Some(self.control_request(id, text)),
+                    ChannelKind::Authority => Some(self.authority_request(id, text)),
+                    ChannelKind::Agent => self.agent_request(id, text),
                 },
-                Err(_) => error_reply("the request is not UTF-8"),
+                Err(_) => Some(error_reply("the request is not UTF-8")),
             };
-            self.send_control(id, &reply);
+            if let Some(reply) = reply {
+                self.send_control(id, &reply);
+            }
         }
         if !close {
             close = !self.flush_control(id);
@@ -338,15 +345,16 @@ impl State {
         result.map_or_else(|message| error_reply(&message), |()| ok_reply())
     }
 
-    /// A request on the Harness's connection (ADR 0035).
-    fn agent_request(&mut self, request: &str) -> String {
+    /// A request on the Harness's connection (ADR 0035, ADR 0044). Returns
+    /// `None` when the reply waits on an asynchronous Wayland selection read.
+    fn agent_request(&mut self, id: u64, request: &str) -> Option<String> {
         let parsed = match parse_object(request) {
             Ok(parsed) => parsed,
-            Err(error) => return error_reply(&format!("not a request: {error}")),
+            Err(error) => return Some(error_reply(&format!("not a request: {error}"))),
         };
         let op = match parsed.get("op") {
             Some(Value::String(op)) => op.clone(),
-            _ => return error_reply("a request names its op"),
+            _ => return Some(error_reply("a request names its op")),
         };
         let only = |fields: &[&str]| -> Result<(), String> {
             match parsed
@@ -357,11 +365,39 @@ impl State {
                 None => Ok(()),
             }
         };
-        let result = match op.as_str() {
-            "snapshot" => only(&[]).map(|()| self.agent_snapshot_reply()),
-            _ => Err(format!("the Harness channel has no op {op:?}")),
-        };
-        result.unwrap_or_else(|message| error_reply(&message))
+        match op.as_str() {
+            "snapshot" => Some(
+                only(&[])
+                    .map(|()| self.agent_snapshot_reply())
+                    .unwrap_or_else(|message| error_reply(&message)),
+            ),
+            "read_clipboard" => match only(&["thread", "include_selection"]) {
+                Ok(()) => self.agent_read_clipboard(id, &parsed),
+                Err(message) => Some(error_reply(&message)),
+            },
+            "read_selection" => match only(&["thread"]) {
+                Ok(()) => self.agent_read_selection(id, &parsed),
+                Err(message) => Some(error_reply(&message)),
+            },
+            "revoke_thread_shares" => Some(
+                only(&["thread"])
+                    .and_then(|()| self.agent_revoke_thread_shares(&parsed))
+                    .unwrap_or_else(|message| error_reply(&message)),
+            ),
+            _ => Some(error_reply(&format!("the Harness channel has no op {op:?}"))),
+        }
+    }
+
+    /// Sends and flushes a deferred reply to an Agent connection once an
+    /// asynchronous clipboard or primary selection read finishes.
+    pub(crate) fn finish_agent_async_reply(&mut self, id: u64, reply: &str) {
+        if !self.controls.connections.contains_key(&id) {
+            return;
+        }
+        self.send_control(id, reply);
+        if !self.flush_control(id) {
+            self.close_control(id);
+        }
     }
 
     /// The desktop context snapshot for the Harness: the workspace, the window
@@ -487,6 +523,23 @@ impl State {
                 self.close_control(id);
             }
         }
+        let shares = self.shares.allowances_json();
+        let share_ids: Vec<u64> = self
+            .controls
+            .connections
+            .iter()
+            .filter(|(_, connection)| connection.hears_events() && connection.told_shares != shares)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in share_ids {
+            self.send_control(id, &format!(r#"{{"event":"shares_changed","allowances":{shares}}}"#));
+            if let Some(connection) = self.controls.connections.get_mut(&id) {
+                connection.told_shares = shares.clone();
+            }
+            if !self.flush_control(id) {
+                self.close_control(id);
+            }
+        }
     }
 
     /// Queues a message for a connection, as one frame: behind its held
@@ -591,7 +644,12 @@ impl State {
             }
         }
         let held = connection.held.as_ref().map_or(0, |(held, _)| held.len());
-        if connection.output.len() + held > MAX_PENDING {
+        let max_pending = if connection.kind == ChannelKind::Agent {
+            AGENT_MAX_PENDING
+        } else {
+            MAX_PENDING
+        };
+        if connection.output.len() + held > max_pending {
             log::warning!("closed a control connection that reads no replies");
             return false;
         }
@@ -614,6 +672,9 @@ impl State {
             self.event_loop.remove(connection.stream.as_fd());
             if let Some((_, timer)) = connection.held {
                 self.event_loop.cancel_timer(timer);
+            }
+            if connection.kind == ChannelKind::Agent {
+                self.shares_agent_disconnected(id);
             }
             log::info!("{} disconnected id={id}", connection.kind.label());
         }
@@ -672,6 +733,16 @@ impl State {
             "unfocus_agent" => only(&[], &request)
                 .and_then(|()| self.unfocus_agent())
                 .map(|()| ok_reply()),
+            "grant_share" => only(&["thread", "kind", "scope", "target"], &request)
+                .and_then(|()| self.control_grant_share(&request))
+                .map(|()| ok_reply()),
+            "revoke_share" => only(&["thread", "kind", "target"], &request)
+                .and_then(|()| self.control_revoke_share(&request))
+                .map(|()| ok_reply()),
+            "bind_share" => only(&["from", "thread"], &request)
+                .and_then(|()| self.control_bind_share(&request))
+                .map(|()| ok_reply()),
+            "list_shares" => only(&[], &request).map(|()| self.control_list_shares_reply()),
             "set_theme" => only(&["focused", "unfocused", "background"], &request).and_then(|()| {
                 let color = |name: &str| -> Result<u32, String> {
                     match request.get(name) {
@@ -992,4 +1063,12 @@ fn ok_reply() -> String {
 
 fn error_reply(message: &str) -> String {
     format!("{{\"reply\":\"error\",\"message\":{}}}", quote(message))
+}
+
+pub(crate) fn error_reply_with_code(code: &str, message: &str) -> String {
+    format!(
+        "{{\"reply\":\"error\",\"code\":{},\"message\":{}}}",
+        quote(code),
+        quote(message)
+    )
 }

@@ -24,6 +24,7 @@ use crate::{
     State,
     client::{ClientId, ObjectKind, ProtocolError},
     log,
+    shares::InputSource,
     surface::{Role, SurfaceId},
 };
 
@@ -453,7 +454,15 @@ impl State {
     /// with its release. Super is the physical key, whatever the keymap
     /// says.
     pub fn handle_key(&mut self, key: u32, pressed: bool, time: u32) {
-        self.input_seen();
+        self.handle_key_from(InputSource::Human, key, pressed, time);
+    }
+
+    /// Like [`State::handle_key`], tagging whether the event came from a real
+    /// human input device or synthetic Agent input (ADR 0044).
+    pub fn handle_key_from(&mut self, source: InputSource, key: u32, pressed: bool, time: u32) {
+        if source == InputSource::Human {
+            self.input_seen();
+        }
         // Super tapped alone, with no other key or button between its press
         // and its release, asks the shell for its launcher.
         if SUPER.contains(&key) {
@@ -515,8 +524,10 @@ impl State {
             .as_mut()
             .is_some_and(|keyboard| keyboard.update(key + 8, pressed));
         let Some(focus) = self.seat.keyboard_focus else {
+            self.note_seat_input(source, None, pressed);
             return;
         };
+        self.note_seat_input(source, Some(focus), pressed);
         let Some(client_id) = self.surfaces.get(&focus).map(|surface| surface.client) else {
             return;
         };
@@ -818,7 +829,15 @@ impl State {
     /// with no other button held gives the keyboard to what is under the
     /// pointer.
     pub fn pointer_button(&mut self, button: u32, pressed: bool, time: u32) {
-        self.input_seen();
+        self.pointer_button_from(InputSource::Human, button, pressed, time);
+    }
+
+    /// Like [`State::pointer_button`], tagging whether the button came from a
+    /// real human pointer or synthetic Agent input (ADR 0044).
+    pub fn pointer_button_from(&mut self, source: InputSource, button: u32, pressed: bool, time: u32) {
+        if source == InputSource::Human {
+            self.input_seen();
+        }
         if pressed {
             self.seat.super_alone = false;
         }
@@ -875,6 +894,7 @@ impl State {
         } else {
             self.seat.buttons.retain(|held| *held != button);
         }
+        self.note_seat_input(source, self.seat.pointer_focus.map(|(s, _)| s), pressed);
         if let Some((surface, _)) = self.seat.pointer_focus {
             let state = if pressed {
                 wl_pointer::button_state::PRESSED

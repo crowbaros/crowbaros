@@ -328,6 +328,7 @@ impl State {
         }
         if !has_buffer {
             self.drop_focus_from(surface);
+            self.shares_agent_surface_check();
         } else if focus_changed {
             if !takes_keys && self.seat.desktop_keyboard_focus == Some(surface) {
                 self.seat.desktop_keyboard_focus = None;
@@ -460,6 +461,7 @@ impl State {
             surface.role = Role::None;
         }
         self.drop_focus_from(surface);
+        self.shares_agent_surface_check();
         self.forget_popups_of(surface);
         self.arrange(layer.output);
         self.queue_redraw(layer.output);
@@ -478,6 +480,7 @@ impl State {
         }
         self.drag_surface_unmapped(surface);
         self.drop_focus_from(surface);
+        self.shares_agent_surface_check();
     }
 
     /// The part of an output that the shell's layers have not reserved, on

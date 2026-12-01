@@ -31,16 +31,16 @@ pub(crate) type PrimaryOfferId = u64;
 
 #[derive(Debug)]
 pub(crate) struct PrimarySource {
-    client: ClientId,
-    object: u32,
-    mime_types: Vec<String>,
+    pub(crate) client: ClientId,
+    pub(crate) object: u32,
+    pub(crate) mime_types: Vec<String>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct PrimarySelections {
-    sources: HashMap<PrimarySourceId, PrimarySource>,
+    pub(crate) sources: HashMap<PrimarySourceId, PrimarySource>,
     /// The primary selection.
-    selection: Option<PrimarySourceId>,
+    pub(crate) selection: Option<PrimarySourceId>,
     /// Each offer, and the source it offers.
     offers: HashMap<PrimaryOfferId, (ClientId, PrimarySourceId)>,
     next: u64,

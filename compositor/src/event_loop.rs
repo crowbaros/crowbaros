@@ -45,6 +45,8 @@ pub enum Token {
     AgentListener,
     /// A bounded text selection read for the shell.
     Clipboard,
+    /// An asynchronous clipboard or primary selection read for the Agent socket.
+    AgentShareRead(u64),
 }
 
 impl Token {
@@ -60,6 +62,7 @@ impl Token {
             Token::AuthorityListener => (10, 0),
             Token::AgentListener => (11, 0),
             Token::Clipboard => (12, 0),
+            Token::AgentShareRead(id) => (13, id),
         };
         debug_assert!(value < 1 << 56);
         (kind << 56) | value
@@ -78,6 +81,7 @@ impl Token {
             10 => Token::AuthorityListener,
             11 => Token::AgentListener,
             12 => Token::Clipboard,
+            13 => Token::AgentShareRead(value),
             _ => return None,
         })
     }
@@ -104,6 +108,8 @@ pub enum TimerKey {
     IdleLock,
     /// A clipboard source did not finish in time.
     Clipboard(u64),
+    /// An agent clipboard or primary selection read did not finish in time.
+    AgentShareRead(u64),
     /// A control connection's `lock` has waited long enough for the
     /// displays to show the session locked (see `lock.rs`).
     LockShown(u64),

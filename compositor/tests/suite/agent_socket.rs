@@ -423,3 +423,400 @@ fn the_harness_snapshot_reports_null_pointer_display_with_no_outputs() {
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
     assert!(snap.contains(r#""pointer_display":null"#), "{snap}");
 }
+
+fn open_agent_drawer(
+    compositor: &Compositor,
+    shell_control: &mut Control,
+) -> (crowbar_probe::Client, crowbar_probe::LayerWindow) {
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+    let drawer = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: AGENT_NAMESPACE,
+                size: (400, 0),
+                anchor: TOP | BOTTOM | RIGHT,
+                exclusive_zone: -1,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_2030,
+        )
+        .unwrap();
+    assert_eq!(shell_control.ask(r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    shell.roundtrip().unwrap();
+    (shell, drawer)
+}
+
+fn set_clipboard_source(client: &mut crowbar_probe::Client, mime_type: &str) -> u32 {
+    use fulcrum_wire::{
+        ObjectId,
+        protocol::wayland::{wl_data_device, wl_data_device_manager, wl_data_source, wl_seat},
+    };
+    let manager = client.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let seat = client.bind(wl_seat::NAME, 7).unwrap();
+    let device = client.new_id(wl_data_device::NAME);
+    client
+        .request(
+            manager,
+            wl_data_device_manager::Request::GetDataDevice {
+                id: device,
+                seat: ObjectId(seat),
+            },
+        )
+        .unwrap();
+    let source = client.new_id(wl_data_source::NAME);
+    client
+        .request(
+            manager,
+            wl_data_device_manager::Request::CreateDataSource { id: source },
+        )
+        .unwrap();
+    client
+        .request(
+            source.0,
+            wl_data_source::Request::Offer {
+                mime_type: mime_type.into(),
+            },
+        )
+        .unwrap();
+    client
+        .request(
+            device.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(source.0)),
+                serial: 0,
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    source.0
+}
+
+fn set_primary_source(client: &mut crowbar_probe::Client, mime_type: &str) -> u32 {
+    use fulcrum_wire::{
+        ObjectId,
+        protocol::{
+            primary_selection_unstable_v1::{
+                zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1,
+                zwp_primary_selection_source_v1,
+            },
+            wayland::wl_seat,
+        },
+    };
+    let manager = client.bind(zwp_primary_selection_device_manager_v1::NAME, 1).unwrap();
+    let seat = client.bind(wl_seat::NAME, 7).unwrap();
+    let device = client.new_id(zwp_primary_selection_device_v1::NAME);
+    client
+        .request(
+            manager,
+            zwp_primary_selection_device_manager_v1::Request::GetDevice {
+                id: device,
+                seat: ObjectId(seat),
+            },
+        )
+        .unwrap();
+    let source = client.new_id(zwp_primary_selection_source_v1::NAME);
+    client
+        .request(
+            manager,
+            zwp_primary_selection_device_manager_v1::Request::CreateSource { id: source },
+        )
+        .unwrap();
+    client
+        .request(
+            source.0,
+            zwp_primary_selection_source_v1::Request::Offer {
+                mime_type: mime_type.into(),
+            },
+        )
+        .unwrap();
+    client
+        .request(
+            device.0,
+            zwp_primary_selection_device_v1::Request::SetSelection {
+                source: Some(ObjectId(source.0)),
+                serial: 0,
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    source.0
+}
+
+fn ask_reply(control: &mut Control, request: &str) -> String {
+    control.send(request);
+    loop {
+        let msg = control.message();
+        if msg.starts_with(r#"{"reply":"#) {
+            return msg;
+        }
+    }
+}
+
+fn serve_next_send(client: &mut crowbar_probe::Client, source: u32, payload: &[u8]) {
+    use fulcrum_wire::Arg;
+    let fd = loop {
+        client.events.clear();
+        client.roundtrip().unwrap();
+        if let Some(fd) = client.events.iter().find_map(|ev| {
+            if ev.object == source && ev.name == "send" {
+                match ev.args.as_slice() {
+                    [Arg::String(_), Arg::Fd(fd)] => Some(fd.try_clone().unwrap()),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }) {
+            break fd;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    client.events.clear();
+    let mut file = std::fs::File::from(fd);
+    let _ = file.write_all(payload);
+}
+
+#[test]
+fn share_grants_require_real_human_input_on_the_agents_surface() {
+    use crowbar_compositor::InputSource;
+    const BTN_LEFT: u32 = 0x110;
+    const KEY_ENTER: u32 = 28;
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let _app = open_window(&compositor, "foot", "work");
+
+    // Without the Agent's surface mapped, granting fails.
+    let err = shell_control.ask(r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once"}"#);
+    assert!(err.starts_with(r#"{"reply":"error","#), "{err}");
+
+    let (_shell, _drawer) = open_agent_drawer(&compositor, &mut shell_control);
+
+    // Without recent human input on the Agent's surface, granting fails.
+    let err = shell_control.ask(r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once"}"#);
+    assert!(err.starts_with(r#"{"reply":"error","#), "{err}");
+
+    // Synthetic Agent pointer and keyboard input on the Agent's surface are rejected.
+    compositor.pointer(1100, 300);
+    compositor.with(|state| {
+        state.pointer_button_from(InputSource::Agent, BTN_LEFT, true, 1);
+        state.pointer_button_from(InputSource::Agent, BTN_LEFT, false, 2);
+        state.handle_key_from(InputSource::Agent, KEY_ENTER, true, 3);
+        state.handle_key_from(InputSource::Agent, KEY_ENTER, false, 4);
+    });
+    let err = shell_control.ask(r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once"}"#);
+    assert!(
+        err.starts_with(r#"{"reply":"error","#),
+        "synthetic Agent input must not authorize grant_share: {err}"
+    );
+
+    // Real human pointer click on the Agent's surface authorizes grant_share.
+    compositor.with(|state| {
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 10);
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 11);
+    });
+    assert_eq!(
+        shell_control.ask(r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once"}"#),
+        r#"{"reply":"ok"}"#
+    );
+
+    // Real human click outside the Agent's surface clears verification.
+    compositor.pointer(100, 100);
+    compositor.with(|state| {
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 20);
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 21);
+    });
+    let err = shell_control.ask(r#"{"op":"grant_share","thread":"t-2","kind":"clipboard","scope":"once"}"#);
+    assert!(err.starts_with(r#"{"reply":"error","#), "{err}");
+
+    // Focus back to Agent's surface + real human keyboard press authorizes grant_share.
+    assert_eq!(shell_control.ask(r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_ENTER, true, 30);
+        state.handle_key_from(InputSource::Human, KEY_ENTER, false, 31);
+    });
+    assert_eq!(
+        shell_control.ask(r#"{"op":"grant_share","thread":"t-2","kind":"clipboard","scope":"allowance"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    // Agent socket itself cannot grant shares.
+    let agent_grant = agent.ask(r#"{"op":"grant_share","thread":"t-3","kind":"clipboard","scope":"once"}"#);
+    assert!(agent_grant.starts_with(r#"{"reply":"error","#), "{agent_grant}");
+}
+
+#[test]
+fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
+    use crowbar_compositor::InputSource;
+    const KEY_ENTER: u32 = 28;
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let mut app = open_window(&compositor, "foot", "work");
+    let clip_source = set_clipboard_source(&mut app, "text/plain;charset=utf-8");
+    let prim_source = set_primary_source(&mut app, "text/plain;charset=utf-8");
+
+    // Without a share, both read_clipboard and read_selection are refused.
+    let denied = agent.ask(r#"{"op":"read_clipboard","thread":"t-1"}"#);
+    assert!(denied.contains(r#""code":"not_shared""#), "{denied}");
+    let denied_sel = agent.ask(r#"{"op":"read_selection","thread":"t-1"}"#);
+    assert!(denied_sel.contains(r#""code":"not_shared""#), "{denied_sel}");
+
+    let (_shell, _drawer) = open_agent_drawer(&compositor, &mut shell_control);
+    let human_key = || {
+        compositor.with(|state| {
+            state.handle_key_from(InputSource::Human, KEY_ENTER, true, 1);
+            state.handle_key_from(InputSource::Human, KEY_ENTER, false, 2);
+        });
+    };
+
+    // Grant once on a pending thread key -> read_clipboard(include_selection: true)
+    // returns both clipboard and primary selection and consumes the one-shot grant.
+    human_key();
+    assert_eq!(
+        shell_control.ask(r#"{"op":"grant_share","thread":"pending:abc","kind":"clipboard","scope":"once"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    agent.send(r#"{"op":"read_clipboard","thread":"pending:abc","include_selection":true}"#);
+    serve_next_send(&mut app, clip_source, b"copied text");
+    serve_next_send(&mut app, prim_source, b"highlighted text");
+    let reply = agent.message();
+    assert!(reply.contains(r#""reply":"clipboard""#), "{reply}");
+    assert!(reply.contains(r#""text":"copied text""#), "{reply}");
+    assert!(reply.contains(r#""selection":{"empty":false,"#), "{reply}");
+    assert!(reply.contains(r#""text":"highlighted text""#), "{reply}");
+    assert!(reply.contains(r#""truncated":false"#), "{reply}");
+
+    // Second read on the consumed once share is refused.
+    let after_once = agent.ask(r#"{"op":"read_clipboard","thread":"pending:abc"}"#);
+    assert!(after_once.contains(r#""code":"not_shared""#), "{after_once}");
+
+    // Grant allowance on pending:def, then bind_share to t-1.
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"grant_share","thread":"pending:def","kind":"clipboard","scope":"allowance"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"bind_share","from":"pending:def","thread":"t-1"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let listed = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(listed.contains(r#""thread":"t-1","kind":"clipboard""#), "{listed}");
+    assert!(!listed.contains("pending:def"), "{listed}");
+
+    // Oversized UTF-8 text (> 64 KiB) is truncated cleanly with truncated:true.
+    let big = "a".repeat(70 * 1024);
+    agent.send(r#"{"op":"read_clipboard","thread":"t-1"}"#);
+    serve_next_send(&mut app, clip_source, big.as_bytes());
+    let big_reply = agent.message();
+    assert!(big_reply.contains(r#""bytes":65536"#), "{big_reply}");
+    assert!(big_reply.contains(r#""truncated":true"#), "{big_reply}");
+
+    // Allowance also unlocks read_selection repeatedly.
+    agent.send(r#"{"op":"read_selection","thread":"t-1"}"#);
+    serve_next_send(&mut app, prim_source, b"sel-1");
+    let sel_reply = agent.message();
+    assert!(sel_reply.contains(r#""reply":"selection""#), "{sel_reply}");
+    assert!(sel_reply.contains(r#""text":"sel-1""#), "{sel_reply}");
+
+    // Shell receives shares_changed and share_take events.
+    let mut saw_take = false;
+    while let Some(msg) = shell_control.frame_within(Duration::from_millis(50)) {
+        if msg.contains(r#""event":"share_take""#) {
+            saw_take = true;
+        }
+    }
+    assert!(saw_take, "shell did not receive share_take event");
+
+    // PNG clipboard image returns base64 PNG bytes.
+    let png_source = set_clipboard_source(&mut app, "image/png");
+    let fake_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    agent.send(r#"{"op":"read_clipboard","thread":"t-1"}"#);
+    serve_next_send(&mut app, png_source, fake_png);
+    let png_reply = agent.message();
+    assert!(png_reply.contains(r#""mime":"image/png""#), "{png_reply}");
+    assert!(
+        png_reply.contains(r#""data_base64":"iVBORw0KGgoAAAANSUhEUg==""#),
+        "{png_reply}"
+    );
+
+    // Locking ALWAYS refuses reads — even with an active allowance and YOLO mode enabled.
+    compositor.with(|state| state.set_yolo_mode(true));
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    let locked_clip = agent.ask(r#"{"op":"read_clipboard","thread":"t-1"}"#);
+    assert!(locked_clip.contains(r#""code":"locked""#), "{locked_clip}");
+    let locked_sel = agent.ask(r#"{"op":"read_selection","thread":"t-1"}"#);
+    assert!(locked_sel.contains(r#""code":"locked""#), "{locked_sel}");
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+    compositor.with(|state| state.set_yolo_mode(false));
+
+    // Agent socket revoke_thread_shares ends the thread's allowance.
+    assert_eq!(
+        agent.ask(r#"{"op":"revoke_thread_shares","thread":"t-1"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let revoked = agent.ask(r#"{"op":"read_clipboard","thread":"t-1"}"#);
+    assert!(revoked.contains(r#""code":"not_shared""#), "{revoked}");
+
+    // Window allowance ends when the pinned window closes, and all allowances end when Agent disconnects.
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = snap
+        .split(r#""id":""#)
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("app window id")
+        .to_string();
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"allowance"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    drop(app);
+    // Wait until Fulcrum processes the window disconnect and drops the window allowance.
+    let mut cleared_window = false;
+    for _ in 0..40 {
+        let shares = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+        if !shares.contains(r#""kind":"window""#) {
+            cleared_window = true;
+            assert!(shares.contains(r#""kind":"clipboard""#), "{shares}");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(cleared_window, "window allowance did not end when pinned window closed");
+
+    // Disconnecting the Agent socket ends all remaining allowances.
+    drop(agent);
+    let mut cleared_all = false;
+    for _ in 0..40 {
+        let shares = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+        if shares == r#"{"reply":"shares","allowances":[]}"# {
+            cleared_all = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(cleared_all, "allowances did not end when Agent disconnected");
+}
