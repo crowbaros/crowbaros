@@ -54,9 +54,13 @@ impl Service {
         }
         // If another steer with desktop context is already in flight on this
         // session, send a fresh lean baseline instead of a delta against the
-        // older confirmed snapshot so overlapping accepted steers can never
-        // miss a reverted change (for example a window that opened and closed).
-        let delta_base = (!self.turns.has_pending_context_steer(thread_id, session_id)).then_some(session_id);
+        // older confirmed snapshot AND invalidate the session's cached
+        // snapshot for all overlapping steers. Harnesses like OpenCode process
+        // concurrent steer RPCs in separate async tasks and may apply them out
+        // of dispatch order, so forgetting the cache guarantees the next turn
+        // always re-baselines cleanly.
+        let overlapped = self.turns.has_pending_context_steer(thread_id, session_id);
+        let delta_base = (!overlapped).then_some(session_id);
         let ambient = self.ambient_desktop_context(is_person, thread_id, delta_base);
         // Commit the steering reservation before sending the RPC so a failed
         // write or commit never dispatches a steer to the harness. If the steer
@@ -77,6 +81,13 @@ impl Service {
         if let Some(harness) = self.harness.as_mut() {
             harness.steer(thread_id, steer, session_id, ambient.prompt.as_deref(), text);
         }
+        let had_context = ambient.prompt.is_some();
+        let ambient_snapshot = if overlapped && had_context {
+            self.turns.mark_overlapping_steers_ambiguous(thread_id, session_id);
+            None
+        } else {
+            ambient.snapshot
+        };
         self.turns.pending_steers.push(PendingSteer {
             steer,
             peer_id: Some(peer_id),
@@ -85,7 +96,8 @@ impl Service {
             turn,
             text: text.to_string(),
             context: ambient.record,
-            ambient_snapshot: ambient.snapshot,
+            ambient_snapshot,
+            had_context,
             stopped: false,
             queued,
         });

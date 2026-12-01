@@ -112,8 +112,12 @@ pub(super) struct PendingSteer {
     /// The desktop context delta it carries, as the record keeps it.
     pub(super) context: Option<Value>,
     /// Sequenced snapshot to record in `last_sent_desktop_context` once the
-    /// harness confirms it took this steer.
+    /// harness confirms it took this steer (`None` when unchanged or when
+    /// overlapping steers make harness application order uncertain).
     pub(super) ambient_snapshot: Option<(u64, DesktopContext)>,
+    /// Whether this steer carried a `<desktop-context>` block (even if its
+    /// `ambient_snapshot` was cleared due to overlapping in-flight steers).
+    pub(super) had_context: bool,
     /// The person stopped its turn before the harness answered: a message
     /// the harness did not take is dropped, not queued.
     pub(super) stopped: bool,
@@ -236,14 +240,27 @@ impl TurnTracker {
         self.pending_steers.iter().any(|p| p.thread_id == thread_id)
     }
 
-    /// Whether a steer carrying ambient desktop context is already in flight on
-    /// `(thread_id, session_id)`. When true, a concurrent steer sends a fresh
-    /// lean baseline rather than a delta against the older confirmed state so
-    /// overlapping accepted steers can never miss a reverted change.
+    /// Whether any steer carrying ambient desktop context is already in flight
+    /// on `(thread_id, session_id)` (including one whose delivery order became
+    /// ambiguous after an earlier overlap).
     pub(super) fn has_pending_context_steer(&self, thread_id: &str, session_id: &str) -> bool {
         self.pending_steers
             .iter()
-            .any(|p| p.thread_id == thread_id && p.session_id == session_id && p.ambient_snapshot.is_some())
+            .any(|p| p.thread_id == thread_id && p.session_id == session_id && p.had_context)
+    }
+
+    /// Marks every pending steer on `(thread_id, session_id)` as having
+    /// ambiguous delivery order (because harnesses like OpenCode process
+    /// overlapping steers asynchronously and may apply them out of dispatch
+    /// order) and forgets the cached desktop snapshot so the next turn
+    /// re-baselines cleanly.
+    pub(super) fn mark_overlapping_steers_ambiguous(&mut self, thread_id: &str, session_id: &str) {
+        for pending in &mut self.pending_steers {
+            if pending.thread_id == thread_id && pending.session_id == session_id {
+                pending.ambient_snapshot = None;
+            }
+        }
+        self.forget_desktop_context(thread_id);
     }
 
     /// Whether a thread is being deleted: what its harness says of it now

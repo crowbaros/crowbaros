@@ -43,6 +43,7 @@ impl Service {
         if self.thread_busy(thread)
             || self.turns.has_working_subagent(thread)
             || self.turns.has_waiting_request(thread)
+            || self.turns.has_pending_steer(thread)
             || meta.working_turn.is_some()
             || self.journal.has_unsaved_for_thread(thread)
             || self.catalog.has_pending_set_model(thread)

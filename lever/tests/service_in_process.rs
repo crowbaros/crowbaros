@@ -2243,8 +2243,9 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     });
     svc.on_harness_readable(&mut log);
 
-    // Finish Turn 2: queued Steer 1 drains as Turn 3 at State C -> no redundant delta
-    // because Steer 2 already delivered both win-x and win-y!
+    // Finish Turn 2: queued Steer 1 drains as Turn 3 at State C. Because Steer 1
+    // and Steer 2 overlapped in flight (ambiguous harness application order),
+    // Lever invalidated the cached snapshot and re-baselines cleanly on Turn 3.
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
     let drained_prompt = handle
         .take_calls()
@@ -2253,11 +2254,13 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
             RecordedCall::SendPrompt { text, context, .. } if text == "steer 1" => Some(context),
             _ => None,
         })
-        .expect("queued steer 1 drained as turn 3");
+        .expect("queued steer 1 drained as turn 3")
+        .expect("turn 3 after overlapping steers re-baselines cleanly");
     assert!(
-        drained_prompt.is_none(),
-        "queued steer 1 draining at state C after steer 2 must omit unchanged context: {drained_prompt:?}"
+        !drained_prompt.contains("Desktop context delta"),
+        "expected fresh baseline after overlapping steers: {drained_prompt}"
     );
+    assert!(drained_prompt.contains("win-x") && drained_prompt.contains("win-y"));
 
     // Now while Turn 3 is in flight (empty queue, confirmed State C):
     // test MCP pull between steer dispatch and ack, AND reversed steer acknowledgements.
@@ -2375,12 +2378,16 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         .expect("steer 5");
 
     // Settle in reverse: steer5 (State D) first, then steer4 (State A).
+    // Because Steer 4 and Steer 5 overlapped in flight, harnesses that process
+    // concurrent steers asynchronously (like OpenCode) may apply Steer 4 after
+    // Steer 5; Lever therefore invalidates the cache so Turn 4 re-baselines
+    // cleanly at State D rather than risking a stale desktop picture.
     for steer in [steer5, steer4] {
         handle.push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
     }
     svc.on_harness_readable(&mut log);
 
-    // Finish Turn 3; Turn 4 at State D must omit context because confirmed is still D.
+    // Finish Turn 3; Turn 4 at State D sends a fresh lean baseline (self-healing).
     finish_turn(&mut svc, &handle, &mut log, &tid, 3);
     let _ = svc.handle_request(
         1,
@@ -2396,11 +2403,47 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
             RecordedCall::SendPrompt { turn: 4, context, .. } => Some(context),
             _ => None,
         })
-        .expect("turn 4 prompt");
+        .expect("turn 4 prompt")
+        .expect("turn 4 after overlapping steers must re-baseline cleanly");
     assert!(
-        prompt4.is_none(),
-        "late older steer ack must not overwrite confirmed state D: {prompt4:?}"
+        !prompt4.contains("Desktop context delta"),
+        "expected fresh baseline after overlapping steers: {prompt4}"
     );
+    assert!(prompt4.contains("Workspace: 3"), "{prompt4}");
+
+    // Deleting a thread while a steer is still pending after the turn finishes
+    // must be refused with `working` so a late steer ack cannot revive a deleted
+    // thread's context cache or broadcast `steered` after `deleted`.
+    fulcrum.set(enriched_snapshot_a());
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "pending steer before delete" }),
+        &mut log,
+    );
+    let late_steer = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .expect("pending steer");
+    // Turn 4 finishes while `late_steer` is still unanswered.
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 4,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+    let del_refused = svc.handle_request(1, false, false, &json!({ "op": "delete", "thread": tid }), &mut log);
+    assert_eq!(del_refused.reply.unwrap()["code"], "working");
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: late_steer,
+        taken: Err("turn ended".into()),
+    });
+    svc.on_harness_readable(&mut log);
 }
 
 #[test]

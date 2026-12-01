@@ -641,8 +641,9 @@ def _ask_first_and_requests(stub):
         bool(tool_prompts)
         and '<desktop-context>' in tool_prompts[0]
         and '[Desktop context' in tool_prompts[0]
+        and 'id: 0x' in tool_prompts[0]
         and 'app_id: foot' in tool_prompts[0]
-        and 'Virtual-1' in tool_prompts[0]
+        and 'Virtual-1' not in tool_prompts[0]
         and not any(e.get('forbidden_found') for e in stub_entries)
         and stub.window_secret not in stub_raw
         and stub.clipboard_secret not in stub_raw
