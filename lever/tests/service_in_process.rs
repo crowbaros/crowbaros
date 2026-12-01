@@ -3416,7 +3416,7 @@ fn clipboard_png_uses_native_image_block_when_supported_or_volatile_0600_file_ot
     let ctx2 = ctx2.expect("fallback context");
     let path_line = ctx2
         .lines()
-        .find(|l| l.contains("crowbar-lever/captures/") && l.contains(".png"))
+        .find(|l| l.contains("/captures/") && l.contains(".png"))
         .expect("capture path in context");
     let path_str = path_line.split_whitespace().last().unwrap().trim_end_matches(']');
     let capture_path = PathBuf::from(path_str);

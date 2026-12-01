@@ -606,17 +606,38 @@ impl Service {
     }
 
     /// Writes a `0600` PNG file into volatile `$XDG_RUNTIME_DIR/crowbar-lever/captures/`
-    /// for harnesses that do not advertise native `prompt_capabilities.image`.
+    /// (falling back to a private `0700` UID-owned directory under `temp_dir` when
+    /// `XDG_RUNTIME_DIR` is unset) for harnesses that do not advertise native
+    /// `prompt_capabilities.image`.
     fn write_volatile_capture(&mut self, thread_id: &str, data_base64: &str) -> Option<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+
         let bytes = fulcrum::decode_base64(data_base64)?;
-        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
-        let dir = runtime_dir.join("crowbar-lever").join("captures");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .ok()?;
-        let _ = sys::chmod(&dir, 0o700);
+        let uid = sys::current_uid();
+        let (root_dir, dir) = match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+            Some(rt) => {
+                let root = PathBuf::from(rt).join("crowbar-lever");
+                let caps = root.join("captures");
+                (root, caps)
+            }
+            None => {
+                let root = std::env::temp_dir().join(format!("crowbar-lever-{uid}"));
+                let caps = root.join("captures");
+                (root, caps)
+            }
+        };
+        for target in [&root_dir, &dir] {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(target)
+                .ok()?;
+            let meta = std::fs::symlink_metadata(target).ok()?;
+            if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+                return None;
+            }
+            let _ = sys::chmod(target, 0o700);
+        }
         let safe_tid: String = thread_id
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
