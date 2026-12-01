@@ -10,7 +10,6 @@
 //! unit-testable in-process without GPUI.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use super::state::{AgentState, ModePick, SettingPick};
 use super::types::{
@@ -116,6 +115,8 @@ pub enum AgentEffect {
         rail_open: bool,
     },
     Focus(FocusTarget),
+    /// The project form came up: it starts from its first step.
+    ProjectFormOpened,
     ScrollToBottom,
     ScrollToBottomIfNearBottom,
     ResetScroll,
@@ -178,13 +179,6 @@ impl ProjectFormState {
         self.error = None;
         was_open
     }
-}
-
-/// A suggested parent folder in the "Make this a project" form.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlaceSuggestion {
-    pub label: String,
-    pub value: String,
 }
 
 /// Narrow read-only projection of [`AgentController`] for one `AgentSurface`
@@ -288,7 +282,6 @@ impl AgentController {
         self.drafts.get(key).map(String::as_str)
     }
 
-    #[cfg(test)]
     pub fn project(&self) -> &ProjectFormState {
         &self.project
     }
@@ -1028,6 +1021,7 @@ impl AgentController {
                 self.state.error = None;
                 effects.push(AgentEffect::SetProjectNameText(String::new()));
                 effects.push(AgentEffect::SetProjectFolderText("~/Projects".into()));
+                effects.push(AgentEffect::ProjectFormOpened);
                 effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
             }
             ThreadAction::CancelMakeProject => {
@@ -1646,44 +1640,4 @@ pub fn display_folder_path(path: &str, known_home: Option<&str>) -> String {
         }
     }
     path.to_string()
-}
-
-/// Quick parent places offered in the "Make this a project" form.
-pub fn place_suggestions(state: &AgentState, known_home: Option<&str>) -> Vec<PlaceSuggestion> {
-    let mut places = vec![
-        PlaceSuggestion {
-            label: "~/Projects".into(),
-            value: "~/Projects".into(),
-        },
-        PlaceSuggestion {
-            label: "~/Code".into(),
-            value: "~/Code".into(),
-        },
-        PlaceSuggestion {
-            label: "~".into(),
-            value: "~".into(),
-        },
-    ];
-    for thread in &state.threads {
-        if thread.archived || thread.cwd.is_empty() {
-            continue;
-        }
-        let Some(parent) = Path::new(&thread.cwd).parent().and_then(|p| p.to_str()) else {
-            continue;
-        };
-        if parent == "/" || parent.is_empty() {
-            continue;
-        }
-        let label = display_folder_path(parent, known_home);
-        if !places.iter().any(|p| p.label == label || p.value == parent) {
-            places.push(PlaceSuggestion {
-                label,
-                value: parent.to_string(),
-            });
-        }
-        if places.len() >= 6 {
-            break;
-        }
-    }
-    places
 }

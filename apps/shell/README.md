@@ -269,7 +269,10 @@ historical behavior evidence, not a current Fedora workflow.
   `provider:<id>`. Model-source controls add `choose-free-models`,
   `disable-free-models`, `toggle-free-models`, `sign-in`, and `refresh-models`.
   Thread navigation adds `new-thread`, `threads`,
-  `thread:<id>`, `cancel-delete`, and `confirm-delete`. A control scrolled
+  `thread:<id>`, `cancel-delete`, and `confirm-delete`. The project popup adds
+  `project-source:new`, `project-source:folder`, `project-back`,
+  `project-search`, `project-name`, `confirm-make-project`,
+  `project-dir:<path>`, and `project-use-folder`. A control scrolled
   out of view is left out, but for a thread in the list beside the thread.
   While the surface is a window, `popped_out` is true, `drawer_output` is
   null, and the bounds are from the window's corner.
@@ -290,6 +293,16 @@ historical behavior evidence, not a current Fedora workflow.
   message as the thread's next, as long as a message can be sent and the
   message box is empty. While Lever cannot be reached, a working turn shows
   as paused and a waiting request's answers cannot be picked.
+- **Make this a project**, the folder control in a thread's bar, or
+  `/project`, brings up a popup over the thread with the ways to do it and a
+  field that narrows them. **New project** asks for a name and makes the
+  folder in `~/Projects`, saying where before it does. **Local folder** lists
+  the folders Lever can see, from `~/Projects`, to look through and narrow by
+  name, and **Use this folder** makes the thread's project the folder shown,
+  with nothing inside it changed. Up, Down, and Enter move through and take a
+  way; Enter makes the named project; Escape goes back a step, and out of
+  the popup from its first; a click outside it closes it. The popup offers no
+  places up front.
 - `/archive` hides a thread but keeps its record. `/delete` asks for
   confirmation; Escape cancels that confirmation. Stop active work before
   deleting it. Lever requests harness session deletion, and explains when the

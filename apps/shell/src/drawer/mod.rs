@@ -46,6 +46,45 @@ pub fn gesture_does(up: bool, keyboard_in_surface: bool) -> Gesture {
     }
 }
 
+/// Where the person is in making a thread a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectStep {
+    /// The ways to do it.
+    Sources,
+    /// A new folder, from a name.
+    Name,
+    /// A folder already there, looked for.
+    Folder,
+}
+
+/// The ways a thread becomes a project, as the popup lists them: a key, an
+/// icon, a name, and what it does.
+pub(crate) const PROJECT_SOURCES: [(&str, &str, &str, &str); 2] = [
+    (
+        "new",
+        "folder-plus",
+        "New project",
+        "Start a folder in ~/Projects from a name",
+    ),
+    (
+        "folder",
+        "folder",
+        "Local folder",
+        "Use a folder already on this machine",
+    ),
+];
+
+/// The sources whose name has what the person typed.
+pub(crate) fn project_sources(query: &str) -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+    let query = query.trim().to_lowercase();
+    PROJECT_SOURCES
+        .into_iter()
+        .filter(|(_, _, name, says)| {
+            query.is_empty() || name.to_lowercase().contains(&query) || says.to_lowercase().contains(&query)
+        })
+        .collect()
+}
+
 /// Plain Enter in the focused message box counts once per physical press;
 /// held key repeats and modified Enters (like Shift+Enter) are not taken.
 pub(crate) fn should_take_composer_enter(is_held: bool, modifiers: &Modifiers, input_focused: bool) -> bool {
@@ -209,6 +248,7 @@ enum ViewEffect {
     SetProjectFolderText(String),
     SyncComposerMenu { list_open: bool, rail_open: bool },
     Focus(FocusTarget),
+    ProjectFormOpened,
     ScrollToBottom,
     ScrollToBottomIfNearBottom,
     ResetScroll,
@@ -242,6 +282,7 @@ fn classify_effect(effect: AgentEffect) -> RoutedEffect {
             RoutedEffect::View(ViewEffect::SyncComposerMenu { list_open, rail_open })
         }
         AgentEffect::Focus(target) => RoutedEffect::View(ViewEffect::Focus(target)),
+        AgentEffect::ProjectFormOpened => RoutedEffect::View(ViewEffect::ProjectFormOpened),
         AgentEffect::ScrollToBottom => RoutedEffect::View(ViewEffect::ScrollToBottom),
         AgentEffect::ScrollToBottomIfNearBottom => RoutedEffect::View(ViewEffect::ScrollToBottomIfNearBottom),
         AgentEffect::ResetScroll => RoutedEffect::View(ViewEffect::ResetScroll),
@@ -359,6 +400,12 @@ pub struct AgentSurface {
     pub(crate) copied_code: Option<String>,
     /// The thread the two above are of.
     pub(crate) code_thread: Option<String>,
+    /// Where the person is in the project popup, and the row the keys are on.
+    pub(crate) project_step: ProjectStep,
+    pub(crate) project_row: usize,
+    /// What the person typed to narrow what the project popup lists.
+    pub(crate) project_search: Entity<crowbar_ui::TextInput>,
+    _project_search_sub: Subscription,
     /// The picker of Model, effort, and mode is up over the message box.
     pub(crate) picker_open: bool,
     /// The provider whose Models the picker shows.
@@ -444,6 +491,22 @@ impl AgentSurface {
             field
         });
         let picker_sub = cx.observe(&picker_search, |_, _, cx| cx.notify());
+        let project_search = cx.new(|cx| {
+            let mut field = crowbar_ui::TextInput::new("Search…", 128, cx)
+                .with_style(crowbar_ui::TextInputStyle::Bare)
+                .with_text_size(14.)
+                .with_line_height(20.)
+                .with_inner_height(24.)
+                .with_inner_padding(2.)
+                .with_tab_stop(false)
+                .with_submit_cancel_keys(false);
+            field.set_palette(ui_palette);
+            field
+        });
+        let project_search_sub = cx.observe(&project_search, |this, _, cx| {
+            this.project_row = 0;
+            cx.notify();
+        });
         let focus = cx.focus_handle();
 
         let input_sub = cx.observe(&input, |this, input, cx| {
@@ -505,6 +568,10 @@ impl AgentSurface {
             unwrapped_code: Default::default(),
             copied_code: None,
             code_thread: None,
+            project_step: ProjectStep::Sources,
+            project_row: 0,
+            project_search,
+            _project_search_sub: project_search_sub,
             picker_open: false,
             picker_provider: None,
             picker_search,
@@ -531,6 +598,7 @@ impl AgentSurface {
         self.project_folder_input.update(cx, |input, _| input.set_palette(ui_p));
         self.filter_input.update(cx, |input, _| input.set_palette(ui_p));
         self.picker_search.update(cx, |input, _| input.set_palette(ui_p));
+        self.project_search.update(cx, |input, _| input.set_palette(ui_p));
         cx.notify();
     }
 
@@ -597,12 +665,25 @@ impl AgentSurface {
                     match target {
                         FocusTarget::Surface => window.focus(&self.focus),
                         FocusTarget::Composer => window.focus(&self.input.focus_handle(cx)),
-                        FocusTarget::ProjectName => window.focus(&self.project_name_input.focus_handle(cx)),
-                        FocusTarget::ProjectFolder => window.focus(&self.project_folder_input.focus_handle(cx)),
+                        // The name's field shows only at its step of the popup;
+                        // until then the keyboard is in the popup's search.
+                        FocusTarget::ProjectName if self.project_step == ProjectStep::Name => {
+                            window.focus(&self.project_name_input.focus_handle(cx))
+                        }
+                        FocusTarget::ProjectName | FocusTarget::ProjectFolder => {
+                            window.focus(&self.project_search.focus_handle(cx))
+                        }
                     }
                 } else {
                     log::warn!("SHELL agent-surface dropped Focus({target:?}) without window");
                 }
+            }
+            ViewEffect::ProjectFormOpened => {
+                self.project_step = ProjectStep::Sources;
+                self.project_row = 0;
+                self.picker_open = false;
+                self.project_search.update(cx, |input, cx| input.set_text("", cx));
+                cx.notify();
             }
             ViewEffect::ScrollToBottom => {
                 self.scroll_to_bottom = true;
@@ -634,6 +715,45 @@ impl AgentSurface {
         self.dispatch_intent(AgentIntent::DraftChanged(message), window, cx);
         self.dispatch_intent(AgentIntent::Enter, window, cx);
         window.focus(&self.input.focus_handle(cx));
+    }
+
+    /// Takes one of the project popup's ways: a new folder from a name, or
+    /// a folder already there.
+    pub(crate) fn project_pick(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_search.update(cx, |input, cx| input.set_text("", cx));
+        self.project_row = 0;
+        match source {
+            "new" => {
+                self.project_step = ProjectStep::Name;
+                self.action(ThreadAction::PickProjectPlace("~/Projects".into()), window, cx);
+                window.focus(&self.project_name_input.focus_handle(cx));
+            }
+            _ => {
+                self.project_step = ProjectStep::Folder;
+                if !self.model.read(cx).agent.project().browse_open {
+                    self.action(ThreadAction::ToggleProjectBrowse, window, cx);
+                }
+                window.focus(&self.project_search.focus_handle(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Back a step in the project popup, and out of it from its first.
+    pub(crate) fn project_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.project_step {
+            ProjectStep::Sources => self.action(ThreadAction::CancelMakeProject, window, cx),
+            ProjectStep::Name | ProjectStep::Folder => {
+                if self.model.read(cx).agent.project().browse_open {
+                    self.action(ThreadAction::ToggleProjectBrowse, window, cx);
+                }
+                self.project_step = ProjectStep::Sources;
+                self.project_row = 0;
+                self.project_search.update(cx, |input, cx| input.set_text("", cx));
+                window.focus(&self.project_search.focus_handle(cx));
+                cx.notify();
+            }
+        }
     }
 
     /// Brings up the picker of Model, effort, and mode, or puts it away.
@@ -982,14 +1102,24 @@ pub fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &mut App)
 
 #[cfg(test)]
 mod tests {
-    use super::{Gesture, gesture_does, should_answer_with_alt_digit, should_take_composer_enter};
+    use super::{Gesture, gesture_does, project_sources, should_answer_with_alt_digit, should_take_composer_enter};
+
+    #[test]
+    fn the_project_popup_lists_its_ways_and_narrows_them_by_what_is_typed() {
+        let keys = |query: &str| -> Vec<&str> { project_sources(query).into_iter().map(|s| s.0).collect() };
+        assert_eq!(keys(""), ["new", "folder"]);
+        assert_eq!(keys("  LOCAL "), ["folder"]);
+        assert_eq!(keys("name"), ["new"]);
+        assert_eq!(keys("folder"), ["new", "folder"]);
+        assert!(keys("git").is_empty());
+    }
     use crate::agent::{
         AgentState,
         controller::{
-            PlaceSuggestion, browse_start_path, display_folder_path, join_project_place, list_for_key,
-            place_suggestions, reconcile_draft_on_sent, should_reset_offer_on_menu_close, validate_project_form,
+            browse_start_path, display_folder_path, join_project_place, list_for_key, reconcile_draft_on_sent,
+            should_reset_offer_on_menu_close, validate_project_form,
         },
-        types::{ModeInfo, ModelInfo, ThreadSummary},
+        types::{ModeInfo, ModelInfo},
     };
     use crate::slash::{self, MenuKind};
     use gpui::Modifiers;
@@ -1285,8 +1415,6 @@ mod tests {
         );
         assert!(validate_project_form("", "relative/path", None).is_err());
 
-        let mut state = AgentState::new(true);
-        state.cwd = Some("/home/shared/team/app".into());
         assert_eq!(
             display_folder_path("/home/shared/team/app", None),
             "/home/shared/team/app"
@@ -1294,108 +1422,6 @@ mod tests {
         assert_eq!(
             display_folder_path("/home/shared/team/app", Some("/home/person")),
             "/home/shared/team/app"
-        );
-        state.threads.push(ThreadSummary {
-            archived: false,
-            thread: "t-1".into(),
-            title: "t".into(),
-            cwd: "/home/shared/team/app".into(),
-            model: None,
-            effort: None,
-            started: 0,
-            updated: 0,
-            turns: 1,
-            state: "done".into(),
-            working: false,
-            waiting: false,
-            subagents: 0,
-            mode: None,
-        });
-        state.threads.push(ThreadSummary {
-            archived: false,
-            thread: "t-2".into(),
-            title: "t2".into(),
-            cwd: "/home/person/Work/app".into(),
-            model: None,
-            effort: None,
-            started: 0,
-            updated: 0,
-            turns: 1,
-            state: "done".into(),
-            working: false,
-            waiting: false,
-            subagents: 0,
-            mode: None,
-        });
-        state.threads.push(ThreadSummary {
-            archived: false,
-            thread: "t-3".into(),
-            title: "t3".into(),
-            cwd: "/home/person/Projects/existing".into(),
-            model: None,
-            effort: None,
-            started: 0,
-            updated: 0,
-            turns: 1,
-            state: "done".into(),
-            working: false,
-            waiting: false,
-            subagents: 0,
-            mode: None,
-        });
-        assert_eq!(
-            place_suggestions(&state, None),
-            vec![
-                PlaceSuggestion {
-                    label: "~/Projects".into(),
-                    value: "~/Projects".into(),
-                },
-                PlaceSuggestion {
-                    label: "~/Code".into(),
-                    value: "~/Code".into(),
-                },
-                PlaceSuggestion {
-                    label: "~".into(),
-                    value: "~".into(),
-                },
-                PlaceSuggestion {
-                    label: "/home/shared/team".into(),
-                    value: "/home/shared/team".into(),
-                },
-                PlaceSuggestion {
-                    label: "/home/person/Work".into(),
-                    value: "/home/person/Work".into(),
-                },
-                PlaceSuggestion {
-                    label: "/home/person/Projects".into(),
-                    value: "/home/person/Projects".into(),
-                },
-            ]
-        );
-        assert_eq!(
-            place_suggestions(&state, Some("/home/person")),
-            vec![
-                PlaceSuggestion {
-                    label: "~/Projects".into(),
-                    value: "~/Projects".into(),
-                },
-                PlaceSuggestion {
-                    label: "~/Code".into(),
-                    value: "~/Code".into(),
-                },
-                PlaceSuggestion {
-                    label: "~".into(),
-                    value: "~".into(),
-                },
-                PlaceSuggestion {
-                    label: "/home/shared/team".into(),
-                    value: "/home/shared/team".into(),
-                },
-                PlaceSuggestion {
-                    label: "~/Work".into(),
-                    value: "/home/person/Work".into(),
-                },
-            ]
         );
     }
 
