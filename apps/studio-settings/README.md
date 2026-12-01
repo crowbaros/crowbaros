@@ -38,6 +38,15 @@ has no effect here. The desktop check covers Save, Undo, and the theme kept
 across a reboot. The retained Hyprland adapter and `--apply-session` helper
 are from before Void, and Base does not use them.
 
+## Storage & Snapshots
+
+Open **Storage** in the sidebar for mounted volumes, available and total
+capacity, and the mounted Btrfs root and subvolume ID. Settings reads the
+kernel mount table with `findmnt` and checks the device IDs of `/` and
+`/home` as the desktop user. Refresh reads them again. On the current Base
+image, system files and `/home` share the top-level subvolume. This page is
+read-only. Snapshot inventory, creation, and rollback are tracked in #369.
+
 ## Controls and preferences
 
 | Input | Action |
@@ -62,7 +71,7 @@ manages PipeWire sinks/sources through `wpctl` and tracks external changes via
 `$XDG_CONFIG_HOME/mimeapps.list` atomically, `src/system_info.rs` reads live
 host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
 `src/async_state.rs` holds the shared async page lifecycle state, `src/theme.rs`
-maps brand tokens, `src/pages/` hosts the nine page-scoped GPUI modules behind
+maps brand tokens, `src/pages/` hosts the page-scoped GPUI modules behind
 `SettingsPage` (using `crowbar_ui::TextInput` for masked Wi-Fi passphrases), and
 `src/main.rs` presents window chrome, sidebar routing, live theme subscription,
 and close-guard orchestration.
