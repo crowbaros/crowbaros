@@ -613,7 +613,7 @@ fn share_grants_require_real_human_input_on_the_agents_surface() {
         "synthetic Agent input must not authorize grant_share: {err}"
     );
 
-    // Real human pointer click on the Agent's surface authorizes grant_share.
+    // Real human pointer click on the Agent's surface authorizes ONE grant_share.
     compositor.with(|state| {
         state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 10);
         state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 11);
@@ -623,7 +623,42 @@ fn share_grants_require_real_human_input_on_the_agents_surface() {
         r#"{"reply":"ok"}"#
     );
 
+    // Replaying a second grant without a new real human press is rejected.
+    let replay = shell_control.ask(r#"{"op":"grant_share","thread":"t-replay","kind":"clipboard","scope":"once"}"#);
+    assert!(
+        replay.starts_with(r#"{"reply":"error","#),
+        "single-use human input must not authorize a second grant: {replay}"
+    );
+
+    // Mixed real + synthetic input: synthetic Agent input after a real press invalidates it.
+    compositor.with(|state| {
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 12);
+        state.pointer_button_from(InputSource::Agent, BTN_LEFT, true, 13);
+    });
+    let after_synth = shell_control.ask(r#"{"op":"grant_share","thread":"t-synth","kind":"clipboard","scope":"once"}"#);
+    assert!(
+        after_synth.starts_with(r#"{"reply":"error","#),
+        "synthetic input must invalidate prior human input: {after_synth}"
+    );
+
+    // A bare modifier release (e.g. releasing Super after Super+Space) never authorizes a grant.
+    const KEY_LEFTMETA: u32 = 125;
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_LEFTMETA, false, 14);
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 15);
+    });
+    let after_release =
+        shell_control.ask(r#"{"op":"grant_share","thread":"t-release","kind":"clipboard","scope":"once"}"#);
+    assert!(
+        after_release.starts_with(r#"{"reply":"error","#),
+        "key/button releases alone must not authorize grant_share: {after_release}"
+    );
+
     // Real human click outside the Agent's surface clears verification.
+    compositor.with(|state| {
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 18);
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 19);
+    });
     compositor.pointer(100, 100);
     compositor.with(|state| {
         state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 20);
@@ -738,19 +773,92 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     }
     assert!(saw_take, "shell did not receive share_take event");
 
-    // PNG clipboard image returns base64 PNG bytes.
+    // Truncated/corrupt PNG is rejected; valid PNG clipboard image returns base64 PNG bytes.
     let png_source = set_clipboard_source(&mut app, "image/png");
-    let fake_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    let corrupt_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
     agent.send(r#"{"op":"read_clipboard","thread":"t-1"}"#);
-    serve_next_send(&mut app, png_source, fake_png);
+    serve_next_send(&mut app, png_source, corrupt_png);
+    let corrupt_reply = agent.message();
+    assert!(
+        corrupt_reply.contains(r#""code":"invalid_clipboard""#),
+        "{corrupt_reply}"
+    );
+
+    // Minimal valid 1x1 RGBA PNG.
+    let valid_png: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+        0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff,
+        0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    agent.send(r#"{"op":"read_clipboard","thread":"t-1"}"#);
+    serve_next_send(&mut app, png_source, valid_png);
     let png_reply = agent.message();
     assert!(png_reply.contains(r#""mime":"image/png""#), "{png_reply}");
+    assert!(png_reply.contains(r#""data_base64":"iVBORw0KGgo"#), "{png_reply}");
+
+    // Pipelined request behind an in-flight read preserves strict FIFO reply ordering.
+    agent.send(r#"{"op":"read_clipboard","thread":"t-1"}"#);
+    agent.send(r#"{"op":"snapshot"}"#);
+    serve_next_send(&mut app, png_source, valid_png);
+    let first_pipelined = agent.message();
+    let second_pipelined = agent.message();
     assert!(
-        png_reply.contains(r#""data_base64":"iVBORw0KGgoAAAANSUhEUg==""#),
-        "{png_reply}"
+        first_pipelined.contains(r#""reply":"clipboard""#),
+        "first pipelined reply must be clipboard: {first_pipelined}"
+    );
+    assert!(
+        second_pipelined.contains(r#""reply":"snapshot""#),
+        "second pipelined reply must be snapshot: {second_pipelined}"
+    );
+
+    // Revoking a thread's share while a read is in flight aborts the read with not_shared.
+    agent.send(r#"{"op":"read_clipboard","thread":"t-1","include_selection":true}"#);
+    // Wait until Fulcrum sends the Wayland data source `send` event (read is in flight).
+    let _stalled_fd = loop {
+        use fulcrum_wire::Arg;
+        app.events.clear();
+        app.roundtrip().unwrap();
+        if let Some(fd) = app.events.iter().find_map(|ev| {
+            if ev.object == png_source && ev.name == "send" {
+                match ev.args.as_slice() {
+                    [Arg::String(_), Arg::Fd(fd)] => Some(fd.try_clone().unwrap()),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }) {
+            break fd;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"revoke_share","thread":"t-1","kind":"clipboard"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let aborted = agent.message();
+    assert!(
+        aborted.contains(r#""code":"not_shared""#),
+        "revocation must abort in-flight read: {aborted}"
+    );
+    drop(_stalled_fd);
+
+    // Re-grant allowance for lock/lifecycle checks below.
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"allowance"}"#
+        ),
+        r#"{"reply":"ok"}"#
     );
 
     // Locking ALWAYS refuses reads — even with an active allowance and YOLO mode enabled.
+    // (`set_yolo_mode` is wired here directly until Ask/YOLO UI toggles it in production.)
     compositor.with(|state| state.set_yolo_mode(true));
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     let locked_clip = agent.ask(r#"{"op":"read_clipboard","thread":"t-1"}"#);
@@ -786,6 +894,7 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
         ),
         r#"{"reply":"ok"}"#
     );
+    human_key();
     assert_eq!(
         ask_reply(
             &mut shell_control,
@@ -807,8 +916,25 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     }
     assert!(cleared_window, "window allowance did not end when pinned window closed");
 
-    // Disconnecting the Agent socket ends all remaining allowances.
+    // Connecting a second Agent peer replaces the first and wipes existing allowances.
+    let mut replacement = agent_connect(&compositor);
+    let replaced_denied = replacement.ask(r#"{"op":"read_clipboard","thread":"t-1"}"#);
+    assert!(
+        replaced_denied.contains(r#""code":"not_shared""#),
+        "replacement peer must not inherit prior peer's allowance: {replaced_denied}"
+    );
     drop(agent);
+
+    // Granting a fresh allowance on the replacement peer and then disconnecting clears all allowances.
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"allowance"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    drop(replacement);
     let mut cleared_all = false;
     for _ in 0..40 {
         let shares = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);

@@ -523,11 +523,12 @@ impl State {
             .keyboard
             .as_mut()
             .is_some_and(|keyboard| keyboard.update(key + 8, pressed));
+        let is_modifier = MODIFIERS.contains(&key);
         let Some(focus) = self.seat.keyboard_focus else {
-            self.note_seat_input(source, None, pressed);
+            self.note_seat_input(source, None, pressed, is_modifier);
             return;
         };
-        self.note_seat_input(source, Some(focus), pressed);
+        self.note_seat_input(source, Some(focus), pressed, is_modifier);
         let Some(client_id) = self.surfaces.get(&focus).map(|surface| surface.client) else {
             return;
         };
@@ -894,7 +895,7 @@ impl State {
         } else {
             self.seat.buttons.retain(|held| *held != button);
         }
-        self.note_seat_input(source, self.seat.pointer_focus.map(|(s, _)| s), pressed);
+        self.note_seat_input(source, self.seat.pointer_focus.map(|(s, _)| s), pressed, false);
         if let Some((surface, _)) = self.seat.pointer_focus {
             let state = if pressed {
                 wl_pointer::button_state::PRESSED

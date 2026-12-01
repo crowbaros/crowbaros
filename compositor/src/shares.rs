@@ -13,7 +13,8 @@
 //! when YOLO mode is enabled.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
+    io::Cursor,
     os::fd::{AsFd, OwnedFd},
     time::{Duration, Instant},
 };
@@ -33,14 +34,25 @@ use crate::{
     surface::SurfaceId,
 };
 
-/// How long after real human input on the Agent's surface Fulcrum accepts a
-/// Share grant from the shell.
+/// How long after a real human press on the Agent's surface Fulcrum accepts
+/// one Share grant from the shell. Each grant consumes the input token.
 pub const HUMAN_INPUT_WINDOW: Duration = Duration::from_secs(5);
 /// Maximum UTF-8 bytes returned for a clipboard or primary selection read.
 pub const CLIPBOARD_TEXT_CAP: usize = 64 * 1024;
-/// Maximum raw PNG bytes accepted for a clipboard image read.
+/// Maximum raw PNG bytes accepted from the Wayland clipboard pipe before
+/// decoding and downscaling.
+const CLIPBOARD_IMAGE_RAW_CAP: usize = 16 * 1024 * 1024;
+/// Maximum encoded PNG bytes returned for a clipboard image read.
 pub const CLIPBOARD_IMAGE_CAP: usize = 4 * 1024 * 1024;
-/// Maximum time Fulcrum waits for a Wayland selection source to finish writing.
+/// Maximum longest-edge dimension (in pixels) for delivered clipboard PNGs
+/// (ADR 0044).
+pub const MAX_IMAGE_EDGE: u32 = 1920;
+/// Defensive upper bounds on decoded PNG dimensions and memory so malformed
+/// clipboard payloads cannot exhaust compositor memory.
+const MAX_IMAGE_DECODE_DIM: u32 = 16_384;
+const MAX_IMAGE_DECODE_PIXELS: u64 = 64_000_000;
+const MAX_IMAGE_DECODE_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum total time Fulcrum waits across a clipboard/selection read.
 pub const SHARE_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum length of a thread identifier accepted on the share ops.
 const MAX_THREAD_ID_BYTES: usize = 128;
@@ -144,17 +156,24 @@ enum ReadPhase {
 
 struct PendingShareRead {
     conn_id: u64,
+    thread: String,
+    target: ShareTarget,
+    deadline: Instant,
     phase: ReadPhase,
 }
 
 #[derive(Default)]
 pub(crate) struct Shares {
-    once: HashSet<(String, ShareTarget)>,
-    allowances: HashSet<(String, ShareTarget)>,
+    once: HashMap<(String, ShareTarget), Option<u64>>,
+    allowances: HashMap<(String, ShareTarget), Option<u64>>,
     last_human_input: Option<Instant>,
     pub(crate) yolo_mode: bool,
     next_read: u64,
     pending_reads: HashMap<u64, PendingShareRead>,
+}
+
+fn consumer_matches(bound: Option<u64>, conn_id: u64) -> bool {
+    bound.is_none_or(|id| id == conn_id)
 }
 
 impl Shares {
@@ -171,19 +190,48 @@ impl Shares {
             .is_some_and(|at| now.saturating_duration_since(at) <= HUMAN_INPUT_WINDOW)
     }
 
-    fn authorize(&mut self, thread: &str, target: &ShareTarget) -> bool {
+    fn is_authorized(&self, conn_id: u64, thread: &str, target: &ShareTarget) -> bool {
         if self.yolo_mode {
             return true;
         }
         let key = (thread.to_string(), target.clone());
-        if self.allowances.contains(&key) {
+        if self
+            .allowances
+            .get(&key)
+            .is_some_and(|bound| consumer_matches(*bound, conn_id))
+        {
             return true;
         }
-        self.once.remove(&key)
+        self.once
+            .get(&key)
+            .is_some_and(|bound| consumer_matches(*bound, conn_id))
+    }
+
+    fn authorize(&mut self, conn_id: u64, thread: &str, target: &ShareTarget) -> bool {
+        if self.yolo_mode {
+            return true;
+        }
+        let key = (thread.to_string(), target.clone());
+        if self
+            .allowances
+            .get(&key)
+            .is_some_and(|bound| consumer_matches(*bound, conn_id))
+        {
+            return true;
+        }
+        if self
+            .once
+            .get(&key)
+            .is_some_and(|bound| consumer_matches(*bound, conn_id))
+        {
+            self.once.remove(&key);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn allowances_json(&self) -> String {
-        let mut entries: Vec<(&String, &ShareTarget)> = self.allowances.iter().map(|(t, k)| (t, k)).collect();
+        let mut entries: Vec<(&String, &ShareTarget)> = self.allowances.keys().map(|(t, k)| (t, k)).collect();
         entries.sort_by(|(ta, ka), (tb, kb)| ta.cmp(tb).then_with(|| ka.cmp(kb)));
         let items: Vec<String> = entries
             .into_iter()
@@ -207,6 +255,23 @@ impl State {
         self.shares.yolo_mode = enabled;
     }
 
+    /// Whether an Agent connection currently has an in-flight asynchronous
+    /// clipboard or primary selection read.
+    pub(crate) fn agent_has_pending_read(&self, conn_id: u64) -> bool {
+        self.shares.pending_reads.values().any(|p| p.conn_id == conn_id)
+    }
+
+    /// Whether the Agent's surface is mapped and visible on the current workspace.
+    fn is_agent_surface_visible(&self) -> bool {
+        let Some(agent) = self.agent_surface() else {
+            return false;
+        };
+        if let Some(window) = self.windows.iter().find(|w| w.surface == agent) {
+            return window.workspace == self.workspace;
+        }
+        true
+    }
+
     /// Whether a surface (or its root) is currently the Agent's surface.
     pub(crate) fn is_agent_surface_root(&self, surface: SurfaceId) -> bool {
         let Some(agent) = self.agent_surface() else {
@@ -217,51 +282,86 @@ impl State {
     }
 
     /// Records or clears real human input on the Agent's surface.
-    pub(crate) fn note_seat_input(&mut self, source: InputSource, target: Option<SurfaceId>, pressed: bool) {
-        if source != InputSource::Human || self.locked() {
+    ///
+    /// Only real physical presses (`pressed == true`) on a visible Agent's
+    /// surface — excluding bare modifier keys — authorize a single upcoming
+    /// `grant_share`. Synthetic Agent input always invalidates any pending
+    /// human-input verification, and releases never create one (so releasing
+    /// `Super` after `Super+Space` or releasing a drag from another window
+    /// cannot open a grant window).
+    pub(crate) fn note_seat_input(
+        &mut self,
+        source: InputSource,
+        target: Option<SurfaceId>,
+        pressed: bool,
+        is_modifier: bool,
+    ) {
+        if self.locked() {
+            return;
+        }
+        if source != InputSource::Human {
+            self.shares.clear_human_input();
+            return;
+        }
+        if !pressed {
             return;
         }
         if let Some(surface) = target
             && self.is_agent_surface_root(surface)
+            && self.is_agent_surface_visible()
         {
-            self.shares.note_human_input_on_agent();
-        } else if pressed {
+            if !is_modifier {
+                self.shares.note_human_input_on_agent();
+            }
+        } else {
             self.shares.clear_human_input();
         }
     }
 
-    /// Clears human-input verification when no Agent's surface remains mapped.
+    /// Clears human-input verification when no visible Agent's surface remains.
     pub(crate) fn shares_agent_surface_check(&mut self) {
-        if self.agent_surface().is_none() {
+        if !self.is_agent_surface_visible() {
             self.shares.clear_human_input();
+        }
+    }
+
+    fn cancel_pending_reads(&mut self, predicate: impl Fn(&PendingShareRead) -> bool, code: &str, message: &str) {
+        let ids: Vec<u64> = self
+            .shares
+            .pending_reads
+            .iter()
+            .filter(|(_, p)| predicate(p))
+            .map(|(id, _)| *id)
+            .collect();
+        for read_id in ids {
+            if let Some(pending) = self.take_pending_share_read(read_id) {
+                let reply = error_reply_with_code(code, message);
+                self.finish_agent_async_reply(pending.conn_id, &reply);
+            }
         }
     }
 
     /// Ends any window-pinned shares/allowances when that window unmaps or closes.
     pub(crate) fn shares_window_closed(&mut self, surface: SurfaceId) {
         let target = ShareTarget::Window(surface);
-        self.shares.once.retain(|(_, t)| *t != target);
-        self.shares.allowances.retain(|(_, t)| *t != target);
+        self.shares.once.retain(|(_, t), _| *t != target);
+        self.shares.allowances.retain(|(_, t), _| *t != target);
+        self.cancel_pending_reads(|p| p.target == target, "not_shared", "pinned window closed");
         self.shares_agent_surface_check();
     }
 
     /// Ends any display-pinned shares/allowances when that output is removed.
     pub(crate) fn shares_display_removed(&mut self, name: &str) {
         let target = ShareTarget::Display(name.to_string());
-        self.shares.once.retain(|(_, t)| *t != target);
-        self.shares.allowances.retain(|(_, t)| *t != target);
+        self.shares.once.retain(|(_, t), _| *t != target);
+        self.shares.allowances.retain(|(_, t), _| *t != target);
+        self.cancel_pending_reads(|p| p.target == target, "not_shared", "pinned display removed");
     }
 
     /// Clears human-input verification and aborts in-flight agent share reads on lock.
     pub(crate) fn shares_on_lock(&mut self) {
         self.shares.clear_human_input();
-        let ids: Vec<u64> = self.shares.pending_reads.keys().copied().collect();
-        for read_id in ids {
-            if let Some(pending) = self.take_pending_share_read(read_id) {
-                let reply = error_reply_with_code("locked", "the desktop is locked");
-                self.finish_agent_async_reply(pending.conn_id, &reply);
-            }
-        }
+        self.cancel_pending_reads(|_| true, "locked", "the desktop is locked");
     }
 
     /// Clears all shares and allowances when Lever's agent socket disconnects or is replaced.
@@ -285,7 +385,7 @@ impl State {
         if self.locked() {
             return Err("cannot grant a share while the desktop is locked".into());
         }
-        if self.agent_surface().is_none() {
+        if !self.is_agent_surface_visible() {
             return Err("cannot grant a share while the Agent's surface is not shown".into());
         }
         if !self.shares.has_recent_human_input(Instant::now()) {
@@ -298,13 +398,16 @@ impl State {
             _ => return Err("scope must be \"once\" or \"allowance\"".into()),
         };
         let target = self.parse_share_target(request.get("kind"), request.get("target"), true)?;
+        // Each real human press authorizes at most one grant.
+        self.shares.clear_human_input();
+        let consumer = self.active_agent_conn_id();
         let key = (thread.clone(), target.clone());
         match scope {
             ShareScope::Once => {
-                self.shares.once.insert(key);
+                self.shares.once.insert(key, consumer);
             }
             ShareScope::Allowance => {
-                self.shares.allowances.insert(key);
+                self.shares.allowances.insert(key, consumer);
             }
         }
         log::info!(
@@ -322,8 +425,9 @@ impl State {
                 if request.get("target").is_some_and(|v| !matches!(v, Value::Null)) {
                     return Err("target requires kind".into());
                 }
-                self.shares.once.retain(|(t, _)| t != &thread);
-                self.shares.allowances.retain(|(t, _)| t != &thread);
+                self.shares.once.retain(|(t, _), _| t != &thread);
+                self.shares.allowances.retain(|(t, _), _| t != &thread);
+                self.cancel_pending_reads(|p| p.thread == thread, "not_shared", "share was revoked");
             }
             Some(kind_val) => {
                 let kind = match kind_val {
@@ -336,16 +440,26 @@ impl State {
                         if !matches!(kind, "clipboard" | "window" | "display") {
                             return Err(format!("unknown share kind {kind:?}"));
                         }
-                        self.shares.once.retain(|(t, k)| !(t == &thread && matches_kind(k)));
+                        self.shares.once.retain(|(t, k), _| !(t == &thread && matches_kind(k)));
                         self.shares
                             .allowances
-                            .retain(|(t, k)| !(t == &thread && matches_kind(k)));
+                            .retain(|(t, k), _| !(t == &thread && matches_kind(k)));
+                        self.cancel_pending_reads(
+                            |p| p.thread == thread && matches_kind(&p.target),
+                            "not_shared",
+                            "share was revoked",
+                        );
                     }
                     Some(_) => {
                         let target = self.parse_share_target(Some(kind_val), request.get("target"), false)?;
-                        let key = (thread.clone(), target);
+                        let key = (thread.clone(), target.clone());
                         self.shares.once.remove(&key);
                         self.shares.allowances.remove(&key);
+                        self.cancel_pending_reads(
+                            |p| p.thread == thread && p.target == target,
+                            "not_shared",
+                            "share was revoked",
+                        );
                     }
                 }
             }
@@ -365,27 +479,32 @@ impl State {
         if thread.starts_with("pending:") {
             return Err("thread must not be a pending share key".into());
         }
-        let moved_once: Vec<ShareTarget> = self
+        let moved_once: Vec<(ShareTarget, Option<u64>)> = self
             .shares
             .once
             .iter()
-            .filter(|(t, _)| t == &from)
-            .map(|(_, k)| k.clone())
+            .filter(|((t, _), _)| t == &from)
+            .map(|((_, k), c)| (k.clone(), *c))
             .collect();
-        for target in moved_once {
+        for (target, consumer) in moved_once {
             self.shares.once.remove(&(from.clone(), target.clone()));
-            self.shares.once.insert((thread.clone(), target));
+            self.shares.once.insert((thread.clone(), target), consumer);
         }
-        let moved_allow: Vec<ShareTarget> = self
+        let moved_allow: Vec<(ShareTarget, Option<u64>)> = self
             .shares
             .allowances
             .iter()
-            .filter(|(t, _)| t == &from)
-            .map(|(_, k)| k.clone())
+            .filter(|((t, _), _)| t == &from)
+            .map(|((_, k), c)| (k.clone(), *c))
             .collect();
-        for target in moved_allow {
+        for (target, consumer) in moved_allow {
             self.shares.allowances.remove(&(from.clone(), target.clone()));
-            self.shares.allowances.insert((thread.clone(), target));
+            self.shares.allowances.insert((thread.clone(), target), consumer);
+        }
+        for pending in self.shares.pending_reads.values_mut() {
+            if pending.thread == from {
+                pending.thread = thread.clone();
+            }
         }
         Ok(())
     }
@@ -400,8 +519,9 @@ impl State {
     /// allowances in Fulcrum).
     pub(crate) fn agent_revoke_thread_shares(&mut self, request: &BTreeMap<String, Value>) -> Result<String, String> {
         let thread = parse_thread_id(request.get("thread"))?;
-        self.shares.once.retain(|(t, _)| t != &thread);
-        self.shares.allowances.retain(|(t, _)| t != &thread);
+        self.shares.once.retain(|(t, _), _| t != &thread);
+        self.shares.allowances.retain(|(t, _), _| t != &thread);
+        self.cancel_pending_reads(|p| p.thread == thread, "not_shared", "share was revoked");
         Ok("{\"reply\":\"ok\"}".to_string())
     }
 
@@ -426,22 +546,27 @@ impl State {
         if self.locked() {
             return Some(error_reply_with_code("locked", "the desktop is locked"));
         }
-        if !self.shares.authorize(&thread, &ShareTarget::Clipboard) {
+        if self.shares.pending_reads.len() >= MAX_PENDING_READS {
+            return Some(error_reply_with_code("busy", "too many pending clipboard reads"));
+        }
+        if !self.shares.is_authorized(conn_id, &thread, &ShareTarget::Clipboard) {
             return Some(error_reply_with_code(
                 "not_shared",
                 "clipboard is not shared with this thread",
             ));
         }
-        if self.shares.pending_reads.len() >= MAX_PENDING_READS {
-            return Some(error_reply_with_code("busy", "too many pending clipboard reads"));
-        }
-        self.emit_share_take(&thread, "clipboard", None);
-        match self.start_clipboard_pipe() {
+        let deadline = Instant::now() + SHARE_READ_TIMEOUT;
+        match self.start_clipboard_pipe(deadline) {
             Ok(Some((read_id, pipe))) => {
+                self.shares.authorize(conn_id, &thread, &ShareTarget::Clipboard);
+                self.emit_share_take(&thread, "clipboard", None);
                 self.shares.pending_reads.insert(
                     read_id,
                     PendingShareRead {
                         conn_id,
+                        thread,
+                        target: ShareTarget::Clipboard,
+                        deadline,
                         phase: ReadPhase::Clipboard {
                             include_selection,
                             pipe,
@@ -452,8 +577,9 @@ impl State {
             }
             Ok(None) => {
                 // Clipboard is empty or offers no supported MIME type.
+                self.shares.authorize(conn_id, &thread, &ShareTarget::Clipboard);
                 if include_selection {
-                    self.start_selection_stage(conn_id, Some(ClipboardPayload::Empty))
+                    self.start_selection_stage(conn_id, thread, deadline, Some(ClipboardPayload::Empty))
                 } else {
                     Some(format_clipboard_reply(&ClipboardPayload::Empty, None))
                 }
@@ -473,26 +599,66 @@ impl State {
         if self.locked() {
             return Some(error_reply_with_code("locked", "the desktop is locked"));
         }
-        if !self.shares.authorize(&thread, &ShareTarget::Clipboard) {
+        if self.shares.pending_reads.len() >= MAX_PENDING_READS {
+            return Some(error_reply_with_code("busy", "too many pending selection reads"));
+        }
+        if !self.shares.is_authorized(conn_id, &thread, &ShareTarget::Clipboard) {
             return Some(error_reply_with_code(
                 "not_shared",
                 "primary selection is not shared with this thread",
             ));
         }
-        if self.shares.pending_reads.len() >= MAX_PENDING_READS {
-            return Some(error_reply_with_code("busy", "too many pending selection reads"));
-        }
-        self.emit_share_take(&thread, "selection", None);
-        self.start_selection_stage(conn_id, None)
-    }
-
-    fn start_selection_stage(&mut self, conn_id: u64, clipboard: Option<ClipboardPayload>) -> Option<String> {
-        match self.start_primary_selection_pipe() {
+        let deadline = Instant::now() + SHARE_READ_TIMEOUT;
+        match self.start_primary_selection_pipe(deadline) {
             Ok(Some((read_id, pipe))) => {
+                self.shares.authorize(conn_id, &thread, &ShareTarget::Clipboard);
+                self.emit_share_take(&thread, "selection", None);
                 self.shares.pending_reads.insert(
                     read_id,
                     PendingShareRead {
                         conn_id,
+                        thread,
+                        target: ShareTarget::Clipboard,
+                        deadline,
+                        phase: ReadPhase::Selection { clipboard: None, pipe },
+                    },
+                );
+                None
+            }
+            Ok(None) => {
+                self.shares.authorize(conn_id, &thread, &ShareTarget::Clipboard);
+                Some(format_selection_reply(&SelectionPayload::Empty))
+            }
+            Err(err) => Some(error_reply_with_code("read_failed", &err)),
+        }
+    }
+
+    fn start_selection_stage(
+        &mut self,
+        conn_id: u64,
+        thread: String,
+        deadline: Instant,
+        clipboard: Option<ClipboardPayload>,
+    ) -> Option<String> {
+        if Instant::now() >= deadline {
+            return match clipboard {
+                Some(clip) => Some(format_clipboard_reply(&clip, Some(&SelectionPayload::Empty))),
+                None => Some(error_reply_with_code(
+                    "timeout",
+                    "primary selection source did not respond in time",
+                )),
+            };
+        }
+        match self.start_primary_selection_pipe(deadline) {
+            Ok(Some((read_id, pipe))) => {
+                self.emit_share_take(&thread, "selection", None);
+                self.shares.pending_reads.insert(
+                    read_id,
+                    PendingShareRead {
+                        conn_id,
+                        thread,
+                        target: ShareTarget::Clipboard,
+                        deadline,
                         phase: ReadPhase::Selection { clipboard, pipe },
                     },
                 );
@@ -510,7 +676,7 @@ impl State {
         }
     }
 
-    fn start_clipboard_pipe(&mut self) -> Result<Option<(u64, PipeRead)>, String> {
+    fn start_clipboard_pipe(&mut self, deadline: Instant) -> Result<Option<(u64, PipeRead)>, String> {
         let Some(source) = self.data.selection.and_then(|id| self.data.sources.get(&id)) else {
             return Ok(None);
         };
@@ -533,9 +699,7 @@ impl State {
         self.event_loop
             .add(read.as_fd(), Token::AgentShareRead(read_id), false)
             .map_err(|e| e.to_string())?;
-        let timer = self
-            .event_loop
-            .set_timer(Instant::now() + SHARE_READ_TIMEOUT, TimerKey::AgentShareRead(read_id));
+        let timer = self.event_loop.set_timer(deadline, TimerKey::AgentShareRead(read_id));
         if let Some(client) = self.clients.get_mut(&client_id) {
             client.send(
                 object,
@@ -558,7 +722,7 @@ impl State {
         )))
     }
 
-    fn start_primary_selection_pipe(&mut self) -> Result<Option<(u64, PipeRead)>, String> {
+    fn start_primary_selection_pipe(&mut self, deadline: Instant) -> Result<Option<(u64, PipeRead)>, String> {
         let Some(source) = self.primary.selection.and_then(|id| self.primary.sources.get(&id)) else {
             return Ok(None);
         };
@@ -577,9 +741,7 @@ impl State {
         self.event_loop
             .add(read.as_fd(), Token::AgentShareRead(read_id), false)
             .map_err(|e| e.to_string())?;
-        let timer = self
-            .event_loop
-            .set_timer(Instant::now() + SHARE_READ_TIMEOUT, TimerKey::AgentShareRead(read_id));
+        let timer = self.event_loop.set_timer(deadline, TimerKey::AgentShareRead(read_id));
         if let Some(client) = self.clients.get_mut(&client_id) {
             client.send(
                 object,
@@ -619,7 +781,7 @@ impl State {
                 ReadPhase::Clipboard { pipe, .. } | ReadPhase::Selection { pipe, .. } => pipe,
             };
             let cap = if pipe.is_image {
-                CLIPBOARD_IMAGE_CAP
+                CLIPBOARD_IMAGE_RAW_CAP
             } else {
                 CLIPBOARD_TEXT_CAP
             };
@@ -630,7 +792,7 @@ impl State {
                     Ok(n) => {
                         if pipe.is_image {
                             if pipe.bytes.len() + n > cap {
-                                break Err("clipboard image exceeds the 4 MiB cap".to_string());
+                                break Err("clipboard image exceeds the 16 MiB raw input cap".to_string());
                             }
                             pipe.bytes.extend_from_slice(&buffer[..n]);
                         } else {
@@ -657,6 +819,8 @@ impl State {
             return;
         };
         let conn_id = pending.conn_id;
+        let thread = pending.thread;
+        let deadline = pending.deadline;
         match (pending.phase, finished) {
             (
                 ReadPhase::Clipboard {
@@ -668,17 +832,15 @@ impl State {
                 let payload = if pipe.bytes.is_empty() {
                     Ok(ClipboardPayload::Empty)
                 } else if pipe.is_image {
-                    if !pipe.bytes.starts_with(&PNG_MAGIC) {
-                        Err("clipboard image is not valid PNG data".to_string())
-                    } else {
-                        let bytes = pipe.bytes.len();
-                        let data_base64 = encode_base64(&pipe.bytes);
-                        Ok(ClipboardPayload::Image {
+                    decode_and_bound_png(&pipe.bytes).map(|png_bytes| {
+                        let bytes = png_bytes.len();
+                        let data_base64 = encode_base64(&png_bytes);
+                        ClipboardPayload::Image {
                             mime: pipe.mime,
                             data_base64,
                             bytes,
-                        })
-                    }
+                        }
+                    })
                 } else {
                     truncate_utf8(pipe.bytes, CLIPBOARD_TEXT_CAP, pipe.truncated)
                         .map(|(text, truncated)| {
@@ -694,7 +856,7 @@ impl State {
                 };
                 match payload {
                     Ok(clip) if include_selection => {
-                        if let Some(reply) = self.start_selection_stage(conn_id, Some(clip)) {
+                        if let Some(reply) = self.start_selection_stage(conn_id, thread, deadline, Some(clip)) {
                             self.finish_agent_async_reply(conn_id, &reply);
                         }
                     }
@@ -901,6 +1063,140 @@ fn format_clipboard_reply(clip: &ClipboardPayload, selection: Option<&SelectionP
     format!(r#"{{"reply":"clipboard",{}}}"#, parts.join(","))
 }
 
+/// Decodes and validates PNG clipboard bytes with bounded memory/dimensions,
+/// downscales any image whose longest edge exceeds [`MAX_IMAGE_EDGE`] (1920px),
+/// and verifies the final PNG fits within [`CLIPBOARD_IMAGE_CAP`] (4 MiB).
+fn decode_and_bound_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if !bytes.starts_with(&PNG_MAGIC) {
+        return Err("clipboard image is not valid PNG data".to_string());
+    }
+    let mut decoder = png::Decoder::new_with_limits(
+        Cursor::new(bytes),
+        png::Limits {
+            bytes: MAX_IMAGE_DECODE_BYTES,
+        },
+    );
+    decoder.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
+    );
+    let mut reader = decoder
+        .read_info()
+        .map_err(|err| format!("clipboard image is not valid PNG data: {err}"))?;
+    let info = reader.info();
+    let (width, height) = (info.width, info.height);
+    if width == 0 || height == 0 {
+        return Err("clipboard PNG has zero dimensions".to_string());
+    }
+    if width > MAX_IMAGE_DECODE_DIM
+        || height > MAX_IMAGE_DECODE_DIM
+        || u64::from(width) * u64::from(height) > MAX_IMAGE_DECODE_PIXELS
+    {
+        return Err(format!(
+            "clipboard PNG dimensions {width}x{height} exceed decode limits"
+        ));
+    }
+    let buf_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| "clipboard PNG buffer size overflow".to_string())?;
+    if buf_size > MAX_IMAGE_DECODE_BYTES {
+        return Err("clipboard PNG decoded buffer exceeds limit".to_string());
+    }
+    let mut rgba = vec![0u8; buf_size];
+    let frame = reader
+        .next_frame(&mut rgba)
+        .map_err(|err| format!("clipboard PNG frame decode failed: {err}"))?;
+    let expected = (frame.width as usize)
+        .checked_mul(frame.height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "clipboard PNG size overflow".to_string())?;
+    if frame.color_type != png::ColorType::Rgba
+        || frame.bit_depth != png::BitDepth::Eight
+        || frame.buffer_size() < expected
+    {
+        return Err("clipboard PNG could not be normalized to RGBA8".to_string());
+    }
+    rgba.truncate(expected);
+
+    let longest = width.max(height);
+    if longest <= MAX_IMAGE_EDGE && bytes.len() <= CLIPBOARD_IMAGE_CAP {
+        return Ok(bytes.to_vec());
+    }
+
+    let (dst_w, dst_h, out_rgba) = if longest > MAX_IMAGE_EDGE {
+        let (nw, nh) = scaled_dimensions(width, height, MAX_IMAGE_EDGE);
+        let scaled = downscale_rgba_bilinear(&rgba, width, height, nw, nh);
+        (nw, nh, scaled)
+    } else {
+        (width, height, rgba)
+    };
+
+    let encoded = encode_rgba_png(&out_rgba, dst_w, dst_h)?;
+    if encoded.len() > CLIPBOARD_IMAGE_CAP {
+        return Err("clipboard image exceeds the 4 MiB cap after downscaling".to_string());
+    }
+    Ok(encoded)
+}
+
+fn scaled_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    if width >= height {
+        let new_h = ((u64::from(height) * u64::from(max_edge) + u64::from(width) / 2) / u64::from(width)).max(1) as u32;
+        (max_edge, new_h.min(max_edge))
+    } else {
+        let new_w =
+            ((u64::from(width) * u64::from(max_edge) + u64::from(height) / 2) / u64::from(height)).max(1) as u32;
+        (new_w.min(max_edge), max_edge)
+    }
+}
+
+fn downscale_rgba_bilinear(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    let mut dst = vec![0u8; dw * dh * 4];
+    let scale_x = src_w as f64 / dst_w as f64;
+    let scale_y = src_h as f64 / dst_h as f64;
+    for y in 0..dh {
+        let sy = ((y as f64 + 0.5) * scale_y - 0.5).clamp(0.0, (sh - 1) as f64);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = sy - y0 as f64;
+        for x in 0..dw {
+            let sx = ((x as f64 + 0.5) * scale_x - 0.5).clamp(0.0, (sw - 1) as f64);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = sx - x0 as f64;
+            let i00 = (y0 * sw + x0) * 4;
+            let i10 = (y0 * sw + x1) * 4;
+            let i01 = (y1 * sw + x0) * 4;
+            let i11 = (y1 * sw + x1) * 4;
+            let out_i = (y * dw + x) * 4;
+            for c in 0..4 {
+                let top = f64::from(src[i00 + c]) * (1.0 - fx) + f64::from(src[i10 + c]) * fx;
+                let bot = f64::from(src[i01 + c]) * (1.0 - fx) + f64::from(src[i11 + c]) * fx;
+                dst[out_i + c] = (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    dst
+}
+
+fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|err| format!("failed to encode PNG header: {err}"))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|err| format!("failed to encode PNG data: {err}"))?;
+    }
+    Ok(out)
+}
+
 fn truncate_utf8(bytes: Vec<u8>, cap: usize, exceeded: bool) -> Result<(String, bool), &'static str> {
     if !exceeded && bytes.len() <= cap {
         return String::from_utf8(bytes)
@@ -975,18 +1271,24 @@ mod tests {
     }
 
     #[test]
-    fn share_once_is_consumed_while_allowance_persists() {
+    fn share_once_is_consumed_while_allowance_persists_and_respects_consumer() {
         let mut shares = Shares::default();
-        assert!(!shares.authorize("t-1", &ShareTarget::Clipboard));
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard));
 
-        shares.once.insert(("t-1".into(), ShareTarget::Clipboard));
-        assert!(shares.authorize("t-1", &ShareTarget::Clipboard));
-        assert!(!shares.authorize("t-1", &ShareTarget::Clipboard));
+        shares.once.insert(("t-1".into(), ShareTarget::Clipboard), Some(1));
+        // Wrong consumer connection cannot consume or authorize another peer's grant.
+        assert!(!shares.is_authorized(2, "t-1", &ShareTarget::Clipboard));
+        assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard));
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard));
 
-        shares.allowances.insert(("t-1".into(), ShareTarget::Clipboard));
-        assert!(shares.authorize("t-1", &ShareTarget::Clipboard));
-        assert!(shares.authorize("t-1", &ShareTarget::Clipboard));
-        assert!(!shares.authorize("t-2", &ShareTarget::Clipboard));
+        shares
+            .allowances
+            .insert(("t-1".into(), ShareTarget::Clipboard), Some(1));
+        assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard));
+        assert!(!shares.authorize(1, "t-2", &ShareTarget::Clipboard));
     }
 
     #[test]
@@ -999,5 +1301,29 @@ mod tests {
         assert!(!shares.has_recent_human_input(now + HUMAN_INPUT_WINDOW + Duration::from_millis(1)));
         shares.clear_human_input();
         assert!(!shares.has_recent_human_input(now));
+    }
+
+    #[test]
+    fn decode_and_bound_png_rejects_corrupt_and_downscales_oversized() {
+        // Truncated/corrupt PNG with valid magic must be rejected.
+        let fake = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        assert!(decode_and_bound_png(fake).is_err());
+
+        // Small valid PNG passes unchanged.
+        let small_rgba = vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+        let small = encode_rgba_png(&small_rgba, 2, 2).unwrap();
+        let kept = decode_and_bound_png(&small).unwrap();
+        assert_eq!(kept, small);
+
+        // Oversized 2400x1200 PNG is downscaled proportionally to 1920x960.
+        let big_w = 2400u32;
+        let big_h = 1200u32;
+        let big_rgba = vec![0x40u8; (big_w * big_h * 4) as usize];
+        let big_png = encode_rgba_png(&big_rgba, big_w, big_h).unwrap();
+        let bounded = decode_and_bound_png(&big_png).unwrap();
+        let decoder = png::Decoder::new(Cursor::new(&bounded));
+        let reader = decoder.read_info().unwrap();
+        assert_eq!(reader.info().width, 1920);
+        assert_eq!(reader.info().height, 960);
     }
 }

@@ -246,8 +246,16 @@ impl State {
         }
     }
 
+    /// Returns the active Harness/Agent connection ID, if one is connected.
+    pub(crate) fn active_agent_conn_id(&self) -> Option<u64> {
+        self.controls
+            .connections
+            .iter()
+            .find(|(_, connection)| connection.kind == ChannelKind::Agent)
+            .map(|(id, _)| *id)
+    }
+
     pub(crate) fn control_ready(&mut self, id: u64, readiness: Readiness) {
-        let mut messages = Vec::new();
         let mut close = readiness.hung_up && !readiness.readable;
         if let Some(connection) = self.controls.connections.get_mut(&id) {
             let mut buffer = [0u8; 4096];
@@ -269,31 +277,51 @@ impl State {
                     break;
                 }
             }
-            loop {
+        }
+        if self.drain_control_input(id) {
+            close = true;
+        }
+        if !close {
+            close = !self.flush_control(id);
+        }
+        if close {
+            self.close_control(id);
+        }
+    }
+
+    /// Processes buffered request frames for connection `id` in strict FIFO order.
+    /// Stops once an asynchronous Agent read is pending so later synchronous
+    /// requests never overtake the deferred reply. Returns `true` if the
+    /// connection should be closed.
+    fn drain_control_input(&mut self, id: u64) -> bool {
+        loop {
+            if self.agent_has_pending_read(id) {
+                return false;
+            }
+            let message = {
+                let Some(connection) = self.controls.connections.get_mut(&id) else {
+                    return false;
+                };
                 match connection.input.take(MAX_FRAME) {
-                    Ok(Some(message)) => messages.push(message),
-                    Ok(None) => break,
+                    Ok(Some(message)) => message,
+                    Ok(None) => return false,
                     Err(TooLong(length)) => {
                         log::warning!(
                             "closed a control connection: a frame of {length} bytes is longer than {MAX_FRAME}"
                         );
-                        close = true;
-                        break;
+                        return true;
                     }
                 }
-            }
-        }
-        for message in messages {
+            };
             let Some(connection) = self.controls.connections.get_mut(&id) else {
-                break;
+                return false;
             };
             if !connection.versioned {
                 // The first frame states the version, and nothing is done
                 // for a peer that states another or none.
                 if frames::stated_version(&message) != Some(i64::from(VERSION)) {
                     log::warning!("closed a control connection: its first frame did not state version {VERSION}");
-                    close = true;
-                    break;
+                    return true;
                 }
                 connection.versioned = true;
                 self.send_control(id, &frames::version(VERSION));
@@ -311,12 +339,6 @@ impl State {
             if let Some(reply) = reply {
                 self.send_control(id, &reply);
             }
-        }
-        if !close {
-            close = !self.flush_control(id);
-        }
-        if close {
-            self.close_control(id);
         }
     }
 
@@ -389,13 +411,14 @@ impl State {
     }
 
     /// Sends and flushes a deferred reply to an Agent connection once an
-    /// asynchronous clipboard or primary selection read finishes.
+    /// asynchronous clipboard or primary selection read finishes, then resumes
+    /// any pipelined requests queued behind it.
     pub(crate) fn finish_agent_async_reply(&mut self, id: u64, reply: &str) {
         if !self.controls.connections.contains_key(&id) {
             return;
         }
         self.send_control(id, reply);
-        if !self.flush_control(id) {
+        if self.drain_control_input(id) || !self.flush_control(id) {
             self.close_control(id);
         }
     }
