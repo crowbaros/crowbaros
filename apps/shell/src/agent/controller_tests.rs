@@ -890,3 +890,128 @@ fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
         "expected AgentKeyboard(true) after sign-in completes, got {completed:?}"
     );
 }
+
+#[test]
+fn a_pick_from_the_picker_sets_the_thread_and_leaves_the_message_box() {
+    use crate::slash::Run;
+
+    let mut ctrl = connected_controller();
+    let mut asked = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    asked.extend(ctrl.handle_intent(AgentIntent::Action(ThreadAction::New)));
+
+    // By the time the picker is up Lever has been asked for what it lists,
+    // and is not asked again each time the picker opens.
+    asked.extend(ctrl.handle_intent(AgentIntent::PickerOpened));
+    let fetches = asked
+        .iter()
+        .filter(|e| matches!(e, AgentEffect::SendLeverCommand(AgentCommand::FetchModes { .. })))
+        .count();
+    assert_eq!(fetches, 1);
+    let again = ctrl.handle_intent(AgentIntent::PickerOpened);
+    assert!(!has_command(&again, |c| matches!(c, AgentCommand::FetchModes { .. })));
+    let _ = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+
+    // What the person has typed stays through a pick, and no list of effort
+    // levels takes the box over.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("half a thought".into()));
+    let picked = ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+    assert!(!picked.iter().any(|e| matches!(e, AgentEffect::SetComposerText(_))));
+    assert_eq!(ctrl.current_draft(), "half a thought");
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
+    assert!(has_command(
+        &picked,
+        |c| matches!(c, AgentCommand::FetchEfforts { model } if model == "acme/large")
+    ));
+    let _ = ctrl.handle_event(AgentEvent::Efforts {
+        model: "acme/large".into(),
+        efforts: vec![EffortInfo {
+            id: "high".into(),
+            name: "High".into(),
+        }],
+    });
+    assert_eq!(ctrl.current_draft(), "half a thought");
+    assert!(ctrl.menu().is_none());
+
+    let _ = ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+    assert_eq!(ctrl.state().shown_effort().as_deref(), Some("high"));
+    let _ = ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("full-access".into())));
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("full-access"));
+    assert_eq!(ctrl.current_draft(), "half a thought");
+
+    // The same pick typed as a command still empties the box.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model acme/small".into()));
+    let typed = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        typed
+            .iter()
+            .any(|e| matches!(e, AgentEffect::SetComposerText(text) if text.is_empty()))
+    );
+}
+
+#[test]
+fn the_open_picker_asks_for_effort_levels_once_the_harness_says_the_threads_model() {
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+
+    // A new thread has no Model until the harness says what it offers, so
+    // the picker has no Model to ask the effort levels of as it opens.
+    let opened = ctrl.handle_intent(AgentIntent::PickerOpened);
+    assert_eq!(ctrl.state().shown_model(), None);
+    assert!(!has_command(&opened, |c| matches!(
+        c,
+        AgentCommand::FetchEfforts { .. }
+    )));
+
+    let offered = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    assert!(has_command(
+        &offered,
+        |c| matches!(c, AgentCommand::FetchEfforts { model } if model == "acme/small")
+    ));
+    // Once: what the harness offers arriving again asks nothing more.
+    let again = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    assert!(!has_command(&again, |c| matches!(c, AgentCommand::FetchEfforts { .. })));
+}
+
+#[test]
+fn a_picker_that_is_put_away_asks_for_no_effort_levels() {
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::PickerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::PickerClosed);
+    let offered = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    assert!(!has_command(&offered, |c| matches!(
+        c,
+        AgentCommand::FetchEfforts { .. }
+    )));
+}
+
+#[test]
+fn opening_the_picker_again_asks_again_for_what_could_not_be_had() {
+    let mut ctrl = connected_controller();
+    let mut first = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    first.extend(ctrl.handle_intent(AgentIntent::Action(ThreadAction::New)));
+    first.extend(ctrl.handle_intent(AgentIntent::PickerOpened));
+    let fetches = |effects: &[AgentEffect]| {
+        effects
+            .iter()
+            .filter(|e| matches!(e, AgentEffect::SendLeverCommand(AgentCommand::FetchModes { .. })))
+            .count()
+    };
+    assert_eq!(fetches(&first), 1);
+
+    let _ = ctrl.handle_event(AgentEvent::Error {
+        code: "harness".into(),
+        message: "The harness did not answer.".into(),
+    });
+    assert!(ctrl.state().modes_error.is_some());
+    // While the picker stays up it shows what went wrong and asks no more.
+    assert_eq!(fetches(&ctrl.handle_intent(AgentIntent::PickerOpened)), 0);
+
+    // Put away and opened again, it asks once more.
+    let mut second = ctrl.handle_intent(AgentIntent::PickerClosed);
+    second.extend(ctrl.handle_intent(AgentIntent::PickerOpened));
+    assert_eq!(fetches(&second), 1);
+    assert!(ctrl.state().modes_error.is_none());
+}

@@ -29,7 +29,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `request`, `list`, `empty`, `first-run`, `commands`,
-`models`, `trouble`, `failed`, `offline`, `project`, `delete`, and `long`.
+`models`, `picker`, `trouble`, `failed`, `offline`, `project`, `delete`, and `long`.
 
 GPUI 0.2.2 uses the existing verified layer-shell backport, a patch with
 which a still window commits nothing, and one with which a destroyed window
@@ -203,8 +203,16 @@ historical behavior evidence, not a current Fedora workflow.
   line, and pasted text keeps its lines. It grows with what it holds, to
   eight lines, and then scrolls. What the person typed in a thread and did
   not send is there when they come back to that thread, and when the drawer
-  is put away and summoned again. One quiet line in the box, under what is
-  typed, says the thread's Model, effort, and mode. While a turn works, a message sent from
+  is put away and summoned again. In the box, under what is typed, two
+  controls say what the thread runs on: its Model and effort, and its mode.
+  Either brings up the picker: the providers on a rail, the Models of the one
+  picked or of a search through all of them, the effort levels of the
+  thread's Model, the modes, a switch for free hosted Models, and **Sign
+  in**. A pick there sets the thread as `/model`, `/effort`, and `/mode` do,
+  and leaves what the message box holds. Escape, the control again, or a
+  click anywhere else puts the picker away. A thread in full access, which
+  asks nothing for what the person's account can do, shows its mode in the
+  warning colour with a mark, in the box and in the picker. While a turn works, a message sent from
   the box goes into that turn where the thread's harness can take one, as
   Lever's `models` says (`steering`): it shows in the turn's answer where the
   harness took it, as the person's message does, set to the right, and stays
@@ -255,7 +263,9 @@ historical behavior evidence, not a current Fedora workflow.
   `acts:<turn>`, `act:<id>`, `subagent:<id>`, `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
   `send-again:<turn>`, `filter`, the list's filter field, `copy:<block>` and
-  `wrap:<block>` of a block of code, and, of an open list, `command:<name>`, `choice:<value>`, and
+  `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
+  picker, and in it `picker-provider:<id>`, `picker-model:<id>`,
+  `picker-effort:<id>`, and `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
   `provider:<id>`. Model-source controls add `choose-free-models`,
   `disable-free-models`, `toggle-free-models`, `sign-in`, and `refresh-models`.
   Thread navigation adds `new-thread`, `threads`,

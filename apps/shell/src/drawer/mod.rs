@@ -359,6 +359,16 @@ pub struct AgentSurface {
     pub(crate) copied_code: Option<String>,
     /// The thread the two above are of.
     pub(crate) code_thread: Option<String>,
+    /// The picker of Model, effort, and mode is up over the message box.
+    pub(crate) picker_open: bool,
+    /// The provider whose Models the picker shows.
+    pub(crate) picker_provider: Option<String>,
+    /// What the person typed to find a Model in the picker.
+    pub(crate) picker_search: Entity<crowbar_ui::TextInput>,
+    _picker_sub: Subscription,
+    /// When a press outside the picker closed it, so that the same press on
+    /// the control that opens it does not open it again.
+    picker_closed: Option<std::time::Instant>,
     /// What the person typed to narrow the list of threads.
     pub(crate) filter_input: Entity<crowbar_ui::TextInput>,
     _filter_sub: Subscription,
@@ -422,6 +432,18 @@ impl AgentSurface {
             field
         });
         let filter_sub = cx.observe(&filter_input, |_, _, cx| cx.notify());
+        let picker_search = cx.new(|cx| {
+            let mut field = crowbar_ui::TextInput::new("Search Models", 128, cx)
+                .with_style(crowbar_ui::TextInputStyle::Bare)
+                .with_text_size(13.)
+                .with_line_height(20.)
+                .with_inner_height(22.)
+                .with_inner_padding(2.)
+                .with_submit_cancel_keys(false);
+            field.set_palette(ui_palette);
+            field
+        });
+        let picker_sub = cx.observe(&picker_search, |_, _, cx| cx.notify());
         let focus = cx.focus_handle();
 
         let input_sub = cx.observe(&input, |this, input, cx| {
@@ -483,6 +505,11 @@ impl AgentSurface {
             unwrapped_code: Default::default(),
             copied_code: None,
             code_thread: None,
+            picker_open: false,
+            picker_provider: None,
+            picker_search,
+            _picker_sub: picker_sub,
+            picker_closed: None,
             filter_input,
             _filter_sub: filter_sub,
             frame: Rc::new(RefCell::new(ControlFrame::default())),
@@ -503,6 +530,7 @@ impl AgentSurface {
         self.project_name_input.update(cx, |input, _| input.set_palette(ui_p));
         self.project_folder_input.update(cx, |input, _| input.set_palette(ui_p));
         self.filter_input.update(cx, |input, _| input.set_palette(ui_p));
+        self.picker_search.update(cx, |input, _| input.set_palette(ui_p));
         cx.notify();
     }
 
@@ -606,6 +634,39 @@ impl AgentSurface {
         self.dispatch_intent(AgentIntent::DraftChanged(message), window, cx);
         self.dispatch_intent(AgentIntent::Enter, window, cx);
         window.focus(&self.input.focus_handle(cx));
+    }
+
+    /// Brings up the picker of Model, effort, and mode, or puts it away.
+    pub(crate) fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The press that closed it from outside was on the control itself.
+        if self
+            .picker_closed
+            .take()
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(300))
+        {
+            return;
+        }
+        if self.picker_open {
+            return self.close_picker(false, window, cx);
+        }
+        self.picker_open = true;
+        self.picker_provider = None;
+        self.picker_search.update(cx, |input, cx| input.set_text("", cx));
+        self.dispatch_intent(AgentIntent::PickerOpened, window, cx);
+        window.focus(&self.picker_search.focus_handle(cx));
+        cx.notify();
+    }
+
+    /// Puts the picker away, and the keyboard back in the message box.
+    pub(crate) fn close_picker(&mut self, from_outside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.picker_open {
+            return;
+        }
+        self.picker_open = false;
+        self.picker_closed = from_outside.then(std::time::Instant::now);
+        self.dispatch_intent(AgentIntent::PickerClosed, window, cx);
+        window.focus(&self.input.focus_handle(cx));
+        cx.notify();
     }
 
     /// A block of code wraps its lines, or scrolls sideways.

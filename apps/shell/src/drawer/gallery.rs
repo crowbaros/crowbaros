@@ -46,7 +46,7 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 13] = [
+pub const SCENES: [&str; 14] = [
     "thread",
     "request",
     "list",
@@ -54,6 +54,7 @@ pub const SCENES: [&str; 13] = [
     "first-run",
     "commands",
     "models",
+    "picker",
     "trouble",
     "failed",
     "offline",
@@ -69,6 +70,8 @@ enum Then {
     Event(Box<AgentEvent>),
     Intent(AgentIntent),
     Draft(&'static str),
+    /// Bring up the picker of Model, effort, and mode.
+    Picker,
     ProjectName(&'static str),
 }
 
@@ -220,6 +223,9 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
                     let _ = window.update(cx, |view, _, cx| {
                         view.input.update(cx, |input, cx| input.set_text(text, cx));
                     });
+                }
+                Then::Picker => {
+                    let _ = window.update(cx, |view, window, cx| view.toggle_picker(window, cx));
                 }
                 Then::ProjectName(text) => {
                     let _ = window.update(cx, |view, _, cx| {
@@ -802,6 +808,14 @@ fn scene(name: &str) -> Scene {
             events: with(settled()),
             then: vec![Then::Draft("/model ")],
         },
+        "picker" => Scene {
+            events: {
+                let mut thread = settled();
+                thread.mode = Some("full-access".into());
+                with(thread)
+            },
+            then: vec![Then::Picker],
+        },
         "trouble" => Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
@@ -868,6 +882,7 @@ mod tests {
                     }
                     Then::Intent(intent) => intent,
                     Then::Draft(text) => AgentIntent::DraftChanged(text.into()),
+                    Then::Picker => AgentIntent::PickerOpened,
                     Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
                 };
                 let _ = controller.handle_intent(intent);
@@ -879,6 +894,7 @@ mod tests {
                 "empty" => assert!(state.turns.is_empty() && !state.list_view, "{name}"),
                 "offline" => assert!(!state.connected, "{name}"),
                 "commands" | "models" => assert!(controller.menu().is_some(), "{name}"),
+                "picker" => assert_eq!(state.shown_mode().as_deref(), Some("full-access"), "{name}"),
                 "project" => assert!(controller.project_form_open(), "{name}"),
                 "delete" => assert!(controller.confirm_delete(), "{name}"),
                 _ => assert!(!state.turns.is_empty(), "{name}"),
