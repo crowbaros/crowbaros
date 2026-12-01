@@ -44,6 +44,17 @@ pub enum Event {
     Unlock(Result<(), String>),
     /// An event from Lever on the surface socket.
     Agent(crate::agent::AgentEvent),
+    /// Fulcrum's active thread allowances changed.
+    SharesChanged(Vec<crate::compositor::ShareAllowance>),
+    /// Fulcrum served a clipboard or primary selection read for a thread.
+    ShareTake(crate::compositor::ShareTake),
+    /// The brief take highlight on the bar mark finished.
+    ShareTakeHighlightEnded(u64),
+    /// A Fulcrum share grant failed while answering a Share card or sending a message.
+    ShareGrantFailed {
+        request: Option<String>,
+        message: String,
+    },
     /// A message from the person's notification service, and which
     /// connection of it sent it.
     Notification(u64, crowbar_ipc::notifications::ToShell),

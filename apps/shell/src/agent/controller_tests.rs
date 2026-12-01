@@ -584,6 +584,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             turn: 1,
             message: "run".into(),
             context: None,
+            shares: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -609,6 +610,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 sending: None,
                 subagent: None,
             }],
+            share_requests: Vec::new(),
             mode: None,
             steered: Vec::new(),
             queued: Vec::new(),
@@ -1055,4 +1057,190 @@ fn the_drawer_learns_where_home_is_once_a_connection_so_folders_show_under_it() 
     let _ = away.handle_intent(AgentIntent::DrawerClosed);
     assert_eq!(asks(&away.handle_intent(AgentIntent::DrawerOpened)), 0);
     assert_eq!(away.project().browse_home.as_deref(), Some("/home/crowbar"));
+}
+
+#[test]
+fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click() {
+    use super::controller::{ClipboardShareMode, ShareGrant};
+    use crate::compositor::ShareAllowance;
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+
+    // New thread: picking Clipboard Allowance stages it locally, grants pending key on send,
+    // and binds the Fulcrum allowance to the real thread ID once Lever replies `Sent`.
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleShareMenu));
+    assert!(ctrl.render_snapshot().share_menu_open);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Allowance,
+    )));
+    assert!(!ctrl.render_snapshot().share_menu_open);
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("check what I copied".into()));
+    let send_effects = ctrl.handle_intent(AgentIntent::Enter);
+    let pending_key = send_effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SendWithShare {
+                grant,
+                command: AgentCommand::Send { shares, .. },
+            } => {
+                assert_eq!(grant.kind, "clipboard");
+                assert_eq!(grant.scope, "allowance");
+                assert_eq!(shares.len(), 1);
+                assert_eq!(shares[0].share_thread.as_deref(), Some(grant.thread.as_str()));
+                Some(grant.thread.clone())
+            }
+            _ => None,
+        })
+        .expect("new-thread send with clipboard allowance must emit SendWithShare");
+
+    let sent_effects = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-real".into(),
+        turn: 1,
+    });
+    assert!(sent_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::BindShare { from, thread } if from == &pending_key && thread == "t-real"
+    )));
+
+    // Fulcrum announces the live allowance -> Mark becomes Looking once idle, and active chip shows Allowed.
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-real".into(),
+        turn: 1,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-real".into(),
+        kind: "clipboard".into(),
+        target: None,
+    }]));
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
+
+    // Next send on an already-allowed thread does NOT re-attach clipboard automatically.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("follow up".into()));
+    let next_effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(next_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::SendLeverCommand(AgentCommand::Send { shares, .. }) if shares.is_empty()
+    )));
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-real".into(),
+        turn: 2,
+    });
+
+    // One click on the active chip revokes immediately in Fulcrum.
+    let clear_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ClearClipboardShare));
+    assert!(clear_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+    )));
+
+    // Turning Allowance back ON for an existing thread grants immediately and attaches on the next send only.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    assert_eq!(ctrl.state().mark, Mark::Working);
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-real".into(),
+        turn: 2,
+    });
+    let grant_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Allowance,
+    )));
+    assert!(grant_effects.contains(&AgentEffect::GrantShare(ShareGrant {
+        thread: "t-real".into(),
+        kind: "clipboard".into(),
+        target: None,
+        scope: "allowance".into(),
+    })));
+}
+
+#[test]
+fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_failures() {
+    use super::types::{ResumedThread, ShareRequest, Turn, TurnState};
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-clip".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-clip".into(),
+        title: "Clipboard".into(),
+        cwd: "/home/person".into(),
+        model: None,
+        effort: None,
+        mode: Some("ask-first".into()),
+        working: true,
+        turns: vec![Turn {
+            turn: 1,
+            message: "read it".into(),
+            context: None,
+            shares: Vec::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            share_requests: vec![ShareRequest {
+                id: "sh-1".into(),
+                kind: "selection".into(),
+                target: None,
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+                error: None,
+            }],
+            subagents: Vec::new(),
+            mode: Some("ask-first".into()),
+            answer: String::new(),
+            state: TurnState::Working,
+            started: None,
+            ended: None,
+            from_harness: false,
+            steered: Vec::new(),
+            queued: Vec::new(),
+        }],
+    }));
+    assert!(ctrl.state().waiting());
+    assert!(ctrl.state().can_stop());
+
+    // Alt+2 (`Allow for this thread`) emits AnswerShareWithGrant granting clipboard allowance first.
+    let effects = ctrl.handle_intent(AgentIntent::AnswerWaiting(1));
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::AnswerShareWithGrant {
+            grant: Some(g),
+            thread,
+            request,
+            answer,
+        } if g.thread == "t-clip"
+            && g.kind == "clipboard"
+            && g.scope == "allowance"
+            && thread == "t-clip"
+            && request == "sh-1"
+            && answer == "allowance"
+    )));
+
+    // If Fulcrum refuses the grant (e.g. locked), the card clears `sending` and shows the error.
+    let _ = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
+        request: Some("sh-1".into()),
+        message: "Desktop is locked.".into(),
+    });
+    let card = &ctrl.state().turns[0].share_requests[0];
+    assert!(card.sending.is_none());
+    assert_eq!(card.error.as_deref(), Some("Desktop is locked."));
+
+    // Answering "no" (`Not now`) sends no Fulcrum grant.
+    let no_effects = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-1".into(),
+        answer: "no".into(),
+    });
+    assert!(no_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::AnswerShareWithGrant {
+            grant: None,
+            request,
+            answer,
+            ..
+        } if request == "sh-1" && answer == "no"
+    )));
 }

@@ -6,8 +6,9 @@ use serde::Serialize;
 use super::types::{
     AgentEvent, CommandInfo, EffortInfo, Mark, ModeInfo, ModelInfo, RequestState, RequestView, ResumedThread,
     StatusInfo, Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, calm_turn_error,
-    request_view, unix_now,
+    request_view, share_request_view, unix_now,
 };
+use crate::compositor::ShareAllowance;
 
 /// The shell's held state for the Agent drawer and mark.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -94,6 +95,12 @@ pub struct AgentState {
     /// The threads working and waiting, from Lever's `activity`.
     pub working_threads: Vec<String>,
     pub waiting_threads: Vec<String>,
+    /// Active Fulcrum Allowances across all threads (`shares_changed` / `list_shares`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_allowances: Vec<ShareAllowance>,
+    /// True briefly right after Fulcrum serves a live `share_take`, highlighting the bar mark.
+    #[serde(skip)]
+    pub take_highlight: bool,
     /// Lever has said which threads work and wait on this connection.
     #[serde(skip)]
     pub(super) watching: bool,
@@ -204,7 +211,7 @@ impl AgentState {
         })
     }
 
-    /// A request of the drawer's thread waits for the person.
+    /// A request (or inline Share request) of the drawer's thread waits for the person.
     pub fn waiting(&self) -> bool {
         self.turns.iter().any(|t| {
             t.requests.iter().any(|r| {
@@ -212,8 +219,43 @@ impl AgentState {
                     request_view(&t.state, r),
                     RequestView::Waiting | RequestView::Sending(_)
                 )
+            }) || t.share_requests.iter().any(|r| {
+                matches!(
+                    share_request_view(&t.state, r),
+                    RequestView::Waiting | RequestView::Sending(_)
+                )
             })
         })
+    }
+
+    /// Whether `thread` holds an active clipboard Allowance in Fulcrum.
+    pub fn has_clipboard_allowance(&self, thread: &str) -> bool {
+        self.active_allowances
+            .iter()
+            .any(|a| a.thread == thread && a.kind == "clipboard")
+    }
+
+    /// Whether any thread currently holds a live Allowance in Fulcrum.
+    pub fn any_allowance_active(&self) -> bool {
+        !self.active_allowances.is_empty()
+    }
+
+    /// Updates active Fulcrum allowances from `shares_changed` / `list_shares`.
+    pub fn set_allowances(&mut self, allowances: Vec<ShareAllowance>) -> bool {
+        let before_mark = self.mark;
+        let changed = self.active_allowances != allowances;
+        self.active_allowances = allowances;
+        self.refresh_mark();
+        changed || self.mark != before_mark
+    }
+
+    /// Sets or clears the transient live-take highlight on the bar mark.
+    pub fn set_take_highlight(&mut self, highlight: bool) -> bool {
+        if self.take_highlight == highlight {
+            return false;
+        }
+        self.take_highlight = highlight;
+        true
     }
 
     /// The mode the drawer shows: the thread's, or for the drawer's new
@@ -393,8 +435,44 @@ impl AgentState {
         Some(thread)
     }
 
+    /// The person answered an inline Share request. Returns `(thread_id, kind)`.
+    pub fn begin_answer_share(&mut self, request: &str, answer: &str) -> Option<(String, String)> {
+        if !self.connected || !matches!(answer, "once" | "allowance" | "no") {
+            return None;
+        }
+        let thread = self.thread.clone()?;
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|t| t.share_requests.iter().any(|r| r.id == request))?;
+        let state = turn.state.clone();
+        let req = turn.share_requests.iter_mut().find(|r| r.id == request)?;
+        if share_request_view(&state, req) != RequestView::Waiting {
+            return None;
+        }
+        req.sending = Some(answer.to_string());
+        req.error = None;
+        Some((thread, req.kind.clone()))
+    }
+
+    /// Records a Fulcrum grant failure on a pending inline Share card or the drawer banner.
+    pub fn share_grant_failed(&mut self, request: Option<&str>, message: String) -> bool {
+        if let Some(req_id) = request {
+            for turn in &mut self.turns {
+                if let Some(req) = turn.share_requests.iter_mut().find(|r| r.id == req_id) {
+                    req.sending = None;
+                    req.error = Some(message);
+                    return true;
+                }
+            }
+        }
+        self.sending = false;
+        self.error = Some(message);
+        true
+    }
+
     fn refresh_mark(&mut self) {
-        self.mark = if self.watching {
+        let base = if self.watching {
             if !self.waiting_threads.is_empty() {
                 Mark::Waiting
             } else if !self.working_threads.is_empty() {
@@ -416,6 +494,13 @@ impl AgentState {
             Mark::Waiting
         } else {
             self.thread_mark
+        };
+        // While any thread holds a live Allowance in Fulcrum, the bar mark
+        // shows `Looking` unless a higher-urgency Waiting/Working state applies.
+        self.mark = match base {
+            Mark::Waiting | Mark::Working => base,
+            Mark::Idle | Mark::Done | Mark::Looking if self.any_allowance_active() => Mark::Looking,
+            other => other,
         };
     }
 
@@ -765,9 +850,11 @@ impl AgentState {
                         turn,
                         message: text,
                         context,
+                        shares: Vec::new(),
                         acts: Vec::new(),
                         notes: Vec::new(),
                         requests: Vec::new(),
+                        share_requests: Vec::new(),
                         subagents: Vec::new(),
                         mode: self.mode.clone(),
                         answer: String::new(),
@@ -789,6 +876,17 @@ impl AgentState {
                 }
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     existing.context = Some(context);
+                    true
+                } else {
+                    false
+                }
+            }
+            AgentEvent::TurnShares { thread, turn, shares } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.shares = shares;
                     true
                 } else {
                     false
@@ -892,6 +990,20 @@ impl AgentState {
                     *existing = request;
                 } else {
                     existing_turn.requests.push(request);
+                }
+                true
+            }
+            AgentEvent::ShareRequest { thread, turn, request } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) else {
+                    return false;
+                };
+                if let Some(existing) = existing_turn.share_requests.iter_mut().find(|r| r.id == request.id) {
+                    *existing = request;
+                } else {
+                    existing_turn.share_requests.push(request);
                 }
                 true
             }
@@ -1215,6 +1327,9 @@ impl AgentState {
                 self.sending = false;
                 for turn in &mut self.turns {
                     for request in &mut turn.requests {
+                        request.sending = None;
+                    }
+                    for request in &mut turn.share_requests {
                         request.sending = None;
                     }
                 }

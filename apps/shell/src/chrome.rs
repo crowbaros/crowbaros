@@ -77,8 +77,24 @@ pub fn dock_pin_state(app: Option<&AppEntry>, snapshot: &compositor::Snapshot) -
     }
 }
 
-pub fn render_mark_pill(mark: agent::Mark, p: appearance::Palette) -> Option<Stateful<Div>> {
+pub fn render_mark_pill(mark: agent::Mark, highlight: bool, p: appearance::Palette) -> Option<Stateful<Div>> {
     match mark {
+        agent::Mark::Idle if highlight => Some(
+            div()
+                .id("agent-mark")
+                .h(px(18.))
+                .px(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .rounded(px(4.))
+                .bg(rgb(p.accent))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.on_accent))
+                .child(div().size(px(6.)).rounded_full().bg(rgb(p.on_accent)))
+                .child("Looking"),
+        ),
         agent::Mark::Idle => None,
         agent::Mark::Working => Some(
             div()
@@ -89,14 +105,43 @@ pub fn render_mark_pill(mark: agent::Mark, p: appearance::Palette) -> Option<Sta
                 .items_center()
                 .gap(px(5.))
                 .rounded(px(4.))
-                .bg(rgb(p.surface))
-                .border_1()
-                .border_color(rgb(p.focus))
+                .bg(rgb(if highlight { p.accent } else { p.surface }))
+                .when(!highlight, |d| d.border_1().border_color(rgb(p.focus)))
                 .text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.text))
-                .child(div().size(px(6.)).rounded_full().bg(rgb(p.focus)))
+                .text_color(rgb(if highlight { p.on_accent } else { p.text }))
+                .child(
+                    div()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(rgb(if highlight { p.on_accent } else { p.focus })),
+                )
                 .child("Working"),
+        ),
+        // A thread holds an active Share Allowance (e.g. clipboard): calm steady
+        // mark that highlights in accent whenever Fulcrum serves a live take.
+        agent::Mark::Looking => Some(
+            div()
+                .id("agent-mark")
+                .h(px(18.))
+                .px(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .rounded(px(4.))
+                .bg(rgb(if highlight { p.accent } else { p.surface }))
+                .when(!highlight, |d| d.border_1().border_color(rgb(p.focus)))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if highlight { p.on_accent } else { p.text }))
+                .child(
+                    div()
+                        .size(px(6.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(rgb(if highlight { p.on_accent } else { p.focus })),
+                )
+                .child("Looking"),
         ),
         // A request waits for the person: a ring, not a dot, in the accent.
         agent::Mark::Waiting => Some(
@@ -144,7 +189,7 @@ impl Render for MarkOverlay {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
-        let pill = render_mark_pill(m.agent.state().mark, p);
+        let pill = render_mark_pill(m.agent.state().mark, m.agent.state().take_highlight, p);
         div()
             .size_full()
             .flex()
@@ -367,7 +412,10 @@ impl Render for Bar {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
-                    .when_some(render_mark_pill(m.agent.state().mark, p), |d, pill| d.child(pill))
+                    .when_some(
+                        render_mark_pill(m.agent.state().mark, m.agent.state().take_highlight, p),
+                        |d, pill| d.child(pill),
+                    )
                     .child(
                         div()
                             .id("theme-switcher")

@@ -178,9 +178,14 @@ pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
         // A window of the Agent's own does not cover a fullscreen window as the
         // drawer does, so the mark still shows over one.
         let drawer_shows = m.agent_window.is_some() && !m.drawer_place.popped;
-        let want = fullscreen_mark_overlay_output(m.agent.state().mark, &m.snapshot, drawer_shows);
+        let effective_mark = if m.agent.state().take_highlight && m.agent.state().mark == agent::Mark::Idle {
+            agent::Mark::Looking
+        } else {
+            m.agent.state().mark
+        };
+        let want = fullscreen_mark_overlay_output(effective_mark, &m.snapshot, drawer_shows);
         let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
-        (want, existing, m.agent.state().mark)
+        (want, existing, effective_mark)
     };
     let mut overlay_changed = false;
     if want_output != existing_output {
@@ -224,6 +229,26 @@ pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 enum ShellEffect {
     SendLeverCommand(agent::types::AgentCommand),
+    GrantShare(agent::ShareGrant),
+    RevokeShare {
+        thread: String,
+        kind: Option<String>,
+        target: Option<String>,
+    },
+    BindShare {
+        from: String,
+        thread: String,
+    },
+    SendWithShare {
+        grant: agent::ShareGrant,
+        command: agent::types::AgentCommand,
+    },
+    AnswerShareWithGrant {
+        grant: Option<agent::ShareGrant>,
+        thread: String,
+        request: String,
+        answer: String,
+    },
     SavePicks {
         model: Option<String>,
         effort: Option<String>,
@@ -257,7 +282,7 @@ enum ViewEffect {
 
 #[derive(Debug, PartialEq, Eq)]
 enum RoutedEffect {
-    Shell(ShellEffect),
+    Shell(Box<ShellEffect>),
     View(ViewEffect),
 }
 
@@ -265,16 +290,41 @@ enum RoutedEffect {
 /// `AgentSurface` view so adding a new effect is a compile error if unhandled.
 fn classify_effect(effect: AgentEffect) -> RoutedEffect {
     match effect {
-        AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(ShellEffect::SendLeverCommand(cmd)),
-        AgentEffect::SavePicks { model, effort } => RoutedEffect::Shell(ShellEffect::SavePicks { model, effort }),
-        AgentEffect::LaunchSignIn => RoutedEffect::Shell(ShellEffect::LaunchSignIn),
-        AgentEffect::AgentKeyboard(to_surface) => RoutedEffect::Shell(ShellEffect::AgentKeyboard(to_surface)),
-        AgentEffect::SyncMarkOverlay => RoutedEffect::Shell(ShellEffect::SyncMarkOverlay),
-        AgentEffect::SyncAgentView => RoutedEffect::Shell(ShellEffect::SyncAgentView),
-        AgentEffect::LogMarkChange { prev, next } => RoutedEffect::Shell(ShellEffect::LogMarkChange { prev, next }),
-        AgentEffect::LogRequestAnswer(answer) => RoutedEffect::Shell(ShellEffect::LogRequestAnswer(answer)),
-        AgentEffect::NotifyMarkOverlay => RoutedEffect::Shell(ShellEffect::NotifyMarkOverlay),
-        AgentEffect::RefreshWindows => RoutedEffect::Shell(ShellEffect::RefreshWindows),
+        AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(Box::new(ShellEffect::SendLeverCommand(cmd))),
+        AgentEffect::GrantShare(grant) => RoutedEffect::Shell(Box::new(ShellEffect::GrantShare(grant))),
+        AgentEffect::RevokeShare { thread, kind, target } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::RevokeShare { thread, kind, target }))
+        }
+        AgentEffect::BindShare { from, thread } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::BindShare { from, thread }))
+        }
+        AgentEffect::SendWithShare { grant, command } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::SendWithShare { grant, command }))
+        }
+        AgentEffect::AnswerShareWithGrant {
+            grant,
+            thread,
+            request,
+            answer,
+        } => RoutedEffect::Shell(Box::new(ShellEffect::AnswerShareWithGrant {
+            grant,
+            thread,
+            request,
+            answer,
+        })),
+        AgentEffect::SavePicks { model, effort } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::SavePicks { model, effort }))
+        }
+        AgentEffect::LaunchSignIn => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSignIn)),
+        AgentEffect::AgentKeyboard(to_surface) => RoutedEffect::Shell(Box::new(ShellEffect::AgentKeyboard(to_surface))),
+        AgentEffect::SyncMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::SyncMarkOverlay)),
+        AgentEffect::SyncAgentView => RoutedEffect::Shell(Box::new(ShellEffect::SyncAgentView)),
+        AgentEffect::LogMarkChange { prev, next } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::LogMarkChange { prev, next }))
+        }
+        AgentEffect::LogRequestAnswer(answer) => RoutedEffect::Shell(Box::new(ShellEffect::LogRequestAnswer(answer))),
+        AgentEffect::NotifyMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::NotifyMarkOverlay)),
+        AgentEffect::RefreshWindows => RoutedEffect::Shell(Box::new(ShellEffect::RefreshWindows)),
         AgentEffect::SetComposerText(text) => RoutedEffect::View(ViewEffect::SetComposerText(text)),
         AgentEffect::SetProjectNameText(text) => RoutedEffect::View(ViewEffect::SetProjectNameText(text)),
         AgentEffect::SetProjectFolderText(text) => RoutedEffect::View(ViewEffect::SetProjectFolderText(text)),
@@ -298,6 +348,97 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             if let Some(tx) = model.read(cx).agent_tx.clone() {
                 tx.dispatch(cmd);
             }
+            false
+        }
+        ShellEffect::GrantShare(grant) => {
+            let (compositor, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.tx.clone())
+            };
+            std::thread::spawn(move || {
+                if let Err(err) =
+                    compositor.grant_share(&grant.thread, &grant.kind, grant.target.as_deref(), &grant.scope)
+                {
+                    log::warn!("Grant share failed: {err}");
+                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        request: None,
+                        message: format!("Could not share clipboard: {err}"),
+                    });
+                }
+            });
+            false
+        }
+        ShellEffect::RevokeShare { thread, kind, target } => {
+            let compositor = model.read(cx).compositor.clone();
+            std::thread::spawn(move || {
+                if let Err(err) = compositor.revoke_share(&thread, kind.as_deref(), target.as_deref()) {
+                    log::warn!("Revoke share failed: {err}");
+                }
+            });
+            false
+        }
+        ShellEffect::BindShare { from, thread } => {
+            let compositor = model.read(cx).compositor.clone();
+            std::thread::spawn(move || {
+                if let Err(err) = compositor.bind_share(&from, &thread) {
+                    log::warn!("Bind share failed: {err}");
+                }
+            });
+            false
+        }
+        ShellEffect::SendWithShare { grant, command } => {
+            let (compositor, agent_tx, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
+            };
+            std::thread::spawn(move || {
+                match compositor.grant_share(&grant.thread, &grant.kind, grant.target.as_deref(), &grant.scope) {
+                    Ok(()) => {
+                        if let Some(agent_tx) = agent_tx {
+                            agent_tx.dispatch(command);
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!("Grant share before send failed: {err}");
+                        let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                            request: None,
+                            message: format!("Could not share clipboard: {err}"),
+                        });
+                    }
+                }
+            });
+            false
+        }
+        ShellEffect::AnswerShareWithGrant {
+            grant,
+            thread,
+            request,
+            answer,
+        } => {
+            let (compositor, agent_tx, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
+            };
+            std::thread::spawn(move || {
+                if let Some(grant) = grant
+                    && let Err(err) =
+                        compositor.grant_share(&grant.thread, &grant.kind, grant.target.as_deref(), &grant.scope)
+                {
+                    log::warn!("Grant share before answering card failed: {err}");
+                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        request: Some(request),
+                        message: format!("Could not share clipboard: {err}"),
+                    });
+                    return;
+                }
+                if let Some(agent_tx) = agent_tx {
+                    agent_tx.dispatch(agent::types::AgentCommand::AnswerShare {
+                        thread,
+                        request,
+                        answer,
+                    });
+                }
+            });
             false
         }
         ShellEffect::SavePicks {
@@ -354,7 +495,7 @@ pub fn apply_effects_from_app(model: &Entity<Model>, effects: Vec<AgentEffect>, 
                 }
             }
             RoutedEffect::Shell(shell_effect) => {
-                if execute_shell_effect(model, shell_effect, cx) {
+                if execute_shell_effect(model, *shell_effect, cx) {
                     refresh = true;
                 }
             }
@@ -632,7 +773,7 @@ impl AgentSurface {
                     self.apply_view_effect(view_effect, window.as_deref_mut(), cx);
                 }
                 RoutedEffect::Shell(shell_effect) => {
-                    if execute_shell_effect(&self.model, shell_effect, cx) {
+                    if execute_shell_effect(&self.model, *shell_effect, cx) {
                         refresh = true;
                     }
                 }
@@ -1256,18 +1397,18 @@ mod tests {
 
         assert!(matches!(
             classify_effect(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus)),
-            RoutedEffect::Shell(ShellEffect::SendLeverCommand(AgentCommand::RefreshStatus))
+            RoutedEffect::Shell(b) if *b == ShellEffect::SendLeverCommand(AgentCommand::RefreshStatus)
         ));
         assert!(matches!(
             classify_effect(AgentEffect::LogRequestAnswer("once".into())),
-            RoutedEffect::Shell(ShellEffect::LogRequestAnswer(a)) if a == "once"
+            RoutedEffect::Shell(b) if matches!(*b, ShellEffect::LogRequestAnswer(ref a) if a == "once")
         ));
         assert!(matches!(
             classify_effect(AgentEffect::LogMarkChange {
                 prev: Mark::Idle,
                 next: Mark::Working,
             }),
-            RoutedEffect::Shell(ShellEffect::LogMarkChange { .. })
+            RoutedEffect::Shell(b) if matches!(*b, ShellEffect::LogMarkChange { .. })
         ));
         assert!(matches!(
             classify_effect(AgentEffect::Focus(FocusTarget::Composer)),

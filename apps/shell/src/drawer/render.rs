@@ -14,8 +14,8 @@ use super::{
 };
 use crate::{
     agent::{
-        self, AgentIntent, AgentRenderSnapshot, ThreadAction, display_folder_path, join_project_place,
-        validate_project_form,
+        self, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, ThreadAction, display_folder_path,
+        join_project_place, validate_project_form,
     },
     appearance::Palette,
     chrome, composer, markdown,
@@ -93,6 +93,12 @@ fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Acts(turn) => format!("acts:{turn}"),
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
         ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
+        ThreadAction::ToggleShareMenu => "share-clipboard".into(),
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Once) => "share-clipboard-once".into(),
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Allowance) => "share-clipboard-allowance".into(),
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Off) | ThreadAction::ClearClipboardShare => {
+            "share-clipboard-off".into()
+        }
     }
 }
 
@@ -558,6 +564,175 @@ impl AgentSurface {
         card
     }
 
+    fn share_request_card(
+        &self,
+        turn_state: &agent::TurnState,
+        req: &agent::ShareRequest,
+        hinted: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let view = agent::share_request_view(turn_state, req);
+        let waiting = view == agent::RequestView::Waiting;
+        let answerable = waiting && self.reachable;
+        let choices = [
+            ("once", "Share once"),
+            ("allowance", "Allow for this thread"),
+            ("no", "Not now"),
+        ];
+        let mut card = div()
+            .w_full()
+            .p(px(12.))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(style::block_fill(p)))
+            .border_1()
+            .border_color(rgb(if waiting { p.accent } else { style::hairline(p) }))
+            .flex()
+            .flex_col()
+            .gap(px(8.));
+
+        let mut header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(icon("clipboard", if waiting { p.accent } else { p.muted }, 14.))
+                    .child(
+                        div()
+                            .text_size(px(style::META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if waiting { p.text } else { p.muted }))
+                            .child(format!("Share  ·  {}", req.kind_label())),
+                    ),
+            );
+        if !waiting {
+            let status = match &view {
+                agent::RequestView::Sending(name) => format!("Sharing: {name}…"),
+                agent::RequestView::Answered(name) => name.clone(),
+                agent::RequestView::Withdrawn => "Withdrawn".to_string(),
+                agent::RequestView::Waiting => String::new(),
+            };
+            header = header.child(
+                div()
+                    .text_size(px(style::META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child(status),
+            );
+        }
+        card = card.child(header).child(
+            div()
+                .w_full()
+                .text_size(px(style::UI))
+                .line_height(px(20.))
+                .text_color(rgb(p.text))
+                .child(req.prompt_copy()),
+        );
+        if let Some(err) = req.error.as_deref() {
+            card = card.child(
+                div()
+                    .w_full()
+                    .text_size(px(style::SMALL))
+                    .line_height(px(18.))
+                    .text_color(rgb(p.danger()))
+                    .child(err.to_string()),
+            );
+        }
+        if waiting {
+            let mut row = div().w_full().flex().flex_wrap().gap(px(6.));
+            for (i, (answer_key, label)) in choices.iter().enumerate() {
+                let id = format!("share-answer:{}:{answer_key}", req.id);
+                let primary = i == 0;
+                let request_click = req.id.clone();
+                let answer_click = (*answer_key).to_string();
+                let request_enter = req.id.clone();
+                let answer_enter = (*answer_key).to_string();
+
+                row = row.child(
+                    div()
+                        .id(SharedString::from(id.clone()))
+                        .relative()
+                        .tab_index(0)
+                        .h(px(32.))
+                        .px(px(10.))
+                        .rounded(px(style::RADIUS_S))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .text_size(px(style::SMALL))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .when(answerable, |b| b.cursor_pointer())
+                        .when(!answerable, |b| b.opacity(0.45))
+                        .when(primary && answerable, |b| {
+                            b.bg(rgb(p.accent))
+                                .border_1()
+                                .border_color(rgb(p.accent))
+                                .text_color(rgb(p.on_accent))
+                                .focus(move |s| s.border_color(rgb(p.text)))
+                                .hover(|s| s.opacity(0.9))
+                        })
+                        .when(!primary || !answerable, |b| {
+                            b.border_1()
+                                .border_color(rgb(p.line))
+                                .text_color(rgb(p.text))
+                                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
+                                .hover(move |s| s.bg(rgb(p.surface)))
+                        })
+                        .child(*label)
+                        .when(hinted && answerable, |b| {
+                            b.child(
+                                div()
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(style::META))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .opacity(0.9)
+                                    .child(format!("Alt+{}", i + 1)),
+                            )
+                        })
+                        .child(tracked(&self.frame, id, true))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if !this.reachable {
+                                return;
+                            }
+                            this.dispatch_intent(
+                                AgentIntent::AnswerShare {
+                                    request: request_click.clone(),
+                                    answer: answer_click.clone(),
+                                },
+                                w,
+                                cx,
+                            );
+                            w.focus(&this.input.focus_handle(cx));
+                        }))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            if !this.reachable {
+                                return;
+                            }
+                            this.dispatch_intent(
+                                AgentIntent::AnswerShare {
+                                    request: request_enter.clone(),
+                                    answer: answer_enter.clone(),
+                                },
+                                w,
+                                cx,
+                            );
+                            w.focus(&this.input.focus_handle(cx));
+                        })),
+                );
+            }
+            card = card.child(row);
+        }
+        card
+    }
+
     fn act_row(
         &self,
         controller: &AgentRenderSnapshot,
@@ -608,12 +783,15 @@ impl AgentSurface {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .when(!act.is_desktop_context(), |d| d.font_family("IBM Plex Mono"))
+                        .when(!(act.is_desktop_context() || act.is_share_read()), |d| {
+                            d.font_family("IBM Plex Mono")
+                        })
                         .text_size(px(style::SMALL))
                         .text_color(rgb(p.text))
                         .text_ellipsis()
                         .child(
                             if act.is_desktop_context()
+                                || act.is_share_read()
                                 || matches!(act.kind.as_str(), "command" | "fetch" | "think" | "search")
                             {
                                 display_title
@@ -1197,6 +1375,214 @@ impl AgentSurface {
                         .child(div().flex_none().child(icon("chevron-down", p.muted, 12.)))
                 })
             })
+    }
+
+    /// Composer clipboard Share chip: opens the compact 2-choice Share popover
+    /// when inactive, or switches off an active one-shot / thread Allowance in
+    /// one click (or Enter).
+    fn share_control(
+        &self,
+        controller: &AgentRenderSnapshot,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let state = &controller.state;
+        let live = match settings_line(state.configured, state.no_harness, state.connected) {
+            SettingsLine::Controls { live } => live,
+            SettingsLine::Nothing | SettingsLine::Status => return None,
+        };
+        let fill = style::mix(field_fill(p), p.text, 0.08);
+        match controller.clipboard_share {
+            ClipboardShareMode::Off => {
+                let open = controller.share_menu_open;
+                Some(
+                    div()
+                        .id("agent-share-clipboard")
+                        .relative()
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(7.))
+                        .rounded(px(style::RADIUS_S))
+                        .border_1()
+                        .border_color(if open { rgb(p.focus).into() } else { transparent_black() })
+                        .bg(rgb(fill))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .tab_index(0)
+                        .when(live, |d| d.cursor_pointer())
+                        .when(!live, |d| d.opacity(0.6))
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(if open { p.text } else { p.muted }))
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .child(icon("clipboard", if open { p.text } else { p.muted }, 12.))
+                        .child("Clipboard")
+                        .child(tracked(&self.frame, "share-clipboard".into(), false))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if live {
+                                this.close_picker(true, w, cx);
+                                this.action(ThreadAction::ToggleShareMenu, w, cx);
+                            }
+                        }))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            if live {
+                                this.close_picker(true, w, cx);
+                                this.action(ThreadAction::ToggleShareMenu, w, cx);
+                            }
+                        })),
+                )
+            }
+            ClipboardShareMode::Once | ClipboardShareMode::Allowance => {
+                let allowance = controller.clipboard_share == ClipboardShareMode::Allowance;
+                let bg = style::mix(field_fill(p), if allowance { p.accent } else { p.focus }, 0.16);
+                let border = if allowance { p.accent } else { p.focus };
+                let ink = p.text;
+                let label = if allowance {
+                    "Clipboard  ·  Allowed"
+                } else {
+                    "Clipboard  ·  Once"
+                };
+                Some(
+                    div()
+                        .id("agent-share-clipboard-active")
+                        .relative()
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(7.))
+                        .rounded(px(style::RADIUS_S))
+                        .border_1()
+                        .border_color(rgb(border))
+                        .bg(rgb(bg))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .text_size(px(style::SMALL))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(ink))
+                        .hover(|s| s.opacity(0.9))
+                        .focus(move |s| s.border_color(rgb(p.text)))
+                        .when(allowance, |d| {
+                            d.child(div().size(px(6.)).rounded_full().bg(rgb(p.accent)))
+                        })
+                        .when(!allowance, |d| d.child(icon("clipboard", p.focus, 12.)))
+                        .child(label)
+                        .child(div().flex_none().child(icon("close", p.muted, 11.)))
+                        .child(tracked(&self.frame, "share-clipboard-off".into(), false))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.action(ThreadAction::ClearClipboardShare, w, cx);
+                        }))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            this.action(ThreadAction::ClearClipboardShare, w, cx);
+                        })),
+                )
+            }
+        }
+    }
+
+    /// Compact 2-choice popover opened by the composer's Clipboard Share control.
+    fn share_menu_panel(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let row = |id: &'static str,
+                   label: &'static str,
+                   detail: &'static str,
+                   mode: ClipboardShareMode,
+                   cx: &mut Context<Self>| {
+            let action_click = ThreadAction::PickClipboardShare(mode);
+            let action_enter = ThreadAction::PickClipboardShare(mode);
+            let control = control_id(&action_click);
+            div()
+                .id(id)
+                .relative()
+                .tab_index(0)
+                .w_full()
+                .px(px(8.))
+                .py(px(7.))
+                .rounded(px(style::RADIUS_S))
+                .border_1()
+                .border_color(transparent_black())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.surface)))
+                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(icon("clipboard", p.muted, 14.))
+                        .child(
+                            div()
+                                .text_size(px(style::UI))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.text))
+                                .child(label),
+                        ),
+                )
+                .child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(detail))
+                .child(tracked(&self.frame, control, false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.action(action_click.clone(), w, cx);
+                }))
+                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    this.action(action_enter.clone(), w, cx);
+                }))
+        };
+        div()
+            .w_full()
+            .p(px(6.))
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(2.))
+                    .pb(px(2.))
+                    .text_size(px(style::META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child("Share clipboard with this thread"),
+            )
+            .child(row(
+                "share-menu-once",
+                "Share clipboard once",
+                "Included with your next message",
+                ClipboardShareMode::Once,
+                cx,
+            ))
+            .child(row(
+                "share-menu-allowance",
+                "Allow clipboard for this thread",
+                "Until you switch it off",
+                ClipboardShareMode::Allowance,
+                cx,
+            ))
+            .child(
+                div()
+                    .mx(px(2.))
+                    .mt(px(2.))
+                    .px(px(6.))
+                    .pt(px(5.))
+                    .pb(px(1.))
+                    .border_t_1()
+                    .border_color(rgb(style::hairline(p)))
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child("Tab move   Enter pick   Esc close"),
+            )
     }
 
     /// The picker over the message box: the providers, the Models of the one
@@ -2067,6 +2453,31 @@ pub(crate) fn turn_context_label(contexts: &[(Option<usize>, &agent::types::Desk
                 Some(format!("Desktop · {} updates", many.len()))
             }
         }
+    }
+}
+
+/// All share audit metadata attached on this turn (initial send + steers).
+pub(crate) fn turn_shares(turn: &agent::Turn) -> Vec<&agent::ShareAudit> {
+    let mut out: Vec<&agent::ShareAudit> = turn.shares.iter().collect();
+    for steer in &turn.steered {
+        out.extend(steer.shares.iter());
+    }
+    out
+}
+
+/// Combined work-header toggle label for desktop context and attached Shares.
+pub(crate) fn turn_header_context_label(
+    contexts: &[(Option<usize>, &agent::types::DesktopContext)],
+    shares: &[&agent::ShareAudit],
+) -> Option<String> {
+    let ctx = turn_context_label(contexts);
+    let owned_shares: Vec<agent::ShareAudit> = shares.iter().copied().cloned().collect();
+    let shared = agent::format_shares_summary(&owned_shares);
+    match (ctx, shared) {
+        (Some(c), Some(s)) => Some(format!("{c}  ·  {s}")),
+        (Some(c), None) => Some(c),
+        (None, Some(s)) => Some(s),
+        (None, None) => None,
     }
 }
 
@@ -3463,13 +3874,19 @@ impl AgentSurface {
         };
         let acts_open = working || controller.opened_turns.contains(&turn.turn);
         let contexts = turn_contexts(turn);
-        let context_open = !contexts.is_empty() && controller.expanded_context.contains(&turn.turn);
-        let context_toggle = turn_context_label(&contexts)
+        let shares = turn_shares(turn);
+        let has_context_or_shares = !contexts.is_empty() || !shares.is_empty();
+        let context_open = has_context_or_shares && controller.expanded_context.contains(&turn.turn);
+        let context_toggle = turn_header_context_label(&contexts, &shares)
             .map(|label| self.compact_toggle(label, context_open, ThreadAction::Context(turn.turn), p.muted, p, cx));
         let asks = turn
             .requests
             .iter()
-            .any(|req| agent::request_view(&turn.state, req) == agent::RequestView::Waiting);
+            .any(|req| agent::request_view(&turn.state, req) == agent::RequestView::Waiting)
+            || turn
+                .share_requests
+                .iter()
+                .any(|req| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting);
         if working {
             let status = if !self.reachable {
                 turn_status("Paused".into(), p.muted)
@@ -3526,7 +3943,7 @@ impl AgentSurface {
             }
             turn_col = turn_col.child(header);
         }
-        if !contexts.is_empty() && context_open {
+        if has_context_or_shares && context_open {
             let mut lines = div()
                 .w_full()
                 .pl(px(12.))
@@ -3560,6 +3977,28 @@ impl AgentSurface {
                             .line_height(px(17.))
                             .text_color(rgb(p.muted))
                             .child(line),
+                    );
+                }
+            }
+            if !shares.is_empty() {
+                if !contexts.is_empty() {
+                    lines = lines.child(
+                        div()
+                            .pt(px(6.))
+                            .text_size(px(style::META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.muted))
+                            .child("Shared"),
+                    );
+                }
+                for audit in &shares {
+                    lines = lines.child(
+                        div()
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(style::META))
+                            .line_height(px(17.))
+                            .text_color(rgb(p.muted))
+                            .child(agent::format_share_audit_line(audit)),
                     );
                 }
             }
@@ -3662,6 +4101,15 @@ impl AgentSurface {
         }
         for req in turn.requests.iter().filter(|req| waits(req)) {
             turn_col = turn_col.child(request(self, req, cx));
+        }
+        let share_waits =
+            |req: &agent::ShareRequest| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting;
+        for req in turn.share_requests.iter().filter(|req| !share_waits(req)) {
+            turn_col = turn_col.child(self.share_request_card(&turn.state, req, false, p, cx));
+        }
+        for req in turn.share_requests.iter().filter(|req| share_waits(req)) {
+            let hinted = first_waiting == Some(req.id.as_str());
+            turn_col = turn_col.child(self.share_request_card(&turn.state, req, hinted, p, cx));
         }
         let ended = match &turn.state {
             agent::TurnState::Stopped if acts.is_none() => Some("Stopped."),
@@ -3834,11 +4282,15 @@ impl AgentSurface {
                 // The picker the person just opened shows over a list a
                 // slash in the message box would bring up: the keys are in
                 // the picker's search, so the picker must be what shows.
-                .when_some(shown_list(self.picker_open, controller.menu.as_ref()), |d, menu| {
-                    d.child(self.list_panel(controller, menu, p, cx))
-                })
+                .when_some(
+                    shown_list(self.picker_open || controller.share_menu_open, controller.menu.as_ref()),
+                    |d, menu| d.child(self.list_panel(controller, menu, p, cx)),
+                )
                 .when(self.picker_open, |d| {
                     d.child(self.picker_panel(controller, column, p, window, cx))
+                })
+                .when(controller.share_menu_open && !self.picker_open, |d| {
+                    d.child(self.share_menu_panel(p, cx))
                 })
                 .child(
                     div()
@@ -3869,8 +4321,9 @@ impl AgentSurface {
                                 .pb(px(8.))
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(px(6.))
                                 .child(self.settings(state, p, cx))
+                                .when_some(self.share_control(controller, p, cx), |row, share| row.child(share))
                                 .child(send),
                         ),
                 ),
@@ -4185,12 +4638,23 @@ impl Render for AgentSurface {
                     .child("Opening thread…"),
             );
         } else if !state.turns.is_empty() {
-            let first_waiting = state.turns.iter().find_map(|turn| {
-                turn.requests
-                    .iter()
-                    .find(|req| agent::request_view(&turn.state, req) == agent::RequestView::Waiting)
-                    .map(|req| req.id.clone())
-            });
+            let first_waiting = state
+                .turns
+                .iter()
+                .find_map(|turn| {
+                    turn.requests
+                        .iter()
+                        .find(|req| agent::request_view(&turn.state, req) == agent::RequestView::Waiting)
+                        .map(|req| req.id.clone())
+                })
+                .or_else(|| {
+                    state.turns.iter().find_map(|turn| {
+                        turn.share_requests
+                            .iter()
+                            .find(|req| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting)
+                            .map(|req| req.id.clone())
+                    })
+                });
             for turn in &state.turns {
                 body = body.child(self.turn(&controller, turn, first_waiting.as_deref(), now, p, cx));
             }
@@ -4210,7 +4674,7 @@ impl Render for AgentSurface {
             } else {
                 (
                     "Start a thread",
-                    "The Agent sees which windows are open when a thread starts or your desktop changes, and can inspect full desktop state on demand. Never what a window or the clipboard holds.".into(),
+                    "The Agent sees which windows are open when a thread starts or your desktop changes, and can inspect full desktop state on demand. It only reads your clipboard when you share it.".into(),
                 )
             };
             let hints = state.connected && !state.no_harness && state.missing_model.is_none();
@@ -4697,6 +5161,7 @@ mod tests {
             turn: 1,
             message: "List it".into(),
             context: None,
+            shares: Vec::new(),
             acts: vec![Act {
                 id: "a1".into(),
                 kind: "command".into(),
@@ -4712,6 +5177,7 @@ mod tests {
                 request("r3", Some("gone"), RequestState::Answered),
                 request("r4", None, RequestState::Withdrawn),
             ],
+            share_requests: Vec::new(),
             subagents: Vec::new(),
             mode: None,
             answer: String::new(),
@@ -4733,9 +5199,11 @@ mod tests {
             turn: 3,
             message: "Find the backup".into(),
             context: None,
+            shares: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
+            share_requests: Vec::new(),
             subagents: Vec::new(),
             mode: None,
             answer: String::new(),
@@ -4934,6 +5402,52 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
+        let clip_act = Act {
+            id: "a-clip".into(),
+            kind: "read".into(),
+            title: "crowbar_read_clipboard".into(),
+            state: ActState::Done,
+            detail: Some(
+                r#"{"kind":"clipboard","mime":"text/plain;charset=utf-8","bytes":2048,"truncated":true,"timestamp":1700000000}"#
+                    .into(),
+            ),
+        };
+        assert!(clip_act.is_read_clipboard());
+        assert_eq!(clip_act.display_kind_label(), "Clipboard");
+        assert_eq!(clip_act.display_title(), "Read clipboard");
+        assert_eq!(
+            clip_act.formatted_detail().as_deref(),
+            Some("Clipboard · text/plain;charset=utf-8 · 2.0 KiB · truncated")
+        );
+
+        let sel_act = Act {
+            id: "a-sel".into(),
+            kind: "other".into(),
+            title: "read_selection".into(),
+            state: ActState::Working,
+            detail: Some("raw text that is not valid ShareAudit json".into()),
+        };
+        assert!(sel_act.is_read_selection());
+        assert_eq!(sel_act.display_kind_label(), "Selection");
+        assert_eq!(sel_act.display_title(), "Reading primary selection");
+        assert_eq!(sel_act.formatted_detail(), None);
+
+        let audit = crate::agent::ShareAudit {
+            kind: "clipboard".into(),
+            target: None,
+            mime: "image/png".into(),
+            bytes: 4096,
+            truncated: false,
+            timestamp: 1700000000,
+        };
+        assert_eq!(
+            super::turn_header_context_label(&[], &[&audit]).as_deref(),
+            Some("Shared: Clipboard")
+        );
+    }
+
+    #[test]
     fn turn_contexts_include_steer_deltas_in_delivery_order() {
         let delta_ctx = DesktopContext {
             workspace: 2,
@@ -4951,9 +5465,11 @@ mod tests {
             turn: 2,
             message: "continue".into(),
             context: None,
+            shares: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
+            share_requests: Vec::new(),
             subagents: Vec::new(),
             mode: Some("ask-first".into()),
             answer: "Working.".into(),
@@ -4965,6 +5481,7 @@ mod tests {
                 text: "look at ws 2".into(),
                 at: 4,
                 context: Some(delta_ctx.clone()),
+                shares: Vec::new(),
             }],
             queued: Vec::new(),
         };

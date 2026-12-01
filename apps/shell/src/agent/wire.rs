@@ -4,14 +4,14 @@
 use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_ipc::protocol::{
-    ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply, RequestWire, ServerMessage, SteerWire,
-    SubagentEventWire, SubagentWire, TurnWire,
+    ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply, RequestWire, ServerMessage,
+    ShareRequestWire, SteerWire, SubagentEventWire, SubagentWire, TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
 use super::types::{
-    Act, ActState, EffortInfo, LeverMessage, Note, Queued, Request, RequestState, ResumedThread, StatusInfo, Steer,
-    Subagent, SubagentState, Turn, TurnState, calm_turn_error,
+    Act, ActState, EffortInfo, LeverMessage, Note, Queued, Request, RequestState, ResumedThread, ShareRequest,
+    StatusInfo, Steer, Subagent, SubagentState, Turn, TurnState, calm_turn_error,
 };
 
 /// Protocol version spoken on Lever's surface socket.
@@ -211,6 +211,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireEvent::TurnContext { thread, turn, context } => {
                 Some(LeverMessage::TurnContext { thread, turn, context })
             }
+            WireEvent::TurnShares { thread, turn, shares } => Some(LeverMessage::TurnShares { thread, turn, shares }),
             WireEvent::Text { thread, turn, text } => Some(LeverMessage::Text { thread, turn, text }),
             WireEvent::Steered { thread, turn, steer } => Some(LeverMessage::Steered {
                 thread,
@@ -236,6 +237,11 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 thread,
                 turn,
                 request: request_from_wire(request),
+            }),
+            WireEvent::ShareRequest { thread, turn, request } => Some(LeverMessage::ShareRequest {
+                thread,
+                turn,
+                request: share_request_from_wire(request),
             }),
             WireEvent::Subagent { thread, turn, subagent } => Some(LeverMessage::Subagent {
                 thread,
@@ -295,6 +301,7 @@ fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
         text: s.text,
         at: s.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(fallback_at),
         context: s.context,
+        shares: s.shares,
     }
 }
 
@@ -336,6 +343,23 @@ fn request_from_wire(r: RequestWire) -> Request {
         state,
         answer: r.answer,
         sending: None,
+    }
+}
+
+fn share_request_from_wire(r: ShareRequestWire) -> ShareRequest {
+    let state = match r.state.as_str() {
+        "answered" => RequestState::Answered,
+        "withdrawn" => RequestState::Withdrawn,
+        _ => RequestState::Waiting,
+    };
+    ShareRequest {
+        id: r.id,
+        kind: r.kind,
+        target: r.target,
+        state,
+        answer: r.answer,
+        sending: None,
+        error: None,
     }
 }
 
@@ -388,9 +412,11 @@ fn turn_from_wire(t: TurnWire) -> Turn {
         turn: t.turn,
         message: t.message,
         context: t.context,
+        shares: t.shares,
         acts: t.acts.into_iter().map(act_from_wire).collect(),
         notes: t.notes.into_iter().map(note_from_wire).collect(),
         requests: t.requests.into_iter().map(request_from_wire).collect(),
+        share_requests: t.share_requests.into_iter().map(share_request_from_wire).collect(),
         subagents: t.subagents.into_iter().map(subagent_from_wire).collect(),
         mode: t.mode,
         answer: t.answer,

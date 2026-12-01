@@ -61,6 +61,24 @@ pub struct Summon {
     pub keyboard: bool,
 }
 
+/// One active thread Allowance held in Fulcrum memory (`shares_changed` / `list_shares`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareAllowance {
+    pub thread: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+/// One live share read served by Fulcrum (`share_take` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareTake {
+    pub thread: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
 /// What the shell asks of the compositor it runs under: the windows and
 /// workspaces, focus, lock, clipboard history, outputs, and settings.
 pub trait Adapter: Send + Sync {
@@ -130,6 +148,22 @@ pub trait Adapter: Send + Sync {
     fn configure_power(&self, _request: serde_json::Value) -> Result<()> {
         bail!("This compositor does not configure power settings")
     }
+    /// Grants a human-verified Share (`once` or `allowance`) for a thread in Fulcrum.
+    fn grant_share(&self, _thread: &str, _kind: &str, _target: Option<&str>, _scope: &str) -> Result<()> {
+        bail!("This compositor does not manage thread shares")
+    }
+    /// Revokes one or all Shares/Allowances for a thread in Fulcrum.
+    fn revoke_share(&self, _thread: &str, _kind: Option<&str>, _target: Option<&str>) -> Result<()> {
+        Ok(())
+    }
+    /// Rebinds a new-thread pending share key to the real thread ID in Fulcrum.
+    fn bind_share(&self, _from: &str, _thread: &str) -> Result<()> {
+        Ok(())
+    }
+    /// Lists all active thread Allowances held by Fulcrum.
+    fn list_shares(&self) -> Result<Vec<ShareAllowance>> {
+        Ok(Vec::new())
+    }
 }
 
 /// One event the compositor sent, passed on to the interface.
@@ -173,6 +207,14 @@ pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
         "snapshot" => match snapshot_from(message.clone()) {
             Ok(snapshot) => Some(Event::Snapshot(snapshot)),
             Err(e) => unread("snapshot", &e),
+        },
+        "shares_changed" => match serde_json::from_value::<Vec<ShareAllowance>>(message["allowances"].clone()) {
+            Ok(allowances) => Some(Event::SharesChanged(allowances)),
+            Err(e) => unread("shares_changed", &e),
+        },
+        "share_take" => match serde_json::from_value::<ShareTake>(message.clone()) {
+            Ok(take) => Some(Event::ShareTake(take)),
+            Err(e) => unread("share_take", &e),
         },
         _ => None,
     }
@@ -610,6 +652,47 @@ impl Adapter for Compositor {
         self.request(request).map(drop)
     }
 
+    fn grant_share(&self, thread: &str, kind: &str, target: Option<&str>, scope: &str) -> Result<()> {
+        let mut req = serde_json::json!({
+            "op": "grant_share",
+            "thread": thread,
+            "kind": kind,
+            "scope": scope,
+        });
+        if let Some(target) = target {
+            req["target"] = serde_json::Value::String(target.to_string());
+        }
+        self.request(req).map(drop)
+    }
+
+    fn revoke_share(&self, thread: &str, kind: Option<&str>, target: Option<&str>) -> Result<()> {
+        let mut req = serde_json::json!({
+            "op": "revoke_share",
+            "thread": thread,
+        });
+        if let Some(kind) = kind {
+            req["kind"] = serde_json::Value::String(kind.to_string());
+        }
+        if let Some(target) = target {
+            req["target"] = serde_json::Value::String(target.to_string());
+        }
+        self.request(req).map(drop)
+    }
+
+    fn bind_share(&self, from: &str, thread: &str) -> Result<()> {
+        self.request(serde_json::json!({
+            "op": "bind_share",
+            "from": from,
+            "thread": thread,
+        }))
+        .map(drop)
+    }
+
+    fn list_shares(&self) -> Result<Vec<ShareAllowance>> {
+        let reply = self.request(serde_json::json!({ "op": "list_shares" }))?;
+        Ok(serde_json::from_value(reply["allowances"].clone())?)
+    }
+
     fn pump(&self) {
         let Ok(mut guard) = self.channel.lock() else {
             return;
@@ -759,6 +842,22 @@ impl CompositorClient {
 
     pub fn launching(&self) -> Result<()> {
         self.adapter()?.launching()
+    }
+
+    pub fn grant_share(&self, thread: &str, kind: &str, target: Option<&str>, scope: &str) -> Result<()> {
+        self.adapter()?.grant_share(thread, kind, target, scope)
+    }
+
+    pub fn revoke_share(&self, thread: &str, kind: Option<&str>, target: Option<&str>) -> Result<()> {
+        self.adapter()?.revoke_share(thread, kind, target)
+    }
+
+    pub fn bind_share(&self, from: &str, thread: &str) -> Result<()> {
+        self.adapter()?.bind_share(from, thread)
+    }
+
+    pub fn list_shares(&self) -> Result<Vec<ShareAllowance>> {
+        self.adapter()?.list_shares()
     }
 
     /// The compositor's control channel is gone for good.

@@ -43,6 +43,7 @@ impl AssetSource for Assets {
             "arrow" => include_bytes!("../assets/arrow.svg"),
             "user" => include_bytes!("../assets/user.svg"),
             "copy" => include_bytes!("../assets/copy.svg"),
+            "clipboard" => include_bytes!("../assets/clipboard.svg"),
             "check" => include_bytes!("../assets/check.svg"),
             "wrap" => include_bytes!("../assets/wrap.svg"),
             "shield-off" => include_bytes!("../assets/shield-off.svg"),
@@ -321,6 +322,8 @@ pub struct Model {
     pub drawer_place_keeper: drawer::PlaceKeeper,
     /// The floating Agent mark shown over a fullscreen window.
     pub mark_overlay: Option<(WindowHandle<chrome::MarkOverlay>, String)>,
+    /// Monotonic sequence number for clearing transient `share_take` highlights on the bar mark.
+    pub share_take_seq: u64,
     /// Unified MVU controller for the Agent's surface and mark.
     pub agent: agent::AgentController,
     pub agent_tx: Option<agent::CommandSender>,
@@ -372,6 +375,7 @@ impl Model {
             drawer_place: drawer::DrawerPlace::default(),
             drawer_place_keeper: drawer::PlaceKeeper::Nowhere,
             mark_overlay: None,
+            share_take_seq: 0,
             agent,
             agent_tx,
             agent_view,

@@ -629,9 +629,11 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         turn: 1,
         message: "prev".into(),
         context: None,
+        shares: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
+        share_requests: Vec::new(),
         subagents: Vec::new(),
         mode: None,
         answer: "ok".into(),
@@ -646,9 +648,11 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         turn: 2,
         message: "stopped".into(),
         context: None,
+        shares: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
+        share_requests: Vec::new(),
         subagents: Vec::new(),
         mode: None,
         answer: String::new(),
@@ -1650,9 +1654,11 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     turn: 1,
                     message: "run".into(),
                     context: None,
+                    shares: Vec::new(),
                     acts: Vec::new(),
                     notes: Vec::new(),
                     requests: Vec::new(),
+                    share_requests: Vec::new(),
                     subagents: Vec::new(),
                     mode: None,
                     answer: "finished".into(),
@@ -1825,9 +1831,11 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     turn: 1,
                     message: "slow work".into(),
                     context: None,
+                    shares: Vec::new(),
                     acts: Vec::new(),
                     notes: Vec::new(),
                     requests: Vec::new(),
+                    share_requests: Vec::new(),
                     subagents: Vec::new(),
                     mode: None,
                     answer: "all done".into(),
@@ -2336,9 +2344,11 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     turn: 1,
                     message: "run".into(),
                     context: None,
+                    shares: Vec::new(),
                     acts: Vec::new(),
                     notes: Vec::new(),
                     requests: vec![sample_request("r-1", RequestState::Waiting)],
+                    share_requests: Vec::new(),
                     subagents: Vec::new(),
                     mode: Some("ask-first".into()),
                     answer: String::new(),
@@ -3282,9 +3292,11 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         turn: 1,
         message: String::new(),
         context: None,
+        shares: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
+        share_requests: Vec::new(),
         subagents: Vec::new(),
         mode: None,
         answer: String::new(),
@@ -3705,6 +3717,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         mode: Some("plan".into()),
         model: Some("acme/large".into()),
         effort: Some("high".into()),
+        shares: Vec::new(),
     });
     assert_eq!(
         server.join().unwrap(),
@@ -4482,7 +4495,8 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
-            context: None
+            context: None,
+            shares: Vec::new(),
         }],
         "it shows where the answer had come to when it was taken"
     );
@@ -4499,7 +4513,8 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
-            context: None
+            context: None,
+            shares: Vec::new(),
         }]
     );
     assert_eq!(
