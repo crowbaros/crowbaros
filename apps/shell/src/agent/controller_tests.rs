@@ -947,3 +947,71 @@ fn a_pick_from_the_picker_sets_the_thread_and_leaves_the_message_box() {
             .any(|e| matches!(e, AgentEffect::SetComposerText(text) if text.is_empty()))
     );
 }
+
+#[test]
+fn the_open_picker_asks_for_effort_levels_once_the_harness_says_the_threads_model() {
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+
+    // A new thread has no Model until the harness says what it offers, so
+    // the picker has no Model to ask the effort levels of as it opens.
+    let opened = ctrl.handle_intent(AgentIntent::PickerOpened);
+    assert_eq!(ctrl.state().shown_model(), None);
+    assert!(!has_command(&opened, |c| matches!(
+        c,
+        AgentCommand::FetchEfforts { .. }
+    )));
+
+    let offered = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    assert!(has_command(
+        &offered,
+        |c| matches!(c, AgentCommand::FetchEfforts { model } if model == "acme/small")
+    ));
+    // Once: what the harness offers arriving again asks nothing more.
+    let again = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    assert!(!has_command(&again, |c| matches!(c, AgentCommand::FetchEfforts { .. })));
+}
+
+#[test]
+fn a_picker_that_is_put_away_asks_for_no_effort_levels() {
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::PickerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::PickerClosed);
+    let offered = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    assert!(!has_command(&offered, |c| matches!(
+        c,
+        AgentCommand::FetchEfforts { .. }
+    )));
+}
+
+#[test]
+fn opening_the_picker_again_asks_again_for_what_could_not_be_had() {
+    let mut ctrl = connected_controller();
+    let mut first = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    first.extend(ctrl.handle_intent(AgentIntent::Action(ThreadAction::New)));
+    first.extend(ctrl.handle_intent(AgentIntent::PickerOpened));
+    let fetches = |effects: &[AgentEffect]| {
+        effects
+            .iter()
+            .filter(|e| matches!(e, AgentEffect::SendLeverCommand(AgentCommand::FetchModes { .. })))
+            .count()
+    };
+    assert_eq!(fetches(&first), 1);
+
+    let _ = ctrl.handle_event(AgentEvent::Error {
+        code: "harness".into(),
+        message: "The harness did not answer.".into(),
+    });
+    assert!(ctrl.state().modes_error.is_some());
+    // While the picker stays up it shows what went wrong and asks no more.
+    assert_eq!(fetches(&ctrl.handle_intent(AgentIntent::PickerOpened)), 0);
+
+    // Put away and opened again, it asks once more.
+    let mut second = ctrl.handle_intent(AgentIntent::PickerClosed);
+    second.extend(ctrl.handle_intent(AgentIntent::PickerOpened));
+    assert_eq!(fetches(&second), 1);
+    assert!(ctrl.state().modes_error.is_none());
+}

@@ -88,6 +88,8 @@ pub enum AgentIntent {
     /// The picker of Model, effort, and mode came up from the message box:
     /// what it lists is asked of Lever.
     PickerOpened,
+    /// The picker of Model, effort, and mode was put away.
+    PickerClosed,
     /// A pick made in that picker. What the message box holds stays.
     Pick(Run),
     SignInLaunchResult(Result<(), String>),
@@ -229,6 +231,8 @@ pub struct AgentController {
     seen_catalog_epoch: u64,
     last_menu_kind: Option<MenuKind>,
     asked_offer: bool,
+    /// The picker of Model, effort, and mode is up.
+    picker_open: bool,
     asked_efforts: HashSet<String>,
     asked_commands: Option<Option<String>>,
     was_choosing: bool,
@@ -263,6 +267,7 @@ impl AgentController {
             seen_catalog_epoch,
             last_menu_kind: None,
             asked_offer: false,
+            picker_open: false,
             asked_efforts: HashSet::new(),
             asked_commands: None,
             was_choosing,
@@ -370,6 +375,7 @@ impl AgentController {
         self.asked_offer = false;
         self.asked_efforts.clear();
         self.asked_commands = None;
+        self.picker_open = false;
         self.was_choosing = self.state.needs_model_choice();
     }
 
@@ -717,22 +723,18 @@ impl AgentController {
                 }
             }
             AgentIntent::PickerOpened => {
-                if self.state.configured && self.state.connected && !self.state.no_harness {
-                    if !self.asked_offer && !self.state.offer_known {
-                        self.asked_offer = true;
-                        if self.state.ask_offer() {
-                            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
-                                refresh: false,
-                            }));
-                        }
-                    }
-                    if let Some(model) = self.state.shown_model()
-                        && !self.state.efforts.contains_key(&model)
-                        && self.asked_efforts.insert(model.clone())
-                    {
-                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts { model }));
-                    }
+                self.picker_open = true;
+                self.ask_for_picker(&mut effects);
+                effects.push(AgentEffect::NotifyDrawer);
+            }
+            AgentIntent::PickerClosed => {
+                self.picker_open = false;
+                // What could not be had while the picker was up is asked
+                // for again the next time it opens.
+                if self.state.modes_error.is_some() || self.state.models.is_empty() || self.state.modes.is_empty() {
+                    self.asked_offer = false;
                 }
+                self.asked_efforts.retain(|m| self.state.efforts.contains_key(m));
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::Pick(run) => {
@@ -809,6 +811,29 @@ impl AgentController {
     /// `catalog_epoch` fetch-guard invalidation, menu close resets, highlight
     /// initialization, and on-demand Lever catalog fetches (`models`, `efforts`,
     /// `commands`). Previously lived inside `AgentSurface::render`.
+    /// Asks Lever for what the open picker lists and does not have yet:
+    /// what the harness offers, and the effort levels of the thread's
+    /// Model. Each is asked for once.
+    fn ask_for_picker(&mut self, effects: &mut Vec<AgentEffect>) {
+        if !(self.state.configured && self.state.connected && !self.state.no_harness) {
+            return;
+        }
+        if !self.asked_offer && !self.state.offer_known {
+            self.asked_offer = true;
+            if self.state.ask_offer() {
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                    refresh: false,
+                }));
+            }
+        }
+        if let Some(model) = self.state.shown_model()
+            && !self.state.efforts.contains_key(&model)
+            && self.asked_efforts.insert(model.clone())
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts { model }));
+        }
+    }
+
     fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {
         let needs_choice = self.state.needs_model_choice();
         if self.was_choosing && !needs_choice {
@@ -890,6 +915,12 @@ impl AgentController {
                     refresh: false,
                 }));
             }
+        }
+
+        // The picker that is up learns the thread's Model when the harness
+        // says what it offers, and needs that Model's effort levels then.
+        if self.picker_open {
+            self.ask_for_picker(effects);
         }
 
         // What the open list needs of Lever is asked for once.

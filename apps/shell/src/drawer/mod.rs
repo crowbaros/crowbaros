@@ -664,6 +664,7 @@ impl AgentSurface {
         }
         self.picker_open = false;
         self.picker_closed = from_outside.then(std::time::Instant::now);
+        self.dispatch_intent(AgentIntent::PickerClosed, window, cx);
         window.focus(&self.input.focus_handle(cx));
         cx.notify();
     }

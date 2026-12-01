@@ -1833,6 +1833,12 @@ pub(crate) fn act_outcomes(turns: &[agent::Turn]) -> std::collections::HashMap<S
     outcomes
 }
 
+/// The list over the message box, unless the picker is up: one of the two
+/// shows, and the picker is the one the person asked for last.
+pub(crate) fn shown_list<T>(picker_open: bool, list: Option<T>) -> Option<T> {
+    list.filter(|_| !picker_open)
+}
+
 /// One thing an act's row says after its title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActSays<'a> {
@@ -3200,10 +3206,13 @@ impl AgentSurface {
                 .flex_col()
                 .gap(px(8.))
                 .when(!self.reachable, |d| d.opacity(0.6))
-                .when_some(controller.menu.as_ref(), |d, menu| {
+                // The picker the person just opened shows over a list a
+                // slash in the message box would bring up: the keys are in
+                // the picker's search, so the picker must be what shows.
+                .when_some(shown_list(self.picker_open, controller.menu.as_ref()), |d, menu| {
                     d.child(self.list_panel(controller, menu, p, cx))
                 })
-                .when(self.picker_open && controller.menu.is_none(), |d| {
+                .when(self.picker_open, |d| {
                     d.child(self.picker_panel(controller, column, p, window, cx))
                 })
                 .child(
@@ -4373,6 +4382,15 @@ mod tests {
         let (headed, cells) = table_cells(&plain);
         assert!(!headed);
         assert_eq!(cells, [["a", "b"], ["c", "d"]]);
+    }
+
+    #[test]
+    fn the_picker_shows_over_a_list_the_message_box_would_bring_up() {
+        use super::shown_list;
+        assert_eq!(shown_list(false, Some("commands")), Some("commands"));
+        assert_eq!(shown_list(true, Some("commands")), None);
+        assert_eq!(shown_list(true, None::<&str>), None);
+        assert_eq!(shown_list(false, None::<&str>), None);
     }
 
     #[test]
