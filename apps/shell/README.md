@@ -216,7 +216,15 @@ historical behavior evidence, not a current Fedora workflow.
   strong and emphasised words, links (with destinations shown beside titled
   links; clicking copies the URL to the clipboard since the shell runs as its
   own account), inline code, fenced code in the
-  mono face, and tables as rows of cells, read again as each piece arrives. The person's message sits to
+  mono face, and tables as rows of cells, read again as each piece arrives.
+  A block of fenced code says the language its fence named and is coloured
+  by it, with the desktop theme's terminal colours, from syntect's grammars;
+  code with no grammar, over 64 KiB, or with a line over 2000 bytes shows
+  plain. Its copy control puts the code on the clipboard exactly as written,
+  with no line added at its end, so it can be pasted into a terminal and
+  read before it runs. Its wrap control lets long lines run, to be scrolled
+  sideways, or wraps them again. A path in a sentence stays on one line
+  where it fits ([the GPUI patch](patches/README.md#a-path-wraps-as-one-word)). The person's message sits to
   the right. While a turn works its acts show as lines, with how long the
   turn has worked. When it ends they fold into one line, as `Worked for 12s ·
   3 acts`, which opens, and an act's line opens to what it gave. Each subagent
@@ -246,7 +254,8 @@ historical behavior evidence, not a current Fedora workflow.
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
   `acts:<turn>`, `act:<id>`, `subagent:<id>`, `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
-  `send-again:<turn>`, `filter`, the list's filter field, and, of an open list, `command:<name>`, `choice:<value>`, and
+  `send-again:<turn>`, `filter`, the list's filter field, `copy:<block>` and
+  `wrap:<block>` of a block of code, and, of an open list, `command:<name>`, `choice:<value>`, and
   `provider:<id>`. Model-source controls add `choose-free-models`,
   `disable-free-models`, `toggle-free-models`, `sign-in`, and `refresh-models`.
   Thread navigation adds `new-thread`, `threads`,
@@ -356,6 +365,8 @@ not established yet.
 ## Licensing
 
 Native source is MIT. Manrope and IBM Plex Mono retain their OFL notices.
+syntect, which colours code, is MIT, and the Sublime Text grammars it carries
+keep their own permissive notices in its source.
 The adapted GPUI input example and layer-shell backport retain Apache-2.0 terms.
 Brand origins remain in [assets/README.md](assets/README.md). No source, font,
 license, asset, or Cargo lockfile was removed with the RPM recipe.

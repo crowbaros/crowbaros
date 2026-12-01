@@ -55,6 +55,7 @@ pub struct Palette {
     danger: u32,
     warning: u32,
     success: u32,
+    ansi: [u32; 16],
     is_dark: bool,
 }
 
@@ -75,6 +76,7 @@ impl Palette {
             danger: c.danger,
             warning: c.warning,
             success: c.success,
+            ansi: c.ansi,
             is_dark,
         }
     }
@@ -111,6 +113,12 @@ impl Palette {
 
     pub fn is_dark(&self) -> bool {
         self.is_dark
+    }
+
+    /// One of the theme's eight terminal colours, as a terminal numbers
+    /// them: 1 red, 2 green, 3 yellow, 4 blue, 5 magenta, 6 cyan.
+    pub fn terminal(&self, colour: usize) -> u32 {
+        self.ansi[colour % 8]
     }
 
     pub fn to_ui_palette(self) -> crowbar_ui::UiPalette {

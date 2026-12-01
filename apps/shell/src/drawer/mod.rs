@@ -4,6 +4,7 @@
 //! during `Render::render`), plus the shell-side effect executor, summon
 //! gesture handler, and control-socket bounds tracker.
 
+mod code;
 #[cfg(feature = "gallery")]
 pub mod gallery;
 mod place;
@@ -352,6 +353,12 @@ pub struct AgentSurface {
     /// What the person answered a request with, by the act it was about, as
     /// of the frame being drawn.
     pub(crate) act_outcomes: std::collections::HashMap<String, String>,
+    /// The blocks of code the person set to scroll sideways, not wrap.
+    pub(crate) unwrapped_code: std::collections::HashSet<String>,
+    /// The block of code copied a moment ago, which says so.
+    pub(crate) copied_code: Option<String>,
+    /// The thread the two above are of.
+    pub(crate) code_thread: Option<String>,
     /// What the person typed to narrow the list of threads.
     pub(crate) filter_input: Entity<crowbar_ui::TextInput>,
     _filter_sub: Subscription,
@@ -473,6 +480,9 @@ impl AgentSurface {
             reachable: true,
             act_chars: 40,
             act_outcomes: Default::default(),
+            unwrapped_code: Default::default(),
+            copied_code: None,
+            code_thread: None,
             filter_input,
             _filter_sub: filter_sub,
             frame: Rc::new(RefCell::new(ControlFrame::default())),
@@ -596,6 +606,33 @@ impl AgentSurface {
         self.dispatch_intent(AgentIntent::DraftChanged(message), window, cx);
         self.dispatch_intent(AgentIntent::Enter, window, cx);
         window.focus(&self.input.focus_handle(cx));
+    }
+
+    /// A block of code wraps its lines, or scrolls sideways.
+    pub(crate) fn toggle_code_wrap(&mut self, block: String, cx: &mut Context<Self>) {
+        if !self.unwrapped_code.remove(&block) {
+            self.unwrapped_code.insert(block);
+        }
+        cx.notify();
+    }
+
+    /// Puts a block of code on the clipboard as it was written, and says so
+    /// on the block for a moment.
+    pub(crate) fn copy_code(&mut self, block: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        log::info!("SHELL agent-code copied=true");
+        self.copied_code = Some(block.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copied_code.as_deref() == Some(block.as_str()) {
+                    this.copied_code = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Sets the drawer's width, as near `width` as its display allows.

@@ -7,7 +7,7 @@
 use gpui::{prelude::*, *};
 
 use super::{
-    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, controls_on_display, place, should_answer_with_alt_digit,
+    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, code, controls_on_display, place, should_answer_with_alt_digit,
     should_take_composer_enter,
     style::{self, Layout},
     tracked,
@@ -837,6 +837,7 @@ impl AgentSurface {
                         p,
                         style::UI,
                         20.,
+                        &self.code_view(cx),
                     ));
                 }
             }
@@ -1488,16 +1489,142 @@ fn split_cells(row: &str) -> Vec<String> {
     cells.into_iter().map(|cell| cell.trim().to_string()).collect()
 }
 
-fn answer(turn: u64, text: &str, p: Palette) -> Div {
-    answer_blocks(&format!("md-{turn}"), text, p)
+/// What a block of code needs of the drawer to draw its controls: who to
+/// tell of a click, and how the person left each block.
+pub(crate) struct CodeView<'a> {
+    view: WeakEntity<AgentSurface>,
+    unwrapped: &'a std::collections::HashSet<String>,
+    copied: Option<&'a str>,
+    frame: &'a std::rc::Rc<std::cell::RefCell<ControlFrame>>,
 }
 
-fn answer_blocks(prefix: &str, text: &str, p: Palette) -> Div {
-    answer_blocks_at(prefix, text, p, style::BODY, style::BODY_LINE)
+/// The colour of a kind of code, from the desktop theme's terminal colours.
+fn code_colour(kind: code::Kind, p: Palette) -> u32 {
+    match kind {
+        code::Kind::Plain => p.text,
+        code::Kind::Comment => p.muted,
+        code::Kind::String => p.terminal(2),
+        code::Kind::Constant => p.terminal(1),
+        code::Kind::Keyword => p.terminal(5),
+        code::Kind::Function => p.terminal(4),
+        code::Kind::Type => p.terminal(6),
+        code::Kind::Variable => p.terminal(3),
+    }
+}
+
+/// A block of code: its language, a control that wraps its lines or lets
+/// them run, a control that copies it as written, and the code in its
+/// language's colours.
+fn code_block(id: String, language: Option<&str>, text: String, p: Palette, view: &CodeView) -> Div {
+    let wraps = !view.unwrapped.contains(&id);
+    let copied = view.copied == Some(id.as_str());
+    let mono = font("IBM Plex Mono");
+    let mut lines = div().flex().flex_col().when(!wraps, |d| d.whitespace_nowrap());
+    let coloured = code::lines(language, &text);
+    if coloured.is_empty() {
+        lines = lines.child(" ");
+    }
+    for parts in coloured.iter() {
+        let shown: String = parts.iter().map(|(part, _)| part.as_str()).collect();
+        lines = lines.child(if shown.is_empty() {
+            div().child(" ").into_any_element()
+        } else {
+            let runs = parts
+                .iter()
+                .map(|(part, kind)| TextRun {
+                    len: part.len(),
+                    font: mono.clone(),
+                    color: rgb(code_colour(*kind, p)).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                })
+                .collect();
+            StyledText::new(shown).with_runs(runs).into_any_element()
+        });
+    }
+    let wrap = {
+        let (surface, block) = (view.view.clone(), id.clone());
+        style::icon_button(
+            SharedString::from(format!("wrap-{id}")),
+            "wrap",
+            if wraps { "Let long lines run" } else { "Wrap long lines" },
+            true,
+            p,
+        )
+        .when(wraps, |b| b.bg(rgb(style::hover_fill(p))))
+        .child(tracked(view.frame, format!("wrap:{id}"), true))
+        .on_click(move |_, _, cx| {
+            let _ = surface.update(cx, |this, cx| this.toggle_code_wrap(block.clone(), cx));
+        })
+    };
+    let copy = {
+        let (surface, block, code) = (view.view.clone(), id.clone(), text.clone());
+        style::icon_button(
+            SharedString::from(format!("copy-{id}")),
+            if copied { "check" } else { "copy" },
+            if copied { "Copied" } else { "Copy" },
+            true,
+            p,
+        )
+        .child(tracked(view.frame, format!("copy:{id}"), true))
+        .on_click(move |_, _, cx| {
+            let _ = surface.update(cx, |this, cx| this.copy_code(block.clone(), code.clone(), cx));
+        })
+    };
+    div()
+        .w_full()
+        .rounded(px(style::RADIUS_M))
+        .bg(rgb(style::block_fill(p)))
+        .border_1()
+        .border_color(rgb(style::hairline(p)))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .h(px(32.))
+                .pl(px(12.))
+                .pr(px(2.))
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family("IBM Plex Mono")
+                        .text_size(px(style::META))
+                        .text_color(rgb(p.muted))
+                        .text_ellipsis()
+                        .child(code::language_label(language).unwrap_or_default()),
+                )
+                .child(wrap)
+                .child(copy),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("code-{id}")))
+                .w_full()
+                .px(px(12.))
+                .pb(px(10.))
+                .when(!wraps, |d| d.overflow_x_scroll())
+                .font_family("IBM Plex Mono")
+                .text_size(px(style::SMALL))
+                .line_height(px(19.))
+                .text_color(rgb(p.text))
+                .child(lines),
+        )
+}
+
+/// An answer's blocks with its paragraphs at the body's size.
+fn answer_blocks(prefix: &str, text: &str, p: Palette, code: &CodeView) -> Div {
+    answer_blocks_at(prefix, text, p, style::BODY, style::BODY_LINE, code)
 }
 
 /// An answer's blocks with its paragraphs at a size and line height.
-fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, line: f32) -> Div {
+fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, line: f32, code: &CodeView) -> Div {
     let mut out = div()
         .w_full()
         .flex()
@@ -1523,18 +1650,7 @@ fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, line: f32) 
                     .line_height(px((size * 1.35).round()))
                     .child(styled(id, &line, p, FontWeight::SEMIBOLD))
             }
-            markdown::Block::Code { text, .. } => div()
-                .w_full()
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(style::RADIUS_M))
-                .bg(rgb(style::block_fill(p)))
-                .border_1()
-                .border_color(rgb(style::hairline(p)))
-                .font_family("IBM Plex Mono")
-                .text_size(px(style::SMALL))
-                .line_height(px(19.))
-                .child(if text.is_empty() { " ".to_string() } else { text }),
+            markdown::Block::Code { language, text } => code_block(id, language.as_deref(), text, p, code),
             markdown::Block::List(items) => {
                 let mut list = div().w_full().flex().flex_col().gap(px(4.));
                 for (item_ix, item) in items.into_iter().enumerate() {
@@ -2198,6 +2314,16 @@ impl AgentSurface {
             .child(list)
     }
 
+    /// What a block of code needs to draw its controls.
+    fn code_view(&self, cx: &Context<Self>) -> CodeView<'_> {
+        CodeView {
+            view: cx.entity().downgrade(),
+            unwrapped: &self.unwrapped_code,
+            copied: self.copied_code.as_deref(),
+            frame: &self.frame,
+        }
+    }
+
     /// One turn: what the person said, what the Agent did, and what it said.
     #[allow(clippy::too_many_arguments)]
     fn turn(
@@ -2401,8 +2527,12 @@ impl AgentSurface {
         }
         for (part_ix, part) in turn.answer_parts().into_iter().enumerate() {
             turn_col = turn_col.child(match part {
-                agent::AnswerPart::Text(text) if part_ix == 0 => answer(turn.turn, text, p),
-                agent::AnswerPart::Text(text) => answer_blocks(&format!("md-{}-{part_ix}", turn.turn), text, p),
+                agent::AnswerPart::Text(text) if part_ix == 0 => {
+                    answer_blocks(&format!("md-{}", turn.turn), text, p, &self.code_view(cx))
+                }
+                agent::AnswerPart::Text(text) => {
+                    answer_blocks(&format!("md-{}-{part_ix}", turn.turn), text, p, &self.code_view(cx))
+                }
                 agent::AnswerPart::Steered(steer) => message_bubble(steer.text.clone(), p),
             });
         }
@@ -2680,6 +2810,12 @@ impl Render for AgentSurface {
         let state = &controller.state;
         self.reachable = state.configured && state.connected;
         self.act_outcomes = act_outcomes(&state.turns);
+        // How the person left a thread's blocks of code is that thread's.
+        if self.code_thread != state.thread {
+            self.code_thread = state.thread.clone();
+            self.unwrapped_code.clear();
+            self.copied_code = None;
+        }
         let show_stop = state.can_stop();
         let needs_choice = state.needs_model_choice();
         let draft = controller.draft.clone();

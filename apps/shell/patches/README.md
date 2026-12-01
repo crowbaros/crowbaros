@@ -125,7 +125,7 @@ Wayland event handler accumulates bare axes and routes each frame through that
 decision. Viewer's desktop check scrolls to a thumbnail outside the initial
 page cache to verify delivery in a real window.
 
-All seven patches serve the GPUI apps that take the shell's prepared source
+All eight patches serve the GPUI apps that take the shell's prepared source
 through their `[patch.crates-io]`.
 
 
@@ -139,3 +139,15 @@ uses GPUI's existing known-emoji predicate and keeps the guard for other
 fonts. The desktop check opens the Thinking face result and asserts colored
 glyph pixels, then copies emoji and displays them again in history. The
 pixel assertion fails with zero colored pixels without this patch.
+
+## A path wraps as one word
+
+`gpui-0.2.2-path-words.patch`, applied last, is ours. GPUI 0.2.2 breaks a
+line before any character that is not part of a word, and `/` was not, so a
+short path in a sentence was split at a slash: `~` at the end of one line and
+`/.bashrc` at the start of the next. With the patch `/` is part of a word, as
+`~`, `.`, `-`, and `_` already are, and a path that fits on a line stays
+whole. A path or an address longer than the line still breaks, where the line
+ends, as any long word does. Every app that takes the prepared source wraps
+its text this way. The shell's `tests/gpui_source.rs` fails when the prepared
+source loses it.
