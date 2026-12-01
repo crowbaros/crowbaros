@@ -204,7 +204,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     strategy:
       matrix:
-        project: [apps/shell, apps/files, apps/editor, apps/monitor, apps/viewer, apps/calc, apps/software, libs/crowbar-calc, apps/theme-studio, apps/studio-settings, libs/crowbar-ui]
+        project: [apps/shell, apps/files, apps/editor, apps/monitor, apps/viewer, apps/calc, libs/crowbar-calc, apps/software, apps/theme-studio, apps/studio-settings, libs/crowbar-ui]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:

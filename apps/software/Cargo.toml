@@ -10,6 +10,9 @@ default = ["ui"]
 ui = ["dep:gpui", "dep:gpui-component", "dep:gpui-component-assets", "dep:crowbar-ui"]
 
 [dependencies]
+async-channel = "2"
+roxmltree = "0.20"
+tempfile = "3"
 rustix = { version = "1", features = ["process"] }
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland"], optional = true }
 gpui-component = { version = "=0.5.1", optional = true }

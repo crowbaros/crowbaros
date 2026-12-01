@@ -123,6 +123,13 @@ class Changes(unittest.TestCase):
                          {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
         self.assertIn('apps/calc, libs/crowbar-calc', WORKFLOW.read_text())
 
+    def test_packages_needs_interface_and_boot_jobs(self):
+        head = self.commit({'apps/software/src/main.rs': 'fn main() {}\n'})
+        self.assertEqual(self.needs(base=self.first, head=head),
+                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+        matrix = next(line for line in WORKFLOW.read_text().splitlines() if 'project: [apps/shell' in line)
+        self.assertIn('apps/software', matrix)
+
     def test_shared_libs_need_the_code_jobs_and_the_boot(self):
         head = self.commit({'libs/crowbar-theme/src/lib.rs': 'pub fn ok() {}\n'})
         self.assertEqual(self.needs(base=self.first, head=head),

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
+mod workflow;
 use crowbar_ui::{
     ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app, titlebar,
     watch_component_theme,
 };
+use crowbaros_software::transactions::Operation;
 use crowbaros_software::{Filter, Package, installed};
 use gpui::{
     Application, Bounds, Context, Entity, Focusable, KeyBinding, ScrollStrategy, Subscription, UniformListScrollHandle,
@@ -12,6 +14,7 @@ use gpui_component::{
     Root,
     input::{Input, InputEvent, InputState},
 };
+use workflow::{Page, Workflow};
 
 actions!(packages, [Find, Quit, Tab, BackTab]);
 
@@ -29,6 +32,7 @@ enum Inventory {
 }
 
 struct Packages {
+    workflow: Workflow,
     inventory: Inventory,
     filter: Filter,
     visible: Vec<usize>,
@@ -54,6 +58,7 @@ impl Packages {
         });
         input.read(cx).focus_handle(cx).focus(w);
         let mut app = Self {
+            workflow: Workflow::new(w, cx),
             inventory: Inventory::Loading,
             filter: Filter::All,
             visible: Vec::new(),
@@ -146,52 +151,79 @@ impl Packages {
 impl Render for Packages {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let close = self.control(Control::Close, w, cx);
+        let frame = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .key_context("Packages")
+            .bg(rgb(p.canvas))
+            .text_color(rgb(p.text))
+            .font_family(FONT_UI)
+            .on_action(cx.listener(|app, _: &Find, w, cx| app.focus_search(w, cx)))
+            .on_action(|_: &Quit, w, _| w.remove_window())
+            .on_action(|_: &Tab, w, _| w.focus_next())
+            .on_action(|_: &BackTab, w, _| w.focus_prev())
+            .child(titlebar("Packages", close, p));
+        if !matches!(self.workflow.page, Page::Installed) {
+            return frame.child(self.workflow_body(w, cx));
+        }
         let entity = cx.entity();
-        let list = uniform_list("installed-rows", self.visible.len(), move |range, _, cx| {
-            let app = entity.read(cx);
-            let Inventory::Ready(packages) = &app.inventory else {
-                return Vec::new();
-            };
-            range
-                .map(|i| {
-                    let package = &packages[app.visible[i]];
-                    let reason = if package.manual { "Manual" } else { "Dependency" };
-                    div()
-                        .w_full()
-                        .h(px(64.))
-                        .px_4()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .border_b_1()
-                        .border_color(rgb(p.line))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(div().truncate().child(package.name.clone()))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_sm()
-                                        .text_color(rgb(p.muted))
-                                        .child(package.description.clone()),
-                                ),
-                        )
-                        .child(div().font_family(FONT_MONO).text_xs().child(package.version.clone()))
-                        .child(
-                            div()
-                                .w(px(100.))
-                                .text_right()
-                                .text_sm()
-                                .text_color(rgb(p.muted))
-                                .child(reason)
-                                .when(package.state != "Installed", |d| d.child(div().child(package.state))),
-                        )
-                })
-                .collect()
+        let list = uniform_list("installed-rows", self.visible.len(), move |range, w, cx| {
+            entity.update(cx, |app, cx| {
+                range
+                    .map(|i| {
+                        let Inventory::Ready(packages) = &app.inventory else {
+                            unreachable!()
+                        };
+                        let package = &packages[app.visible[i]];
+                        let target = package.name.clone();
+                        let reason = if package.manual { "Manual" } else { "Dependency" };
+                        div()
+                            .w_full()
+                            .h(px(64.))
+                            .px_4()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .border_b_1()
+                            .border_color(rgb(p.line))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(package.name.clone()))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_sm()
+                                            .text_color(rgb(p.muted))
+                                            .child(package.description.clone()),
+                                    ),
+                            )
+                            .child(div().font_family(FONT_MONO).text_xs().child(package.version.clone()))
+                            .child(
+                                div()
+                                    .w(px(100.))
+                                    .text_right()
+                                    .text_sm()
+                                    .text_color(rgb(p.muted))
+                                    .child(reason)
+                                    .when(package.state != "Installed", |d| d.child(div().child(package.state))),
+                            )
+                            .child(app.workflow_button(
+                                format!("remove-{target}"),
+                                "Remove…",
+                                true,
+                                w,
+                                cx,
+                                move |app, _, cx| app.preview(Operation::Remove(target.clone()), cx),
+                            ))
+                    })
+                    .collect::<Vec<_>>()
+            })
         })
         .track_scroll(self.scroll.clone())
         .w_full()
@@ -204,22 +236,26 @@ impl Render for Packages {
             Inventory::Ready(_) if self.visible.is_empty() => "No matching packages.".into(),
             Inventory::Ready(rows) => format!("Showing {} of {} packages", self.visible.len(), rows.len()),
         };
-        let close = self.control(Control::Close, w, cx);
         let filters =
             [Filter::All, Filter::Manual, Filter::Dependencies].map(|f| self.control(Control::Filter(f), w, cx));
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .key_context("Packages")
-            .bg(rgb(p.canvas))
-            .text_color(rgb(p.text))
-            .font_family(FONT_UI)
-            .on_action(cx.listener(|app, _: &Find, w, cx| app.input.read(cx).focus_handle(cx).focus(w)))
-            .on_action(|_: &Quit, w, _| w.remove_window())
-            .on_action(|_: &Tab, w, _| w.focus_next())
-            .on_action(|_: &BackTab, w, _| w.focus_prev())
-            .child(titlebar("Packages", close, p))
+        frame
+            .child(
+                div()
+                    .flex()
+                    .px_4()
+                    .pt_2()
+                    .gap_2()
+                    .child(
+                        self.workflow_button("repositories".into(), "Repositories", true, w, cx, |app, w, cx| {
+                            app.repository(w, cx)
+                        }),
+                    )
+                    .child(
+                        self.workflow_button("updates".into(), "Check updates", true, w, cx, |app, _, cx| {
+                            app.preview(Operation::Updates, cx)
+                        }),
+                    ),
+            )
             .child(
                 div()
                     .p_4()
@@ -250,6 +286,16 @@ fn main() {
     if rustix::process::geteuid().is_root() {
         eprintln!("Open Packages as the person's account.");
         std::process::exit(1);
+    }
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--transaction") {
+        match crowbaros_software::transactions::terminal(&args[1..]) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
     }
     Application::new().with_assets(gpui_component_assets::Assets).run(|cx| {
         bootstrap_component_app(cx);

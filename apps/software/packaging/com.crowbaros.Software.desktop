@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Packages
-Comment=Browse installed Void packages
+Comment=Find, install, update, and remove Void packages
 Exec=crowbaros-software
 Icon=system-software-install
 Terminal=false
