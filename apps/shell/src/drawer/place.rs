@@ -91,7 +91,35 @@ pub enum Keeper {
     /// A file of the shell's own.
     File(PathBuf),
     /// The launcher service, with the person's other preferences.
-    Launcher(LauncherClient),
+    Launcher(LauncherClient, Saver),
+}
+
+/// Saves places off the thread that draws, one at a time and in the order
+/// they were asked for. Of the places that wait while one is being saved
+/// only the newest is saved, so what is kept in the end is always the place
+/// the person left last.
+#[derive(Clone)]
+pub struct Saver {
+    places: std::sync::mpsc::Sender<DrawerPlace>,
+}
+
+impl Saver {
+    pub fn new(mut save: impl FnMut(DrawerPlace) + Send + 'static) -> Self {
+        let (places, waiting) = std::sync::mpsc::channel::<DrawerPlace>();
+        std::thread::spawn(move || {
+            while let Ok(mut place) = waiting.recv() {
+                while let Ok(newer) = waiting.try_recv() {
+                    place = newer;
+                }
+                save(place);
+            }
+        });
+        Saver { places }
+    }
+
+    pub fn save(&self, place: DrawerPlace) {
+        let _ = self.places.send(place);
+    }
 }
 
 impl Keeper {
@@ -99,7 +127,13 @@ impl Keeper {
     /// there is one, and in its runtime directory otherwise.
     pub fn for_shell(launcher: &LauncherClient) -> Self {
         if launcher.is_configured() {
-            Keeper::Launcher(launcher.clone())
+            let saving = launcher.clone();
+            let saver = Saver::new(move |place| {
+                if let Err(error) = saving.save_drawer_place(place.fraction, place.popped) {
+                    log::warn!("SHELL agent-surface place not kept: {error}");
+                }
+            });
+            Keeper::Launcher(launcher.clone(), saver)
         } else {
             path().map_or(Keeper::Nowhere, Keeper::File)
         }
@@ -110,7 +144,7 @@ impl Keeper {
         match self {
             Keeper::Nowhere => DrawerPlace::default(),
             Keeper::File(path) => read(Some(path)),
-            Keeper::Launcher(launcher) => launcher
+            Keeper::Launcher(launcher, _) => launcher
                 .drawer_place()
                 .map(|value| from_value(&value))
                 .unwrap_or_default(),
@@ -118,19 +152,13 @@ impl Keeper {
     }
 
     /// Keeps the place. The launcher service is asked on a thread of its
-    /// own, so a slow answer holds up nothing the person sees.
+    /// own, so a slow answer holds up nothing the person sees, and in the
+    /// order the places were left, so the last one left is the one kept.
     pub fn keep(&self, place: DrawerPlace) {
         match self {
             Keeper::Nowhere => {}
             Keeper::File(path) => write(Some(path), place),
-            Keeper::Launcher(launcher) => {
-                let launcher = launcher.clone();
-                std::thread::spawn(move || {
-                    if let Err(error) = launcher.save_drawer_place(place.fraction, place.popped) {
-                        log::warn!("SHELL agent-surface place not kept: {error}");
-                    }
-                });
-            }
+            Keeper::Launcher(_, saver) => saver.save(place),
         }
     }
 }
@@ -252,6 +280,34 @@ mod tests {
         let nowhere = Keeper::Nowhere;
         nowhere.keep(place);
         assert_eq!(nowhere.read(), DrawerPlace::default());
+    }
+
+    #[test]
+    fn places_are_saved_in_order_and_the_last_one_left_is_the_one_kept() {
+        use std::{sync::mpsc, time::Duration};
+        let wide = |fraction: f32| DrawerPlace {
+            fraction: Some(fraction),
+            popped: false,
+        };
+        let (saving, saved) = mpsc::channel();
+        let (go, gate) = mpsc::channel::<()>();
+        let saver = Saver::new(move |place| {
+            let _ = saving.send(place);
+            let _ = gate.recv();
+        });
+
+        // The first save is slow. Three more widths are left while it runs.
+        saver.save(wide(0.3));
+        assert_eq!(saved.recv_timeout(Duration::from_secs(5)), Ok(wide(0.3)));
+        saver.save(wide(0.4));
+        saver.save(wide(0.5));
+        saver.save(wide(0.6));
+        go.send(()).unwrap();
+
+        // The next save is the last width left, and no older one follows it.
+        assert_eq!(saved.recv_timeout(Duration::from_secs(5)), Ok(wide(0.6)));
+        go.send(()).unwrap();
+        assert!(saved.recv_timeout(Duration::from_millis(150)).is_err());
     }
 
     #[test]
