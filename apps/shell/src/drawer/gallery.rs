@@ -1,0 +1,842 @@
+// SPDX-License-Identifier: MIT
+//! The drawer gallery: the Agent's surface in each of its states, from fixed
+//! records and with no Lever, for design work. It draws through the same
+//! `AgentController` and `AgentSurface` as the desktop does, on any compositor
+//! with layer shell. Built only with the `gallery` feature.
+//!
+//! ```sh
+//! crowbaros-shell --drawer-gallery thread [--theme light] [--display-width 1280]
+//! ```
+
+use anyhow::{Context as _, bail};
+use crowbar_ipc::protocol::{DesktopDisplay, DesktopWindow};
+use gpui::*;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use super::{apply_effects_from_app, handle_agent_event, summoned};
+use crate::{
+    agent::{
+        AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot, ThreadAction,
+        types::{
+            Act, ActState, CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Note,
+            Offer, Queued, Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer, Subagent,
+            SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, unix_now,
+        },
+    },
+    appearance::{Preferences, Theme},
+    composer,
+    compositor::{CompositorClient, Summon},
+    events,
+    launcher_client::LauncherClient,
+    ui::{self, Assets, Model},
+    unlock::UnlockClient,
+};
+
+/// The scenes, by name.
+pub const SCENES: [&str; 12] = [
+    "thread",
+    "request",
+    "list",
+    "empty",
+    "first-run",
+    "commands",
+    "models",
+    "trouble",
+    "offline",
+    "project",
+    "delete",
+    "long",
+];
+
+const HOME: &str = "/home/crowbar";
+
+/// What a scene does once the drawer is up.
+enum Then {
+    Event(Box<AgentEvent>),
+    Intent(AgentIntent),
+    Draft(&'static str),
+    ProjectName(&'static str),
+}
+
+struct Scene {
+    events: Vec<AgentEvent>,
+    then: Vec<Then>,
+}
+
+struct Options {
+    scene: String,
+    theme: Theme,
+    display_width: f32,
+    /// Show the thread from its first line, not its newest.
+    top: bool,
+}
+
+fn options(args: Vec<String>) -> anyhow::Result<Options> {
+    let mut args = args.into_iter();
+    let scene = args
+        .next()
+        .with_context(|| format!("Name a scene: {}", SCENES.join(", ")))?;
+    if !SCENES.contains(&scene.as_str()) {
+        bail!("No scene {scene}. The scenes: {}", SCENES.join(", "));
+    }
+    let mut out = Options {
+        scene,
+        theme: Theme::Dark,
+        display_width: 1280.,
+        top: false,
+    };
+    while let Some(flag) = args.next() {
+        let value = args.next().with_context(|| format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--theme" => {
+                out.theme = match value.as_str() {
+                    "dark" => Theme::Dark,
+                    "light" => Theme::Light,
+                    "warm-paper" => Theme::WarmPaper,
+                    other => bail!("No theme {other}: dark, light, or warm-paper"),
+                }
+            }
+            "--display-width" => out.display_width = value.parse().context("--display-width takes pixels")?,
+            "--scroll" => {
+                out.top = match value.as_str() {
+                    "top" => true,
+                    "newest" => false,
+                    other => bail!("No place {other}: top or newest"),
+                }
+            }
+            other => bail!("Unknown flag {other}"),
+        }
+    }
+    Ok(out)
+}
+
+pub fn run(args: Vec<String>) -> anyhow::Result<()> {
+    let options = options(args)?;
+    let scene = scene(&options.scene);
+    let (tx, _rx) = events::channel();
+    Application::new().with_assets(Assets).run(move |cx| {
+        crowbar_ui::load_fonts(cx);
+        crowbar_ui::bind_text_input_keys(cx);
+        composer::bind(cx);
+        ui::bind_keys(cx);
+
+        let controller = AgentController::new(true, None, None);
+        let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+            state: controller.state().clone(),
+            ..Default::default()
+        }));
+        let preferences = Preferences {
+            theme: options.theme,
+            ..Default::default()
+        };
+        let model = cx.new(|_| {
+            Model::new(
+                preferences,
+                controller,
+                None,
+                agent_view,
+                tx,
+                CompositorClient::disconnected(),
+                LauncherClient::from_env(),
+                UnlockClient::from_env(),
+                None,
+            )
+        });
+        for event in scene.events {
+            handle_agent_event(&model, event, cx);
+        }
+        summoned(
+            &model,
+            Summon {
+                output: "gallery".into(),
+                width: options.display_width,
+                keyboard: false,
+            },
+            cx,
+        );
+        for then in scene.then {
+            let Some(window) = model.read(cx).agent_window else {
+                break;
+            };
+            match then {
+                Then::Event(event) => {
+                    handle_agent_event(&model, *event, cx);
+                }
+                Then::Intent(intent) => {
+                    let effects = model.update(cx, |m, _| m.agent.handle_intent(intent));
+                    apply_effects_from_app(&model, effects, cx);
+                }
+                Then::Draft(text) => {
+                    let _ = window.update(cx, |view, _, cx| {
+                        view.input.update(cx, |input, cx| input.set_text(text, cx));
+                    });
+                }
+                Then::ProjectName(text) => {
+                    let _ = window.update(cx, |view, _, cx| {
+                        view.project_name_input.update(cx, |input, cx| input.set_text(text, cx));
+                    });
+                }
+            }
+        }
+        cx.refresh_windows();
+        // The thread is laid out by now: settle where it shows from.
+        let place = if options.top {
+            AgentEffect::ResetScroll
+        } else {
+            AgentEffect::ScrollToBottom
+        };
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let _ = cx.update(|cx| {
+                apply_effects_from_app(&model, vec![place, AgentEffect::NotifyDrawer], cx);
+            });
+        })
+        .detach();
+    });
+    Ok(())
+}
+
+fn status(models_chosen: bool) -> StatusInfo {
+    StatusInfo {
+        lever_version: "0.2.0".into(),
+        harness_started: true,
+        harnesses: vec!["OpenCode".into()],
+        free_hosted_models: models_chosen,
+        models_chosen,
+        default_mode: Some("ask-first".into()),
+    }
+}
+
+fn connected(resumed: Option<ResumedThread>) -> AgentEvent {
+    AgentEvent::Connected {
+        status: status(true),
+        resumed,
+        preserved_thread: None,
+        resume_error: None,
+    }
+}
+
+fn model(id: &str, name: &str, provider: &str, provider_name: &str) -> ModelInfo {
+    ModelInfo {
+        id: id.into(),
+        name: name.into(),
+        provider: Some(provider.into()),
+        provider_name: Some(provider_name.into()),
+    }
+}
+
+fn offer() -> AgentEvent {
+    AgentEvent::Offer(Offer {
+        supported: true,
+        models: vec![
+            model("zen/big-pickle", "Big Pickle", "zen", "OpenCode Zen"),
+            model("zen/grok-code", "Grok Code Fast", "zen", "OpenCode Zen"),
+            model("anthropic/claude-opus-5-5", "Claude Opus 5.5", "anthropic", "Anthropic"),
+            model(
+                "anthropic/claude-sonnet-5-5",
+                "Claude Sonnet 5.5",
+                "anthropic",
+                "Anthropic",
+            ),
+            model(
+                "anthropic/claude-haiku-5-5",
+                "Claude Haiku 5.5",
+                "anthropic",
+                "Anthropic",
+            ),
+            model("ollama/qwen3-coder:30b", "qwen3-coder:30b", "ollama", "Ollama"),
+            model("ollama/llama4:8b", "llama4:8b", "ollama", "Ollama"),
+        ],
+        default_model: Some("zen/big-pickle".into()),
+        free_hosted_models: true,
+        modes: ["ask-first", "full-access", "plan"]
+            .into_iter()
+            .map(|id| ModeInfo {
+                id: id.into(),
+                name: String::new(),
+            })
+            .collect(),
+        steering: true,
+    })
+}
+
+fn efforts() -> AgentEvent {
+    AgentEvent::Efforts {
+        model: "anthropic/claude-sonnet-5-5".into(),
+        efforts: [("low", "Low"), ("medium", "Medium"), ("high", "High")]
+            .into_iter()
+            .map(|(id, name)| EffortInfo {
+                id: id.into(),
+                name: name.into(),
+            })
+            .collect(),
+    }
+}
+
+fn commands(thread: &str) -> AgentEvent {
+    let command = |name: &str, description: &str| CommandInfo {
+        name: name.into(),
+        description: description.into(),
+        hint: None,
+    };
+    AgentEvent::Commands {
+        thread: Some(thread.into()),
+        commands: vec![
+            command("init", "Write an AGENTS.md for this folder"),
+            command("review", "Review the changes on this branch"),
+            command("compact", "Summarise the thread so far to free up room"),
+        ],
+        known: true,
+    }
+}
+
+fn window(id: &str, app_id: &str, title: &str, workspace: i32) -> DesktopWindow {
+    DesktopWindow {
+        id: id.into(),
+        app_id: app_id.into(),
+        title: title.into(),
+        workspace,
+    }
+}
+
+fn context() -> DesktopContext {
+    let windows = vec![
+        window("0x1", "google-chrome", "Void Linux packages", 1),
+        window("0x2", "foot", "~/Code/crowbaros", 1),
+        window("0x3", "com.crowbaros.StudioSettings", "Studio Settings", 2),
+    ];
+    DesktopContext {
+        workspace: 1,
+        active: windows.first().cloned(),
+        locked: false,
+        windows,
+        displays: vec![DesktopDisplay {
+            name: "DP-1".into(),
+            width: 2560,
+            height: 1440,
+            x: 0,
+            y: 0,
+            scale: 120,
+        }],
+    }
+}
+
+fn act(id: &str, kind: &str, title: &str, state: ActState, detail: Option<&str>) -> Act {
+    Act {
+        id: id.into(),
+        kind: kind.into(),
+        title: title.into(),
+        state,
+        detail: detail.map(Into::into),
+    }
+}
+
+fn turn(number: u64, message: &str, answer: &str, state: TurnState, ago: (i64, i64)) -> Turn {
+    let now = unix_now();
+    let working = matches!(state, TurnState::Working);
+    Turn {
+        turn: number,
+        message: message.into(),
+        context: Some(context()),
+        acts: Vec::new(),
+        notes: Vec::new(),
+        requests: Vec::new(),
+        subagents: Vec::new(),
+        mode: Some("ask-first".into()),
+        answer: answer.into(),
+        state,
+        started: Some(now - ago.0),
+        ended: (!working).then_some(now - ago.1),
+        from_harness: false,
+        steered: Vec::new(),
+        queued: Vec::new(),
+    }
+}
+
+fn answers() -> Vec<RequestAnswer> {
+    [("once", "Allow once"), ("always", "Always allow"), ("reject", "Reject")]
+        .into_iter()
+        .map(|(answer, name)| RequestAnswer {
+            answer: answer.into(),
+            name: name.into(),
+        })
+        .collect()
+}
+
+fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) -> ResumedThread {
+    let working = turns.last().is_some_and(|t| matches!(t.state, TurnState::Working));
+    ResumedThread {
+        thread: thread.into(),
+        title: title.into(),
+        cwd: cwd.into(),
+        model: Some("anthropic/claude-sonnet-5-5".into()),
+        effort: Some("medium".into()),
+        mode: Some("ask-first".into()),
+        working,
+        turns,
+    }
+}
+
+const CHROME_ANSWER: &str = "\
+Chromium is the default browser on Base, because the image ships it in `/etc/xdg/mimeapps.list`. \
+A choice in your own `~/.config/mimeapps.list` wins over that file, so you can set Chrome in either of two ways.
+
+## Settings
+
+Open **Settings → Default Apps → Web Browser** and pick **Google Chrome**.
+
+## Terminal
+
+Base includes `xdg-utils`, so this does the same thing:
+
+```sh
+xdg-mime default google-chrome.desktop \\
+  x-scheme-handler/http x-scheme-handler/https \\
+  text/html application/xhtml+xml
+```
+
+To check it worked:
+
+1. Run `xdg-mime query default x-scheme-handler/https`.
+2. It should print `google-chrome.desktop`.
+
+> This changes the default for your account only.";
+
+fn chrome_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "I installed Chrome. How do I make it the default browser?",
+        CHROME_ANSWER,
+        TurnState::Done,
+        (640, 617),
+    );
+    first.acts = vec![
+        act("a1", "read", "/etc/xdg/mimeapps.list", ActState::Done, None),
+        act(
+            "a2",
+            "search",
+            "x-scheme-handler in ~/.config",
+            ActState::Done,
+            Some("No matches."),
+        ),
+        act(
+            "a3",
+            "command",
+            "xdg-mime query default x-scheme-handler/https",
+            ActState::Done,
+            Some("chromium.desktop"),
+        ),
+    ];
+    let mut second = turn(
+        2,
+        "Do it for me, and check that it worked.",
+        "Chrome now handles `http` and `https`. Checking what the desktop reports.",
+        TurnState::Working,
+        (42, 0),
+    );
+    second.acts = vec![
+        act(
+            "a4",
+            "command",
+            "xdg-mime default google-chrome.desktop x-scheme-handler/http x-scheme-handler/https",
+            ActState::Done,
+            None,
+        ),
+        act(
+            "a5",
+            "command",
+            "xdg-mime query default x-scheme-handler/https",
+            ActState::Working,
+            None,
+        ),
+    ];
+    resumed(
+        "t-chrome",
+        "Set Chrome as the default browser",
+        HOME,
+        vec![first, second],
+    )
+}
+
+fn request_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Make the terminal prompt show only the folder, not my user name.",
+        "The prompt comes from bash, not from the terminal, and Base uses Void's default. \
+         I'll set a shorter one in your `~/.bashrc`.",
+        TurnState::Working,
+        (18, 0),
+    );
+    first.acts = vec![
+        act("a1", "read", "~/.bashrc", ActState::Done, None),
+        act(
+            "a2",
+            "command",
+            "grep -n PS1 /etc/bash/bashrc",
+            ActState::Done,
+            Some("12:PS1='[\\u@\\h \\W]\\$ '"),
+        ),
+        act("a3", "edit", "~/.bashrc", ActState::Pending, None),
+    ];
+    first.requests = vec![
+        Request {
+            id: "r1".into(),
+            act: Some("a2".into()),
+            subagent: None,
+            kind: "command".into(),
+            title: "grep -n PS1 /etc/bash/bashrc".into(),
+            detail: "grep -n PS1 /etc/bash/bashrc".into(),
+            path: None,
+            answers: answers(),
+            state: RequestState::Answered,
+            answer: Some("once".into()),
+            sending: None,
+        },
+        Request {
+            id: "r2".into(),
+            act: Some("a3".into()),
+            subagent: None,
+            kind: "edit".into(),
+            title: "Edit ~/.bashrc".into(),
+            detail: " # Prompt\n-PS1='[\\u@\\h \\W]\\$ '\n+PS1='\\w \\$ '\n export EDITOR=nvim".into(),
+            path: Some("/home/crowbar/.bashrc".into()),
+            answers: answers(),
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+        },
+    ];
+    resumed("t-prompt", "Shorten the terminal prompt", HOME, vec![first])
+}
+
+fn trouble_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Find out why the nightly backup has not run since Tuesday.",
+        "",
+        TurnState::Failed(
+            "The Model stopped answering: the provider returned 529 (overloaded). Send the message again to retry."
+                .into(),
+        ),
+        (4000, 3970),
+    );
+    first.acts = vec![act(
+        "a1",
+        "command",
+        "sv status backup",
+        ActState::Failed,
+        Some("fail: backup: unable to change to service directory: file does not exist"),
+    )];
+    let mut second = turn(
+        2,
+        "Try again, and look at the logs too.",
+        "The service directory is missing, so runit never starts the backup. I've asked a subagent to read the logs while I check the package.",
+        TurnState::Working,
+        (95, 0),
+    );
+    second.notes = vec![Note {
+        id: "n1".into(),
+        text: "The harness could not load this thread's session, so the Agent has none of the earlier turns.".into(),
+    }];
+    second.acts = vec![act(
+        "a2",
+        "command",
+        "xbps-query -f restic | grep sv",
+        ActState::Working,
+        None,
+    )];
+    second.subagents = vec![Subagent {
+        id: "sub-1".into(),
+        title: "Read the backup logs".into(),
+        state: SubagentState::Working,
+        started: Some(unix_now() - 60),
+        ended: None,
+        messages: vec![
+            SubagentMessage {
+                role: "prompt".into(),
+                text: "Read /var/log/socklog/cron and say when the backup job last ran, and how it ended.".into(),
+            },
+            SubagentMessage {
+                role: "answer".into(),
+                text: "The last run was Tuesday at 02:00 and ended with exit status 1.".into(),
+            },
+        ],
+        acts: vec![
+            act("s1", "read", "/var/log/socklog/cron/current", ActState::Done, None),
+            act("s2", "search", "restic in /var/log/socklog", ActState::Working, None),
+        ],
+    }];
+    second.queued = vec![Queued {
+        id: "q1".into(),
+        text: "Also tell me how much room the backups take.".into(),
+        state: "queued".into(),
+    }];
+    second.steered = vec![Steer {
+        text: "It runs from cron, not as a service.".into(),
+        at: 68,
+        context: None,
+    }];
+    resumed("t-backup", "Nightly backup stopped running", HOME, vec![first, second])
+}
+
+const LONG_ANSWER: &str = "\
+The build fails in `compositor/src/backend/session.rs` because `libseat_open_seat` is called before the runtime directory exists.
+
+```text
+error[E0308]: mismatched types --> compositor/src/backend/session.rs:214:37 expected `&mut SeatListener`, found `SeatListener`
+```
+
+| Step | Result |
+| --- | --- |
+| cargo fmt --check | passed |
+| cargo clippy | 1 error |
+
+See [the session notes](https://example.org/a/very/long/path/that/keeps/going/and/going/session-notes.html) for the order the helpers start in.
+
+- A deeply nested point
+  - with a second level that wraps over more than one line of the drawer when it is as narrow as a third of a small display
+    - and a third";
+
+fn long_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Why does `cargo build --release --locked --features nested --manifest-path compositor/Cargo.toml` fail on my desktop but pass in CI? Supercalifragilisticexpialidocious_no_break_token_that_goes_on.",
+        LONG_ANSWER,
+        TurnState::Stopped,
+        (7300, 3600),
+    );
+    first.acts = (1..=14)
+        .map(|n| {
+            act(
+                &format!("a{n}"),
+                if n % 3 == 0 { "command" } else { "read" },
+                &format!("compositor/src/backend/a_rather_long_module_name_number_{n}_that_will_not_fit.rs"),
+                ActState::Done,
+                None,
+            )
+        })
+        .collect();
+    resumed(
+        "t-long",
+        "Why the nested compositor build fails on my desktop but passes in CI and what to change so both agree",
+        "/home/crowbar/Code/crowbaros/compositor/src/backend/a-folder-with-a-long-name",
+        vec![first],
+    )
+}
+
+fn summary(thread: &str, title: &str, cwd: &str, state: &str, updated_ago: i64, subagents: u64) -> ThreadSummary {
+    ThreadSummary {
+        archived: false,
+        thread: thread.into(),
+        title: title.into(),
+        cwd: cwd.into(),
+        model: Some("anthropic/claude-sonnet-5-5".into()),
+        effort: None,
+        started: unix_now() - updated_ago - 600,
+        updated: unix_now() - updated_ago,
+        turns: 2,
+        state: if matches!(state, "working" | "waiting") {
+            "working".into()
+        } else {
+            state.into()
+        },
+        working: state == "working",
+        waiting: state == "waiting",
+        subagents,
+        mode: Some("ask-first".into()),
+    }
+}
+
+/// The threads Lever lists. `front` says how the thread in front stands.
+fn threads(front: &str) -> AgentEvent {
+    AgentEvent::Threads {
+        threads: vec![
+            summary("t-chrome", "Set Chrome as the default browser", HOME, front, 20, 0),
+            summary("t-prompt", "Shorten the terminal prompt", HOME, "waiting", 240, 0),
+            summary("t-backup", "Nightly backup stopped running", HOME, "failed", 4000, 1),
+            summary(
+                "t-image",
+                "Build and boot the latest image on the test machine",
+                "/home/crowbar/Code/crowbaros",
+                "done",
+                3600 * 3,
+                2,
+            ),
+            summary(
+                "t-long",
+                "Why the nested compositor build fails on my desktop but passes in CI and what to change so both agree",
+                "/home/crowbar/Code/crowbaros",
+                "stopped",
+                3600 * 26,
+                0,
+            ),
+            summary(
+                "t-trip",
+                "Plan the October trip",
+                "/home/crowbar/Projects/trip-planner",
+                "done",
+                3600 * 24 * 9,
+                0,
+            ),
+            summary("t-untitled", "", "/tmp", "interrupted", 3600 * 24 * 40, 0),
+        ],
+        finished: false,
+    }
+}
+
+fn dirs() -> AgentEvent {
+    let entry = |name: &str| DirEntry {
+        name: name.into(),
+        path: format!("{HOME}/{name}"),
+    };
+    AgentEvent::Dirs(DirListing {
+        path: HOME.into(),
+        home: HOME.into(),
+        parent: Some("/home".into()),
+        entries: ["Code", "Documents", "Downloads", "Pictures", "Projects"]
+            .into_iter()
+            .map(entry)
+            .collect(),
+    })
+}
+
+fn scene(name: &str) -> Scene {
+    let action = |action: ThreadAction| Then::Intent(AgentIntent::Action(action));
+    let settled = || {
+        let mut thread = chrome_thread();
+        thread.turns.truncate(1);
+        thread.working = false;
+        thread
+    };
+    let with = |thread: ResumedThread| {
+        let id = thread.thread.clone();
+        let front = if thread.working { "working" } else { "done" };
+        vec![
+            connected(Some(thread)),
+            threads(front),
+            offer(),
+            efforts(),
+            commands(&id),
+        ]
+    };
+    match name {
+        "thread" => Scene {
+            events: with(chrome_thread()),
+            then: Vec::new(),
+        },
+        "request" => Scene {
+            events: with(request_thread()),
+            then: Vec::new(),
+        },
+        "list" => Scene {
+            events: with(chrome_thread()),
+            then: vec![action(ThreadAction::List)],
+        },
+        "empty" => Scene {
+            events: vec![connected(None), threads("working"), offer()],
+            then: vec![action(ThreadAction::New)],
+        },
+        "first-run" => Scene {
+            events: vec![AgentEvent::Connected {
+                status: status(false),
+                resumed: None,
+                preserved_thread: None,
+                resume_error: None,
+            }],
+            then: Vec::new(),
+        },
+        "commands" => Scene {
+            events: with(settled()),
+            then: vec![Then::Draft("/")],
+        },
+        "models" => Scene {
+            events: with(settled()),
+            then: vec![Then::Draft("/model ")],
+        },
+        "trouble" => Scene {
+            events: with(trouble_thread()),
+            then: vec![action(ThreadAction::Subagent("sub-1".into()))],
+        },
+        "offline" => Scene {
+            events: {
+                let mut events = with(request_thread());
+                events.push(AgentEvent::Disconnected);
+                events
+            },
+            then: Vec::new(),
+        },
+        "project" => Scene {
+            events: with(settled()),
+            then: vec![
+                action(ThreadAction::AskMakeProject),
+                Then::ProjectName("browser-defaults"),
+                action(ThreadAction::ToggleProjectBrowse),
+                Then::Event(Box::new(dirs())),
+            ],
+        },
+        "delete" => Scene {
+            events: with(settled()),
+            then: vec![action(ThreadAction::AskDelete)],
+        },
+        _ => Scene {
+            events: with(long_thread()),
+            then: vec![action(ThreadAction::Acts(1))],
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SCENES, Then, options, scene};
+    use crate::{
+        agent::{AgentController, AgentIntent},
+        appearance::Theme,
+    };
+
+    #[test]
+    fn every_scene_reaches_a_state_from_its_records() {
+        for name in SCENES {
+            let scene = scene(name);
+            let mut controller = AgentController::new(true, None, None);
+            for event in scene.events {
+                let _ = controller.handle_event(event);
+            }
+            let _ = controller.handle_intent(AgentIntent::DrawerOpened);
+            for then in scene.then {
+                let intent = match then {
+                    Then::Event(event) => {
+                        let _ = controller.handle_event(*event);
+                        continue;
+                    }
+                    Then::Intent(intent) => intent,
+                    Then::Draft(text) => AgentIntent::DraftChanged(text.into()),
+                    Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
+                };
+                let _ = controller.handle_intent(intent);
+            }
+            let state = controller.state();
+            match name {
+                "first-run" => assert!(state.needs_model_choice(), "{name}"),
+                "list" => assert!(state.list_view, "{name}"),
+                "empty" => assert!(state.turns.is_empty() && !state.list_view, "{name}"),
+                "offline" => assert!(!state.connected, "{name}"),
+                "commands" | "models" => assert!(controller.menu().is_some(), "{name}"),
+                "project" => assert!(controller.project_form_open(), "{name}"),
+                "delete" => assert!(controller.confirm_delete(), "{name}"),
+                _ => assert!(!state.turns.is_empty(), "{name}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_scene_or_flag_is_refused() {
+        assert!(options(vec![]).is_err());
+        assert!(options(vec!["nowhere".into()]).is_err());
+        assert!(options(vec!["thread".into(), "--theme".into(), "plaid".into()]).is_err());
+        let ok = options(vec!["thread".into(), "--theme".into(), "light".into()]).unwrap();
+        assert_eq!(ok.theme, Theme::Light);
+    }
+}

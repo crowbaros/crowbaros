@@ -4515,3 +4515,19 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         ]
     );
 }
+
+#[test]
+fn an_effort_the_harness_gave_no_name_shows_by_its_id() {
+    let mut state = connected_state(true);
+    state.apply(
+        AgentEvent::Efforts {
+            model: "acme/small".into(),
+            efforts: vec![EffortInfo {
+                id: "medium".into(),
+                name: "  ".into(),
+            }],
+        },
+        true,
+    );
+    assert_eq!(state.effort_label(Some("acme/small"), "medium"), "Medium");
+}

@@ -6,6 +6,11 @@ license = "MIT"
 publish = false
 description = "CrowbarOS desktop bar, dock and application launcher"
 
+[features]
+# The drawer gallery: the Agent's surface in each of its states from fixed
+# records, with no Lever, for design work. Base never builds it.
+gallery = []
+
 [dependencies]
 crowbar-calc = { path = "../../libs/crowbar-calc" }
 crowbar-fs = { path = "../../libs/crowbar-fs" }

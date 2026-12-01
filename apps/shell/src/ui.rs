@@ -174,6 +174,31 @@ pub fn layer_with_margin(
     }
 }
 
+/// The keys the shell's layers take, each in its own context.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("down", Next, Some("ClipboardPicker")),
+        KeyBinding::new("up", Previous, Some("ClipboardPicker")),
+        KeyBinding::new("enter", Open, Some("ClipboardPicker")),
+        KeyBinding::new("escape", Close, Some("ClipboardPicker")),
+        KeyBinding::new("down", Next, Some("Launcher")),
+        KeyBinding::new("up", Previous, Some("Launcher")),
+        KeyBinding::new("tab", Next, Some("Launcher")),
+        KeyBinding::new("shift-tab", Previous, Some("Launcher")),
+        KeyBinding::new("enter", Open, Some("Launcher")),
+        KeyBinding::new("escape", Close, Some("Launcher")),
+        KeyBinding::new("escape", Close, Some("ThemeSwitcher")),
+        KeyBinding::new("escape", Close, Some("QuickSettings")),
+        KeyBinding::new("escape", Close, Some("Calendar")),
+        KeyBinding::new("left", PrevMonth, Some("Calendar")),
+        KeyBinding::new("right", NextMonth, Some("Calendar")),
+        KeyBinding::new("enter", Unlock, Some("Lock")),
+        KeyBinding::new("enter", SendMessage, Some("AgentSurface && !Composer")),
+        KeyBinding::new("tab", Next, Some("AgentSurface")),
+        KeyBinding::new("shift-tab", Previous, Some("AgentSurface")),
+    ]);
+}
+
 pub struct ClockDisplay {
     pub bar: String,
     pub lock_time: String,
@@ -295,6 +320,53 @@ pub struct Model {
 }
 
 impl Model {
+    /// The shell's state as it starts: nothing open, and the clock read once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        preferences: appearance::Preferences,
+        agent: agent::AgentController,
+        agent_tx: Option<agent::CommandSender>,
+        agent_view: Arc<Mutex<agent::AgentViewSnapshot>>,
+        tx: events::Sender,
+        compositor: compositor::CompositorClient,
+        launcher_client: launcher_client::LauncherClient,
+        unlock_client: unlock::UnlockClient,
+        notify_link: Option<notifications::Link>,
+    ) -> Self {
+        let now = ClockDisplay::now();
+        Self {
+            snapshot: Default::default(),
+            wallpaper: None,
+            preferences,
+            themes: None,
+            active_popover: None,
+            osd: None,
+            quick_status: quick_settings::QuickStatus::default(),
+            osd_state: None,
+            osd_seq: 0,
+            notifications: notifications::Cards::default(),
+            notify_window: None,
+            notify_link,
+            timer: calendar::QuickTimer::default(),
+            lock: None,
+            agent_window: None,
+            mark_overlay: None,
+            agent,
+            agent_tx,
+            agent_view,
+            apps: catalog::discover(),
+            icons: Default::default(),
+            tx,
+            compositor,
+            launcher_client,
+            unlock_client,
+            clock: now.bar,
+            lock_time: now.lock_time,
+            lock_date: now.lock_date,
+            person: lock::person_label(),
+        }
+    }
+
     pub fn palette(&self) -> appearance::Palette {
         self.themes
             .as_ref()

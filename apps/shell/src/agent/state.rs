@@ -275,6 +275,7 @@ impl AgentState {
         if let Some(level) = model
             .and_then(|m| self.efforts.get(m))
             .and_then(|levels| levels.iter().find(|l| l.id == id))
+            .filter(|level| !level.name.trim().is_empty())
         {
             return level.name.clone();
         }

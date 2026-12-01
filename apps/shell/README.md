@@ -16,8 +16,21 @@ cargo build --release --locked
 cargo test --release --locked
 ```
 
-The sources are not rustfmt-clean, and CI runs `cargo test` only. Do not run
-`cargo fmt` here: it reformats files a change does not touch.
+CI runs `cargo fmt --check` and
+`cargo clippy --locked --all-targets -- -D warnings` before the tests.
+
+The drawer gallery shows the Agent's surface in each of its states from fixed
+records, with no Lever and on any compositor that has layer shell, for design
+work. It is built only with the `gallery` feature, which Base never builds,
+and CI lints and tests it:
+
+```sh
+cargo run --release --locked --features gallery -- --drawer-gallery thread \
+  [--theme light] [--display-width 1280] [--scroll top]
+```
+
+Its scenes are `thread`, `request`, `list`, `empty`, `first-run`, `commands`,
+`models`, `trouble`, `offline`, `project`, `delete`, and `long`.
 
 GPUI 0.2.2 uses the existing verified layer-shell backport, a patch with
 which a still window commits nothing, and one with which a destroyed window
