@@ -867,7 +867,7 @@ impl Service {
                 });
                 continue;
             }
-            let outcome = self.send_message(item.peer_id, item.is_person, &item.value, None, log);
+            let outcome = self.send_message(item.peer_id, item.is_person, &item.value, false, log);
             effects.broadcasts.extend(outcome.broadcasts);
             if let Some(reply) = outcome.reply {
                 effects.replies.push(PeerReply {

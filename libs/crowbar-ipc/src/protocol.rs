@@ -5,6 +5,15 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+/// Desktop rectangle of a window in logical pixels.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 /// One open window reported by Fulcrum (metadata only, never contents).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopWindow {
@@ -12,6 +21,31 @@ pub struct DesktopWindow {
     pub app_id: String,
     pub title: String,
     pub workspace: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<WindowRect>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub attention: bool,
+}
+
+impl DesktopWindow {
+    /// Returns the lean ambient view of this window (`id`, `app_id`, `title`,
+    /// `workspace`), omitting display, layout mode, geometry, and attention.
+    pub fn lean(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            app_id: self.app_id.clone(),
+            title: self.title.clone(),
+            workspace: self.workspace,
+            display: None,
+            mode: None,
+            rect: None,
+            attention: false,
+        }
+    }
 }
 
 /// One display reported by Fulcrum.
@@ -25,17 +59,90 @@ pub struct DesktopDisplay {
     pub scale: i32,
 }
 
-/// Desktop context snapshot attached to a message sent from the Agent's surface.
+/// A window that moved to another workspace between snapshots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedWindow {
+    pub from_workspace: i32,
+    pub window: DesktopWindow,
+}
+
+/// A window whose title or app ID changed between snapshots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetitledWindow {
+    pub previous_title: String,
+    pub window: DesktopWindow,
+}
+
+/// Ambient desktop changes between the last snapshot seen by a harness session
+/// and the current snapshot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopContextDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_changed: Option<(i32, i32)>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub active_changed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<DesktopWindow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<DesktopWindow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<MovedWindow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retitled: Vec<RetitledWindow>,
+}
+
+impl DesktopContextDelta {
+    pub fn is_empty(&self) -> bool {
+        self.workspace_changed.is_none()
+            && !self.active_changed
+            && self.opened.is_empty()
+            && self.closed.is_empty()
+            && self.moved.is_empty()
+            && self.retitled.is_empty()
+    }
+
+    pub fn change_count(&self) -> usize {
+        usize::from(self.workspace_changed.is_some())
+            + usize::from(self.active_changed)
+            + self.opened.len()
+            + self.closed.len()
+            + self.moved.len()
+            + self.retitled.len()
+    }
+}
+
+/// Desktop context snapshot (or delta) attached to a message sent from the
+/// Agent's surface, or returned in full by the `desktop_context` MCP tool.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopContext {
     pub workspace: i32,
     pub active: Option<DesktopWindow>,
     #[serde(default)]
     pub locked: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer_display: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<DesktopWindow>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub displays: Vec<DesktopDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<Box<DesktopContextDelta>>,
+}
+
+impl DesktopContext {
+    /// Returns the lean ambient baseline view of this snapshot, omitting
+    /// displays, pointer display, window geometry, layout modes, and attention.
+    pub fn lean_baseline(&self) -> Self {
+        Self {
+            workspace: self.workspace,
+            active: self.active.as_ref().map(DesktopWindow::lean),
+            locked: false,
+            pointer_display: None,
+            windows: self.windows.iter().map(DesktopWindow::lean).collect(),
+            displays: Vec::new(),
+            delta: None,
+        }
+    }
 }
 
 /// Lever's canonical mode IDs and their human-readable names.
@@ -1201,5 +1308,106 @@ mod tests {
         let rep: ServerMessage = serde_json::from_str(r#"{"reply":"future-reply","ok":true}"#).unwrap();
         assert_eq!(rep, ServerMessage::Reply(Reply::Unknown));
         assert!(rep.is_unknown());
+    }
+
+    #[test]
+    fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
+        let legacy: DesktopContext = serde_json::from_value(json!({
+            "workspace": 1,
+            "active": { "id": "0x1", "app_id": "foot", "title": "~", "workspace": 1 },
+            "locked": false,
+            "windows": [
+                { "id": "0x1", "app_id": "foot", "title": "~", "workspace": 1 }
+            ],
+            "displays": [
+                { "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 120 }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(legacy.pointer_display, None);
+        assert_eq!(legacy.delta, None);
+        assert_eq!(legacy.windows[0].display, None);
+        assert_eq!(legacy.windows[0].mode, None);
+        assert_eq!(legacy.windows[0].rect, None);
+        assert!(!legacy.windows[0].attention);
+
+        let enriched: DesktopContext = serde_json::from_value(json!({
+            "workspace": 2,
+            "active": {
+                "id": "0x2",
+                "app_id": "com.crowbaros.Editor",
+                "title": "main.rs",
+                "workspace": 2,
+                "display": "DP-1",
+                "mode": "tiled",
+                "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
+                "attention": true
+            },
+            "locked": false,
+            "pointer_display": "HDMI-A-1",
+            "windows": [
+                {
+                    "id": "0x2",
+                    "app_id": "com.crowbaros.Editor",
+                    "title": "main.rs",
+                    "workspace": 2,
+                    "display": "DP-1",
+                    "mode": "tiled",
+                    "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
+                    "attention": true
+                }
+            ],
+            "displays": [
+                { "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 120 }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(enriched.pointer_display.as_deref(), Some("HDMI-A-1"));
+        assert_eq!(enriched.windows[0].display.as_deref(), Some("DP-1"));
+        assert_eq!(enriched.windows[0].mode.as_deref(), Some("tiled"));
+        assert_eq!(
+            enriched.windows[0].rect,
+            Some(WindowRect {
+                x: 0,
+                y: 24,
+                width: 960,
+                height: 1008,
+            })
+        );
+        assert!(enriched.windows[0].attention);
+
+        let lean = enriched.lean_baseline();
+        assert_eq!(lean.pointer_display, None);
+        assert!(lean.displays.is_empty());
+        assert_eq!(lean.windows[0].display, None);
+        assert_eq!(lean.windows[0].mode, None);
+        assert_eq!(lean.windows[0].rect, None);
+        assert!(!lean.windows[0].attention);
+
+        let delta_ctx = DesktopContext {
+            workspace: 3,
+            active: Some(lean.windows[0].clone()),
+            locked: false,
+            pointer_display: None,
+            windows: Vec::new(),
+            displays: Vec::new(),
+            delta: Some(Box::new(DesktopContextDelta {
+                workspace_changed: Some((2, 3)),
+                active_changed: true,
+                opened: vec![lean.windows[0].clone()],
+                closed: Vec::new(),
+                moved: vec![MovedWindow {
+                    from_workspace: 1,
+                    window: lean.windows[0].clone(),
+                }],
+                retitled: vec![RetitledWindow {
+                    previous_title: "old.rs".into(),
+                    window: lean.windows[0].clone(),
+                }],
+            })),
+        };
+        assert_eq!(delta_ctx.delta.as_ref().unwrap().change_count(), 5);
+        let roundtrip: DesktopContext = serde_json::from_value(serde_json::to_value(&delta_ctx).unwrap()).unwrap();
+        assert_eq!(roundtrip, delta_ctx);
     }
 }

@@ -4,6 +4,7 @@
 use super::Service;
 use super::turns::TurnDispatch;
 use super::wire::{Broadcast, RequestOutcome, default_cwd, error_outcome, store_failed, unix_now};
+use crate::fulcrum;
 use crate::log::Log;
 use crate::mcp::{self, McpServerSpec};
 use crate::project;
@@ -253,43 +254,68 @@ impl Service {
         };
         let arguments = obj.get("arguments").unwrap_or(&Value::Null);
 
-        let thread_id = if let Some(sid) = meta_session {
+        let (thread_id, caller_session_id, is_subagent) = if let Some(sid) = meta_session {
             let Some(harness) = self.harness.as_ref() else {
                 return mcp_error("No active harness session for this tool call.");
             };
-            if harness.is_subagent_session(sid) {
-                return mcp_error("Only the main thread can be made into a project, not a subagent.");
-            }
-            match harness.thread_for_session(sid) {
-                Some(tid) => tid.to_string(),
+            let is_subagent = harness.is_subagent_session(sid);
+            let tid = if is_subagent {
+                self.turns
+                    .working_subagents
+                    .values()
+                    .find(|s| s.harness_session_id == sid)
+                    .map(|s| s.thread_id.clone())
+            } else {
+                harness.thread_for_session(sid).map(str::to_string)
+            };
+            match tid {
+                Some(tid) => (tid, Some(sid.to_string()), is_subagent),
                 None => return mcp_error("Could not identify the calling thread for this tool call."),
             }
         } else {
             match self.mcp.thread_for_session_token(session) {
-                Some(tid) => tid.to_string(),
+                Some(tid) => {
+                    let sid = self
+                        .harness
+                        .as_ref()
+                        .and_then(|h| h.session_for_thread(tid))
+                        .map(str::to_string);
+                    (tid.to_string(), sid, false)
+                }
                 None => return mcp_error("Could not identify the calling thread for this tool call."),
             }
         };
-
-        let Some(active) = self.turns.working_turns.get(&thread_id) else {
-            return mcp_error("Could not identify an active turn for this tool call.");
-        };
-        if active.stop_asked.is_some() {
-            return mcp_error("This turn was stopped; cannot make the thread into a project.");
-        }
-        if !matches!(
-            active.dispatch,
-            TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
-        ) {
-            return mcp_error("Could not identify an active turn for this tool call.");
-        }
 
         if self.turns.deleting(&thread_id) {
             return mcp_error("The calling thread is being deleted.");
         }
 
+        let require_active_main_turn = |stopped_msg: &str| -> Result<(), String> {
+            let Some(active) = self.turns.working_turns.get(&thread_id) else {
+                return Err("Could not identify an active turn for this tool call.".to_string());
+            };
+            if active.stop_asked.is_some() {
+                return Err(stopped_msg.to_string());
+            }
+            if !matches!(
+                active.dispatch,
+                TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+            ) {
+                return Err("Could not identify an active turn for this tool call.".to_string());
+            }
+            Ok(())
+        };
+
         match tool {
             mcp::TOOL_MAKE_PROJECT => {
+                if is_subagent {
+                    return mcp_error("Only the main thread can be made into a project, not a subagent.");
+                }
+                if let Err(msg) =
+                    require_active_main_turn("This turn was stopped; cannot make the thread into a project.")
+                {
+                    return mcp_error(&msg);
+                }
                 let Some(args_obj) = arguments.as_object() else {
                     return mcp_error("make_project arguments must be a JSON object.");
                 };
@@ -338,6 +364,46 @@ impl Service {
                         }
                     }
                     Err((_, msg)) => mcp_error(&msg),
+                }
+            }
+            mcp::TOOL_DESKTOP_CONTEXT => {
+                if is_subagent {
+                    let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
+                        self.turns
+                            .working_subagents
+                            .values()
+                            .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
+                    });
+                    if !live_sub {
+                        return mcp_error("Could not identify an active subagent for this tool call.");
+                    }
+                } else if let Err(msg) = require_active_main_turn("This turn was stopped.") {
+                    return mcp_error(&msg);
+                }
+                match arguments {
+                    Value::Null => {}
+                    Value::Object(map) if map.is_empty() => {}
+                    Value::Object(_) => return mcp_error("desktop_context takes no arguments."),
+                    _ => return mcp_error("desktop_context arguments must be a JSON object."),
+                }
+                let Some(snapshot) = self
+                    .fulcrum_socket
+                    .as_deref()
+                    .and_then(|path| fulcrum::fetch_snapshot(path, fulcrum::SNAPSHOT_TIMEOUT))
+                else {
+                    return mcp_error("Desktop context is not available right now.");
+                };
+                if !is_subagent && let Some(sid) = caller_session_id.as_deref() {
+                    self.turns.remember_desktop_context(&thread_id, sid, snapshot.clone());
+                }
+                RequestOutcome {
+                    reply: Some(json!({
+                        "reply": "mcp-result",
+                        "ok": true,
+                        "text": fulcrum::format_desktop_context_json(&snapshot),
+                    })),
+                    subscribe: None,
+                    broadcasts: Vec::new(),
                 }
             }
             other => mcp_error(&format!("Unknown tool: {other}")),
@@ -402,6 +468,7 @@ impl Service {
             if let Some(harness) = self.harness.as_mut() {
                 harness.detach_session(thread_id, retired_turn);
             }
+            self.turns.forget_desktop_context(thread_id);
             self.mcp.forget_thread(thread_id);
         }
 
@@ -430,6 +497,7 @@ impl Service {
         if let Some(harness) = self.harness.as_mut() {
             harness.detach_session(thread_id, retired_turn);
         }
+        self.turns.forget_desktop_context(thread_id);
         self.mcp.forget_thread(thread_id);
         true
     }

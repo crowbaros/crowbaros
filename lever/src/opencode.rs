@@ -78,6 +78,17 @@ pub fn person_settings(env: &[(String, String)], content: Option<&str>) -> Vec<V
 /// effect). A rule of the person's that allows
 /// everything is the one Ask first takes the place of, and asks.
 fn rules_for(documents: &[Value], action: &str) -> Value {
+    rules_for_with_default(documents, action, ASK)
+}
+
+/// Rules for a read-only or Fulcrum-guarded Lever tool that Ask first allows
+/// by default while still honoring any explicit rule in the person's OpenCode
+/// configuration.
+fn rules_for_default_allow(documents: &[Value], action: &str) -> Value {
+    rules_for_with_default(documents, action, ALLOW)
+}
+
+fn rules_for_with_default(documents: &[Value], action: &str, default_effect: &str) -> Value {
     // An action is matched as OpenCode matches it: `*` is any run of
     // characters and `?` any one.
     let named = |name: &str| matches_wildcard(action, name);
@@ -123,10 +134,10 @@ fn rules_for(documents: &[Value], action: &str) -> Value {
     }
     let mut out = Map::new();
     if !last.iter().any(|(pattern, _)| pattern == "*") {
-        out.insert("*".to_string(), Value::from(ASK));
+        out.insert("*".to_string(), Value::from(default_effect));
     }
     for (pattern, effect) in last {
-        let effect = if pattern == "*" && effect == ALLOW {
+        let effect = if default_effect == ASK && pattern == "*" && effect == ALLOW {
             ASK.to_string()
         } else {
             effect
@@ -172,11 +183,10 @@ fn matches_wildcard(input: &str, pattern: &str) -> bool {
 }
 
 /// The Ask first agent's `permission`: it asks before a command, an edit, or
-/// one of Lever's own MCP tools (`crowbar_*`), except where the person's own
-/// rules say otherwise. Emits the concrete tool key (`crowbar_make_project`)
-/// after `crowbar_*` so a person's explicit rule for `crowbar_make_project`
-/// (or a narrower pattern like `crowbar_make_*`) is never overridden by the
-/// wildcard `crowbar_*` ask rule.
+/// mutating Lever MCP tools (`crowbar_*`, `crowbar_make_project`), and allows
+/// read-only `crowbar_desktop_context` by default, except where the person's
+/// own rules say otherwise. Concrete tool keys are emitted after `crowbar_*`
+/// so explicit rules and per-tool defaults take precedence over `crowbar_*`.
 pub fn ask_first_permission(documents: &[Value]) -> Value {
     let mut permission = Map::new();
     permission.insert("bash".to_string(), rules_for(documents, "shell"));
@@ -184,6 +194,11 @@ pub fn ask_first_permission(documents: &[Value]) -> Value {
     permission.insert("crowbar_*".to_string(), rules_for(documents, "crowbar_*"));
     let make_project = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_MAKE_PROJECT);
     permission.insert(make_project.clone(), rules_for(documents, &make_project));
+    let desktop_context = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_DESKTOP_CONTEXT);
+    permission.insert(
+        desktop_context.clone(),
+        rules_for_default_allow(documents, &desktop_context),
+    );
     Value::Object(permission)
 }
 
@@ -900,7 +915,8 @@ mod tests {
                 "bash": { "*": "ask" },
                 "edit": { "*": "ask" },
                 "crowbar_*": { "*": "ask" },
-                "crowbar_make_project": { "*": "ask" }
+                "crowbar_make_project": { "*": "ask" },
+                "crowbar_desktop_context": { "*": "allow" }
             })
         );
 
@@ -919,12 +935,25 @@ mod tests {
                 "bash": { "*": "ask", "git status": "allow", "rm *": "deny" },
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
-                "crowbar_make_project": { "*": "ask" }
+                "crowbar_make_project": { "*": "ask" },
+                "crowbar_desktop_context": { "*": "allow" }
             })
         );
         // Order is what decides, so it is kept.
         let bash: Vec<&String> = permission["bash"].as_object().unwrap().keys().collect();
         assert_eq!(bash, ["*", "git status", "rm *"]);
+        // Concrete CrowbarOS tool keys follow `crowbar_*` so last-match-wins picks them.
+        let top_keys: Vec<&String> = permission.as_object().unwrap().keys().collect();
+        let star_pos = top_keys.iter().position(|k| k.as_str() == "crowbar_*").unwrap();
+        let make_pos = top_keys
+            .iter()
+            .position(|k| k.as_str() == "crowbar_make_project")
+            .unwrap();
+        let ctx_pos = top_keys
+            .iter()
+            .position(|k| k.as_str() == "crowbar_desktop_context")
+            .unwrap();
+        assert!(make_pos > star_pos && ctx_pos > star_pos);
 
         // A refusal of everything stays a refusal, where the person put it.
         let deny_all = json!({ "permission": { "bash": { "git *": "allow", "*": "deny" }, "edit": "deny" } });
@@ -949,7 +978,8 @@ mod tests {
                 "bash": { "*": "deny", "git status": "allow" },
                 "edit": { "*": "deny" },
                 "crowbar_*": { "*": "deny" },
-                "crowbar_make_project": { "*": "deny" }
+                "crowbar_make_project": { "*": "deny" },
+                "crowbar_desktop_context": { "*": "deny" }
             })
         );
         let listed = json!({ "permissions": [
@@ -963,16 +993,34 @@ mod tests {
                 "bash": { "*": "ask", "rm *": "deny" },
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
-                "crowbar_make_project": { "*": "ask" }
+                "crowbar_make_project": { "*": "ask" },
+                "crowbar_desktop_context": { "*": "allow" }
             })
         );
 
-        // An explicit refusal of `crowbar_make_project` (or a narrower pattern)
-        // stays refused even though Ask first adds `crowbar_*: ask`.
+        // An explicit refusal or ask rule for `crowbar_make_project` or
+        // `crowbar_desktop_context` (or a narrower pattern) wins over defaults.
         let deny_make = json!({ "permission": { "crowbar_make_project": "deny" } });
         let perm_deny_make = ask_first_permission(&[deny_make]);
         assert_eq!(perm_deny_make["crowbar_*"], json!({ "*": "ask" }));
         assert_eq!(perm_deny_make["crowbar_make_project"], json!({ "*": "deny" }));
+        assert_eq!(perm_deny_make["crowbar_desktop_context"], json!({ "*": "allow" }));
+
+        let ask_ctx = json!({ "permission": { "crowbar_desktop_context": "ask" } });
+        assert_eq!(
+            ask_first_permission(&[ask_ctx])["crowbar_desktop_context"],
+            json!({ "*": "ask" })
+        );
+        let deny_ctx = json!({ "permission": { "crowbar_desktop_context": "deny" } });
+        assert_eq!(
+            ask_first_permission(&[deny_ctx])["crowbar_desktop_context"],
+            json!({ "*": "deny" })
+        );
+        let deny_all_crowbar = json!({ "permission": { "crowbar_*": "deny" } });
+        assert_eq!(
+            ask_first_permission(&[deny_all_crowbar])["crowbar_desktop_context"],
+            json!({ "*": "deny" })
+        );
 
         let deny_pattern = json!({ "permissions": [
             { "action": "crowbar_make_*", "resource": "*", "effect": "deny" }
@@ -993,7 +1041,8 @@ mod tests {
                 "bash": { "*": "ask", "rm *": "deny" },
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
-                "crowbar_make_project": { "*": "ask" }
+                "crowbar_make_project": { "*": "ask" },
+                "crowbar_desktop_context": { "*": "allow" }
             })
         );
         // Older names are renamed whole before any pattern is matched: `ba*`
@@ -1007,7 +1056,8 @@ mod tests {
                 "bash": { "*": "ask", "rm *": "deny" },
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
-                "crowbar_make_project": { "*": "ask" }
+                "crowbar_make_project": { "*": "ask" },
+                "crowbar_desktop_context": { "*": "allow" }
             })
         );
         assert!(matches_wildcard("shell", "*"));

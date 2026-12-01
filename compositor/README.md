@@ -386,7 +386,7 @@ events.
 
 | Request | What it does |
 | --- | --- |
-| `{"op":"snapshot"}` | The desktop context: the workspace that shows, the window with the keyboard (or the one that had it when the Agent's surface took it, while still on the workspace that shows), whether the desktop is locked, every window by workspace but the Agent's surface where that is a window, and every display. Never window contents. Its reply: `{"reply":"snapshot","workspace":1,"active":"0x2","locked":false,"windows":[{"id":"0x2","app_id":"foot","title":"~","workspace":1}],"displays":[{"name":"HDMI-A-1","width":3840,"height":2160,"x":0,"y":0,"scale":150}]}` |
+| `{"op":"snapshot"}` | The desktop context: the workspace that shows, the window with the keyboard (or the one that had it when the Agent's surface took it, while still on the workspace that shows), whether the desktop is locked, the display holding the pointer (`pointer_display`), every window by workspace (with `display`, `mode`, `rect`, and `attention`) except the Agent's surface where that is a window, and every display. Never window contents. Its reply: `{"reply":"snapshot","workspace":1,"active":"0x2","locked":false,"pointer_display":"HDMI-A-1","windows":[{"id":"0x2","app_id":"foot","title":"~","workspace":1,"display":"HDMI-A-1","mode":"floating","rect":{"x":48,"y":48,"width":800,"height":600},"attention":false}],"displays":[{"name":"HDMI-A-1","width":3840,"height":2160,"x":0,"y":0,"scale":150}]}` |
 
 ## Layout
 

@@ -90,6 +90,10 @@ fn opencode_config_content_disables_self_update_adds_ask_first_and_preserves_oth
         json!({ "*": "ask" })
     );
     assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_desktop_context"],
+        json!({ "*": "allow" })
+    );
+    assert_eq!(
         default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["subagent"],
         json!({
             "*": "ask",

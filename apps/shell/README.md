@@ -327,10 +327,13 @@ historical behavior evidence, not a current Fedora workflow.
 - Streamed answers follow the bottom only while the person is already near it.
   Scrolled up, the thread holds its place and shows **Newest**, which goes
   back to its newest line. What an act gave shows its first lines, and all
-  of it when asked. A turn's desktop context is folded to one line, which
-  says how many windows it named, until requested. A turn with more than
-  eight acts shows its newest six, and the earlier ones when asked. An act
-  on a file keeps the file's name where its path is too long for the row.
+  of it when asked. Pushed desktop context (a Turn 1 baseline or a delta)
+  appears only on turns that carried it, tucked into the turn's work header
+  until requested; unchanged turns show no context chrome, and on-demand
+  `desktop_context` MCP calls show as readable acts in the work list. A turn
+  with more than eight acts shows its newest six, and the earlier ones when
+  asked. An act on a file keeps the file's name where its path is too long for
+  the row.
   What the person put between backticks in a message shows as code.
 - The desktop starts locked. While the compositor has it locked, the shell
   shows its lock screen, and the bar's lock button and Super+L lock it. The

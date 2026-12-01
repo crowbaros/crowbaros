@@ -58,6 +58,55 @@ impl Act {
             _ => "Act",
         }
     }
+
+    /// Whether this act is an on-demand `desktop_context` MCP tool call.
+    pub fn is_desktop_context(&self) -> bool {
+        if self.kind != "other" {
+            return false;
+        }
+        let lower = self.title.trim().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "desktop_context"
+                | "crowbar_desktop_context"
+                | "crowbar/desktop_context"
+                | "crowbar:desktop_context"
+                | "mcp__crowbar__desktop_context"
+        )
+    }
+
+    /// Kind column label shown in the turn's work list.
+    pub fn display_kind_label(&self) -> &'static str {
+        if self.is_desktop_context() {
+            "Desktop"
+        } else {
+            self.kind_label()
+        }
+    }
+
+    /// Readable act title shown in the turn's work list.
+    pub fn display_title(&self) -> String {
+        if self.is_desktop_context() {
+            match self.state {
+                ActState::Pending | ActState::Working => "Checking desktop context".to_string(),
+                ActState::Done | ActState::Failed => "Checked desktop context".to_string(),
+            }
+        } else {
+            self.title.clone()
+        }
+    }
+
+    /// Human-readable expandable detail for this act. Formats JSON payloads
+    /// returned by `desktop_context` into concise summary lines.
+    pub fn formatted_detail(&self) -> Option<String> {
+        let raw = self.detail.as_deref().map(str::trim).filter(|d| !d.is_empty())?;
+        if self.is_desktop_context()
+            && let Ok(ctx) = serde_json::from_str::<DesktopContext>(raw)
+        {
+            return Some(format_context_summary(&ctx).join("\n"));
+        }
+        Some(raw.to_string())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1095,31 +1144,126 @@ pub fn fullscreen_mark_overlay_output(mark: Mark, snapshot: &compositor::Snapsho
         .map(|c| c.output.clone())
 }
 
-/// Concise, readable lines summarizing the desktop context carried by a message.
+fn format_window_summary(win: &crowbar_ipc::protocol::DesktopWindow) -> String {
+    let base = if win.title.trim().is_empty() {
+        format!("(untitled) ({})", win.app_id)
+    } else {
+        format!("{} ({})", win.title.trim(), win.app_id)
+    };
+    let mut extras = Vec::new();
+    if let Some(mode) = win.mode.as_deref().filter(|m| !m.is_empty()) {
+        extras.push(mode.to_string());
+    }
+    if let Some(display) = win.display.as_deref().filter(|d| !d.is_empty()) {
+        extras.push(display.to_string());
+    }
+    if let Some(rect) = &win.rect {
+        extras.push(format!("{}x{} at {},{}", rect.width, rect.height, rect.x, rect.y));
+    }
+    if win.attention {
+        extras.push("attention".to_string());
+    }
+    let id_part = if win.id.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", win.id.trim())
+    };
+    if extras.is_empty() {
+        format!("{base}{id_part}")
+    } else {
+        format!("{base}{id_part} ({})", extras.join(" · "))
+    }
+}
+
+/// Concise, readable lines summarizing the desktop context (baseline, delta,
+/// or full MCP snapshot) carried by a turn or `desktop_context` act.
 pub fn format_context_summary(ctx: &DesktopContext) -> Vec<String> {
+    if let Some(delta) = &ctx.delta {
+        let mut lines = Vec::new();
+        if let Some((from, to)) = delta.workspace_changed {
+            lines.push(format!("Workspace {from} → {to}"));
+        }
+        if delta.active_changed {
+            match &ctx.active {
+                Some(win) => lines.push(format!("Active: {}", format_window_summary(win))),
+                None => lines.push("Active: none".to_string()),
+            }
+        }
+        if !delta.opened.is_empty() {
+            let items: Vec<String> = delta
+                .opened
+                .iter()
+                .map(|w| format!("W{}: {}", w.workspace, format_window_summary(w)))
+                .collect();
+            lines.push(format!("Opened: {}", items.join(" · ")));
+        }
+        if !delta.closed.is_empty() {
+            let items: Vec<String> = delta
+                .closed
+                .iter()
+                .map(|w| format!("W{}: {}", w.workspace, format_window_summary(w)))
+                .collect();
+            lines.push(format!("Closed: {}", items.join(" · ")));
+        }
+        if !delta.moved.is_empty() {
+            let items: Vec<String> = delta
+                .moved
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{} W{} → W{}",
+                        format_window_summary(&m.window),
+                        m.from_workspace,
+                        m.window.workspace
+                    )
+                })
+                .collect();
+            lines.push(format!("Moved: {}", items.join(" · ")));
+        }
+        if !delta.retitled.is_empty() {
+            let items: Vec<String> = delta
+                .retitled
+                .iter()
+                .map(|r| {
+                    let prev = if r.previous_title.trim().is_empty() {
+                        "(untitled)"
+                    } else {
+                        r.previous_title.trim()
+                    };
+                    let curr = if r.window.title.trim().is_empty() {
+                        "(untitled)"
+                    } else {
+                        r.window.title.trim()
+                    };
+                    format!("[{}] \"{prev}\" → \"{curr}\" ({})", r.window.id, r.window.app_id)
+                })
+                .collect();
+            lines.push(format!("Retitled: {}", items.join(" · ")));
+        }
+        if lines.is_empty() {
+            lines.push(format!("Workspace {}", ctx.workspace));
+        }
+        return lines;
+    }
+
     let mut lines = Vec::new();
     let active = match &ctx.active {
-        Some(win) => {
-            let title = if win.title.trim().is_empty() {
-                "(untitled)"
-            } else {
-                win.title.trim()
-            };
-            format!("{title} ({})", win.app_id)
-        }
+        Some(win) => format_window_summary(win),
         None => "none".to_string(),
     };
-    lines.push(format!("Workspace {} · Active: {active}", ctx.workspace));
+    let mut header = format!("Workspace {} · Active: {active}", ctx.workspace);
+    if let Some(pd) = ctx.pointer_display.as_deref().filter(|s| !s.is_empty()) {
+        header.push_str(&format!(" · Pointer: {pd}"));
+    }
+    if ctx.locked {
+        header.push_str(" · Locked");
+    }
+    lines.push(header);
 
     if !ctx.windows.is_empty() {
         let mut by_ws: BTreeMap<i32, Vec<String>> = BTreeMap::new();
         for win in &ctx.windows {
-            let label = if win.title.trim().is_empty() {
-                win.app_id.clone()
-            } else {
-                format!("{} ({})", win.title.trim(), win.app_id)
-            };
-            by_ws.entry(win.workspace).or_default().push(label);
+            by_ws.entry(win.workspace).or_default().push(format_window_summary(win));
         }
         let groups: Vec<String> = by_ws
             .into_iter()

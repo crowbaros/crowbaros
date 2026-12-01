@@ -6,6 +6,7 @@ use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, UNSAVED_MESSAGE, error_json,
     error_outcome, store_failed, unix_now,
 };
+use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, ThreadMeta};
 use serde_json::{Value, json};
@@ -42,6 +43,10 @@ pub(super) struct WorkingTurn {
     pub(super) turn: u64,
     pub(super) message: String,
     pub(super) context_prompt: Option<String>,
+    /// Enriched Fulcrum snapshot represented by `context_prompt`; recorded in
+    /// `TurnTracker::last_sent_desktop_context` once `send_prompt` actually
+    /// dispatches to the harness session.
+    pub(super) ambient_snapshot: Option<DesktopContext>,
     /// Bounded prior thread history handed to a fresh session when the thread
     /// moved to a new project folder. Kept apart from `context_prompt` so it
     /// is never recorded as desktop context.
@@ -101,12 +106,14 @@ pub(super) struct PendingSteer {
     /// Peer waiting for the reply, or `None` if it went away.
     pub(super) peer_id: Option<u64>,
     pub(super) thread_id: String,
+    pub(super) session_id: String,
     pub(super) turn: u64,
     pub(super) text: String,
-    /// The desktop context it carries, as the record keeps it, and as the
-    /// harness is told it.
+    /// The desktop context delta it carries, as the record keeps it.
     pub(super) context: Option<Value>,
-    pub(super) context_prompt: Option<String>,
+    /// Snapshot to record in `last_sent_desktop_context` once the harness
+    /// confirms it took this steer.
+    pub(super) ambient_snapshot: Option<DesktopContext>,
     /// The person stopped its turn before the harness answered: a message
     /// the harness did not take is dropped, not queued.
     pub(super) stopped: bool,
@@ -166,10 +173,10 @@ pub(super) struct TurnTracker {
     /// thread is free: its turn ended done or failed, or the person sent
     /// another message.
     pub(super) drain_wanted: HashSet<String>,
-    /// The desktop context each queued message carries, as the harness is
-    /// told it, by its ID. One queued before Lever started is told it again
-    /// from the record.
-    pub(super) queued_prompts: HashMap<String, (String, String)>,
+    /// Last desktop context snapshot sent to (or pulled via MCP by) each active
+    /// harness session `(thread_id, harness_session_id)`. Cleared in memory on
+    /// harness stop/restart, session detach/reset, or thread deletion.
+    pub(super) last_sent_desktop_context: HashMap<(String, String), DesktopContext>,
     /// Threads whose next queued message Lever could not begin, logged once.
     pub(super) drain_stuck: HashSet<String>,
     /// Threads that had a subagent in the harness now running: what their
@@ -240,9 +247,34 @@ impl TurnTracker {
 
     pub(super) fn clear_harness_ephemeral(&mut self) {
         self.pending_session_resets.clear();
+        self.last_sent_desktop_context.clear();
         self.subagent_threads.clear();
         self.held_stops.clear();
         self.harness_children.clear();
+    }
+
+    pub(super) fn last_desktop_context(&self, thread_id: &str, session_id: &str) -> Option<&DesktopContext> {
+        // Account for any in-flight steer carrying a newer desktop snapshot on
+        // the same session so back-to-back steers compute deltas in order.
+        if let Some(pending) = self
+            .pending_steers
+            .iter()
+            .rev()
+            .find(|p| p.thread_id == thread_id && p.session_id == session_id && p.ambient_snapshot.is_some())
+        {
+            return pending.ambient_snapshot.as_ref();
+        }
+        self.last_sent_desktop_context
+            .get(&(thread_id.to_string(), session_id.to_string()))
+    }
+
+    pub(super) fn remember_desktop_context(&mut self, thread_id: &str, session_id: &str, snapshot: DesktopContext) {
+        self.last_sent_desktop_context
+            .insert((thread_id.to_string(), session_id.to_string()), snapshot);
+    }
+
+    pub(super) fn forget_desktop_context(&mut self, thread_id: &str) {
+        self.last_sent_desktop_context.retain(|(tid, _), _| tid != thread_id);
     }
 
     pub(super) fn fail_pending_deletes(&mut self, message: &str, replies: &mut Vec<PeerReply>) {
@@ -630,6 +662,7 @@ impl Service {
                 if let Some(harness) = self.harness.as_mut() {
                     harness.detach_session(thread_id, retired_turn);
                 }
+                self.turns.forget_desktop_context(thread_id);
                 self.mcp.forget_thread(thread_id);
             }
         }
@@ -736,7 +769,13 @@ impl Service {
                 combined_context.as_deref(),
                 &active.message,
             );
-            active.dispatch = TurnDispatch::PromptInFlight { session_id };
+            let ambient_snapshot = active.ambient_snapshot.take();
+            active.dispatch = TurnDispatch::PromptInFlight {
+                session_id: session_id.clone(),
+            };
+            if let Some(snapshot) = ambient_snapshot {
+                self.turns.remember_desktop_context(thread_id, &session_id, snapshot);
+            }
         }
     }
 
@@ -1011,6 +1050,7 @@ impl Service {
                 turn,
                 message: String::new(),
                 context_prompt: None,
+                ambient_snapshot: None,
                 handoff_prompt: None,
                 handoff_pending: false,
                 cwd: meta.cwd,

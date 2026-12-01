@@ -362,12 +362,14 @@ impl Store {
     /// gives it Lever's ID. One in `state` `steering` is a message steered
     /// into the turn whose place in the queue is kept until the harness says
     /// whether it took it: it is not shown, and does not go.
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_queued(
         &self,
         thread_id: &str,
         turn_number: u64,
         text: &str,
         context: Option<&str>,
+        from_surface: bool,
         state: &str,
         now: i64,
     ) -> Result<QueuedRecord, String> {
@@ -375,9 +377,18 @@ impl Store {
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, context, state, created_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![id, thread_id, turn_number as i64, text, context, state, now],
+                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, state, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        id,
+                        thread_id,
+                        turn_number as i64,
+                        text,
+                        context,
+                        i64::from(from_surface),
+                        state,
+                        now
+                    ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;
             self.touch_thread(thread_id, now)
@@ -386,6 +397,7 @@ impl Store {
             id,
             text: text.to_string(),
             context: context.and_then(|c| serde_json::from_str(c).ok()),
+            from_surface,
             state: state.to_string(),
         })
     }
@@ -396,7 +408,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, context, state FROM queued \
+                "SELECT turn_number, id, text, context, from_surface, state FROM queued \
                  WHERE thread_id = ?1 AND (state = 'queued' OR (?2 AND state = 'dropped')) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -409,7 +421,8 @@ impl Store {
                         id: r.get(1)?,
                         text: r.get(2)?,
                         context: raw_context.and_then(|s| serde_json::from_str(&s).ok()),
-                        state: r.get(4)?,
+                        from_surface: r.get::<_, i64>(4)? != 0,
+                        state: r.get(5)?,
                     },
                 ))
             })

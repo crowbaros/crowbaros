@@ -983,6 +983,9 @@ impl Service {
                 }]
             }
             TurnOutcome::Failed(msg) => {
+                // If the turn failed, drop the cached ambient snapshot for this
+                // thread so the next retry sends a fresh lean baseline.
+                self.turns.forget_desktop_context(thread_id);
                 self.end_turn(thread_id, turn, "failed", Some(&msg), log);
                 vec![Broadcast {
                     thread_id: thread_id.to_string(),

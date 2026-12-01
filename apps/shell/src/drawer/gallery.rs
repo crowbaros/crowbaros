@@ -10,7 +10,7 @@
 //! ```
 
 use anyhow::{Context as _, bail};
-use crowbar_ipc::protocol::{DesktopDisplay, DesktopWindow};
+use crowbar_ipc::protocol::DesktopWindow;
 use gpui::{layer_shell::*, *};
 use std::{
     sync::{Arc, Mutex},
@@ -359,6 +359,10 @@ fn window(id: &str, app_id: &str, title: &str, workspace: i32) -> DesktopWindow 
         app_id: app_id.into(),
         title: title.into(),
         workspace,
+        display: None,
+        mode: None,
+        rect: None,
+        attention: false,
     }
 }
 
@@ -372,16 +376,55 @@ fn context() -> DesktopContext {
         workspace: 1,
         active: windows.first().cloned(),
         locked: false,
+        pointer_display: None,
         windows,
-        displays: vec![DesktopDisplay {
-            name: "DP-1".into(),
-            width: 2560,
-            height: 1440,
-            x: 0,
-            y: 0,
-            scale: 120,
-        }],
+        displays: Vec::new(),
+        delta: None,
     }
+}
+
+fn desktop_context_tool_detail() -> String {
+    serde_json::json!({
+        "workspace": 1,
+        "active": {
+            "id": "0x1",
+            "app_id": "google-chrome",
+            "title": "Void Linux packages",
+            "workspace": 1,
+            "display": "DP-1",
+            "mode": "maximized",
+            "rect": { "x": 0, "y": 24, "width": 2560, "height": 1368 },
+            "attention": false
+        },
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            {
+                "id": "0x1",
+                "app_id": "google-chrome",
+                "title": "Void Linux packages",
+                "workspace": 1,
+                "display": "DP-1",
+                "mode": "maximized",
+                "rect": { "x": 0, "y": 24, "width": 2560, "height": 1368 },
+                "attention": false
+            },
+            {
+                "id": "0x2",
+                "app_id": "foot",
+                "title": "~/Code/crowbaros",
+                "workspace": 1,
+                "display": "DP-1",
+                "mode": "floating",
+                "rect": { "x": 48, "y": 72, "width": 960, "height": 640 },
+                "attention": false
+            }
+        ],
+        "displays": [
+            { "name": "DP-1", "width": 2560, "height": 1440, "x": 0, "y": 0, "scale": 120 }
+        ]
+    })
+    .to_string()
 }
 
 fn act(id: &str, kind: &str, title: &str, state: ActState, detail: Option<&str>) -> Act {
@@ -497,16 +540,25 @@ fn chrome_thread() -> ResumedThread {
         TurnState::Working,
         (42, 0),
     );
+    second.context = None;
+    let ctx_detail = desktop_context_tool_detail();
     second.acts = vec![
         act(
             "a4",
+            "other",
+            "crowbar_desktop_context",
+            ActState::Done,
+            Some(&ctx_detail),
+        ),
+        act(
+            "a5",
             "command",
             "xdg-mime default google-chrome.desktop x-scheme-handler/http x-scheme-handler/https",
             ActState::Done,
             None,
         ),
         act(
-            "a5",
+            "a6",
             "command",
             "xdg-mime query default x-scheme-handler/https",
             ActState::Working,

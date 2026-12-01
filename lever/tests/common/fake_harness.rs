@@ -120,6 +120,7 @@ struct Inner {
     pending_effort_sets: HashMap<String, (String, String)>,
     active_permissions: HashSet<u64>,
     probe_sessions: Vec<String>,
+    mcp_servers: HashMap<String, Vec<McpServerSpec>>,
     spawns: usize,
 }
 
@@ -292,6 +293,16 @@ impl FakeHarnessHandle {
 
     pub fn calls(&self) -> Vec<RecordedCall> {
         self.inner.lock().unwrap().calls.clone()
+    }
+
+    pub fn mcp_servers_for(&self, thread_id: &str) -> Vec<McpServerSpec> {
+        self.inner
+            .lock()
+            .unwrap()
+            .mcp_servers
+            .get(thread_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn spawns(&self) -> usize {
@@ -482,19 +493,16 @@ impl Harness for FakeHarness {
         turn: u64,
         cwd: &str,
         existing_session_id: Option<&str>,
-        _mcp_servers: &[McpServerSpec],
+        mcp_servers: &[McpServerSpec],
     ) {
-        self.handle
-            .inner
-            .lock()
-            .unwrap()
-            .calls
-            .push(RecordedCall::EnsureSession {
-                thread_id: thread_id.to_string(),
-                turn,
-                cwd: cwd.to_string(),
-                existing_session_id: existing_session_id.map(str::to_string),
-            });
+        let mut g = self.handle.inner.lock().unwrap();
+        g.mcp_servers.insert(thread_id.to_string(), mcp_servers.to_vec());
+        g.calls.push(RecordedCall::EnsureSession {
+            thread_id: thread_id.to_string(),
+            turn,
+            cwd: cwd.to_string(),
+            existing_session_id: existing_session_id.map(str::to_string),
+        });
     }
 
     fn load_session_history(

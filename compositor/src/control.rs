@@ -366,11 +366,19 @@ impl State {
 
     /// The desktop context snapshot for the Harness: the workspace, the window
     /// with the keyboard (or the one that had it before the Agent's surface
-    /// took it), every window by workspace, and the displays. Never contents.
+    /// took it), the display holding the pointer, every window by workspace
+    /// (with display, layout mode, desktop rect, and attention), and the
+    /// displays. Never contents.
     fn agent_snapshot_reply(&self) -> String {
         let active = self
             .window_for_desktop_context()
             .map_or_else(|| "null".to_string(), |root| quote(&window_id(root)));
+        let (px, py) = (self.pointer.0 as i32, self.pointer.1 as i32);
+        let pointer_display = self
+            .outputs
+            .iter()
+            .find(|output| output.rect().contains(px, py))
+            .map_or_else(|| "null".to_string(), |output| quote(&output.name));
         let windows: Vec<String> = self
             .windows
             .iter()
@@ -378,12 +386,29 @@ impl State {
             .filter(|window| !self.is_agent_window(window.surface))
             .map(|window| {
                 let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
+                let display = self
+                    .output_of_window(window.surface)
+                    .and_then(|number| self.outputs.iter().find(|output| output.number == number))
+                    .map_or_else(|| "null".to_string(), |output| quote(&output.name));
+                let mode = match window.mode {
+                    crate::modes::Mode::Floating => "floating",
+                    crate::modes::Mode::Maximized => "maximized",
+                    crate::modes::Mode::Fullscreen => "fullscreen",
+                    crate::modes::Mode::Left | crate::modes::Mode::Right => "tiled",
+                };
+                let rect = self.window_rect(window);
                 format!(
-                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{}}}"#,
+                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"display":{display},"mode":{},"rect":{{"x":{},"y":{},"width":{},"height":{}}},"attention":{}}}"#,
                     quote(&window_id(window.surface)),
                     quote(requests.map_or("", |requests| requests.app_id.as_str())),
                     quote(requests.map_or("", |requests| requests.title.as_str())),
-                    window.workspace
+                    window.workspace,
+                    quote(mode),
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                    window.attention
                 )
             })
             .collect();
@@ -403,7 +428,7 @@ impl State {
             })
             .collect();
         format!(
-            r#"{{"reply":"snapshot","workspace":{},"active":{active},"locked":{},"windows":[{}],"displays":[{}]}}"#,
+            r#"{{"reply":"snapshot","workspace":{},"active":{active},"locked":{},"pointer_display":{pointer_display},"windows":[{}],"displays":[{}]}}"#,
             self.workspace,
             self.locked(),
             windows.join(","),

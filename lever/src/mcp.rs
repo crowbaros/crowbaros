@@ -23,6 +23,8 @@ pub const MCP_SERVER_NAME: &str = "crowbar";
 
 /// The MCP tool that makes the calling thread a project.
 pub const TOOL_MAKE_PROJECT: &str = "make_project";
+/// The read-only MCP tool that returns Fulcrum's full desktop state snapshot.
+pub const TOOL_DESKTOP_CONTEXT: &str = "desktop_context";
 
 /// Environment variable holding Lever's private tool Unix socket path.
 pub const ENV_MCP_SOCKET: &str = "CROWBAR_MCP_SOCKET";
@@ -96,6 +98,21 @@ pub fn tool_definitions() -> Value {
             },
             "annotations": {
                 "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_DESKTOP_CONTEXT,
+            "description": "Inspect the current desktop state from Fulcrum: active workspace, active window, all open windows (with stable IDs, app_id, title, workspace, display, layout mode, rect geometry, and attention flag), connected displays, pointer display, and whether the desktop is locked. Returns metadata only — never window contents or clipboard.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
                 "destructiveHint": false,
                 "idempotentHint": true,
                 "openWorldHint": false
@@ -429,6 +446,8 @@ mod tests {
 
         assert_eq!(lines[2]["id"], 2);
         assert_eq!(lines[2]["result"]["tools"][0]["name"], "make_project");
+        assert_eq!(lines[2]["result"]["tools"][1]["name"], "desktop_context");
+        assert_eq!(lines[2]["result"]["tools"][1]["annotations"]["readOnlyHint"], true);
 
         assert_eq!(lines[3]["id"], 3);
         assert_eq!(lines[3]["result"]["isError"], false);

@@ -287,12 +287,26 @@ ACP today:
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown or subagent sessions) and otherwise from
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
-  Lever currently exposes one tool, `make_project(name, place?)`, which creates
+  Lever currently exposes two tools: `make_project(name, place?)`, which creates
   `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
-  existing directory as-is) and ties the calling thread to it. In Ask first,
-  the harness asks the person before calling `make_project` (respecting any
-  explicit refusal of `crowbar_make_project` in the person's OpenCode rules);
-  in Full access, it runs without a request.
+  existing directory as-is) and ties the calling thread to it, and read-only
+  `desktop_context()`, which returns Fulcrum's full enriched snapshot
+  (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
+  displays, `pointer_display`, and `locked`) and updates Lever's per-session
+  last-seen desktop context so the next turn does not repeat what the harness
+  just read (ADR 0044). In Ask first, the harness asks the person before calling
+  `make_project` (respecting any explicit rule for `crowbar_make_project` in
+  the person's OpenCode rules), while allowing read-only `crowbar_desktop_context`
+  by default unless the person's OpenCode rules say otherwise; in Full access,
+  both run without a request. Ambient desktop context on messages sent from the
+  Agent's surface is tracked per active harness session `(thread_id, harness_session_id)`
+  in memory: Turn 1 (and the first turn after a session reset, project handoff,
+  harness restart, or Lever restart) sends a lean baseline (workspace, active
+  window, and open windows by workspace with IDs — omitting displays, geometry,
+  layout modes, and attention); subsequent drawer turns and steers send only a
+  compact delta and omit `<desktop-context>` (recording `NULL` in SQLite) when
+  nothing changed; queued messages compute their delta at drain time; and
+  terminal clients (`crowbar-agent`) remain pull-only by default.
 - **Moving a thread to a project folder.** When a thread becomes a project
   (either through `make-project` or through the `make_project` MCP tool),
   Lever keeps it as one thread in SQLite, updates its `cwd` to the project
