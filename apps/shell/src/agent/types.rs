@@ -959,7 +959,6 @@ pub struct ControlBounds {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct AgentViewSnapshot {
     pub drawer_up: bool,
-    /// The display the drawer is on.
     pub drawer_output: Option<String>,
     pub mark_overlay: bool,
     pub mark_overlay_output: Option<String>,

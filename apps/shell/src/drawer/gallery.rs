@@ -5,7 +5,8 @@
 //! with layer shell. Built only with the `gallery` feature.
 //!
 //! ```sh
-//! crowbaros-shell --drawer-gallery thread [--theme light] [--display-width 1280]
+//! crowbaros-shell --drawer-gallery thread [--theme light] [--display-width 1280] \\
+//!     [--scroll top]
 //! ```
 
 use anyhow::{Context as _, bail};
@@ -36,7 +37,7 @@ use crate::{
 };
 
 /// The scenes, by name.
-pub const SCENES: [&str; 12] = [
+pub const SCENES: [&str; 13] = [
     "thread",
     "request",
     "list",
@@ -45,6 +46,7 @@ pub const SCENES: [&str; 12] = [
     "commands",
     "models",
     "trouble",
+    "failed",
     "offline",
     "project",
     "delete",
@@ -688,18 +690,17 @@ fn threads(front: &str) -> AgentEvent {
 }
 
 fn dirs() -> AgentEvent {
+    // Lever lists the nearest folder that exists: for a project to be made
+    // in ~/Projects, that is ~/Projects.
     let entry = |name: &str| DirEntry {
         name: name.into(),
-        path: format!("{HOME}/{name}"),
+        path: format!("{HOME}/Projects/{name}"),
     };
     AgentEvent::Dirs(DirListing {
-        path: HOME.into(),
+        path: format!("{HOME}/Projects"),
         home: HOME.into(),
-        parent: Some("/home".into()),
-        entries: ["Code", "Documents", "Downloads", "Pictures", "Projects"]
-            .into_iter()
-            .map(entry)
-            .collect(),
+        parent: Some(HOME.into()),
+        entries: ["field-notes", "site", "trip-planner"].into_iter().map(entry).collect(),
     })
 }
 
@@ -759,6 +760,15 @@ fn scene(name: &str) -> Scene {
         "trouble" => Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
+        },
+        "failed" => Scene {
+            events: {
+                let mut thread = trouble_thread();
+                thread.turns.truncate(1);
+                thread.working = false;
+                with(thread)
+            },
+            then: Vec::new(),
         },
         "offline" => Scene {
             events: {

@@ -8,17 +8,19 @@ use gpui::{prelude::*, *};
 
 use super::{
     AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, controls_on_display, should_answer_with_alt_digit,
-    should_take_composer_enter, tracked,
+    should_take_composer_enter,
+    style::{self, Layout},
+    tracked,
 };
 use crate::{
     agent::{
-        self, AgentIntent, AgentRenderSnapshot, ThreadAction, display_folder_path, join_project_place,
-        place_suggestions, validate_project_form,
+        self, AgentIntent, AgentRenderSnapshot, ThreadAction, display_folder_path, place_suggestions,
+        validate_project_form,
     },
     appearance::Palette,
     chrome, composer, markdown,
     slash::{Menu, MenuKind},
-    ui::{Next, Previous, SendMessage, icon, palette_keycap},
+    ui::{Next, Previous, SendMessage, icon},
 };
 
 /// The most rows of a list shown at once. A longer list moves with the keys.
@@ -63,6 +65,65 @@ pub(crate) fn button_colors(p: Palette, primary: bool) -> ButtonColors {
     }
 }
 
+/// The name of the control an action is behind, on the shell's control
+/// socket.
+fn control_id(action: &ThreadAction) -> String {
+    match action {
+        ThreadAction::New => "new-thread".to_string(),
+        ThreadAction::List => "threads".into(),
+        ThreadAction::Open(thread) => format!("thread:{thread}"),
+        ThreadAction::Archive => "archive".into(),
+        ThreadAction::AskMakeProject => "make-project".into(),
+        ThreadAction::CancelMakeProject => "cancel-make-project".into(),
+        ThreadAction::ConfirmMakeProject => "confirm-make-project".into(),
+        ThreadAction::PickProjectPlace(place) => format!("project-place:{place}"),
+        ThreadAction::ToggleProjectBrowse => "project-browse".into(),
+        ThreadAction::BrowseProjectDir(dir) => format!("project-dir:{dir}"),
+        ThreadAction::UseProjectFolder(path) => format!("project-use:{path}"),
+        ThreadAction::AskDelete => "delete".into(),
+        ThreadAction::Delete => "confirm-delete".into(),
+        ThreadAction::CancelDelete => "cancel-delete".into(),
+        ThreadAction::ChooseFreeModels(true) => "choose-free-models".into(),
+        ThreadAction::ChooseFreeModels(false) => "disable-free-models".into(),
+        ThreadAction::SignIn => "sign-in".into(),
+        ThreadAction::RefreshModels => "refresh-models".into(),
+        ThreadAction::Act(id) => format!("act:{id}"),
+        ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
+        ThreadAction::Context(turn) => format!("context:{turn}"),
+        ThreadAction::Acts(turn) => format!("acts:{turn}"),
+        ThreadAction::Subagent(id) => format!("subagent:{id}"),
+        ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
+    }
+}
+
+/// A control that reads as words until the pointer or the keyboard is on
+/// it: for what shows or hides more of the same view.
+pub(crate) fn ghost_colors(p: Palette) -> ButtonColors {
+    ButtonColors {
+        bg: None,
+        border: p.canvas,
+        text: p.muted,
+        focus_bg: None,
+        focus_border: p.focus,
+        hover_bg: Some(style::hover_fill(p)),
+        hover_opacity: None,
+    }
+}
+
+/// A button for an act that cannot be undone: the danger colour, not filled,
+/// so it never reads as the way forward.
+pub(crate) fn danger_colors(p: Palette) -> ButtonColors {
+    ButtonColors {
+        bg: None,
+        border: p.danger(),
+        text: p.danger(),
+        focus_bg: Some(style::mix(p.canvas, p.danger(), 0.14)),
+        focus_border: p.text,
+        hover_bg: Some(style::mix(p.canvas, p.danger(), 0.14)),
+        hover_opacity: None,
+    }
+}
+
 impl AgentSurface {
     fn button(
         &self,
@@ -99,47 +160,54 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.button_with(id, label, action, enabled, button_colors(p, primary), primary, cx)
+    }
+
+    fn danger_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        action: ThreadAction,
+        enabled: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.button_with(id, label, action, enabled, danger_colors(p), true, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn button_with(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        action: ThreadAction,
+        enabled: bool,
+        colors: ButtonColors,
+        strong: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let click = action.clone();
-        let colors = button_colors(p, primary);
-        let control = match &action {
-            ThreadAction::New => "new-thread".to_string(),
-            ThreadAction::List => "threads".into(),
-            ThreadAction::Open(thread) => format!("thread:{thread}"),
-            ThreadAction::Archive => "archive".into(),
-            ThreadAction::AskMakeProject => "make-project".into(),
-            ThreadAction::CancelMakeProject => "cancel-make-project".into(),
-            ThreadAction::ConfirmMakeProject => "confirm-make-project".into(),
-            ThreadAction::PickProjectPlace(place) => format!("project-place:{place}"),
-            ThreadAction::ToggleProjectBrowse => "project-browse".into(),
-            ThreadAction::BrowseProjectDir(dir) => format!("project-dir:{dir}"),
-            ThreadAction::UseProjectFolder(path) => format!("project-use:{path}"),
-            ThreadAction::AskDelete => "delete".into(),
-            ThreadAction::Delete => "confirm-delete".into(),
-            ThreadAction::CancelDelete => "cancel-delete".into(),
-            ThreadAction::ChooseFreeModels(true) => "choose-free-models".into(),
-            ThreadAction::ChooseFreeModels(false) => "disable-free-models".into(),
-            ThreadAction::SignIn => "sign-in".into(),
-            ThreadAction::RefreshModels => "refresh-models".into(),
-            ThreadAction::Act(id) => format!("act:{id}"),
-            ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
-            ThreadAction::Context(turn) => format!("context:{turn}"),
-            ThreadAction::Acts(turn) => format!("acts:{turn}"),
-            ThreadAction::Subagent(id) => format!("subagent:{id}"),
-            ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
-        };
+        let control = control_id(&action);
         div()
             .id(id)
             .relative()
             .tab_index(0)
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(6.))
+            .min_h(px(style::CONTROL))
+            .px(px(12.))
+            .py(px(3.))
+            .flex()
+            .items_center()
+            .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(rgb(colors.border))
-            .text_size(px(11.5))
+            .text_size(px(style::UI))
             .text_color(rgb(colors.text))
             .when_some(colors.bg, |s, bg| s.bg(rgb(bg)))
-            .when(primary, |s| s.font_weight(FontWeight::SEMIBOLD))
+            .font_weight(if strong {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
             .focus(move |s| {
                 let s = s.border_color(rgb(colors.focus_border));
                 if let Some(bg) = colors.focus_bg {
@@ -178,6 +246,107 @@ impl AgentSurface {
             }))
     }
 
+    /// A place the project form offers for the folder: a small pill, apart
+    /// from the buttons that act.
+    fn chip(
+        &self,
+        id: SharedString,
+        label: String,
+        action: ThreadAction,
+        active: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let click = action.clone();
+        let control = control_id(&action);
+        let fill = style::hover_fill(p);
+        div()
+            .id(id)
+            .relative()
+            .tab_index(0)
+            .h(px(24.))
+            .px(px(10.))
+            .rounded_full()
+            .bg(rgb(fill))
+            .border_1()
+            .border_color(if active {
+                rgb(p.focus).into()
+            } else {
+                transparent_black()
+            })
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .font_family("IBM Plex Mono")
+            .text_size(px(style::SMALL))
+            .text_color(rgb(p.text))
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .when(!active, |chip| chip.hover(move |s| s.border_color(rgb(p.line))))
+            .child(label)
+            .child(tracked(&self.frame, control, true))
+            .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                this.action(action.clone(), w, cx);
+            }))
+    }
+
+    /// One folder in the project form's list of folders.
+    fn folder_row(
+        &self,
+        id: SharedString,
+        name: String,
+        note: Option<&'static str>,
+        action: ThreadAction,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let click = action.clone();
+        let control = control_id(&action);
+        let fill = style::hover_fill(p);
+        div()
+            .id(id)
+            .relative()
+            .tab_index(0)
+            .w_full()
+            .h(px(style::CONTROL))
+            .px(px(8.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .hover(move |s| s.bg(rgb(fill)))
+            .child(icon("folder", p.muted, 14.))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.text))
+                    .child(name),
+            )
+            .when_some(note, |row, note| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child(note),
+                )
+            })
+            .child(tracked(&self.frame, control, true))
+            .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                this.action(action.clone(), w, cx);
+            }))
+    }
+
     fn toggle(
         &self,
         label: String,
@@ -187,31 +356,22 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let control = match &action {
-            ThreadAction::Context(turn) => format!("context:{turn}"),
-            ThreadAction::Acts(turn) => format!("acts:{turn}"),
-            ThreadAction::Act(id) => format!("act:{id}"),
-            ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
-            ThreadAction::Subagent(id) => format!("subagent:{id}"),
-            _ => String::new(),
-        };
+        let control = control_id(&action);
         div()
             .id(SharedString::from(control.clone()))
             .relative()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .py(px(2.))
-            .text_size(px(11.))
+            .text_size(px(style::SMALL))
             .text_color(rgb(color))
             .cursor_pointer()
             .hover(move |s| s.text_color(rgb(p.text)))
             .child(
                 div()
-                    .w(px(8.))
-                    .font_family("IBM Plex Mono")
-                    .text_size(px(10.))
-                    .child(if open { "▾" } else { "▸" }),
+                    .flex_none()
+                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 14.)),
             )
             .child(div().flex_1().min_w_0().text_ellipsis().child(label))
             .child(tracked(&self.frame, control, true))
@@ -232,8 +392,10 @@ impl AgentSurface {
     ) -> Div {
         let view = agent::request_view(turn_state, req);
         let waiting = view == agent::RequestView::Waiting;
+        let answerable = self.reachable;
         let (status, status_color) = match &view {
-            agent::RequestView::Waiting => ("Waiting for you".to_string(), p.focus),
+            agent::RequestView::Waiting if !answerable => ("Paused".to_string(), p.muted),
+            agent::RequestView::Waiting => ("Waiting for you".to_string(), p.warning()),
             agent::RequestView::Sending(name) => (format!("Sending: {name}"), p.muted),
             agent::RequestView::Answered(name) => (format!("Answered: {name}"), p.muted),
             agent::RequestView::Withdrawn => ("Withdrawn".to_string(), p.muted),
@@ -254,15 +416,18 @@ impl AgentSurface {
         };
         let mut card = div()
             .w_full()
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(6.))
-            .bg(rgb(p.surface))
+            .p(px(12.))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(style::block_fill(p)))
             .border_1()
-            .border_color(rgb(if waiting { p.accent } else { p.line }))
+            .border_color(rgb(if waiting && answerable {
+                p.warning()
+            } else {
+                style::hairline(p)
+            }))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(8.))
             .child(
                 div()
                     .w_full()
@@ -273,27 +438,31 @@ impl AgentSurface {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(10.5))
+                            .text_size(px(style::SMALL))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.muted))
+                            .text_color(rgb(if waiting { p.text } else { p.muted }))
                             .text_ellipsis()
                             .child(header),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(10.5))
+                            .text_size(px(style::SMALL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(status_color))
                             .child(status),
                     ),
             );
         let title = req.title.trim();
-        if !title.is_empty() && title != req.detail.trim() && Some(title) != req.path.as_deref() {
+        if !title.is_empty()
+            && title != req.detail.trim()
+            && Some(title) != req.path.as_deref()
+            && title_adds_to_path(title, req.path.as_deref())
+        {
             card = card.child(
                 div()
-                    .text_size(px(12.))
-                    .line_height(px(17.))
+                    .text_size(px(style::UI))
+                    .line_height(px(19.))
                     .text_color(rgb(p.text))
                     .child(title.to_string()),
             );
@@ -302,8 +471,8 @@ impl AgentSurface {
             card = card.child(
                 div()
                     .font_family("IBM Plex Mono")
-                    .text_size(px(11.))
-                    .line_height(px(16.))
+                    .text_size(px(style::SMALL))
+                    .line_height(px(18.))
                     .text_color(rgb(p.text))
                     .child(path.clone()),
             );
@@ -312,25 +481,30 @@ impl AgentSurface {
         if !lines.is_empty() {
             let mut detail = div()
                 .w_full()
-                .px(px(8.))
                 .py(px(6.))
-                .rounded(px(4.))
+                .rounded(px(style::RADIUS_S))
                 .bg(rgb(p.canvas))
                 .border_1()
-                .border_color(rgb(p.line))
+                .border_color(rgb(style::hairline(p)))
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .font_family("IBM Plex Mono")
-                .text_size(px(11.))
-                .line_height(px(16.));
+                .text_size(px(style::SMALL))
+                .line_height(px(18.));
             for (tone, line) in lines {
                 let row = div()
                     .w_full()
                     .child(if line.is_empty() { " ".to_string() } else { line });
+                let row = row.px(px(10.));
                 detail = detail.child(match tone {
                     agent::DetailLine::Plain => row.text_color(rgb(p.text)),
-                    agent::DetailLine::Added => row.text_color(rgb(p.focus)),
-                    agent::DetailLine::Removed => row.text_color(rgb(p.muted)).line_through(),
+                    agent::DetailLine::Added => row
+                        .bg(rgb(style::mix(p.canvas, p.success(), 0.14)))
+                        .text_color(rgb(p.text)),
+                    agent::DetailLine::Removed => row
+                        .bg(rgb(style::mix(p.canvas, p.danger(), 0.14)))
+                        .text_color(rgb(p.muted)),
                 });
             }
             card = card.child(detail);
@@ -346,29 +520,29 @@ impl AgentSurface {
                     div()
                         .id(SharedString::from(id.clone()))
                         .relative()
-                        .h(px(26.))
+                        .h(px(style::CONTROL))
                         .px(px(10.))
-                        .rounded(px(6.))
+                        .rounded(px(style::RADIUS_S))
                         .flex()
                         .items_center()
                         .justify_center()
                         .gap(px(6.))
-                        .cursor_pointer()
-                        .text_size(px(11.5))
+                        .text_size(px(style::SMALL))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .when(primary, |b| b.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
-                        .when(!primary, |b| {
-                            b.bg(rgb(p.canvas))
-                                .border_1()
-                                .border_color(rgb(p.line))
-                                .text_color(rgb(p.text))
+                        .when(answerable, |b| b.cursor_pointer())
+                        .when(!answerable, |b| b.opacity(0.45))
+                        .when(primary && answerable, |b| {
+                            b.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
+                        })
+                        .when(!primary || !answerable, |b| {
+                            b.border_1().border_color(rgb(p.line)).text_color(rgb(p.text))
                         })
                         .child(choice.label())
                         .when(hinted && i < 9, |b| {
                             b.child(
                                 div()
                                     .font_family("IBM Plex Mono")
-                                    .text_size(px(10.))
+                                    .text_size(px(style::META))
                                     .font_weight(FontWeight::NORMAL)
                                     .opacity(0.75)
                                     .child(format!("Alt+{}", i + 1)),
@@ -376,6 +550,9 @@ impl AgentSurface {
                         })
                         .child(tracked(&self.frame, id, true))
                         .on_click(cx.listener(move |this, _, w, cx| {
+                            if !this.reachable {
+                                return;
+                            }
                             this.dispatch_intent(
                                 AgentIntent::AnswerRequest {
                                     request: request.clone(),
@@ -404,7 +581,7 @@ impl AgentSurface {
         let display = agent::act_display_status(turn_state, act);
         let state_color = match display.tone {
             agent::ActTone::Active => p.focus,
-            agent::ActTone::Failed => p.text,
+            agent::ActTone::Failed => p.danger(),
             agent::ActTone::Muted => p.muted,
         };
         let detail = act.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
@@ -431,8 +608,8 @@ impl AgentSurface {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(52.))
-                        .text_size(px(10.))
+                        .w(px(60.))
+                        .text_size(px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
                         .child(act.kind_label()),
@@ -442,18 +619,32 @@ impl AgentSurface {
                         .flex_1()
                         .min_w_0()
                         .font_family("IBM Plex Mono")
-                        .text_size(px(11.))
+                        .text_size(px(style::SMALL))
                         .text_color(rgb(p.text))
                         .text_ellipsis()
-                        .child(act.title.clone()),
+                        .child(
+                            if matches!(act.kind.as_str(), "command" | "fetch" | "think" | "search") {
+                                act.title.clone()
+                            } else {
+                                style::middle_ellipsis(&act.title, self.act_chars)
+                            },
+                        ),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(state_color))
-                        .child(display.label),
+                .children(
+                    act_says(self.act_outcomes.get(&act.id).map(String::as_str), display.label)
+                        .into_iter()
+                        .map(|said| {
+                            let (label, color) = match said {
+                                ActSays::Answered(outcome) => (outcome, p.muted),
+                                ActSays::Stands(label) => (label, state_color),
+                            };
+                            div()
+                                .flex_none()
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(color))
+                                .child(label.to_string())
+                        }),
                 ),
         );
         if let (Some(detail), true) = (detail, open) {
@@ -465,11 +656,11 @@ impl AgentSurface {
                     .w_full()
                     .px(px(8.))
                     .py(px(6.))
-                    .rounded(px(4.))
-                    .bg(rgb(p.surface))
+                    .rounded(px(style::RADIUS_S))
+                    .bg(rgb(style::block_fill(p)))
                     .font_family("IBM Plex Mono")
-                    .text_size(px(10.5))
-                    .line_height(px(15.))
+                    .text_size(px(style::META))
+                    .line_height(px(17.))
                     .text_color(rgb(p.muted))
                     .child(if whole { detail.to_string() } else { first }),
             );
@@ -510,11 +701,11 @@ impl AgentSurface {
                 )
         });
         let (status, status_color) = if has_waiting {
-            ("Waiting", p.focus)
+            ("Waiting for you", p.warning())
         } else {
             match &sub.state {
                 agent::SubagentState::Working => ("Working…", p.focus),
-                agent::SubagentState::Failed(_) => ("Failed", p.text),
+                agent::SubagentState::Failed(_) => ("Failed", p.danger()),
                 other => (other.label(), p.muted),
             }
         };
@@ -523,83 +714,81 @@ impl AgentSurface {
             1 => Some("1 act".to_string()),
             n => Some(format!("{n} acts")),
         };
-        let mut section = div().w_full().flex().flex_col().gap(px(6.)).child(
-            div()
-                .id(SharedString::from(control.clone()))
-                .relative()
-                .w_full()
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(6.))
-                .bg(rgb(p.surface))
-                .border_1()
-                .border_color(rgb(if has_waiting || sub.state.is_working() {
-                    p.accent
-                } else {
-                    p.line
-                }))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .cursor_pointer()
-                .hover(move |s| s.border_color(rgb(p.focus)))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(8.))
-                        .font_family("IBM Plex Mono")
-                        .text_size(px(10.))
-                        .text_color(rgb(p.muted))
-                        .child(if open { "▾" } else { "▸" }),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.muted))
-                        .child("Subagent"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(11.5))
-                        .font_weight(if open { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                        .text_color(rgb(p.text))
-                        .text_ellipsis()
-                        .child(sub.title.clone()),
-                )
-                .when_some(act_count, |row, count| {
-                    row.child(
+        let edge = if has_waiting { p.warning() } else { style::hairline(p) };
+        let mut section = div()
+            .w_full()
+            .rounded(px(style::RADIUS_M))
+            .border_1()
+            .border_color(rgb(edge))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(SharedString::from(control.clone()))
+                    .relative()
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .bg(rgb(style::block_fill(p)))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .child(div().flex_none().child(icon(
+                        if open { "chevron-down" } else { "chevron-right" },
+                        p.muted,
+                        14.,
+                    )))
+                    .child(
                         div()
                             .flex_none()
-                            .text_size(px(10.))
+                            .text_size(px(style::META))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.muted))
-                            .child(count),
+                            .child("Subagent"),
                     )
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(status_color))
-                        .child(status),
-                )
-                .child(tracked(&self.frame, control, true))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    this.action(action.clone(), w, cx);
-                    w.focus(&this.input.focus_handle(cx));
-                })),
-        );
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(style::SMALL))
+                            .font_weight(if open { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                            .text_color(rgb(p.text))
+                            .text_ellipsis()
+                            .child(sub.title.clone()),
+                    )
+                    .when_some(act_count, |row, count| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(style::META))
+                                .text_color(rgb(p.muted))
+                                .child(count),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(style::META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(status_color))
+                            .child(status),
+                    )
+                    .child(tracked(&self.frame, control, true))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.action(action.clone(), w, cx);
+                        w.focus(&this.input.focus_handle(cx));
+                    })),
+            );
         if open {
             let mut inner = div()
                 .w_full()
-                .pl(px(12.))
-                .py(px(2.))
-                .border_l_2()
-                .border_color(rgb(p.line))
+                .px(px(12.))
+                .py(px(10.))
+                .border_t_1()
+                .border_color(rgb(style::hairline(p)))
                 .flex()
                 .flex_col()
                 .gap(px(8.));
@@ -611,22 +800,22 @@ impl AgentSurface {
                             .w_full()
                             .px(px(8.))
                             .py(px(6.))
-                            .rounded(px(6.))
-                            .bg(rgb(p.surface))
+                            .rounded(px(style::RADIUS_S))
+                            .bg(rgb(style::block_fill(p)))
                             .flex()
                             .flex_col()
                             .gap(px(3.))
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(px(style::META))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.muted))
                                     .child("Prompt"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
-                                    .line_height(px(16.5))
+                                    .text_size(px(style::SMALL))
+                                    .line_height(px(18.))
                                     .text_color(rgb(p.muted))
                                     .child(msg.text.clone()),
                             ),
@@ -642,26 +831,20 @@ impl AgentSurface {
             }
             for (idx, msg) in sub.messages.iter().filter(|m| m.role != "prompt").enumerate() {
                 if !msg.text.trim().is_empty() {
-                    inner = inner.child(answer_blocks(&format!("sub-{}-{idx}", sub.id), &msg.text, p));
+                    inner = inner.child(answer_blocks_at(
+                        &format!("sub-{}-{idx}", sub.id),
+                        &msg.text,
+                        p,
+                        style::UI,
+                        20.,
+                    ));
                 }
             }
             if let agent::SubagentState::Failed(err) = &sub.state {
-                inner = inner.child(
-                    div()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(px(6.))
-                        .bg(rgb(p.surface))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .text_size(px(11.5))
-                        .line_height(px(16.5))
-                        .text_color(rgb(p.text))
-                        .child(err.clone()),
-                );
+                inner = inner.child(failure_card(err.clone(), p));
             }
             if sub.messages.is_empty() && sub.acts.is_empty() && !matches!(sub.state, agent::SubagentState::Failed(_)) {
-                inner = inner.child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(
+                inner = inner.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(
                     if sub.state.is_working() {
                         "Working…"
                     } else {
@@ -689,22 +872,35 @@ impl AgentSurface {
                     .id(SharedString::from(item.id.clone()))
                     .relative()
                     .w_full()
-                    .h(px(28.))
+                    .h(px(30.))
                     .px(px(8.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .rounded(px(6.))
-                    .border_l_2()
-                    .border_color(rgb(if on { p.focus } else { p.surface }))
-                    .when(on, |r| r.bg(rgb(p.canvas)))
+                    .when(on, |r| {
+                        r.bg(rgb(p.surface)).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(6.))
+                                .bottom(px(6.))
+                                .w(px(2.))
+                                .rounded_full()
+                                .bg(rgb(p.focus)),
+                        )
+                    })
                     .when(refused, |r| r.opacity(0.55))
                     .cursor_pointer()
                     .child(
                         div()
                             .flex_none()
-                            .when(commands, |d| d.font_family("IBM Plex Mono").text_size(px(11.5)))
-                            .when(!commands, |d| d.text_size(px(12.5)))
+                            .when(commands, |d| {
+                                d.min_w(px(100.))
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(style::SMALL))
+                            })
+                            .when(!commands, |d| d.text_size(px(style::UI)))
                             .text_color(rgb(p.text))
                             .child(item.label.clone()),
                     )
@@ -712,7 +908,7 @@ impl AgentSurface {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(11.))
+                            .text_size(px(style::SMALL))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
                             .child(item.refusal.clone().unwrap_or_else(|| item.detail.clone())),
@@ -723,7 +919,7 @@ impl AgentSurface {
                             r.child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(10.))
+                                    .text_size(px(style::META))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(if item.current { p.focus } else { p.muted }))
                                     .child(tag),
@@ -745,7 +941,7 @@ impl AgentSurface {
                 div()
                     .px(px(10.))
                     .pt(px(2.))
-                    .text_size(px(10.))
+                    .text_size(px(style::META))
                     .text_color(rgb(p.muted))
                     .child(format!("{} of {}", highlight + 1, menu.items.len())),
             );
@@ -755,8 +951,8 @@ impl AgentSurface {
                 div()
                     .px(px(10.))
                     .py(px(6.))
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
+                    .text_size(px(style::SMALL))
+                    .line_height(px(18.))
                     .text_color(rgb(p.muted))
                     .child(note.clone()),
             );
@@ -780,15 +976,15 @@ impl AgentSurface {
                         .id(SharedString::from(id.clone()))
                         .relative()
                         .w_full()
-                        .h(px(28.))
+                        .h(px(30.))
                         .px(px(8.))
                         .flex()
                         .items_center()
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .text_size(px(11.5))
+                        .text_size(px(style::SMALL))
                         .when(on, |r| {
-                            r.bg(rgb(p.canvas))
+                            r.bg(rgb(p.surface))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text))
                         })
@@ -807,7 +1003,7 @@ impl AgentSurface {
         body = body.child(rows);
 
         let keys = match (menu.kind, menu.rail.is_empty()) {
-            (MenuKind::Commands, _) => "↑↓ move   Enter take   Esc close",
+            (MenuKind::Commands, _) => "↑↓ move   Enter pick   Esc close",
             (_, false) => "↑↓ move   ←→ provider   Enter pick   Esc close",
             _ => "↑↓ move   Enter pick   Esc close",
         };
@@ -815,8 +1011,8 @@ impl AgentSurface {
         div()
             .w_full()
             .p(px(6.))
-            .rounded(px(8.))
-            .bg(rgb(p.surface))
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(p.elevated()))
             .border_1()
             .border_color(rgb(p.line))
             .flex()
@@ -827,7 +1023,7 @@ impl AgentSurface {
                     div()
                         .px(px(8.))
                         .pt(px(2.))
-                        .text_size(px(10.5))
+                        .text_size(px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
                         .child(title),
@@ -856,9 +1052,8 @@ impl AgentSurface {
                                 .rounded(px(6.))
                                 .border_1()
                                 .border_color(rgb(p.line))
-                                .bg(rgb(p.canvas))
                                 .cursor_pointer()
-                                .text_size(px(11.))
+                                .text_size(px(style::SMALL))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text))
                                 .child("Sign in")
@@ -876,11 +1071,9 @@ impl AgentSurface {
                                 .rounded(px(6.))
                                 .border_1()
                                 .border_color(rgb(p.line))
-                                .bg(rgb(p.canvas))
                                 .cursor_pointer()
-                                .text_size(px(11.))
-                                .text_color(rgb(p.muted))
-                                .hover(move |s| s.text_color(rgb(p.text)))
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.text))
                                 .child(if free_on {
                                     "Free hosted Models: On"
                                 } else {
@@ -898,7 +1091,7 @@ impl AgentSurface {
                     .px(px(8.))
                     .pb(px(1.))
                     .font_family("IBM Plex Mono")
-                    .text_size(px(10.))
+                    .text_size(px(style::META))
                     .text_color(rgb(p.muted))
                     .child(keys),
             )
@@ -908,7 +1101,7 @@ impl AgentSurface {
         let model = state.shown_model();
         let mut parts: Vec<String> = Vec::new();
         if !state.configured || !state.connected {
-            parts.push("Offline".into());
+            parts.push("Not reachable".into());
         } else if state.no_harness {
             parts.push("No harness".into());
         } else {
@@ -924,15 +1117,12 @@ impl AgentSurface {
             }
         }
         div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(11.))
+            .flex_1()
+            .min_w_0()
+            .text_size(px(style::SMALL))
             .text_color(rgb(p.muted))
-            .child(div().flex_1().min_w_0().text_ellipsis().child(parts.join("  ·  ")))
-            .child(div().flex_none().child(palette_keycap("/", p)))
-            .child(div().flex_none().child("commands"))
+            .text_ellipsis()
+            .child(parts.join("  ·  "))
     }
 }
 
@@ -941,7 +1131,7 @@ fn styled(id: String, line: &markdown::Line, p: Palette, weight: FontWeight) -> 
         return div().into_any_element();
     }
     let plain = |weight: FontWeight| {
-        let mut face = font("Manrope");
+        let mut face = style::face();
         face.weight = weight;
         face
     };
@@ -970,7 +1160,7 @@ fn styled(id: String, line: &markdown::Line, p: Palette, weight: FontWeight) -> 
             len,
             font: face,
             color,
-            background_color: look.code.then(|| rgb(p.surface).into()),
+            background_color: look.code.then(|| rgb(style::block_fill(p)).into()),
             underline: look.link.is_some().then_some(UnderlineStyle {
                 color: Some(color),
                 thickness: px(1.),
@@ -1034,21 +1224,268 @@ fn styled(id: String, line: &markdown::Line, p: Palette, weight: FontWeight) -> 
     }
 }
 
+/// The fill of what the person said.
+fn bubble_fill(p: Palette) -> u32 {
+    if p.is_dark() {
+        p.surface
+    } else {
+        style::mix(p.surface, p.line, 0.28)
+    }
+}
+
+/// The fill of the message box.
+fn field_fill(p: Palette) -> u32 {
+    if p.is_dark() {
+        style::mix(p.canvas, p.surface, 0.6)
+    } else {
+        p.elevated()
+    }
+}
+
+/// A line of what the person typed, with what they put between backticks
+/// as code. Nothing else they typed is taken for markup.
+pub(crate) fn code_spans(source: &str) -> markdown::Line {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    let mut rest = source;
+    while let Some(open) = rest.find('`') {
+        let after = &rest[open + 1..];
+        match after.find('`') {
+            None => break,
+            // Two backticks with nothing between them are two backticks.
+            Some(0) => {
+                text.push_str(&rest[..open + 2]);
+                rest = &after[1..];
+            }
+            Some(close) => {
+                text.push_str(&rest[..open]);
+                let start = text.len();
+                text.push_str(&after[..close]);
+                spans.push(markdown::Span {
+                    range: start..text.len(),
+                    look: markdown::Look {
+                        code: true,
+                        ..Default::default()
+                    },
+                });
+                rest = &after[close + 1..];
+            }
+        }
+    }
+    text.push_str(rest);
+    markdown::Line { text, spans }
+}
+
 fn message_bubble(text: String, p: Palette) -> Div {
-    div().w_full().flex().justify_end().child(
-        div()
-            .max_w(relative(0.88))
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(10.))
-            .bg(rgb(p.surface))
-            .border_1()
-            .border_color(rgb(p.line))
-            .text_size(px(13.))
-            .line_height(px(19.))
-            .text_color(rgb(p.text))
-            .child(text),
-    )
+    let mut said = div()
+        .max_w(relative(0.86))
+        .px(px(14.))
+        .py(px(9.))
+        .rounded(px(style::RADIUS_L))
+        .bg(rgb(bubble_fill(p)))
+        .flex()
+        .flex_col()
+        .text_size(px(style::BODY))
+        .line_height(px(style::BODY_LINE))
+        .text_color(rgb(p.text));
+    // Code in the bubble sits on the canvas, not on the bubble's own fill.
+    let mut within = p;
+    within.surface = p.canvas;
+    for (at, line) in text.split('\n').enumerate() {
+        said = said.child(if line.is_empty() {
+            div().h(px(style::BODY_LINE)).into_any_element()
+        } else {
+            styled(format!("said-{at}"), &code_spans(line), within, FontWeight::NORMAL)
+        });
+    }
+    div().w_full().flex().justify_end().child(said)
+}
+
+/// Whether a failed turn offers to send its message again: the thread's
+/// newest turn, begun by the person, while a message can be sent and the
+/// message box holds nothing the send would take the place of.
+pub(crate) fn offers_send_again(turn: &agent::Turn, newest: bool, can_send: bool, draft: &str) -> bool {
+    newest
+        && can_send
+        && matches!(turn.state, agent::TurnState::Failed(_))
+        && !turn.from_harness
+        && !turn.message.trim().is_empty()
+        && draft.trim().is_empty()
+}
+
+/// What the person answered each request with, by the act the request was
+/// about, for the requests that no longer wait and whose act the thread
+/// shows. Such a request is told in its act's row.
+pub(crate) fn act_outcomes(turns: &[agent::Turn]) -> std::collections::HashMap<String, String> {
+    let mut outcomes = std::collections::HashMap::new();
+    for turn in turns {
+        let shown = |act: &str| {
+            turn.acts.iter().any(|a| a.id == act)
+                || turn.subagents.iter().any(|sub| sub.acts.iter().any(|a| a.id == act))
+        };
+        for req in &turn.requests {
+            let Some(act) = req.act.as_deref().filter(|act| shown(act)) else {
+                continue;
+            };
+            let outcome = match agent::request_view(&turn.state, req) {
+                agent::RequestView::Waiting => continue,
+                agent::RequestView::Sending(name) => format!("Sending: {name}"),
+                agent::RequestView::Answered(name) => name,
+                agent::RequestView::Withdrawn => "Withdrawn".to_string(),
+            };
+            outcomes.insert(act.to_string(), outcome);
+        }
+    }
+    outcomes
+}
+
+/// One thing an act's row says after its title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActSays<'a> {
+    /// What the person answered the act's request with.
+    Answered(&'a str),
+    /// How the act stands.
+    Stands(&'a str),
+}
+
+/// What an act's row says after its title: what the person answered its
+/// request with, and how the act stands unless it is done, which says
+/// nothing. An act that was allowed and then failed says both, so the
+/// answer never stands in for how the act ended.
+pub(crate) fn act_says<'a>(outcome: Option<&'a str>, stands: &'a str) -> Vec<ActSays<'a>> {
+    outcome
+        .map(ActSays::Answered)
+        .into_iter()
+        .chain((stands != "Done").then_some(ActSays::Stands(stands)))
+        .collect()
+}
+
+/// What a folded desktop context says of itself: how many windows it named.
+pub(crate) fn context_label(ctx: &agent::types::DesktopContext) -> String {
+    match ctx.windows.len() {
+        0 => "Desktop context  ·  no windows".to_string(),
+        1 => "Desktop context  ·  1 window".to_string(),
+        n => format!("Desktop context  ·  {n} windows"),
+    }
+}
+
+/// Whether a request's title says more than its path does. One that names
+/// the file again does not.
+pub(crate) fn title_adds_to_path(title: &str, path: Option<&str>) -> bool {
+    let Some(path) = path else {
+        return true;
+    };
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+    name.is_empty() || !title.contains(name)
+}
+
+/// A turn's acts past this many are folded but for the newest.
+const ACTS_SHOWN: usize = 6;
+
+/// How many of a turn's acts are folded away: the earliest, where there are
+/// enough more than `ACTS_SHOWN` to be worth folding.
+pub(crate) fn acts_folded(acts: usize, whole: bool) -> usize {
+    if whole || acts <= ACTS_SHOWN + 2 {
+        0
+    } else {
+        acts - ACTS_SHOWN
+    }
+}
+
+/// A line with a dot that says how a turn stands while it is not done:
+/// working, waiting for the person, or paused.
+fn turn_status(label: String, color: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(style::SMALL))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(color))
+        .child(style::state_dot(color))
+        .child(label)
+}
+
+/// What went wrong, set apart from what the Agent said.
+fn failure_card(text: String, p: Palette) -> Div {
+    failure_card_with(text, None, p)
+}
+
+/// What went wrong, with the control that sets it right under its words.
+fn failure_card_with(text: String, action: Option<Stateful<Div>>, p: Palette) -> Div {
+    div()
+        .w_full()
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(style::RADIUS_M))
+        .bg(rgb(style::mix(p.canvas, p.danger(), 0.1)))
+        .border_1()
+        .border_color(rgb(style::mix(p.canvas, p.danger(), 0.4)))
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .child(div().flex_none().pt(px(2.)).child(icon("alert", p.danger(), 16.)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(style::UI))
+                        .line_height(px(20.))
+                        .text_color(rgb(p.text))
+                        .child(text),
+                )
+                .when_some(action, |d, action| d.child(action)),
+        )
+}
+
+/// A table's rows as cells, and whether the first is its head. The row of
+/// dashes under a head is left out.
+pub(crate) fn table_cells(rows: &[String]) -> (bool, Vec<Vec<String>>) {
+    let is_rule = |row: &str| {
+        let row = row.trim();
+        row.contains('-') && row.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+    };
+    let headed = rows.get(1).is_some_and(|row| is_rule(row));
+    let cells = rows
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !(headed && *at == 1))
+        .map(|(_, row)| {
+            let row = row.trim();
+            let row = row.strip_prefix('|').unwrap_or(row);
+            // The pipe that ends the row, unless it is an escaped one of
+            // the last cell's.
+            let row = match row.strip_suffix('|') {
+                Some(rest) if !rest.ends_with('\\') => rest,
+                _ => row,
+            };
+            split_cells(row)
+        })
+        .collect();
+    (headed, cells)
+}
+
+/// A table row's cells. A pipe after a backslash is part of its cell, and
+/// stays escaped for the line's own reading to undo.
+fn split_cells(row: &str) -> Vec<String> {
+    let mut cells = vec![String::new()];
+    let mut escaped = false;
+    for c in row.chars() {
+        if c == '|' && !escaped {
+            cells.push(String::new());
+        } else if let Some(cell) = cells.last_mut() {
+            cell.push(c);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    cells.into_iter().map(|cell| cell.trim().to_string()).collect()
 }
 
 fn answer(turn: u64, text: &str, p: Palette) -> Div {
@@ -1056,45 +1493,50 @@ fn answer(turn: u64, text: &str, p: Palette) -> Div {
 }
 
 fn answer_blocks(prefix: &str, text: &str, p: Palette) -> Div {
+    answer_blocks_at(prefix, text, p, style::BODY, style::BODY_LINE)
+}
+
+/// An answer's blocks with its paragraphs at a size and line height.
+fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, line: f32) -> Div {
     let mut out = div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.))
-        .text_size(px(13.))
-        .line_height(px(19.5))
+        .gap(px(10.))
+        .text_size(px(size))
+        .line_height(px(line))
         .text_color(rgb(p.text));
     for (block_ix, block) in markdown::blocks(text).into_iter().enumerate() {
         let id = format!("{prefix}-{block_ix}");
         out = out.child(match block {
             markdown::Block::Paragraph(line) => div().w_full().child(styled(id, &line, p, FontWeight::NORMAL)),
             markdown::Block::Heading { level, line } => {
-                let (size, weight) = match level {
-                    1 => (16., FontWeight::BOLD),
-                    2 => (14.5, FontWeight::SEMIBOLD),
-                    _ => (13., FontWeight::SEMIBOLD),
+                let size = match level {
+                    1 => style::HEADING,
+                    2 => style::TITLE,
+                    _ => style::BODY,
                 };
                 div()
                     .w_full()
-                    .pt(px(2.))
+                    .pt(px(6.))
                     .text_size(px(size))
-                    .line_height(px(size * 1.4))
-                    .child(styled(id, &line, p, weight))
+                    .line_height(px((size * 1.35).round()))
+                    .child(styled(id, &line, p, FontWeight::SEMIBOLD))
             }
             markdown::Block::Code { text, .. } => div()
                 .w_full()
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(rgb(p.surface))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(style::RADIUS_M))
+                .bg(rgb(style::block_fill(p)))
                 .border_1()
-                .border_color(rgb(p.line))
+                .border_color(rgb(style::hairline(p)))
                 .font_family("IBM Plex Mono")
-                .text_size(px(11.5))
-                .line_height(px(17.))
+                .text_size(px(style::SMALL))
+                .line_height(px(19.))
                 .child(if text.is_empty() { " ".to_string() } else { text }),
             markdown::Block::List(items) => {
-                let mut list = div().w_full().flex().flex_col().gap(px(3.));
+                let mut list = div().w_full().flex().flex_col().gap(px(4.));
                 for (item_ix, item) in items.into_iter().enumerate() {
                     let item_id = format!("{id}-{item_ix}");
                     list = list.child(
@@ -1102,12 +1544,12 @@ fn answer_blocks(prefix: &str, text: &str, p: Palette) -> Div {
                             .w_full()
                             .flex()
                             .items_start()
-                            .gap(px(6.))
-                            .pl(px(4. + item.depth as f32 * 14.))
+                            .gap(px(8.))
+                            .pl(px(4. + item.depth as f32 * 16.))
                             .child(
                                 div()
                                     .flex_none()
-                                    .min_w(px(12.))
+                                    .min_w(px(14.))
                                     .text_color(rgb(p.muted))
                                     .child(item.marker),
                             )
@@ -1123,27 +1565,1036 @@ fn answer_blocks(prefix: &str, text: &str, p: Palette) -> Div {
             }
             markdown::Block::Quote(line) => div()
                 .w_full()
-                .pl(px(10.))
+                .pl(px(12.))
                 .border_l_2()
                 .border_color(rgb(p.line))
+                .text_color(rgb(p.muted))
                 .child(styled(id, &line, p, FontWeight::NORMAL)),
             markdown::Block::Table(rows) => {
+                let (headed, rows) = table_cells(&rows);
+                let rule = style::hairline(p);
                 let mut table = div()
                     .w_full()
+                    .rounded(px(style::RADIUS_M))
+                    .border_1()
+                    .border_color(rgb(rule))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .font_family("IBM Plex Mono")
-                    .text_size(px(11.))
-                    .line_height(px(16.));
-                for row in rows {
-                    table = table.child(div().w_full().child(row));
+                    .text_size(px(style::UI))
+                    .line_height(px(20.));
+                for (row_ix, cells) in rows.into_iter().enumerate() {
+                    let head = headed && row_ix == 0;
+                    let mut row = div()
+                        .w_full()
+                        .flex()
+                        .when(row_ix > 0, |r| r.border_t_1().border_color(rgb(rule)))
+                        .when(head, |r| r.bg(rgb(style::block_fill(p))));
+                    for (cell_ix, cell) in cells.into_iter().enumerate() {
+                        let weight = if head { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+                        row = row.child(div().flex_1().min_w_0().px(px(12.)).py(px(6.)).child(styled(
+                            format!("{id}-{row_ix}-{cell_ix}"),
+                            &markdown::line(&cell),
+                            p,
+                            weight,
+                        )));
+                    }
+                    table = table.child(row);
                 }
                 table
             }
-            markdown::Block::Rule => div().w_full().h(px(1.)).bg(rgb(p.line)),
+            markdown::Block::Rule => div().w_full().h(px(1.)).bg(rgb(style::hairline(p))),
         });
     }
     out
+}
+
+/// What the drawer shows in its main part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    /// Where Models come from, before the first thread.
+    Choice,
+    /// The list of threads.
+    List,
+    /// The thread in front, or a new one.
+    Thread,
+    /// A question about the thread in front: make it a project, or delete it.
+    Form,
+}
+
+impl AgentSurface {
+    /// One thread in the list: its title, when it last changed, and how it
+    /// stands.
+    #[allow(clippy::too_many_arguments)]
+    fn thread_row(
+        &self,
+        thread: &agent::types::ThreadSummary,
+        current: bool,
+        enabled: bool,
+        in_thread_area: bool,
+        now: i64,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let title = if thread.title.trim().is_empty() {
+            "Untitled thread".to_string()
+        } else {
+            thread.title.clone()
+        };
+        let (status, color) = if thread.waiting {
+            ("Waiting for you", p.warning())
+        } else if thread.working {
+            ("Working", p.focus)
+        } else {
+            match thread.state.as_str() {
+                "done" => ("Done", p.muted),
+                "stopped" => ("Stopped", p.muted),
+                "failed" => ("Failed", p.danger()),
+                "interrupted" => ("Interrupted", p.muted),
+                _ => ("Ready", p.muted),
+            }
+        };
+        let subagents = match thread.subagents {
+            0 => None,
+            1 => Some("1 subagent".to_string()),
+            n => Some(format!("{n} subagents")),
+        };
+        let open = ThreadAction::Open(thread.thread.clone());
+        let click = open.clone();
+        let fill = style::hover_fill(p);
+        div()
+            .id(SharedString::from(format!("thread-{}", thread.thread)))
+            .relative()
+            .tab_index(0)
+            .w_full()
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(style::RADIUS_M))
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .when(current, |r| {
+                r.bg(rgb(fill)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(rgb(p.accent)),
+                )
+            })
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .when(enabled, |r| r.cursor_pointer().hover(move |s| s.bg(rgb(fill))))
+            .when(!enabled, |r| r.opacity(0.5))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(style::UI))
+                            .font_weight(if current {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(rgb(p.text))
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(style::META))
+                            .text_color(rgb(p.muted))
+                            .child(style::ago(now, thread.updated)),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(style::SMALL))
+                    .child(style::state_dot(color))
+                    .child(div().flex_none().text_color(rgb(color)).child(status))
+                    .when_some(subagents, |row, subagents| {
+                        row.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(rgb(p.muted))
+                                .text_ellipsis()
+                                .child(format!("·  {subagents}")),
+                        )
+                    }),
+            )
+            .child(tracked(
+                &self.frame,
+                format!("thread:{}", thread.thread),
+                in_thread_area,
+            ))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if enabled {
+                    this.action(click.clone(), w, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                if enabled {
+                    this.action(open.clone(), w, cx);
+                }
+            }))
+    }
+
+    /// The threads, grouped by folder with the newest first, or a line that
+    /// says why there are none.
+    fn thread_groups(
+        &self,
+        controller: &AgentRenderSnapshot,
+        in_thread_area: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let state = &controller.state;
+        let free = state.connected && !state.loading && !state.sending;
+        let home = controller.project.browse_home.as_deref();
+        let now = agent::unix_now();
+        let query = self.filter_input.read(cx).text().trim().to_string();
+        let groups: Vec<_> = state
+            .groups()
+            .into_iter()
+            .map(|(folder, threads)| {
+                let shown = display_folder_path(&folder, home);
+                let threads: Vec<_> = threads
+                    .into_iter()
+                    .filter(|thread| style::thread_matches(&thread.title, &shown, &query))
+                    .collect();
+                (folder, threads)
+            })
+            .filter(|(_, threads)| !threads.is_empty())
+            .collect();
+        if groups.is_empty() && !query.is_empty() {
+            return vec![
+                div()
+                    .px(px(10.))
+                    .text_size(px(style::UI))
+                    .line_height(px(20.))
+                    .text_color(rgb(p.muted))
+                    .child(format!("No thread has “{query}” in its title or folder."))
+                    .into_any_element(),
+            ];
+        }
+        if groups.is_empty() {
+            return vec![
+                div()
+                    .px(px(10.))
+                    .text_size(px(style::UI))
+                    .line_height(px(20.))
+                    .text_color(rgb(p.muted))
+                    .child(if state.connected {
+                        "Your threads will show here, grouped by folder."
+                    } else {
+                        "The Agent is not reachable. Reconnecting automatically…"
+                    })
+                    .into_any_element(),
+            ];
+        }
+        groups
+            .into_iter()
+            .map(|(folder, threads)| {
+                let mut group = div().w_full().flex().flex_col().gap(px(2.)).child(
+                    div()
+                        .w_full()
+                        .px(px(10.))
+                        .pb(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(icon("folder", p.muted, 13.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(style::META))
+                                .text_color(rgb(p.muted))
+                                .child(display_folder_path(&folder, home)),
+                        ),
+                );
+                for thread in &threads {
+                    let current = state.thread.as_deref() == Some(thread.thread.as_str()) && !state.list_view;
+                    group = group.child(self.thread_row(thread, current, free, in_thread_area, now, p, cx));
+                }
+                group.into_any_element()
+            })
+            .collect()
+    }
+
+    /// Where the person types to narrow the list of threads.
+    fn filter_field(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Div {
+        let focused = self.filter_input.focus_handle(cx).is_focused(window);
+        div()
+            .relative()
+            .w_full()
+            .h(px(30.))
+            .pl(px(8.))
+            .pr(px(4.))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(field_fill(p)))
+            .border_1()
+            .border_color(rgb(if focused { p.focus } else { style::hairline(p) }))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(div().flex_none().child(icon("search", p.muted, 14.)))
+            .child(div().flex_1().min_w_0().child(self.filter_input.clone()))
+            .child(tracked(&self.frame, "filter".into(), false))
+    }
+
+    /// The control that starts a thread, where the list of threads is.
+    fn new_thread_button(&self, labelled: bool, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let button = if labelled {
+            div()
+                .id("new-agent-thread")
+                .relative()
+                .flex_none()
+                .h(px(style::CONTROL))
+                .pl(px(8.))
+                .pr(px(12.))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .tab_index(0)
+                .bg(rgb(p.accent))
+                .border_1()
+                .border_color(rgb(p.accent))
+                .focus(move |s| s.border_color(rgb(p.text)))
+                .text_size(px(style::UI))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.on_accent))
+                .when(enabled, |s| s.cursor_pointer().hover(|s| s.opacity(0.9)))
+                .when(!enabled, |s| s.opacity(0.5))
+                .child(icon("plus", p.on_accent, 14.))
+                .child("New thread")
+        } else {
+            style::icon_button("new-agent-thread", "plus", "New thread (Ctrl+N)", enabled, p)
+                .bg(rgb(style::hover_fill(p)))
+                .border_color(rgb(style::hairline(p)))
+        };
+        button
+            .child(tracked(&self.frame, "new-thread".into(), false))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if enabled {
+                    this.action(ThreadAction::New, w, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                if enabled {
+                    this.action(ThreadAction::New, w, cx);
+                }
+            }))
+    }
+
+    /// The mark and a name, at the start of a bar.
+    fn brand(&self, name: &'static str, state: &agent::AgentState, mark: ImageSource, p: Palette) -> Div {
+        // The threads that wait for the person, as the list has them.
+        let waiting = state.threads.iter().filter(|t| t.waiting && !t.archived).count();
+        let trouble = if !state.configured || !state.connected {
+            Some("Not reachable")
+        } else if state.no_harness {
+            Some("No harness")
+        } else {
+            None
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(img(mark).flex_none().size(px(16.)).object_fit(ObjectFit::Contain))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(style::BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            )
+            .when(name == "Threads" && waiting > 0, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(style::mix(p.canvas, p.warning(), 0.16)))
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.warning()))
+                        .child(format!("{waiting} waiting")),
+                )
+            })
+            .when_some(trouble, |d, trouble| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(style::hover_fill(p)))
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted))
+                        .child(trouble),
+                )
+            })
+    }
+
+    /// The bar over the drawer's main part: where the person is, and the
+    /// controls of the surface itself.
+    #[allow(clippy::too_many_arguments)]
+    fn header(
+        &self,
+        controller: &AgentRenderSnapshot,
+        layout: Layout,
+        view: View,
+        mark: ImageSource,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = &controller.state;
+        let free = state.connected && !state.loading && !state.sending;
+        let split = layout == Layout::Split;
+        let titled = matches!(view, View::Thread | View::Form);
+        // Beside the list, the title starts at the thread column's edge.
+        let main_width = f32::from(window.viewport_size().width) - style::SIDEBAR_WIDTH;
+        let title_inset = ((main_width - style::COLUMN_MAX) / 2.).max(0.) + style::GUTTER;
+        let mut bar = div()
+            .flex_none()
+            .h(px(AGENT_HEADER_HEIGHT))
+            .pl(px(if split {
+                title_inset
+            } else if titled {
+                8.
+            } else {
+                style::GUTTER
+            }))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .border_b_1()
+            .border_color(rgb(style::hairline(p)));
+        if titled {
+            if !split {
+                let fill = style::hover_fill(p);
+                bar = bar.child(
+                    div()
+                        .id("agent-thread-list")
+                        .relative()
+                        .flex_none()
+                        .h(px(style::CONTROL))
+                        .pl(px(2.))
+                        .pr(px(8.))
+                        .mr(px(4.))
+                        .rounded(px(style::RADIUS_S))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .cursor_pointer()
+                        .text_size(px(style::UI))
+                        .text_color(rgb(p.muted))
+                        .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+                        .child(icon("chevron-left", p.muted, 16.))
+                        .child(if view == View::Form { "Back" } else { "Threads" })
+                        .child(tracked(
+                            &self.frame,
+                            if view == View::Form {
+                                "back".into()
+                            } else {
+                                "threads".into()
+                            },
+                            false,
+                        ))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            let back = if view != View::Form {
+                                ThreadAction::List
+                            } else if this.model.read(cx).agent.confirm_delete() {
+                                ThreadAction::CancelDelete
+                            } else {
+                                ThreadAction::CancelMakeProject
+                            };
+                            this.action(back, w, cx)
+                        })),
+                );
+            }
+            let folder = state
+                .cwd
+                .as_deref()
+                .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()));
+            bar = bar.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(style::UI))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child(state.title.clone().unwrap_or_else(|| "New thread".into())),
+                    )
+                    .when_some(folder, |d, folder| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(style::META))
+                                .text_color(rgb(p.muted))
+                                .text_ellipsis()
+                                .child(folder),
+                        )
+                    }),
+            );
+        } else if split {
+            bar = bar.child(div().flex_1());
+        } else {
+            let name = if view == View::List { "Threads" } else { "Agent" };
+            bar = bar.child(self.brand(name, state, mark, p));
+            if view == View::List {
+                bar = bar.child(self.new_thread_button(true, free, p, cx).mr(px(4.)));
+            }
+        }
+        if view == View::Thread && state.thread.is_some() {
+            let can_project = state.connected && !state.mode_locked();
+            bar = bar.child(
+                style::icon_button(
+                    "agent-make-project",
+                    "folder-plus",
+                    "Make this a project",
+                    can_project,
+                    p,
+                )
+                .child(tracked(&self.frame, "make-project".into(), false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if can_project {
+                        this.action(ThreadAction::AskMakeProject, w, cx);
+                    }
+                })),
+            );
+        }
+        if view == View::Thread && state.thread.is_some() {
+            bar = bar.child(
+                div()
+                    .flex_none()
+                    .mx(px(4.))
+                    .w(px(1.))
+                    .h(px(16.))
+                    .bg(rgb(style::hairline(p))),
+            );
+        }
+        bar.child(
+            style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
+                .child(tracked(&self.frame, "close".into(), false))
+                .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
+        )
+    }
+
+    /// The list of threads beside the thread, when the drawer is wide.
+    fn sidebar(
+        &self,
+        controller: &AgentRenderSnapshot,
+        mark: ImageSource,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = &controller.state;
+        let free = state.connected && !state.loading && !state.sending && !state.needs_model_choice();
+        let fill = if p.is_dark() {
+            style::mix(p.canvas, p.surface, 0.3)
+        } else {
+            style::mix(p.canvas, p.surface, 0.6)
+        };
+        let mut list = div()
+            .id("agent-sidebar")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(6.))
+            .py(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(24.));
+        for group in self.thread_groups(controller, false, p, cx) {
+            list = list.child(group);
+        }
+        div()
+            .flex_none()
+            .w(px(style::SIDEBAR_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(fill))
+            .border_r_1()
+            .border_color(rgb(style::hairline(p)))
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(AGENT_HEADER_HEIGHT))
+                    .pl(px(style::GUTTER))
+                    .pr(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .border_b_1()
+                    .border_color(rgb(style::hairline(p)))
+                    .child(self.brand("Threads", state, mark, p))
+                    .child(self.new_thread_button(false, free, p, cx)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(12.))
+                    .pt(px(12.))
+                    .child(self.filter_field(p, window, cx)),
+            )
+            .child(list)
+    }
+
+    /// One turn: what the person said, what the Agent did, and what it said.
+    #[allow(clippy::too_many_arguments)]
+    fn turn(
+        &self,
+        controller: &AgentRenderSnapshot,
+        turn: &agent::Turn,
+        first_waiting: Option<&str>,
+        now: i64,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let working = matches!(turn.state, agent::TurnState::Working);
+        let mut turn_col = div().w_full().flex().flex_col().gap(px(12.));
+        if turn.from_harness {
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child("The Agent went on after a subagent reported"),
+            );
+        } else {
+            turn_col = turn_col.child(message_bubble(turn.message.clone(), p));
+        }
+        match &turn.context {
+            Some(ctx) => {
+                let open = controller.expanded_context.contains(&turn.turn);
+                let mut ctx_box = div().w_full().flex().flex_col().gap(px(4.)).child(self.toggle(
+                    context_label(ctx),
+                    open,
+                    ThreadAction::Context(turn.turn),
+                    p.muted,
+                    p,
+                    cx,
+                ));
+                if open {
+                    let mut lines = div()
+                        .w_full()
+                        .pl(px(12.))
+                        .border_l_2()
+                        .border_color(rgb(style::hairline(p)))
+                        .flex()
+                        .flex_col();
+                    for line in agent::format_context_summary(ctx) {
+                        lines = lines.child(
+                            div()
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(style::META))
+                                .line_height(px(17.))
+                                .text_color(rgb(p.muted))
+                                .child(line),
+                        );
+                    }
+                    ctx_box = ctx_box.child(lines);
+                }
+                turn_col = turn_col.child(ctx_box);
+            }
+            None if turn.from_harness => {}
+            None => {
+                turn_col = turn_col.child(
+                    div()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child("No desktop context"),
+                );
+            }
+        }
+        let elapsed = turn.elapsed(now).map(|seconds| match seconds {
+            0 if !working => "under a second".to_string(),
+            seconds => agent::format_elapsed(seconds),
+        });
+        let acts = match turn.acts.len() {
+            0 => None,
+            1 => Some("1 act".to_string()),
+            n => Some(format!("{n} acts")),
+        };
+        let acts_open = working || controller.opened_turns.contains(&turn.turn);
+        let asks = turn
+            .requests
+            .iter()
+            .any(|req| agent::request_view(&turn.state, req) == agent::RequestView::Waiting);
+        if working && !self.reachable {
+            turn_col = turn_col.child(turn_status("Paused: the Agent is not reachable".into(), p.muted));
+        } else if working && asks {
+            turn_col = turn_col.child(turn_status("Waiting for your answer".into(), p.warning()));
+        } else if working {
+            turn_col = turn_col.child(turn_status(
+                match &elapsed {
+                    Some(elapsed) => format!("Working for {elapsed}"),
+                    None => "Working…".to_string(),
+                },
+                p.focus,
+            ));
+        } else if let Some(acts) = &acts {
+            let label = match (&turn.state, &elapsed) {
+                (agent::TurnState::Stopped, Some(elapsed)) => {
+                    format!("Stopped after {elapsed}  ·  {acts}")
+                }
+                (_, Some(elapsed)) => format!("Worked for {elapsed}  ·  {acts}"),
+                (_, None) => acts.clone(),
+            };
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .pb(px(8.))
+                    .border_b_1()
+                    .border_color(rgb(style::hairline(p)))
+                    .child(self.toggle(
+                        label,
+                        controller.opened_turns.contains(&turn.turn),
+                        ThreadAction::Acts(turn.turn),
+                        p.muted,
+                        p,
+                        cx,
+                    )),
+            );
+        }
+        if !turn.acts.is_empty() && acts_open {
+            let mut list = div()
+                .w_full()
+                .pl(px(12.))
+                .border_l_2()
+                .border_color(rgb(style::hairline(p)))
+                .flex()
+                .flex_col()
+                .gap(px(4.));
+            let key = format!("turn-{}", turn.turn);
+            let whole = controller.whole_acts.contains(&key);
+            let folded = acts_folded(turn.acts.len(), whole);
+            if folded > 0 || whole {
+                list = list.child(self.toggle(
+                    if whole {
+                        format!("All {} acts", turn.acts.len())
+                    } else {
+                        format!("{folded} earlier acts")
+                    },
+                    whole,
+                    ThreadAction::ActWhole(key),
+                    p.muted,
+                    p,
+                    cx,
+                ));
+            }
+            for act in turn.acts.iter().skip(folded) {
+                list = list.child(self.act_row(controller, &turn.state, act, p, cx));
+            }
+            turn_col = turn_col.child(list);
+        }
+        let subagent_working = turn.subagents.iter().any(|s| s.state.is_working());
+        if !working && subagent_working {
+            turn_col = turn_col.child(if self.reachable {
+                turn_status("Subagent working…".into(), p.focus)
+            } else {
+                turn_status("Paused: the Agent is not reachable".into(), p.muted)
+            });
+        }
+        for sub in &turn.subagents {
+            turn_col = turn_col.child(self.subagent_section(controller, turn, sub, p, cx));
+        }
+        // A request that waits is the turn's last word, under what the Agent
+        // said of it. One that was answered shows in its act's row; without
+        // an act to show in, it keeps its card here.
+        let request = |this: &Self, req: &agent::Request, cx: &mut Context<Self>| {
+            let hinted = first_waiting == Some(req.id.as_str());
+            let sub_title = req
+                .subagent
+                .as_deref()
+                .and_then(|sid| turn.subagents.iter().find(|s| s.id == sid).map(|s| s.title.as_str()));
+            this.request_card(&turn.state, req, sub_title, hinted, p, cx)
+        };
+        let waits = |req: &agent::Request| agent::request_view(&turn.state, req) == agent::RequestView::Waiting;
+        for req in turn.requests.iter().filter(|req| !waits(req)) {
+            let folded = req.act.as_ref().is_some_and(|act| self.act_outcomes.contains_key(act));
+            if !folded {
+                turn_col = turn_col.child(request(self, req, cx));
+            }
+        }
+        for note in &turn.notes {
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(style::RADIUS_M))
+                    .border_1()
+                    .border_color(rgb(style::hairline(p)))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(div().flex_none().pt(px(2.)).child(icon("alert", p.warning(), 16.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(style::UI))
+                            .line_height(px(20.))
+                            .text_color(rgb(p.text))
+                            .child(note.text.clone()),
+                    ),
+            );
+        }
+        for (part_ix, part) in turn.answer_parts().into_iter().enumerate() {
+            turn_col = turn_col.child(match part {
+                agent::AnswerPart::Text(text) if part_ix == 0 => answer(turn.turn, text, p),
+                agent::AnswerPart::Text(text) => answer_blocks(&format!("md-{}-{part_ix}", turn.turn), text, p),
+                agent::AnswerPart::Steered(steer) => message_bubble(steer.text.clone(), p),
+            });
+        }
+        for req in turn.requests.iter().filter(|req| waits(req)) {
+            turn_col = turn_col.child(request(self, req, cx));
+        }
+        let ended = match &turn.state {
+            agent::TurnState::Stopped if acts.is_none() => Some("Stopped."),
+            agent::TurnState::Interrupted => Some("Interrupted."),
+            _ => None,
+        };
+        if let Some(ended) = ended {
+            turn_col = turn_col.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(ended));
+        }
+        if let agent::TurnState::Failed(err) = &turn.state {
+            let newest = controller.state.turns.last().is_some_and(|last| last.turn == turn.turn);
+            let again = offers_send_again(
+                turn,
+                newest,
+                self.reachable && controller.state.can_send(),
+                &controller.draft,
+            );
+            let action = again.then(|| {
+                let message = turn.message.clone();
+                let id = format!("send-again:{}", turn.turn);
+                div()
+                    .id(SharedString::from(id.clone()))
+                    .relative()
+                    .flex_none()
+                    .tab_index(0)
+                    .h(px(style::CONTROL))
+                    .px(px(12.))
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(rgb(p.text))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(style::UI))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text))
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .hover(move |s| s.bg(rgb(style::mix(p.canvas, p.danger(), 0.2))))
+                    .child("Send again")
+                    .child(tracked(&self.frame, id, true))
+                    .on_click({
+                        let message = message.clone();
+                        cx.listener(move |this, _, w, cx| this.send_again(message.clone(), w, cx))
+                    })
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.send_again(message.clone(), w, cx);
+                    }))
+            });
+            turn_col = turn_col.child(failure_card_with(err.clone(), action, p));
+        }
+        for queued in &turn.queued {
+            let waits = queued.state == "queued";
+            let mut note = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(style::SMALL))
+                .text_color(rgb(p.muted))
+                .child(if waits {
+                    "Waiting for the turn to end"
+                } else {
+                    "Not sent: the turn was stopped"
+                });
+            if waits {
+                note = note.child(self.button(
+                    SharedString::from(format!("unqueue-{}", queued.id)),
+                    "Take back",
+                    ThreadAction::Unqueue(queued.id.clone()),
+                    true,
+                    p,
+                    cx,
+                ));
+            }
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .w_full()
+                            .opacity(0.75)
+                            .child(message_bubble(queued.text.clone(), p)),
+                    )
+                    .child(note),
+            );
+        }
+        turn_col
+    }
+
+    /// The message box, with the list above it and what the thread runs on
+    /// under what is typed.
+    fn composer_area(
+        &self,
+        controller: &AgentRenderSnapshot,
+        column: f32,
+        focused: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = &controller.state;
+        let show_stop = state.can_stop();
+        // Enter takes a row of an open list, so the send control is quiet then.
+        let can_send = state.can_send() && !controller.draft.trim().is_empty() && controller.menu.is_none();
+        let send = if show_stop {
+            div()
+                .id("stop-agent-turn")
+                .relative()
+                .flex_none()
+                .h(px(style::CONTROL))
+                .pl(px(8.))
+                .pr(px(12.))
+                .rounded_full()
+                .bg(rgb(p.elevated()))
+                .border_1()
+                .border_color(rgb(p.line))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .hover(move |s| s.border_color(rgb(p.text)))
+                .text_size(px(style::UI))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text))
+                .child(icon("stop", p.text, 14.))
+                .child("Stop")
+                .child(tracked(&self.frame, "stop".into(), false))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.dispatch_intent(AgentIntent::StopTurn, w, cx);
+                    w.focus(&this.input.focus_handle(cx));
+                }))
+        } else {
+            div()
+                .id("send-agent-message")
+                .relative()
+                .flex_none()
+                .size(px(style::CONTROL))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(can_send, |btn| {
+                    btn.bg(rgb(p.accent))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .child(icon("arrow-up", p.on_accent, 16.))
+                })
+                .when(!can_send, |btn| {
+                    btn.bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
+                        .child(icon("arrow-up", p.muted, 16.))
+                })
+                .child(tracked(&self.frame, "send".into(), false))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.dispatch_intent(AgentIntent::Enter, w, cx);
+                    w.focus(&this.input.focus_handle(cx));
+                }))
+        };
+        div().flex_none().w_full().pt(px(4.)).pb(px(12.)).child(
+            div()
+                .w(px(column - 2. * style::GUTTER))
+                .mx_auto()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .when(!self.reachable, |d| d.opacity(0.6))
+                .when_some(controller.menu.as_ref(), |d, menu| {
+                    d.child(self.list_panel(controller, menu, p, cx))
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .rounded(px(style::RADIUS_L))
+                        .bg(rgb(field_fill(p)))
+                        .border_1()
+                        .border_color(rgb(if focused && self.reachable && !state.waiting() {
+                            style::mix(p.line, p.focus, 0.55)
+                        } else {
+                            p.line
+                        }))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(12.))
+                                .pt(px(8.))
+                                .pb(px(2.))
+                                .child(self.input.clone()),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .pl(px(12.))
+                                .pr(px(8.))
+                                .pb(px(8.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(self.status_line(state, p))
+                                .child(send),
+                        ),
+                ),
+        )
+    }
 }
 
 impl Render for AgentSurface {
@@ -1166,51 +2617,70 @@ impl Render for AgentSurface {
                 m.agent_view.clone(),
             )
         };
-        let mark = ImageSource::Resource(Resource::Embedded(mark_asset.into()));
+        let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
         let state = &controller.state;
+        self.reachable = state.configured && state.connected;
+        self.act_outcomes = act_outcomes(&state.turns);
         let show_stop = state.can_stop();
         let needs_choice = state.needs_model_choice();
         let draft = controller.draft.clone();
         let now = agent::unix_now();
-        let can_send = state.can_send() && !draft.trim().is_empty();
-        let menu = controller.menu.as_ref();
-
-        let header_sub = if !state.configured || !state.connected {
-            "Offline".into()
-        } else if state.no_harness {
-            "No harness".into()
-        } else if let Some(harness) = state.harnesses.first() {
-            harness.clone()
+        let layout = style::layout_for(window.viewport_size().width.into());
+        let split = layout == Layout::Split;
+        let showing_project_form = controller.project_form_open;
+        let view = if controller.confirm_delete || showing_project_form {
+            View::Form
+        } else if needs_choice {
+            View::Choice
+        } else if state.list_view {
+            View::List
         } else {
-            "Ready".into()
+            View::Thread
         };
+        let in_thread = view == View::Thread;
 
+        // The column's width is said outright: a share of a width that has a
+        // most is not laid out as that most.
+        let viewport_width: f32 = window.viewport_size().width.into();
+        let main_width = if split {
+            viewport_width - style::SIDEBAR_WIDTH
+        } else {
+            viewport_width
+        };
+        let column = main_width.min(style::COLUMN_MAX);
+        // The act's row less its gutters, its rule, its kind, and its state.
+        self.act_chars = ((column - 2. * style::GUTTER - 14. - 60. - 16. - 56.) / 7.25).max(12.) as usize;
         let mut body = div()
-            .id("agent-thread")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
-            .px(px(16.))
-            .py(px(16.))
+            .w(px(column))
+            .mx_auto()
+            .px(px(style::GUTTER))
+            .pt(px(16.))
+            .pb(px(24.))
             .flex()
             .flex_col()
-            .gap(px(18.))
-            .bg(rgb(p.canvas));
+            .gap(px(match view {
+                View::Thread => 28.,
+                View::List => 24.,
+                _ => 16.,
+            }));
 
-        let showing_project_form = controller.project_form_open;
         if controller.confirm_delete {
             body = body
                 .child(
                     div()
-                        .text_size(px(16.))
+                        .text_size(px(style::TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Delete this thread?"),
                 )
-                .child(div().line_height(px(19.)).child(
-                    "Its messages, answers, and acts will be removed. Lever also asks the harness to delete its session. This cannot be undone.",
-                ))
+                .child(
+                    div()
+                        .text_size(px(style::BODY))
+                        .line_height(px(style::BODY_LINE))
+                        .text_color(rgb(p.muted))
+                        .child(
+                            "Its messages, answers, and acts will be removed. Lever also asks the harness to delete its session. This cannot be undone.",
+                        ),
+                )
                 .child(
                     div()
                         .flex()
@@ -1223,7 +2693,7 @@ impl Render for AgentSurface {
                             p,
                             cx,
                         ))
-                        .child(self.button(
+                        .child(self.danger_button(
                             "confirm-thread-delete",
                             "Delete thread",
                             ThreadAction::Delete,
@@ -1243,15 +2713,36 @@ impl Render for AgentSurface {
             let mut place_row = div().flex().flex_wrap().gap(px(6.));
             for place in places {
                 let id = SharedString::from(format!("project-place-btn-{}", place.value));
-                place_row = place_row.child(self.button(
+                let active = proj.place.as_deref() == Some(place.value.as_str());
+                place_row = place_row.child(self.chip(
                     id,
                     place.label,
                     ThreadAction::PickProjectPlace(place.value),
-                    true,
+                    active,
                     p,
                     cx,
                 ));
             }
+            let label = |text: &'static str| {
+                div()
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child(text)
+            };
+            let field = |focused: bool| {
+                div()
+                    .relative()
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(style::RADIUS_M))
+                    .bg(rgb(field_fill(p)))
+                    .border_1()
+                    .border_color(rgb(if focused { p.focus } else { p.line }))
+            };
+            let name_focused = self.project_name_input.focus_handle(cx).is_focused(window);
+            let folder_focused = self.project_folder_input.focus_handle(cx).is_focused(window);
             body = body
                 .child(
                     div()
@@ -1260,43 +2751,24 @@ impl Render for AgentSurface {
                         .gap(px(4.))
                         .child(
                             div()
-                                .text_size(px(16.))
+                                .text_size(px(style::TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Make this a project"),
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(18.))
+                                .text_size(px(style::UI))
+                                .line_height(px(20.))
                                 .text_color(rgb(p.muted))
                                 .child("Creates the folder if missing, or uses an existing folder without changing anything inside it."),
                         ),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.muted))
-                                .child("Name"),
-                        )
-                        .child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(8.))
-                                .bg(rgb(p.surface))
-                                .border_1()
-                                .border_color(rgb(p.line))
-                                .child(self.project_name_input.clone())
-                                .child(tracked(&self.frame, "project-name".into(), true)),
-                        ),
+                    div().flex().flex_col().gap(px(6.)).child(label("Name")).child(
+                        field(name_focused)
+                            .child(self.project_name_input.clone())
+                            .child(tracked(&self.frame, "project-name".into(), true)),
+                    ),
                 )
                 .child(
                     div()
@@ -1308,36 +2780,29 @@ impl Render for AgentSurface {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.muted))
-                                        .child("Folder"),
-                                )
-                                .child(self.button(
+                                .child(label("Folder"))
+                                .child(self.button_with(
                                     "toggle-project-browse",
                                     if proj.browse_open {
                                         "Hide folders"
                                     } else {
-                                        "Choose folder…"
+                                        "Browse folders"
                                     },
                                     ThreadAction::ToggleProjectBrowse,
                                     state.connected,
-                                    p,
+                                    ghost_colors(p),
+                                    false,
                                     cx,
-                                )),
+                                )
+                                .gap(px(4.))
+                                .child(icon(
+                                    if proj.browse_open { "chevron-down" } else { "chevron-right" },
+                                    p.muted,
+                                    14.,
+                                ))),
                         )
                         .child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(8.))
-                                .bg(rgb(p.surface))
-                                .border_1()
-                                .border_color(rgb(p.line))
+                            field(folder_focused)
                                 .child(self.project_folder_input.clone())
                                 .child(tracked(&self.frame, "project-folder".into(), true)),
                         )
@@ -1346,77 +2811,98 @@ impl Render for AgentSurface {
             if proj.browse_open {
                 let mut picker = div()
                     .w_full()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(rgb(p.surface))
+                    .p(px(8.))
+                    .rounded(px(style::RADIUS_M))
+                    .bg(rgb(style::block_fill(p)))
                     .border_1()
-                    .border_color(rgb(p.line))
+                    .border_color(rgb(style::hairline(p)))
                     .flex()
                     .flex_col()
-                    .gap(px(6.));
+                    .gap(px(2.));
                 if let Some(browse_dir) = proj.browse_dir.clone() {
                     let shown_dir = display_folder_path(&browse_dir, known_home);
                     picker = picker.child(
                         div()
-                            .font_family("IBM Plex Mono")
-                            .text_size(px(11.))
-                            .text_color(rgb(p.muted))
-                            .text_ellipsis()
-                            .child(shown_dir.clone()),
-                    );
-                    let mut use_row = div().flex().flex_wrap().gap(px(6.)).child(self.button(
-                        "project-use-exact",
-                        format!("Use {shown_dir}"),
-                        ThreadAction::UseProjectFolder(browse_dir.clone()),
-                        true,
-                        p,
-                        cx,
-                    ));
-                    let trimmed_name = proj.name.trim();
-                    let with_name_label = if trimmed_name.is_empty() {
-                        format!("Put project in {shown_dir}")
-                    } else {
-                        format!("Use {}", join_project_place(&shown_dir, trimmed_name))
-                    };
-                    use_row = use_row.child(self.button(
-                        "project-use-with-name",
-                        with_name_label,
-                        ThreadAction::PickProjectPlace(browse_dir),
-                        true,
-                        p,
-                        cx,
-                    ));
-                    picker = picker.child(use_row);
-                    if let Some(parent) = proj.browse_parent.clone() {
-                        picker = picker.child(
-                            self.button(
-                                "project-dir-parent",
-                                ".. (up one folder)",
-                                ThreadAction::BrowseProjectDir(parent),
-                                true,
-                                p,
-                                cx,
+                            .px(px(8.))
+                            .pt(px(2.))
+                            .pb(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(style::META))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.muted))
+                                    .child("Folders in"),
                             )
-                            .w_full(),
-                        );
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(style::SMALL))
+                                    .text_color(rgb(p.text))
+                                    .text_ellipsis()
+                                    .child(shown_dir.clone()),
+                            ),
+                    );
+                    if let Some(parent) = proj.browse_parent.clone() {
+                        picker = picker.child(self.folder_row(
+                            "project-dir-parent".into(),
+                            "..".into(),
+                            Some("up one folder"),
+                            ThreadAction::BrowseProjectDir(parent),
+                            p,
+                            cx,
+                        ));
                     }
                     for (ix, entry) in proj.browse_entries.iter().enumerate() {
-                        picker = picker.child(
-                            self.button(
-                                SharedString::from(format!("project-dir-entry-{ix}")),
-                                format!("{}/", entry.name),
-                                ThreadAction::BrowseProjectDir(entry.path.clone()),
+                        picker = picker.child(self.folder_row(
+                            SharedString::from(format!("project-dir-entry-{ix}")),
+                            format!("{}/", entry.name),
+                            None,
+                            ThreadAction::BrowseProjectDir(entry.path.clone()),
+                            p,
+                            cx,
+                        ));
+                    }
+                    // One act: the project goes in the folder shown, under its
+                    // name where it has one, and is that folder where not.
+                    let named = !proj.name.trim().is_empty();
+                    picker = picker.child(
+                        div()
+                            .pt(px(8.))
+                            .mt(px(6.))
+                            .border_t_1()
+                            .border_color(rgb(style::hairline(p)))
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .child(self.button(
+                                "project-use-folder",
+                                if named {
+                                    "Put the project in this folder"
+                                } else {
+                                    "Use this folder"
+                                },
+                                if named {
+                                    ThreadAction::PickProjectPlace(browse_dir)
+                                } else {
+                                    ThreadAction::UseProjectFolder(browse_dir)
+                                },
                                 true,
                                 p,
                                 cx,
-                            )
-                            .w_full(),
-                        );
-                    }
+                            )),
+                    );
                 } else if proj.browse_loading {
                     picker = picker.child(
                         div()
-                            .text_size(px(11.5))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .text_size(px(style::SMALL))
                             .text_color(rgb(p.muted))
                             .child("Loading folders…"),
                     );
@@ -1424,13 +2910,7 @@ impl Render for AgentSurface {
                 body = body.child(picker);
             }
             if let Some(err) = proj.error.clone().or_else(|| state.error.clone()) {
-                body = body.child(
-                    div()
-                        .text_size(px(11.5))
-                        .line_height(px(17.))
-                        .text_color(rgb(p.focus))
-                        .child(err),
-                );
+                body = body.child(failure_card(err, p));
             }
             body = body.child(
                 div()
@@ -1453,13 +2933,40 @@ impl Render for AgentSurface {
                         },
                         ThreadAction::ConfirmMakeProject,
                         can_confirm,
-                        can_confirm,
+                        true,
                         p,
                         cx,
                     )),
             );
         } else if needs_choice {
             let ready = state.connected && !state.no_harness;
+            let choice = |title: &'static str, says: &'static str, button: Stateful<Div>| {
+                div()
+                    .w_full()
+                    .p(px(16.))
+                    .rounded(px(style::RADIUS_L))
+                    .bg(rgb(style::block_fill(p)))
+                    .border_1()
+                    .border_color(rgb(style::hairline(p)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(style::BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(style::UI))
+                            .line_height(px(20.))
+                            .text_color(rgb(p.muted))
+                            .child(says),
+                    )
+                    .child(div().pt(px(6.)).flex().child(button))
+            };
             body = body
                 .child(
                     div()
@@ -1469,96 +2976,41 @@ impl Render for AgentSurface {
                         .gap(px(6.))
                         .child(
                             div()
-                                .text_size(px(16.))
+                                .text_size(px(style::HEADING))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text))
                                 .child("Choose where Models come from"),
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(18.))
+                                .text_size(px(style::UI))
+                                .line_height(px(20.))
                                 .text_color(rgb(p.muted))
                                 .child("Nothing leaves your machine until you choose. You can change this later from the drawer."),
                         ),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .p(px(14.))
-                        .rounded(px(10.))
-                        .bg(rgb(p.surface))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .child("OpenCode free hosted Models"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
-                                .text_color(rgb(p.muted))
-                                .child("Start right away with no account. Requests go to OpenCode's makers."),
-                        )
-                        .child(
-                            div().pt(px(2.)).flex().child(self.primary_button(
-                                "agent-choose-free-models",
-                                "Use free hosted Models",
-                                ThreadAction::ChooseFreeModels(true),
-                                ready,
-                                p,
-                                cx,
-                            )),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .p(px(14.))
-                        .rounded(px(10.))
-                        .bg(rgb(p.surface))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .child("Sign in to a provider"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
-                                .text_color(rgb(p.muted))
-                                .child("Opens OpenCode's sign-in in a terminal. CrowbarOS keeps no credentials."),
-                        )
-                        .child(
-                            div().pt(px(2.)).flex().child(self.button(
-                                "agent-sign-in",
-                                "Sign in",
-                                ThreadAction::SignIn,
-                                ready,
-                                p,
-                                cx,
-                            )),
-                        ),
-                )
+                .child(choice(
+                    "OpenCode free hosted Models",
+                    "Start right away with no account. Requests go to OpenCode's makers.",
+                    self.primary_button(
+                        "agent-choose-free-models",
+                        "Use free hosted Models",
+                        ThreadAction::ChooseFreeModels(true),
+                        ready,
+                        p,
+                        cx,
+                    ),
+                ))
+                .child(choice(
+                    "Sign in to a provider",
+                    "Opens OpenCode's sign-in in a terminal. CrowbarOS keeps no credentials.",
+                    self.button("agent-sign-in", "Sign in", ThreadAction::SignIn, ready, p, cx),
+                ))
                 .when(state.sign_in_launched, |b| {
                     b.child(
                         div()
-                            .text_size(px(11.5))
-                            .line_height(px(17.))
+                            .text_size(px(style::UI))
+                            .line_height(px(20.))
                             .text_color(rgb(p.focus))
                             .child("Sign-in opened in a terminal. New Models will appear here as soon as it ends."),
                     )
@@ -1566,120 +3018,81 @@ impl Render for AgentSurface {
                 .when_some(state.modes_error.clone(), |b, err| {
                     b.child(
                         div()
-                            .text_size(px(11.5))
-                            .line_height(px(17.))
+                            .text_size(px(style::UI))
+                            .line_height(px(20.))
                             .text_color(rgb(p.muted))
                             .child(err),
                     )
                 })
-                .child(
-                    div().flex().items_center().gap(px(8.)).child(self.button(
-                        "agent-refresh-models",
-                        if state.modes_loading {
-                            "Checking Models…"
-                        } else {
-                            "Already signed in? Check Models"
-                        },
-                        ThreadAction::RefreshModels,
-                        ready && !state.modes_loading,
-                        p,
-                        cx,
-                    )),
-                );
+                .child(if state.modes_loading {
+                    turn_status("Checking for Models…".into(), p.muted)
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(style::UI))
+                                .text_color(rgb(p.muted))
+                                .child("Already signed in?"),
+                        )
+                        .child(self.button(
+                            "agent-refresh-models",
+                            "Check Models",
+                            ThreadAction::RefreshModels,
+                            ready,
+                            p,
+                            cx,
+                        ))
+                });
         } else if state.list_view {
-            let free = state.connected && !state.loading && !state.sending;
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Threads"),
-                    )
-                    .child(self.button("new-agent-thread", "New thread", ThreadAction::New, free, p, cx)),
-            );
-            let groups = state.groups();
-            if groups.is_empty() {
+            if split {
+                let free = state.connected && !state.loading && !state.sending;
                 body = body.child(
                     div()
-                        .text_color(rgb(p.muted))
-                        .line_height(px(19.))
-                        .child(if state.connected {
-                            "Your threads will appear here, grouped by folder. Start a new thread in your home folder."
-                        } else {
-                            "The Agent is not reachable. Reconnecting automatically…"
-                        }),
-                );
-            }
-            for (folder, threads) in groups {
-                let mut group = div().flex().flex_col().gap(px(5.)).child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .text_ellipsis()
-                        .font_family("IBM Plex Mono")
-                        .text_size(px(11.))
-                        .text_color(rgb(p.muted))
-                        .child(folder),
-                );
-                for thread in threads {
-                    let title = if thread.title.trim().is_empty() {
-                        "Untitled thread".to_string()
-                    } else {
-                        thread.title.clone()
-                    };
-                    let status = if thread.waiting {
-                        "Waiting"
-                    } else if thread.working {
-                        "Working…"
-                    } else {
-                        match thread.state.as_str() {
-                            "done" => "Done",
-                            "stopped" => "Stopped",
-                            "failed" => "Failed",
-                            "interrupted" => "Interrupted",
-                            _ => "Ready",
-                        }
-                    };
-                    let status_line = match thread.subagents {
-                        0 => status.to_string(),
-                        1 => format!("{status}  ·  1 subagent"),
-                        n => format!("{status}  ·  {n} subagents"),
-                    };
-                    group = group.child(
-                        self.button(
-                            SharedString::from(format!("thread-{}", thread.thread)),
-                            "",
-                            ThreadAction::Open(thread.thread),
+                        .pt(px(12.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(style::TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("No thread in front"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(style::UI))
+                                .line_height(px(20.))
+                                .text_color(rgb(p.muted))
+                                .child("Pick a thread from the list, or start a new one in your home folder."),
+                        )
+                        .child(div().pt(px(4.)).flex().child(self.primary_button(
+                            "list-new-thread",
+                            "New thread",
+                            ThreadAction::New,
                             free,
                             p,
                             cx,
-                        )
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .items_start()
-                        .child(div().w_full().text_size(px(13.)).text_ellipsis().child(title))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(rgb(if thread.working || thread.waiting {
-                                    p.focus
-                                } else {
-                                    p.muted
-                                }))
-                                .child(status_line),
-                        ),
-                    );
+                        ))),
+                );
+            } else {
+                body = body
+                    .px(px(6.))
+                    .gap(px(24.))
+                    .child(div().px(px(10.)).child(self.filter_field(p, window, cx)));
+                for group in self.thread_groups(&controller, true, p, cx) {
+                    body = body.child(group);
                 }
-                body = body.child(group);
             }
         } else if state.loading && state.turns.is_empty() {
-            body = body.child(div().text_color(rgb(p.muted)).child("Opening thread…"));
+            body = body.child(
+                div()
+                    .text_size(px(style::UI))
+                    .text_color(rgb(p.muted))
+                    .child("Opening thread…"),
+            );
         } else if !state.turns.is_empty() {
             let first_waiting = state.turns.iter().find_map(|turn| {
                 turn.requests
@@ -1687,233 +3100,14 @@ impl Render for AgentSurface {
                     .find(|req| agent::request_view(&turn.state, req) == agent::RequestView::Waiting)
                     .map(|req| req.id.clone())
             });
-            for (turn_index, turn) in state.turns.iter().enumerate() {
-                let working = matches!(turn.state, agent::TurnState::Working);
-                let mut turn_col = div().flex().flex_col().gap(px(8.));
-                if turn.from_harness {
-                    turn_col = turn_col.child(
-                        div()
-                            .w_full()
-                            .text_size(px(11.5))
-                            .text_color(rgb(p.muted))
-                            .child("The Agent went on after a subagent reported"),
-                    );
-                } else {
-                    turn_col = turn_col.child(message_bubble(turn.message.clone(), p));
-                }
-                match &turn.context {
-                    Some(ctx) => {
-                        let open = turn_index == 0 || controller.expanded_context.contains(&turn.turn);
-                        let mut ctx_box = div().w_full().flex().flex_col().gap(px(2.));
-                        if turn_index == 0 {
-                            ctx_box = ctx_box.child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.muted))
-                                    .child("Desktop context"),
-                            );
-                        } else {
-                            ctx_box = ctx_box.child(self.toggle(
-                                "Desktop context".into(),
-                                open,
-                                ThreadAction::Context(turn.turn),
-                                p.muted,
-                                p,
-                                cx,
-                            ));
-                        }
-                        if open {
-                            let mut lines = div()
-                                .w_full()
-                                .pl(px(10.))
-                                .border_l_2()
-                                .border_color(rgb(p.line))
-                                .flex()
-                                .flex_col();
-                            for line in agent::format_context_summary(ctx) {
-                                lines = lines.child(
-                                    div()
-                                        .font_family("IBM Plex Mono")
-                                        .text_size(px(10.5))
-                                        .line_height(px(15.))
-                                        .text_color(rgb(p.muted))
-                                        .child(line),
-                                );
-                            }
-                            ctx_box = ctx_box.child(lines);
-                        }
-                        turn_col = turn_col.child(ctx_box);
-                    }
-                    None if turn.from_harness => {}
-                    None => {
-                        turn_col = turn_col.child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(rgb(p.muted))
-                                .child("No desktop context"),
-                        );
-                    }
-                }
-                let elapsed = turn.elapsed(now).map(|seconds| match seconds {
-                    0 if !working => "under a second".to_string(),
-                    seconds => agent::format_elapsed(seconds),
-                });
-                let acts = match turn.acts.len() {
-                    0 => None,
-                    1 => Some("1 act".to_string()),
-                    n => Some(format!("{n} acts")),
-                };
-                if working {
-                    let label = match &elapsed {
-                        Some(elapsed) => format!("Working for {elapsed}"),
-                        None => "Working…".to_string(),
-                    };
-                    turn_col = turn_col.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.focus))
-                            .child(div().size(px(6.)).rounded_full().bg(rgb(p.focus)))
-                            .child(label),
-                    );
-                } else if let Some(acts) = &acts {
-                    let label = match (&turn.state, &elapsed) {
-                        (agent::TurnState::Stopped, Some(elapsed)) => {
-                            format!("Stopped after {elapsed}  ·  {acts}")
-                        }
-                        (_, Some(elapsed)) => format!("Worked for {elapsed}  ·  {acts}"),
-                        (_, None) => acts.clone(),
-                    };
-                    turn_col = turn_col.child(self.toggle(
-                        label,
-                        controller.opened_turns.contains(&turn.turn),
-                        ThreadAction::Acts(turn.turn),
-                        p.muted,
-                        p,
-                        cx,
-                    ));
-                }
-                if !turn.acts.is_empty() && (working || controller.opened_turns.contains(&turn.turn)) {
-                    let mut list = div()
-                        .w_full()
-                        .pl(px(10.))
-                        .border_l_2()
-                        .border_color(rgb(p.line))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.));
-                    for act in &turn.acts {
-                        list = list.child(self.act_row(&controller, &turn.state, act, p, cx));
-                    }
-                    turn_col = turn_col.child(list);
-                }
-                let subagent_working = turn.subagents.iter().any(|s| s.state.is_working());
-                if !working && subagent_working {
-                    turn_col = turn_col.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.focus))
-                            .child(div().size(px(6.)).rounded_full().bg(rgb(p.focus)))
-                            .child("Subagent working…"),
-                    );
-                }
-                for sub in &turn.subagents {
-                    turn_col = turn_col.child(self.subagent_section(&controller, turn, sub, p, cx));
-                }
-                for req in &turn.requests {
-                    let hinted = first_waiting.as_deref() == Some(req.id.as_str());
-                    let sub_title = req
-                        .subagent
-                        .as_deref()
-                        .and_then(|sid| turn.subagents.iter().find(|s| s.id == sid).map(|s| s.title.as_str()));
-                    turn_col = turn_col.child(self.request_card(&turn.state, req, sub_title, hinted, p, cx));
-                }
-                for note in &turn.notes {
-                    turn_col = turn_col.child(
-                        div()
-                            .w_full()
-                            .pl(px(10.))
-                            .py(px(2.))
-                            .border_l_2()
-                            .border_color(rgb(p.line))
-                            .text_size(px(11.))
-                            .line_height(px(16.))
-                            .text_color(rgb(p.muted))
-                            .child(note.text.clone()),
-                    );
-                }
-                for (part_ix, part) in turn.answer_parts().into_iter().enumerate() {
-                    turn_col = turn_col.child(match part {
-                        agent::AnswerPart::Text(text) if part_ix == 0 => answer(turn.turn, text, p),
-                        agent::AnswerPart::Text(text) => answer_blocks(&format!("md-{}-{part_ix}", turn.turn), text, p),
-                        agent::AnswerPart::Steered(steer) => message_bubble(steer.text.clone(), p),
-                    });
-                }
-                let ended = match &turn.state {
-                    agent::TurnState::Stopped if acts.is_none() => Some("Stopped."),
-                    agent::TurnState::Interrupted => Some("Interrupted."),
-                    _ => None,
-                };
-                if let Some(ended) = ended {
-                    turn_col = turn_col.child(div().text_size(px(11.5)).text_color(rgb(p.muted)).child(ended));
-                }
-                if let agent::TurnState::Failed(err) = &turn.state {
-                    turn_col = turn_col.child(
-                        div()
-                            .px(px(10.))
-                            .py(px(8.))
-                            .rounded(px(6.))
-                            .bg(rgb(p.surface))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .text_color(rgb(p.text))
-                            .child(err.clone()),
-                    );
-                }
-                for queued in &turn.queued {
-                    let waits = queued.state == "queued";
-                    let mut row = div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .gap(px(4.))
-                        .opacity(0.7)
-                        .child(message_bubble(queued.text.clone(), p))
-                        .child(div().text_size(px(10.5)).text_color(rgb(p.muted)).child(if waits {
-                            "Waiting for the turn to end"
-                        } else {
-                            "Not sent: the turn was stopped"
-                        }));
-                    if waits {
-                        row = row.child(self.button(
-                            SharedString::from(format!("unqueue-{}", queued.id)),
-                            "Take back",
-                            ThreadAction::Unqueue(queued.id.clone()),
-                            true,
-                            p,
-                            cx,
-                        ));
-                    }
-                    turn_col = turn_col.child(row);
-                }
-                body = body.child(turn_col);
+            for turn in &state.turns {
+                body = body.child(self.turn(&controller, turn, first_waiting.as_deref(), now, p, cx));
             }
         } else {
             let (title, says): (&str, String) = if !state.configured || !state.connected {
                 (
                     "Agent is not reachable",
-                    "The Agent isn't running right now. The drawer will reconnect automatically once it is.".into(),
+                    "The Agent is not reachable right now. The drawer reconnects automatically once it is.".into(),
                 )
             } else if state.no_harness {
                 (
@@ -1925,25 +3119,67 @@ impl Render for AgentSurface {
             } else {
                 (
                     "Start a thread",
-                    "Each message carries your current desktop context: active window, open windows by workspace, and displays — never window contents. Type / for commands: /model picks the Model, and /mode how much the Agent asks before it acts.".into(),
+                    "Each message carries your desktop context: the active window, the open windows by workspace, and the displays. Never what a window holds.".into(),
                 )
             };
+            let hints = state.connected && !state.no_harness && state.missing_model.is_none();
+
             let show_model_actions =
                 state.connected && !state.no_harness && (state.missing_model.is_some() || state.no_models_available());
+            let hint = |key: &'static str, says: &'static str| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(64.))
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(p.text))
+                            .child(key),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(style::UI))
+                            .text_color(rgb(p.muted))
+                            .child(says),
+                    )
+            };
             body = body.child(
                 div()
                     .pt(px(12.))
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(18.))
+                            .text_size(px(style::TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(style::UI))
+                            .line_height(px(20.))
                             .text_color(rgb(p.muted))
                             .child(says),
                     )
+                    .when(hints, |d| {
+                        d.child(
+                            div()
+                                .pt(px(8.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(hint("/", "Every command"))
+                                .child(hint("/model", "Pick the Model"))
+                                .child(hint("/mode", "How much the Agent asks before it acts")),
+                        )
+                    })
                     .when(show_model_actions, |d| {
                         d.child(
                             div()
@@ -1965,7 +3201,6 @@ impl Render for AgentSurface {
             );
         }
 
-        let in_thread = !needs_choice && !state.list_view && !controller.confirm_delete && !showing_project_form;
         let show_newest = in_thread && !state.turns.is_empty() && !self.near_bottom();
         let error = if showing_project_form {
             None
@@ -1974,7 +3209,7 @@ impl Render for AgentSurface {
                 if state.turns.is_empty() {
                     None
                 } else if !state.configured || !state.connected {
-                    Some("The Agent isn't running right now. Reconnecting automatically.".into())
+                    Some("The Agent is not reachable. Reconnecting automatically.".into())
                 } else if state.no_harness {
                     None
                 } else {
@@ -1982,11 +3217,132 @@ impl Render for AgentSurface {
                 }
             })
         };
+        let composer_focused = self.input.focus_handle(cx).is_focused(window);
+
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(self.header(&controller, layout, view, mark(), p, window, cx))
+            .child({
+                let frame = self.frame.clone();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("agent-thread")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                            .child(body),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| frame.borrow_mut().thread_area = Some(bounds),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .when(show_newest, |area| {
+                        area.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .w_full()
+                                .h(px(56.))
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(rgba(p.canvas << 8), 0.),
+                                    linear_color_stop(rgb(p.canvas), 0.72),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(8.))
+                                .left_0()
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .id("agent-newest")
+                                        .relative()
+                                        .h(px(style::CONTROL))
+                                        .pl(px(8.))
+                                        .pr(px(12.))
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .bg(rgb(p.elevated()))
+                                        .border_1()
+                                        .border_color(rgb(p.line))
+                                        .shadow_md()
+                                        .cursor_pointer()
+                                        .text_size(px(style::SMALL))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.text))
+                                        .child(icon("chevron-down", p.text, 14.))
+                                        .child("Newest")
+                                        .child(tracked(&self.frame, "newest".into(), false))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.scroll_to_bottom = true;
+                                            w.focus(&this.input.focus_handle(cx));
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    })
+            })
+            .when_some(error, |d, err| {
+                d.child(
+                    div().flex_none().w_full().pb(px(4.)).child(
+                        div()
+                            .w(px(column - 2. * style::GUTTER))
+                            .mx_auto()
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(style::RADIUS_M))
+                            .bg(rgb(style::block_fill(p)))
+                            .border_1()
+                            .border_color(rgb(style::hairline(p)))
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(div().flex_none().pt(px(1.)).child(icon("alert", p.muted, 16.)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(style::SMALL))
+                                    .line_height(px(18.))
+                                    .text_color(rgb(p.text))
+                                    .child(err),
+                            ),
+                    ),
+                )
+            })
+            .when(in_thread, |main| {
+                main.child(self.composer_area(&controller, column, composer_focused, p, cx))
+            });
 
         div()
             .size_full()
+            .relative()
             .flex()
-            .flex_col()
             .key_context("AgentSurface")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &Next, w, _| w.focus_next()))
@@ -2011,6 +3367,7 @@ impl Render for AgentSurface {
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
+
                 let (needs_choice, form_open, list_view, confirm_delete) = {
                     let a = &this.model.read(cx).agent;
                     (
@@ -2074,319 +3431,28 @@ impl Render for AgentSurface {
                     this.action(ThreadAction::CancelDelete, w, cx);
                 }
             }))
-            .font_family("Manrope")
-            .text_size(px(13.))
+            .font(style::face())
+            .text_size(px(style::UI))
             .text_color(rgb(p.text))
             .bg(rgb(p.canvas))
             .border_l_1()
             .border_color(rgb(p.line))
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(AGENT_HEADER_HEIGHT))
-                    .pl(px(16.))
-                    .pr(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .border_b_1()
-                    .border_color(rgb(p.line))
-                    .child(img(mark).size(px(16.)).object_fit(ObjectFit::Contain))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Agent"),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.muted))
-                                    .text_ellipsis()
-                                    .child(header_sub),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("close-agent-surface")
-                            .relative()
-                            .size(px(30.))
-                            .rounded(px(10.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(p.surface)))
-                            .child(icon("close", p.muted, 14.))
-                            .child(tracked(&self.frame, "close".into(), false))
-                            .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
-                    ),
-            )
-            .when(in_thread, |root| {
-                let folder_label = state
-                    .cwd
-                    .as_deref()
-                    .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()));
-                let can_project = state.thread.is_some() && state.connected && !state.mode_locked();
-                root.child(
-                    div()
-                        .flex_none()
-                        .min_h(px(36.))
-                        .px(px(12.))
-                        .py(px(6.))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .border_b_1()
-                        .border_color(rgb(p.line))
-                        .child(
-                            div()
-                                .id("agent-thread-list")
-                                .relative()
-                                .flex_none()
-                                .h(px(24.))
-                                .px(px(6.))
-                                .rounded(px(6.))
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(rgb(p.muted))
-                                .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
-                                .child("‹")
-                                .child("Threads")
-                                .child(tracked(&self.frame, "threads".into(), false))
-                                .on_click(cx.listener(|this, _, w, cx| this.action(ThreadAction::List, w, cx))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_ellipsis()
-                                        .child(state.title.clone().unwrap_or_else(|| "New thread".into())),
-                                )
-                                .when_some(folder_label, |d, folder| {
-                                    d.child(
-                                        div()
-                                            .w_full()
-                                            .font_family("IBM Plex Mono")
-                                            .text_size(px(10.))
-                                            .text_color(rgb(p.muted))
-                                            .text_ellipsis()
-                                            .child(folder),
-                                    )
-                                }),
-                        )
-                        .when(state.thread.is_some(), |row| {
-                            row.child(
-                                div()
-                                    .id("agent-make-project")
-                                    .relative()
-                                    .flex_none()
-                                    .h(px(24.))
-                                    .px(px(8.))
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(rgb(p.line))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.text))
-                                    .when(!can_project, |s| s.opacity(0.45))
-                                    .when(can_project, |s| s.cursor_pointer().hover(move |s| s.bg(rgb(p.surface))))
-                                    .child("Make this a project")
-                                    .child(tracked(&self.frame, "make-project".into(), false))
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        if can_project {
-                                            this.action(ThreadAction::AskMakeProject, w, cx);
-                                        }
-                                    })),
-                            )
-                        }),
-                )
+            .when(split, |root| {
+                root.child(self.sidebar(&controller, mark(), p, window, cx))
             })
-            .child({
-                let frame = self.frame.clone();
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .child(body)
-                    .child(
-                        canvas(
-                            move |bounds, _, _| frame.borrow_mut().thread_area = Some(bounds),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    )
-                    .when(show_newest, |area| {
-                        area.child(
-                            div()
-                                .absolute()
-                                .bottom(px(10.))
-                                .left_0()
-                                .w_full()
-                                .flex()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .id("agent-newest")
-                                        .relative()
-                                        .h(px(26.))
-                                        .px(px(12.))
-                                        .rounded(px(13.))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .bg(rgb(p.surface))
-                                        .border_1()
-                                        .border_color(rgb(p.line))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.text))
-                                        .child("↓")
-                                        .child("Newest")
-                                        .child(tracked(&self.frame, "newest".into(), false))
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.scroll_to_bottom = true;
-                                            w.focus(&this.input.focus_handle(cx));
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                    })
-            })
-            .when_some(error, |d, err| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px(px(16.))
-                        .py(px(8.))
-                        .border_t_1()
-                        .border_color(rgb(p.line))
-                        .bg(rgb(p.surface))
-                        .text_size(px(11.5))
-                        .line_height(px(16.))
-                        .text_color(rgb(p.text))
-                        .child(err),
-                )
-            })
-            .when(in_thread, |root| {
-                root.child(
-                    div()
-                        .flex_none()
-                        .px(px(12.))
-                        .pt(px(10.))
-                        .pb(px(8.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .border_t_1()
-                        .border_color(rgb(p.line))
-                        .when_some(menu, |d, menu| d.child(self.list_panel(&controller, menu, p, cx)))
-                        .child(
-                            div()
-                                .w_full()
-                                .pl(px(10.))
-                                .pr(px(6.))
-                                .py(px(5.))
-                                .rounded(px(10.))
-                                .bg(rgb(p.surface))
-                                .border_1()
-                                .border_color(rgb(p.line))
-                                .flex()
-                                .items_end()
-                                .gap(px(8.))
-                                .child(div().flex_1().min_w_0().child(self.input.clone()))
-                                .when(show_stop, |row| {
-                                    row.child(
-                                        div()
-                                            .id("stop-agent-turn")
-                                            .relative()
-                                            .px(px(8.))
-                                            .h(px(26.))
-                                            .rounded(px(6.))
-                                            .bg(rgb(p.canvas))
-                                            .border_1()
-                                            .border_color(rgb(p.line))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .text_size(px(11.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(p.text))
-                                            .child("Stop")
-                                            .child(tracked(&self.frame, "stop".into(), false))
-                                            .on_click(cx.listener(|this, _, w, cx| {
-                                                this.dispatch_intent(AgentIntent::StopTurn, w, cx);
-                                                w.focus(&this.input.focus_handle(cx));
-                                            })),
-                                    )
-                                })
-                                .when(!show_stop, |row| {
-                                    row.child(
-                                        div()
-                                            .id("send-agent-message")
-                                            .relative()
-                                            .size(px(26.))
-                                            .rounded(px(6.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(can_send, |btn| {
-                                                btn.bg(rgb(p.accent)).cursor_pointer().child(icon(
-                                                    "arrow",
-                                                    p.on_accent,
-                                                    14.,
-                                                ))
-                                            })
-                                            .when(!can_send, |btn| btn.child(icon("arrow", p.muted, 14.)))
-                                            .child(tracked(&self.frame, "send".into(), false))
-                                            .on_click(cx.listener(|this, _, w, cx| {
-                                                this.dispatch_intent(AgentIntent::Enter, w, cx);
-                                                w.focus(&this.input.focus_handle(cx));
-                                            })),
-                                    )
-                                }),
-                        )
-                        .child(self.status_line(state, p)),
-                )
-            })
+            .child(main)
             .child({
                 let frame = self.frame.clone();
                 let left = self.left;
-                let output = self.output.clone();
+                let output = Some(self.output.clone());
                 let list = controller.list_snapshot.clone();
                 canvas(
                     move |_, _, _| {
                         let controls = controls_on_display(&frame.borrow(), left);
                         if let Ok(mut view) = agent_view.lock() {
                             view.controls = controls;
-                            view.drawer_output = Some(output);
+                            view.drawer_output = output;
+
                             view.list = list;
                             view.draft = draft;
                         }
@@ -2398,5 +3464,204 @@ impl Render for AgentSurface {
                 .left_0()
                 .size_0()
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        act_outcomes, acts_folded, code_spans, context_label, offers_send_again, table_cells, title_adds_to_path,
+    };
+    use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
+
+    #[test]
+    fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
+        let request = |id: &str, act: Option<&str>, state: RequestState| Request {
+            id: id.into(),
+            act: act.map(Into::into),
+            subagent: None,
+            kind: "command".into(),
+            title: "ls".into(),
+            detail: "ls".into(),
+            path: None,
+            answers: vec![RequestAnswer {
+                answer: "once".into(),
+                name: "Allow once".into(),
+            }],
+            state,
+            answer: (state == RequestState::Answered).then(|| "once".into()),
+            sending: None,
+        };
+        let turn = Turn {
+            turn: 1,
+            message: "List it".into(),
+            context: None,
+            acts: vec![Act {
+                id: "a1".into(),
+                kind: "command".into(),
+                title: "ls".into(),
+                state: ActState::Done,
+                detail: None,
+            }],
+            notes: Vec::new(),
+            requests: vec![
+                request("r1", Some("a1"), RequestState::Answered),
+                request("r2", Some("a1"), RequestState::Waiting),
+                // No act the thread shows: it keeps its card.
+                request("r3", Some("gone"), RequestState::Answered),
+                request("r4", None, RequestState::Withdrawn),
+            ],
+            subagents: Vec::new(),
+            mode: None,
+            answer: String::new(),
+            state: TurnState::Working,
+            started: None,
+            ended: None,
+            from_harness: false,
+            steered: Vec::new(),
+            queued: Vec::new(),
+        };
+        let outcomes = act_outcomes(&[turn]);
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes["a1"], "Allow once");
+    }
+
+    #[test]
+    fn a_failed_newest_turn_offers_to_send_its_message_again() {
+        let failed = Turn {
+            turn: 3,
+            message: "Find the backup".into(),
+            context: None,
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            subagents: Vec::new(),
+            mode: None,
+            answer: String::new(),
+            state: TurnState::Failed("overloaded".into()),
+            started: None,
+            ended: None,
+            from_harness: false,
+            steered: Vec::new(),
+            queued: Vec::new(),
+        };
+        assert!(offers_send_again(&failed, true, true, ""));
+        // Not an earlier turn, not while nothing can be sent, and not over
+        // what the person has begun to type.
+        assert!(!offers_send_again(&failed, false, true, ""));
+        assert!(!offers_send_again(&failed, true, false, ""));
+        assert!(!offers_send_again(&failed, true, true, "something else"));
+        // Not a turn the harness began, or one that did not fail.
+        let harness = Turn {
+            from_harness: true,
+            ..failed.clone()
+        };
+        assert!(!offers_send_again(&harness, true, true, ""));
+        let done = Turn {
+            state: TurnState::Done,
+            ..failed.clone()
+        };
+        assert!(!offers_send_again(&done, true, true, ""));
+    }
+
+    #[test]
+    fn what_the_person_put_between_backticks_is_code_and_the_rest_is_as_typed() {
+        let line = code_spans("Run `cargo build --release` in *this* folder");
+        assert_eq!(line.text, "Run cargo build --release in *this* folder");
+        assert_eq!(line.spans.len(), 1);
+        assert_eq!(&line.text[line.spans[0].range.clone()], "cargo build --release");
+        assert!(line.spans[0].look.code);
+
+        // One backtick alone, and two with nothing between, stay as typed.
+        assert_eq!(code_spans("a ` b").text, "a ` b");
+        assert!(code_spans("a ` b").spans.is_empty());
+        assert_eq!(code_spans("a `` b").text, "a `` b");
+        let two = code_spans("`a` and `b`");
+        assert_eq!(two.text, "a and b");
+        assert_eq!(two.spans.len(), 2);
+    }
+
+    #[test]
+    fn a_folded_desktop_context_says_how_many_windows_it_named() {
+        let mut ctx = DesktopContext {
+            workspace: 1,
+            active: None,
+            locked: false,
+            windows: Vec::new(),
+            displays: Vec::new(),
+        };
+        assert_eq!(context_label(&ctx), "Desktop context  ·  no windows");
+        let window = crowbar_ipc::protocol::DesktopWindow {
+            id: "0x1".into(),
+            app_id: "foot".into(),
+            title: "~".into(),
+            workspace: 1,
+        };
+        ctx.windows.push(window.clone());
+        assert_eq!(context_label(&ctx), "Desktop context  ·  1 window");
+        ctx.windows.push(window);
+        assert_eq!(context_label(&ctx), "Desktop context  ·  2 windows");
+    }
+
+    #[test]
+    fn a_requests_title_shows_only_where_it_says_more_than_the_path() {
+        assert!(!title_adds_to_path("Edit ~/.bashrc", Some("/home/crowbar/.bashrc")));
+        assert!(title_adds_to_path("Shorten the prompt", Some("/home/crowbar/.bashrc")));
+        assert!(title_adds_to_path("Run a command", None));
+        assert!(title_adds_to_path("Edit", Some("/")));
+    }
+
+    #[test]
+    fn a_long_run_of_acts_folds_but_for_the_newest() {
+        assert_eq!(acts_folded(3, false), 0);
+        assert_eq!(acts_folded(8, false), 0);
+        assert_eq!(acts_folded(9, false), 3);
+        assert_eq!(acts_folded(14, false), 8);
+        assert_eq!(acts_folded(14, true), 0);
+    }
+
+    #[test]
+    fn a_table_shows_its_cells_and_not_the_row_of_dashes() {
+        let rows: Vec<String> = ["| Step | Result |", "| --- | :---: |", "| cargo fmt | passed |"]
+            .map(String::from)
+            .to_vec();
+        let (headed, cells) = table_cells(&rows);
+        assert!(headed);
+        assert_eq!(cells, [["Step", "Result"], ["cargo fmt", "passed"]]);
+
+        let plain: Vec<String> = ["| a | b |", "| c | d |"].map(String::from).to_vec();
+        let (headed, cells) = table_cells(&plain);
+        assert!(!headed);
+        assert_eq!(cells, [["a", "b"], ["c", "d"]]);
+    }
+
+    #[test]
+    fn an_escaped_pipe_is_part_of_its_cell() {
+        let rows: Vec<String> = [r"| `a\|b` | matches either letter |", r"| a\\ | b |"]
+            .map(String::from)
+            .to_vec();
+        let (_, cells) = table_cells(&rows);
+        // The pipe stays escaped: the line's own reading shows it as a pipe.
+        assert_eq!(cells[0], [r"`a\|b`", "matches either letter"]);
+        // A backslash that is itself escaped does not escape the pipe after it.
+        assert_eq!(cells[1], [r"a\\", "b"]);
+        // An escaped pipe that ends the last cell is not the row's end.
+        let (_, cells) = table_cells(&[r"| a | b\|".to_string()]);
+        assert_eq!(cells[0], ["a", r"b\|"]);
+    }
+
+    #[test]
+    fn an_act_that_was_allowed_and_then_failed_says_both() {
+        use super::{ActSays, act_says};
+        assert_eq!(act_says(None, "Done"), []);
+        assert_eq!(act_says(Some("Allow once"), "Done"), [ActSays::Answered("Allow once")]);
+        assert_eq!(act_says(None, "Failed"), [ActSays::Stands("Failed")]);
+        for stands in ["Failed", "Working…", "Stopped", "Interrupted"] {
+            assert_eq!(
+                act_says(Some("Allow once"), stands),
+                [ActSays::Answered("Allow once"), ActSays::Stands(stands)],
+                "{stands} is hidden behind the answer"
+            );
+        }
     }
 }

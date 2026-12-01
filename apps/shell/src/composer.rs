@@ -43,8 +43,8 @@ actions!(
 );
 
 /// The size of the box's text, and the height of each of its lines.
-const TEXT_SIZE: f32 = 13.5;
-const LINE_HEIGHT: f32 = 20.;
+const TEXT_SIZE: f32 = 14.;
+const LINE_HEIGHT: f32 = 22.;
 /// The most lines the box grows to before it scrolls.
 pub const MAX_LINES: usize = 8;
 
