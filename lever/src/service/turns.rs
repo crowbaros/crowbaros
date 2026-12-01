@@ -2,7 +2,7 @@
 
 use super::Service;
 use super::catalog::PendingSetModel;
-use super::shares::WaitingShare;
+use super::shares::{AttachedSharePayload, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, UNSAVED_MESSAGE, error_json,
     error_outcome, store_failed, turn_shares_event_json, unix_now,
@@ -123,6 +123,12 @@ pub(super) struct PendingSteer {
     pub(super) context: Option<Value>,
     /// Lightweight audit metadata for explicit Shares attached to this steer.
     pub(super) shares: Vec<ShareAudit>,
+    /// In-memory share prompt block kept so a steer that falls back to the
+    /// queue retains its exact send-time clipboard/selection payload.
+    pub(super) share_prompt: Option<String>,
+    /// In-memory share images kept so a steer that falls back to the queue
+    /// retains its exact send-time clipboard image payload.
+    pub(super) share_images: Vec<PromptImage>,
     /// Sequenced snapshot to record in `last_sent_desktop_context` once the
     /// harness confirms it took this steer (`None` when unchanged or when
     /// overlapping steers make harness application order uncertain).
@@ -176,6 +182,10 @@ pub(super) struct TurnTracker {
     pub(super) waiting: HashMap<String, Waiting>,
     /// Inline Share requests pausing MCP `read_clipboard`/`read_selection` calls.
     pub(super) waiting_shares: HashMap<String, WaitingShare>,
+    /// In-memory explicit Share payloads attached at send time to queued
+    /// messages (keyed by queued ID). Never persisted to SQLite; cleared on
+    /// drain, unqueue, drop, stop, archive, delete, or Lever restart.
+    pub(super) queued_shares: HashMap<String, AttachedSharePayload>,
     /// Maps a newly created `thread_id` to its `"pending:..."` Fulcrum share
     /// key until the shell finishes `bind_share` (or the thread ends).
     pub(super) pending_share_aliases: HashMap<String, String>,
@@ -552,7 +562,11 @@ impl Service {
 
     /// Ends a turn the harness began as done: it went quiet, or the person's
     /// message takes it over.
-    pub(super) fn end_harness_turn(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Broadcast {
+    pub(super) fn end_harness_turn(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = self.withdraw_waiting_shares(
+            |w| w.thread_id == thread_id && w.turn == turn,
+            "The turn ended before the share request was answered.",
+        );
         let unsaved = self
             .turns
             .working_turns
@@ -560,16 +574,18 @@ impl Service {
             .is_some_and(|active| active.unsaved);
         if unsaved {
             self.end_turn(thread_id, turn, "failed", Some(UNSAVED_MESSAGE), log);
-            return Broadcast {
+            broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
                 message: json!({ "event": "failed", "thread": thread_id, "turn": turn, "message": UNSAVED_MESSAGE }),
-            };
+            });
+            return broadcasts;
         }
         self.end_turn(thread_id, turn, "done", None, log);
-        Broadcast {
+        broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: json!({ "event": "done", "thread": thread_id, "turn": turn }),
-        }
+        });
+        broadcasts
     }
 
     /// A harness did not end a turn it was asked to stop. The turn ends as
@@ -920,7 +936,9 @@ impl Service {
         // Bounded by `fulcrum::SNAPSHOT_TIMEOUT` (200 ms) so a stalled Fulcrum
         // cannot hold up harness-event dispatch indefinitely.
         let ambient = self.ambient_desktop_context(!from_surface, thread_id, Some(&session_id));
-        let (resolved_images, image_fallback_blocks) = self.resolve_share_images(thread_id, share_images);
+        let mut share_audits = share_audits;
+        let (resolved_images, image_fallback_blocks) =
+            self.resolve_share_images(thread_id, share_images, &mut share_audits);
         let mut context_parts = Vec::new();
         if let Some(handoff) = &handoff_prompt {
             context_parts.push(handoff.as_str());
@@ -998,11 +1016,15 @@ impl Service {
         {
             return Vec::new();
         }
+        let mut broadcasts = self.withdraw_waiting_shares(
+            |w| w.thread_id == thread_id && w.turn == turn,
+            "The turn failed before the share request was answered.",
+        );
         self.turns.working_turns.remove(thread_id);
         self.turns.forget_desktop_context(thread_id);
         self.end_turn(thread_id, turn, "failed", Some(message), log);
         self.refresh_idle_timer();
-        vec![Broadcast {
+        broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: json!({
                 "event": "failed",
@@ -1010,7 +1032,8 @@ impl Service {
                 "turn": turn,
                 "message": message,
             }),
-        }]
+        });
+        broadcasts
     }
 
     /// Records how a turn ended. An end the database does not take is kept

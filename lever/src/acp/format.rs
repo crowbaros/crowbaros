@@ -386,6 +386,29 @@ pub(super) fn content_block_text(block: &ContentBlock) -> Option<String> {
     }
 }
 
+/// Extracts replayed user-message text during ACP `session/load` while
+/// excluding Lever's assistant-only blocks (desktop context, attached Shares)
+/// and stripping any `<shared-clipboard>` / `<shared-primary-selection>` fences
+/// so raw clipboard or selection contents never enter Lever's SQLite database.
+pub(super) fn user_message_chunk_text(block: &ContentBlock) -> Option<String> {
+    match block {
+        ContentBlock::Text(text) => {
+            let assistant_only = text
+                .annotations
+                .as_ref()
+                .and_then(|a| a.audience.as_ref())
+                .is_some_and(|aud| !aud.is_empty() && aud.iter().all(|role| *role == Role::Assistant));
+            if assistant_only {
+                return None;
+            }
+            let cleaned = crate::fulcrum::strip_share_fences(&text.text);
+            (!cleaned.is_empty()).then_some(cleaned)
+        }
+        ContentBlock::ResourceLink(link) => Some(format!("[resource: {}]", link.name)),
+        _ => None,
+    }
+}
+
 pub(super) fn tool_detail(
     content: &[ToolCallContent],
     raw_output: Option<&Value>,

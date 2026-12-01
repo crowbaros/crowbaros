@@ -313,15 +313,19 @@ ACP today:
   `agent` entry apply only to that agent); in Full access,
   all run without a harness permission prompt (while Fulcrum still enforces
   thread Shares). Explicit clipboard Shares attached on `send` (`shares`) are
-  fetched once from Fulcrum on send (wrapping UTF-8 text in escaped untrusted
-  fences and delivering PNGs as native ACP `ContentBlock::Image` when the
-  harness advertises `prompt_capabilities.image`, or as a `0600` volatile PNG
-  under `$XDG_RUNTIME_DIR/crowbar-lever/captures/` cleaned up on archive,
-  delete, or shutdown) and never repeated automatically on later turns. Raw
-  clipboard and primary selection contents are never persisted to SQLite —
+  fetched once from Fulcrum on send — including when a message is queued or
+  steered, so one-shot shares stay bound to send time — wrapping UTF-8 text in
+  escaped untrusted fences and delivering validated PNGs (downscaled by Fulcrum
+  to at most 1920px on the longest edge) as native ACP `ContentBlock::Image`
+  when the harness advertises `prompt_capabilities.image`, or as a `0600`
+  volatile PNG under `$XDG_RUNTIME_DIR/crowbar-lever/captures/` (swept on
+  startup, 15-minute TTL expiry, thread archive/delete, and Lever shutdown)
+  and never repeated automatically on later turns. Raw clipboard and primary
+  selection contents are never persisted to Lever's own SQLite database —
   turns, steers, and `read_clipboard`/`read_selection` acts store only
   lightweight `ShareAudit` metadata (`kind`, `mime`, `bytes`, `truncated`,
-  `timestamp`). Ambient desktop context on messages sent from the
+  `timestamp`) (individual harnesses may still retain their own session
+  transcripts). Ambient desktop context on messages sent from the
   Agent's surface is tracked per active harness session `(thread_id, harness_session_id)`
   in memory: Turn 1 (and the first turn after a session reset, project handoff,
   harness restart, or Lever restart) sends a lean baseline (workspace, active

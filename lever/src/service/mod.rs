@@ -23,6 +23,7 @@ use catalog::CatalogState;
 use discovery::DiscoveryCoordinator;
 use journal::WriteBehindJournal;
 use mcp_tools::McpTools;
+use shares::CaptureEntry;
 use turns::{TurnDispatch, TurnTracker, WorkingSubagent};
 use wire::{store_failed, subagent_event_json};
 
@@ -80,7 +81,11 @@ pub struct Service {
     pending_peer_broadcasts: Vec<Broadcast>,
     /// Volatile `0600` PNG files created in `$XDG_RUNTIME_DIR` when a harness
     /// does not advertise `prompt_capabilities.image`, keyed by thread ID.
-    capture_files: HashMap<String, Vec<PathBuf>>,
+    capture_files: HashMap<String, Vec<CaptureEntry>>,
+    /// TTL before volatile capture PNG files are automatically swept.
+    capture_ttl: Duration,
+    /// Maximum wait before an unanswered inline Share card expires.
+    share_request_timeout: Duration,
 }
 
 impl Service {
@@ -97,6 +102,7 @@ impl Service {
         wake_quiet: Duration,
         discovery_debounce: Duration,
     ) -> Self {
+        shares::sweep_stale_captures_dir();
         let mut fulcrum = fulcrum_socket.map(FulcrumClient::new);
         if let Some(client) = fulcrum.as_mut() {
             client.try_connect(fulcrum::SNAPSHOT_TIMEOUT);
@@ -124,7 +130,15 @@ impl Service {
             pending_peer_replies: Vec::new(),
             pending_peer_broadcasts: Vec::new(),
             capture_files: HashMap::new(),
+            capture_ttl: shares::CAPTURE_TTL,
+            share_request_timeout: shares::SHARE_REQUEST_TIMEOUT,
         }
+    }
+
+    /// Overrides volatile capture TTL and inline Share timeout (for tests).
+    pub fn set_share_timeouts_for_test(&mut self, capture_ttl: Duration, share_request_timeout: Duration) {
+        self.capture_ttl = capture_ttl;
+        self.share_request_timeout = share_request_timeout;
     }
 
     /// Drains any deferred peer replies queued by a request handler (such as
@@ -181,10 +195,20 @@ impl Service {
             .filter_map(|(tid, active)| self.turns.harness_turn_quiet_in(tid, active, self.wake_quiet))
             .min();
         let discovery = self.discovery.next_wait(Instant::now());
-        match [self.idle_remaining(), retry, stop, quiet, discovery]
-            .into_iter()
-            .flatten()
-            .min()
+        let share_timeout = self.next_share_request_timeout();
+        let capture_expiry = self.next_capture_expiry();
+        match [
+            self.idle_remaining(),
+            retry,
+            stop,
+            quiet,
+            discovery,
+            share_timeout,
+            capture_expiry,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
         {
             None => -1,
             // Rounded up: the last part of a millisecond is waited for, not
@@ -213,10 +237,13 @@ impl Service {
             self.trigger_discovery(log);
         }
         self.save_endings();
+        self.sweep_expired_captures();
+        let expired_shares = self.expire_waiting_shares();
         let mut effects = Effects {
             broadcasts: std::mem::take(&mut self.pending_peer_broadcasts),
             replies: std::mem::take(&mut self.pending_peer_replies),
         };
+        effects.broadcasts.extend(expired_shares);
         effects.broadcasts.extend(self.send_held_prompts(log));
         // A turn the harness began that it has said nothing in since the
         // person stopped it, with nothing of it still working, has stopped:
@@ -240,6 +267,11 @@ impl Service {
                     && !self
                         .turns
                         .waiting
+                        .values()
+                        .any(|w| &w.thread_id == *tid && w.turn == t.turn)
+                    && !self
+                        .turns
+                        .waiting_shares
                         .values()
                         .any(|w| &w.thread_id == *tid && w.turn == t.turn)
                     && !self
@@ -282,7 +314,7 @@ impl Service {
             .collect();
         quiet.sort();
         for (thread_id, turn) in quiet {
-            effects.broadcasts.push(self.end_harness_turn(&thread_id, turn, log));
+            effects.broadcasts.extend(self.end_harness_turn(&thread_id, turn, log));
         }
         self.refresh_idle_timer();
         let overdue_subagent = self
@@ -310,6 +342,7 @@ impl Service {
         }
         effects.broadcasts.extend(self.drain_queues(log));
         effects.broadcasts.extend(self.turns.activity_changed());
+        effects.replies.extend(self.take_peer_replies());
         effects
     }
 
@@ -317,9 +350,16 @@ impl Service {
     /// An in-flight `session/set_config_option` RPC keeps its thread locked
     /// until the harness answers, with `peer_id` cleared so no reply is sent.
     pub fn on_peer_gone(&mut self, peer_id: u64) {
-        self.surface_peers.remove(&peer_id);
+        let was_surface = self.surface_peers.remove(&peer_id);
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
         self.pending_peer_broadcasts.extend(withdrawn);
+        if was_surface && self.surface_peers.is_empty() && !self.turns.waiting_shares.is_empty() {
+            let no_surface = self.withdraw_waiting_shares(
+                |_| true,
+                "The Agent's surface closed before the share request was answered.",
+            );
+            self.pending_peer_broadcasts.extend(no_surface);
+        }
         self.catalog.on_peer_gone(peer_id);
         self.turns.on_peer_gone(peer_id);
         self.discovery.on_peer_gone(peer_id);
@@ -332,6 +372,7 @@ impl Service {
             let mut effects = self.on_harness_exited(log);
             effects.broadcasts.extend(self.drain_queues(log));
             effects.broadcasts.extend(self.turns.activity_changed());
+            effects.replies.extend(self.take_peer_replies());
             return effects;
         }
         Effects::default()
@@ -389,6 +430,7 @@ impl Service {
         self.refresh_idle_timer();
         effects.broadcasts.extend(self.drain_queues(log));
         effects.broadcasts.extend(self.turns.activity_changed());
+        effects.replies.extend(self.take_peer_replies());
         effects
     }
 

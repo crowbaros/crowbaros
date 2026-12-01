@@ -289,7 +289,11 @@ impl Store {
                 let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
                 let new_title = patch.title.map(str::to_string).unwrap_or(cur_title);
                 let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
-                let new_detail = patch.detail.map(str::to_string).or(cur_detail);
+                let new_detail = if patch.replace_detail {
+                    patch.detail.map(str::to_string)
+                } else {
+                    patch.detail.map(str::to_string).or(cur_detail)
+                };
                 self.conn
                     .execute(
                         "UPDATE acts SET kind = ?1, title = ?2, state = ?3, detail = ?4 WHERE id = ?5",

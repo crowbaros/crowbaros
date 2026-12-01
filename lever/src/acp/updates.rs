@@ -551,9 +551,12 @@ impl AcpHarness {
                 if self.take_launcher_call(thread_id, child_sid, &tc, &clean_title, raw_update, events) {
                     return;
                 }
+                let share_key = (thread_id.to_string(), call_id.clone());
                 let is_share = crate::fulcrum::share_tool_kind(&clean_title).is_some();
-                if is_share {
-                    self.share_tool_calls.insert(call_id.clone());
+                if is_share && !matches!(tc.status, ToolCallStatus::Completed | ToolCallStatus::Failed) {
+                    self.share_tool_calls.insert(share_key);
+                } else if is_share {
+                    self.share_tool_calls.remove(&share_key);
                 }
                 let detail = (!is_share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
@@ -582,13 +585,20 @@ impl AcpHarness {
                     .fields
                     .title
                     .map(|t| self.dialect.strip_child_title_prefix(&t, child_title.as_deref()));
-                if clean_title
+                let share_key = (thread_id.to_string(), call_id.clone());
+                let title_is_share = clean_title
                     .as_deref()
-                    .is_some_and(|t| crate::fulcrum::share_tool_kind(t).is_some())
-                {
-                    self.share_tool_calls.insert(call_id.clone());
+                    .is_some_and(|t| crate::fulcrum::share_tool_kind(t).is_some());
+                if title_is_share {
+                    self.share_tool_calls.insert(share_key.clone());
                 }
-                let is_share = self.share_tool_calls.contains(&call_id);
+                let is_share = self.share_tool_calls.contains(&share_key);
+                if matches!(
+                    tcu.fields.status,
+                    Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+                ) {
+                    self.share_tool_calls.remove(&share_key);
+                }
                 let detail = (!is_share)
                     .then(|| {
                         tool_detail(
@@ -724,9 +734,12 @@ impl AcpHarness {
                 if self.take_launcher_call(&thread_id, session_id, &tc, &tc.title, raw_update, events) {
                     return;
                 }
+                let share_key = (thread_id.clone(), call_id.clone());
                 let is_share = crate::fulcrum::share_tool_kind(&tc.title).is_some();
-                if is_share {
-                    self.share_tool_calls.insert(call_id.clone());
+                if is_share && !matches!(tc.status, ToolCallStatus::Completed | ToolCallStatus::Failed) {
+                    self.share_tool_calls.insert(share_key);
+                } else if is_share {
+                    self.share_tool_calls.remove(&share_key);
                 }
                 let detail = (!is_share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
@@ -750,15 +763,22 @@ impl AcpHarness {
                 if self.take_launcher_update(&thread_id, session_id, None, &tcu, events) {
                     return;
                 }
+                let share_key = (thread_id.clone(), call_id.clone());
                 if tcu
                     .fields
                     .title
                     .as_deref()
                     .is_some_and(|t| crate::fulcrum::share_tool_kind(t).is_some())
                 {
-                    self.share_tool_calls.insert(call_id.clone());
+                    self.share_tool_calls.insert(share_key.clone());
                 }
-                let is_share = self.share_tool_calls.contains(&call_id);
+                let is_share = self.share_tool_calls.contains(&share_key);
+                if matches!(
+                    tcu.fields.status,
+                    Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+                ) {
+                    self.share_tool_calls.remove(&share_key);
+                }
                 let detail = (!is_share)
                     .then(|| {
                         tool_detail(

@@ -7,7 +7,7 @@
 //! a session and compact deltas thereafter; full enriched state is served on
 //! demand through the `desktop_context` MCP tool.
 
-use crowbar_ipc::frames::{FramedStream, VERSION_1};
+use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1};
 pub use crowbar_ipc::protocol::{
     DesktopContext, DesktopContextDelta, DesktopDisplay, DesktopWindow, MovedWindow, RetitledWindow, WindowRect,
 };
@@ -21,9 +21,12 @@ const FULCRUM_VERSION: u32 = VERSION_1;
 /// Longest frame Lever accepts from Fulcrum (16 MiB, accommodating base64 PNGs).
 const MAX_FULCRUM_FRAME: usize = 16 * 1024 * 1024;
 /// Maximum time spent connecting to and reading one snapshot from Fulcrum.
-pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(200);
+pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(1000);
 /// Maximum time spent reading clipboard or primary selection from Fulcrum.
-pub const SHARE_READ_TIMEOUT: Duration = Duration::from_millis(2500);
+/// Comfortably exceeds Fulcrum's single 2s total deadline across clipboard +
+/// primary selection so Lever never drops the allowance-bearing connection
+/// during a slow selection source.
+pub const SHARE_READ_TIMEOUT: Duration = Duration::from_millis(4000);
 /// Cap on clipboard / primary selection UTF-8 text (64 KiB).
 pub const CLIPBOARD_TEXT_CAP: usize = 64 * 1024;
 /// Cap on app-supplied window title/app_id/display label length (code points).
@@ -434,11 +437,32 @@ pub struct ClipboardRead {
 pub struct FulcrumClient {
     path: PathBuf,
     stream: Option<FramedStream>,
+    /// Number of in-flight replies whose read timed out while the underlying
+    /// connection stayed healthy. Drained before the next request so a brief
+    /// compositor stall never drops the socket and wipes active Allowances.
+    pending_late_replies: usize,
+}
+
+enum ExchangeError {
+    TimedOut(String),
+    Broken(String),
+}
+
+impl ExchangeError {
+    fn into_string(self) -> String {
+        match self {
+            Self::TimedOut(msg) | Self::Broken(msg) => msg,
+        }
+    }
 }
 
 impl FulcrumClient {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, stream: None }
+        Self {
+            path,
+            stream: None,
+            pending_late_replies: 0,
+        }
     }
 
     /// Best-effort eager connect at startup so Fulcrum observes Lever's socket
@@ -455,25 +479,59 @@ impl FulcrumClient {
             stream
                 .handshake_before(FULCRUM_VERSION, deadline)
                 .map_err(|e| format!("Fulcrum handshake failed: {e}"))?;
+            self.pending_late_replies = 0;
             self.stream = Some(stream);
         }
         Ok(self.stream.as_mut().expect("stream initialized"))
     }
 
-    fn exchange(&mut self, request: &Value, timeout: Duration) -> Result<Value, String> {
+    fn drain_late_replies(&mut self, deadline: Instant) -> Result<(), ExchangeError> {
+        while self.pending_late_replies > 0 {
+            let Some(stream) = self.stream.as_mut() else {
+                self.pending_late_replies = 0;
+                return Ok(());
+            };
+            match stream.read_frame_before::<Value>(deadline) {
+                Ok(_) => {
+                    self.pending_late_replies -= 1;
+                }
+                Err(FrameError::TimedOut) => {
+                    return Err(ExchangeError::TimedOut(
+                        "Timed out waiting for a late Fulcrum reply".to_string(),
+                    ));
+                }
+                Err(err) => {
+                    return Err(ExchangeError::Broken(format!("Fulcrum read failed: {err}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn exchange(&mut self, request: &Value, timeout: Duration, retry_on_disconnect: bool) -> Result<Value, String> {
         let deadline = Instant::now() + timeout;
         let had_existing = self.stream.is_some();
         match self.exchange_once(request, deadline) {
             Ok(reply) => Ok(reply),
-            Err(err) => {
+            Err(ExchangeError::TimedOut(err)) => {
+                // Keep the socket open across transient read timeouts so
+                // Fulcrum does not treat a slow frame as Lever disconnecting
+                // and wipe active Allowances across every thread.
+                Err(err)
+            }
+            Err(ExchangeError::Broken(err)) => {
                 self.stream = None;
-                if had_existing && Instant::now() < deadline {
+                self.pending_late_replies = 0;
+                if retry_on_disconnect && had_existing && Instant::now() < deadline {
                     // Fulcrum may have restarted; retry once on a fresh connection.
                     match self.exchange_once(request, deadline) {
                         Ok(reply) => Ok(reply),
                         Err(retry_err) => {
-                            self.stream = None;
-                            Err(retry_err)
+                            if matches!(retry_err, ExchangeError::Broken(_)) {
+                                self.stream = None;
+                                self.pending_late_replies = 0;
+                            }
+                            Err(retry_err.into_string())
                         }
                     }
                 } else {
@@ -483,18 +541,26 @@ impl FulcrumClient {
         }
     }
 
-    fn exchange_once(&mut self, request: &Value, deadline: Instant) -> Result<Value, String> {
-        let stream = self.ensure_connected(deadline)?;
+    fn exchange_once(&mut self, request: &Value, deadline: Instant) -> Result<Value, ExchangeError> {
+        if self.stream.is_some() {
+            self.drain_late_replies(deadline)?;
+        }
+        let stream = self.ensure_connected(deadline).map_err(ExchangeError::Broken)?;
         stream
             .write_frame_before(request, deadline)
-            .map_err(|e| format!("Fulcrum write failed: {e}"))?;
-        stream
-            .read_frame_before(deadline)
-            .map_err(|e| format!("Fulcrum read failed: {e}"))
+            .map_err(|e| ExchangeError::Broken(format!("Fulcrum write failed: {e}")))?;
+        match stream.read_frame_before(deadline) {
+            Ok(reply) => Ok(reply),
+            Err(FrameError::TimedOut) => {
+                self.pending_late_replies += 1;
+                Err(ExchangeError::TimedOut("Fulcrum read timed out".to_string()))
+            }
+            Err(err) => Err(ExchangeError::Broken(format!("Fulcrum read failed: {err}"))),
+        }
     }
 
     pub fn fetch_snapshot(&mut self, timeout: Duration) -> Option<DesktopContext> {
-        let reply = self.exchange(&json!({ "op": "snapshot" }), timeout).ok()?;
+        let reply = self.exchange(&json!({ "op": "snapshot" }), timeout, true).ok()?;
         parse_snapshot(&reply)
     }
 
@@ -508,18 +574,22 @@ impl FulcrumClient {
         if include_selection {
             req["include_selection"] = json!(true);
         }
-        let reply = self.exchange(&req, timeout).map_err(FulcrumError::Unavailable)?;
+        let reply = self.exchange(&req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_clipboard_reply(&reply)
     }
 
     pub fn read_selection(&mut self, thread: &str, timeout: Duration) -> Result<SelectionPayload, FulcrumError> {
         let req = json!({ "op": "read_selection", "thread": thread });
-        let reply = self.exchange(&req, timeout).map_err(FulcrumError::Unavailable)?;
+        let reply = self.exchange(&req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_selection_reply(&reply)
     }
 
     pub fn revoke_thread_shares(&mut self, thread: &str, timeout: Duration) {
-        let _ = self.exchange(&json!({ "op": "revoke_thread_shares", "thread": thread }), timeout);
+        let _ = self.exchange(
+            &json!({ "op": "revoke_thread_shares", "thread": thread }),
+            timeout,
+            true,
+        );
     }
 }
 
@@ -656,7 +726,6 @@ pub fn escape_untrusted_tag(text: &str, tag: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
-    let bytes = lower.as_bytes();
     while cursor < text.len() {
         let Some(rel) = lower[cursor..].find('<') else {
             out.push_str(&text[cursor..]);
@@ -686,12 +755,56 @@ pub fn escape_untrusted_tag(text: &str, tag: &str) -> String {
             }
         } else {
             let next_char_len = text[pos..].chars().next().map_or(1, char::len_utf8);
-            let _ = bytes;
             out.push_str(&text[pos..pos + next_char_len]);
             cursor = pos + next_char_len;
         }
     }
     out
+}
+
+/// Strips any Lever-generated `<shared-clipboard>...</shared-clipboard>` or
+/// `<shared-selection>...</shared-selection>` blocks from replayed user
+/// message text so raw clipboard/selection payloads never enter Lever's SQLite
+/// `turns.message` during external session history import. Preserves
+/// whitespace on ordinary streaming chunks when no share fence is present.
+pub fn strip_share_fences(text: &str) -> String {
+    let mut current = text.to_string();
+    let mut stripped_any = false;
+    for tag in ["shared-clipboard", "shared-selection"] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        if !current.contains(&open) {
+            continue;
+        }
+        stripped_any = true;
+        let mut out = String::with_capacity(current.len());
+        let mut cursor = 0;
+        while cursor < current.len() {
+            if let Some(rel_start) = current[cursor..].find(&open) {
+                let start = cursor + rel_start;
+                out.push_str(&current[cursor..start]);
+                let after_open = start + open.len();
+                if let Some(rel_end) = current[after_open..].find(&close) {
+                    cursor = after_open + rel_end + close.len();
+                    while current[cursor..].starts_with('\n') {
+                        cursor += 1;
+                    }
+                } else {
+                    // Unclosed share fence: drop the rest defensively.
+                    cursor = current.len();
+                }
+            } else {
+                out.push_str(&current[cursor..]);
+                break;
+            }
+        }
+        current = out;
+    }
+    if stripped_any {
+        current.trim().to_string()
+    } else {
+        current
+    }
 }
 
 /// Formats shared clipboard UTF-8 text in an escaped untrusted-content fence.
@@ -1172,5 +1285,82 @@ mod tests {
             parse_clipboard_reply(&json!({ "reply": "error", "code": "not_shared", "message": "not shared" })),
             Err(FulcrumError::NotShared)
         );
+    }
+
+    #[test]
+    fn strip_share_fences_removes_clipboard_and_selection_blocks() {
+        let clip = format_shared_clipboard_text("super-secret-password", false);
+        let sel = format_shared_selection_text("highlighted-secret", false);
+        let combined = format!("{clip}\n\n{sel}\n\nPlease summarize this");
+        assert_eq!(strip_share_fences(&combined), "Please summarize this");
+        assert!(!strip_share_fences(&combined).contains("super-secret-password"));
+        assert!(!strip_share_fences(&combined).contains("highlighted-secret"));
+    }
+
+    #[test]
+    fn snapshot_timeout_preserves_connection_and_drains_late_reply() {
+        use crowbar_ipc::frames;
+        use std::os::unix::net::UnixListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let sock = std::path::PathBuf::from(format!("/tmp/lever-fulcrum-timeout-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_bg = Arc::clone(&accepts);
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            accepts_bg.fetch_add(1, Ordering::SeqCst);
+            let ver: Value = frames::read_frame(&mut stream, 65536).unwrap();
+            assert_eq!(ver["version"], FULCRUM_VERSION);
+            frames::write_frame(&mut stream, &json!({ "version": FULCRUM_VERSION })).unwrap();
+
+            // 1. Slow snapshot request: delay reply past client's short timeout.
+            let req1: Value = frames::read_frame(&mut stream, 65536).unwrap();
+            assert_eq!(req1["op"], "snapshot");
+            std::thread::sleep(Duration::from_millis(120));
+            frames::write_frame(
+                &mut stream,
+                &json!({ "reply": "snapshot", "workspace": 1, "active": null, "windows": [], "displays": [] }),
+            )
+            .unwrap();
+
+            // 2. Subsequent clipboard read arrives on the SAME connection.
+            let req2: Value = frames::read_frame(&mut stream, 65536).unwrap();
+            assert_eq!(req2["op"], "read_clipboard");
+            frames::write_frame(
+                &mut stream,
+                &json!({ "reply": "clipboard", "empty": false, "mime": "text/plain", "text": "survived", "bytes": 8, "truncated": false }),
+            )
+            .unwrap();
+        });
+
+        let mut client = FulcrumClient::new(sock.clone());
+        // Short timeout triggers TimedOut while server is still sleeping.
+        assert!(client.fetch_snapshot(Duration::from_millis(40)).is_none());
+        // Next request drains the late snapshot reply and succeeds on the SAME socket!
+        let clip = client
+            .read_clipboard("t-1", false, Duration::from_secs(2))
+            .expect("clipboard read should succeed on the same connection");
+        assert_eq!(
+            clip.clipboard,
+            ClipboardPayload::Text {
+                mime: "text/plain".into(),
+                text: "survived".into(),
+                bytes: 8,
+                truncated: false,
+            }
+        );
+        server.join().unwrap();
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "must not reconnect on transient timeout"
+        );
+        let _ = std::fs::remove_file(&sock);
     }
 }

@@ -1173,3 +1173,68 @@ fn child_update_with_unknown_type_still_registers_child_and_retired_turn() {
 
     Box::new(harness).kill_tree();
 }
+
+#[test]
+fn history_builder_excludes_assistant_share_blocks_and_retroactively_clears_share_act_detail() {
+    let dialect = OpenCodeAcpDialect::default();
+    let mut hb = HistoryBuilder::new();
+    // Assistant-audience clipboard attachment block replayed before user's real text.
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m1",
+            "content": {
+                "type": "text",
+                "text": "<shared-clipboard>\nSECRET_CLIPBOARD_TOKEN_1\n</shared-clipboard>\n",
+                "annotations": { "audience": ["assistant"] }
+            }
+        }),
+        &dialect,
+    );
+    // Unannotated chunk that still contains an inline share fence (defense-in-depth).
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m1",
+            "content": {
+                "type": "text",
+                "text": "<shared-selection>\nSECRET_SELECTION_TOKEN_2\n</shared-selection>\n\nWhat is this?"
+            }
+        }),
+        &dialect,
+    );
+    // Tool call starts with generic title and raw clipboard output, then a later
+    // update reveals it was `crowbar_read_clipboard`.
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_clip",
+            "title": "Tool",
+            "kind": "read",
+            "status": "in_progress",
+            "rawOutput": "SECRET_CLIPBOARD_OUTPUT_3"
+        }),
+        &dialect,
+    );
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_clip",
+            "title": "crowbar_read_clipboard",
+            "status": "completed",
+            "rawOutput": "SECRET_CLIPBOARD_OUTPUT_3"
+        }),
+        &dialect,
+    );
+
+    let (history, _, _) = hb.finish(None, None);
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.turns[0].message, "What is this?");
+    assert!(!history.turns[0].message.contains("SECRET_CLIPBOARD"));
+    assert!(!history.turns[0].message.contains("SECRET_SELECTION"));
+    assert_eq!(history.turns[0].acts.len(), 1);
+    assert_eq!(
+        history.turns[0].acts[0].detail, None,
+        "retroactive share-tool identification must clear earlier raw detail"
+    );
+}

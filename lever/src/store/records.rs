@@ -165,6 +165,9 @@ pub struct SubagentActPatch<'a> {
     pub title: Option<&'a str>,
     pub state: Option<&'a str>,
     pub detail: Option<&'a str>,
+    /// When true, replaces any previously stored `detail` even with `None`
+    /// (used so late share-tool identification retroactively clears raw detail).
+    pub replace_detail: bool,
 }
 
 /// A thread's first turn: what Lever keeps of the thread as it begins.
@@ -226,6 +229,9 @@ pub struct ActPatch<'a> {
     pub title: Option<&'a str>,
     pub state: Option<&'a str>,
     pub detail: Option<&'a str>,
+    /// When true, replaces any previously stored `detail` even with `None`
+    /// (used so late share-tool identification retroactively clears raw detail).
+    pub replace_detail: bool,
 }
 
 #[derive(Debug, Clone)]

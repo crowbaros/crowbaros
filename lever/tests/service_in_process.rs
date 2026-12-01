@@ -3436,6 +3436,53 @@ fn clipboard_png_uses_native_image_block_when_supported_or_volatile_0600_file_ot
         !capture_path.exists(),
         "archiving thread must remove volatile capture files"
     );
+
+    // Verify TTL expiry also removes volatile capture files on `on_wake`.
+    svc2.set_share_timeouts_for_test(Duration::from_millis(20), Duration::from_secs(180));
+    fulcrum2.grant("pending:img3", "once");
+    let tid3 = svc2
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({
+                "op": "send",
+                "text": "describe ttl image",
+                "shares": [{ "kind": "clipboard", "scope": "once", "share_thread": "pending:img3" }]
+            }),
+            &mut log2,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle2.set_session_mode("s-noimg-ttl", "ask-first");
+    handle2.push_event(HarnessEvent::SessionReady {
+        thread_id: tid3.clone(),
+        session_id: "s-noimg-ttl".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    svc2.on_harness_readable(&mut log2);
+    let ctx3 = handle2
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { turn: 1, context, .. } => context,
+            _ => None,
+        })
+        .expect("turn 1 ttl fallback prompt");
+    let ttl_path_line = ctx3
+        .lines()
+        .find(|l| l.contains("/captures/") && l.contains(".png"))
+        .expect("ttl capture path");
+    let ttl_path = PathBuf::from(ttl_path_line.split_whitespace().last().unwrap().trim_end_matches(']'));
+    assert!(ttl_path.exists(), "ttl capture file should exist before expiry");
+    std::thread::sleep(Duration::from_millis(35));
+    svc2.on_wake(&mut log2);
+    assert!(!ttl_path.exists(), "volatile capture file must be swept after TTL");
 }
 
 #[test]
@@ -3656,5 +3703,374 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
             && no_drawer_reply["text"].as_str().unwrap().contains("surface"),
         "expected clear no-surface message, got: {}",
         no_drawer_reply["text"]
+    );
+}
+
+#[test]
+fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "SEND_TIME_CLIPBOARD_PAYLOAD",
+        "bytes": 27,
+        "truncated": false
+    }));
+
+    let (mut svc, handle, mut log, _db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Start thread 1 with a valid pending: allowance.
+    fulcrum.grant("pending:t1", "allowance");
+    let send1 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "first turn",
+            "shares": [{ "kind": "clipboard", "scope": "allowance", "share_thread": "pending:t1" }]
+        }),
+        &mut log,
+    );
+    let t1 = send1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &t1, "ses-q-1", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, &t1, 1);
+
+    // Reject non-pending share_thread and reusing an already bound pending: key.
+    let hijack_non_pending = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "hijack attempt",
+            "shares": [{ "kind": "clipboard", "scope": "allowance", "share_thread": t1 }]
+        }),
+        &mut log,
+    );
+    assert_eq!(hijack_non_pending.reply.as_ref().unwrap()["reply"], "error");
+    assert_eq!(hijack_non_pending.reply.as_ref().unwrap()["code"], "invalid-request");
+
+    let hijack_reused_pending = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "hijack pending reuse",
+            "shares": [{ "kind": "clipboard", "scope": "allowance", "share_thread": "pending:t1" }]
+        }),
+        &mut log,
+    );
+    assert_eq!(hijack_reused_pending.reply.as_ref().unwrap()["reply"], "error");
+    assert_eq!(hijack_reused_pending.reply.as_ref().unwrap()["code"], "invalid-request");
+
+    // Start a plain thread 2; reject share_thread on an existing thread.
+    let send2 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t2 turn 1" }), &mut log);
+    let t2 = send2.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    handle.set_session_mode("ses-q-2", "ask-first");
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: t2.clone(),
+        session_id: "ses-q-2".into(),
+        afresh: false,
+        current_model: None,
+        catalog: None,
+    });
+    svc.on_harness_readable(&mut log);
+
+    let hijack_existing = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": t2,
+            "text": "existing alias attempt",
+            "shares": [{ "kind": "clipboard", "scope": "once", "share_thread": "pending:other" }]
+        }),
+        &mut log,
+    );
+    assert_eq!(hijack_existing.reply.as_ref().unwrap()["reply"], "error");
+    assert_eq!(hijack_existing.reply.as_ref().unwrap()["code"], "invalid-request");
+
+    // Disable steering on t2 so the next send goes straight into the queue.
+    handle.set_decline_steer(true);
+    fulcrum.grant(&t2, "once");
+    let queued_send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": t2,
+            "text": "queued with clipboard",
+            "shares": [{ "kind": "clipboard", "scope": "once" }]
+        }),
+        &mut log,
+    );
+    assert_eq!(queued_send.reply.as_ref().unwrap()["reply"], "queued");
+
+    // The one-shot grant MUST have been consumed at send time (not left sitting in Fulcrum!).
+    assert!(
+        !fulcrum.state.lock().unwrap().grants.contains_key(&t2),
+        "one-shot grant must be consumed immediately when queuing"
+    );
+
+    // Mutate clipboard before turn 1 finishes and the queue drains.
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "NEWER_UNRELATED_CLIPBOARD",
+        "bytes": 25,
+        "truncated": false
+    }));
+
+    handle.take_calls();
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: t2.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let drained_effects = svc.on_harness_readable(&mut log);
+    assert!(
+        drained_effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "turn-shares"),
+        "drained queued turn must emit turn-shares audit"
+    );
+    let (drained_text, drained_ctx) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { text, context, .. } => Some((text, context)),
+            _ => None,
+        })
+        .expect("drained prompt sent");
+    assert_eq!(drained_text, "queued with clipboard");
+    let ctx = drained_ctx.as_deref().unwrap_or("");
+    assert!(
+        ctx.contains("SEND_TIME_CLIPBOARD_PAYLOAD"),
+        "queued message must carry its send-time clipboard: {ctx}"
+    );
+    assert!(
+        !ctx.contains("NEWER_UNRELATED_CLIPBOARD"),
+        "queued message must NOT read newer clipboard at drain time: {ctx}"
+    );
+
+    // Also verify steer fallback (`queue_untaken`) preserves send-time share payload!
+    handle.set_decline_steer(false);
+    fulcrum.grant(&t2, "once");
+    let steer_send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": t2,
+            "text": "steered then untaken",
+            "shares": [{ "kind": "clipboard", "scope": "once" }]
+        }),
+        &mut log,
+    );
+    assert!(steer_send.reply.is_none(), "steer awaits harness ack");
+    let steer_id = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .expect("steer call recorded");
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: steer_id,
+        taken: Err("busy".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: t2.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+    let (untaken_text, untaken_ctx) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { text, context, .. } => Some((text, context)),
+            _ => None,
+        })
+        .expect("untaken prompt sent");
+    assert_eq!(untaken_text, "steered then untaken");
+    assert!(
+        untaken_ctx
+            .as_deref()
+            .unwrap_or("")
+            .contains("NEWER_UNRELATED_CLIPBOARD"),
+        "queue_untaken fallback must preserve its send-time clipboard payload"
+    );
+}
+
+#[test]
+fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_retroactive_act_sanitize() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, _db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    svc.set_share_timeouts_for_test(Duration::from_millis(20), Duration::from_millis(25));
+
+    // Register surface peer 1 and start a turn.
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "check clip" }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-w-1", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // 1. Paused Share card withdraws automatically when the turn finishes.
+    let paused1 = svc.handle_request(
+        60,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(paused1.reply.is_none());
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let end_effects = svc.on_harness_readable(&mut log);
+    assert!(
+        end_effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "withdrawn"),
+        "ending turn must withdraw waiting share card"
+    );
+    assert!(
+        end_effects
+            .replies
+            .iter()
+            .any(|r| r.peer_id == 60 && r.message["ok"] == false),
+        "ending turn must unblock paused MCP peer 60"
+    );
+
+    // 2. Retroactive act sanitization in SQLite: generic update writes raw output,
+    // then follow-up update reveals `crowbar_read_clipboard` -> SQLite detail is wiped.
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "t2" }),
+        &mut log,
+    );
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("Tool".into()),
+        state: Some("running".into()),
+        detail: Some("LEAKED_CLIPBOARD_BEFORE_TITLE".into()),
+    });
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: false,
+        kind: None,
+        title: Some("crowbar_read_clipboard".into()),
+        state: Some("done".into()),
+        detail: Some("LEAKED_CLIPBOARD_BEFORE_TITLE".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let resumed = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let serialized = serde_json::to_string(&resumed).unwrap();
+    assert!(
+        !serialized.contains("LEAKED_CLIPBOARD_BEFORE_TITLE"),
+        "retroactive share-tool identification must wipe earlier detail from SQLite: {serialized}"
+    );
+
+    // 3. Paused Share card expires via `share_request_timeout` on `on_wake`.
+    let paused2 = svc.handle_request(
+        61,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(paused2.reply.is_none());
+    assert!(svc.poll_timeout_ms() >= 0 && svc.poll_timeout_ms() <= 100);
+    std::thread::sleep(Duration::from_millis(35));
+    let timeout_effects = svc.on_wake(&mut log);
+    assert!(
+        timeout_effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "withdrawn"),
+        "timeout must withdraw waiting share card"
+    );
+    assert!(
+        timeout_effects
+            .replies
+            .iter()
+            .any(|r| r.peer_id == 61 && r.message["ok"] == false),
+        "timeout must unblock paused MCP peer 61"
+    );
+
+    // 4. Disconnecting the last Agent's surface peer withdraws waiting share cards.
+    let paused3 = svc.handle_request(
+        62,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(paused3.reply.is_none());
+    svc.on_peer_gone(1);
+    let gone_effects = svc.on_wake(&mut log);
+    assert!(
+        gone_effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "withdrawn"),
+        "last surface disconnect must withdraw waiting share card"
+    );
+    assert!(
+        gone_effects
+            .replies
+            .iter()
+            .any(|r| r.peer_id == 62 && r.message["ok"] == false),
+        "last surface disconnect must unblock paused MCP peer 62"
     );
 }

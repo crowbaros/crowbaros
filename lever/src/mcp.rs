@@ -433,10 +433,11 @@ fn call_lever_tool_inner(
     };
     frames::write_frame(&mut stream, &req).map_err(|e| format!("Failed to send tool call to Lever: {e}"))?;
 
-    // Share-gated tools may pause indefinitely while an inline Share card
-    // waits for the person's answer in the drawer (ADR 0044).
+    // Share-gated tools may pause while an inline Share card waits for the
+    // person's answer in the drawer (ADR 0044), bounded above Lever's own
+    // waiting-share timeout so an orphaned call can never hang the bridge.
     if matches!(tool, TOOL_READ_CLIPBOARD | TOOL_READ_SELECTION) {
-        let _ = stream.set_read_timeout(None);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(210)));
     }
 
     let reply: Reply = frames::read_frame(&mut stream, LARGE_MAX_FRAME).map_err(|e| match e {

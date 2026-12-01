@@ -213,6 +213,7 @@ impl Service {
                 title: Some(title),
                 state: None,
                 detail: None,
+                replace_detail: false,
             };
             let act = match self.store.upsert_subagent_act(&patch, unix_now()) {
                 Ok(act) => {
@@ -242,6 +243,7 @@ impl Service {
                 title: Some(title),
                 state: None,
                 detail: None,
+                replace_detail: false,
             };
             let act = match self.store.upsert_act(&patch, unix_now()) {
                 Ok((act_turn, act)) => {

@@ -1,7 +1,7 @@
 //! ACP `session/load` history replay accumulator into [`SessionHistory`].
 
 use super::dialect::AcpDialect;
-use super::format::{content_block_text, map_tool_kind, map_tool_status, tool_detail};
+use super::format::{content_block_text, map_tool_kind, map_tool_status, tool_detail, user_message_chunk_text};
 use crate::harness::{ImportedAct, ImportedSubagent, ImportedTurn, SessionHistory};
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{IdleStopReason, SessionUpdate, StateUpdate, ToolCallStatus};
@@ -59,7 +59,7 @@ impl HistoryBuilder {
         let msg_id = raw_update.get("messageId").and_then(Value::as_str).map(str::to_string);
         match serde_json::from_value::<SessionUpdate>(raw_update.clone()) {
             Ok(SessionUpdate::UserMessageChunk(chunk)) => {
-                if let Some(text) = content_block_text(&chunk.content) {
+                if let Some(text) = user_message_chunk_text(&chunk.content) {
                     // Two messages in a row, the first left unanswered, are
                     // two turns.
                     let new_message =
@@ -124,7 +124,9 @@ impl HistoryBuilder {
                     existing.kind = kind;
                     existing.title = tc.title;
                     existing.state = state;
-                    if detail.is_some() {
+                    if is_share {
+                        existing.detail = None;
+                    } else if detail.is_some() {
                         existing.detail = detail;
                     }
                 } else {
@@ -196,14 +198,14 @@ impl HistoryBuilder {
                     if let Some(t) = tcu.fields.title {
                         existing.title = t;
                     }
-                    let detail = (crate::fulcrum::share_tool_kind(&existing.title).is_none())
-                        .then_some(raw_detail)
-                        .flatten();
+                    let is_share = crate::fulcrum::share_tool_kind(&existing.title).is_some();
                     if let Some(s) = state {
                         existing.state = s;
                     }
-                    if detail.is_some() {
-                        existing.detail = detail;
+                    if is_share {
+                        existing.detail = None;
+                    } else if let Some(detail) = raw_detail {
+                        existing.detail = Some(detail);
                     }
                 } else {
                     let title = tcu.fields.title.unwrap_or_else(|| "Act".to_string());
