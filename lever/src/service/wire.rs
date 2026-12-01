@@ -102,12 +102,25 @@ pub(super) fn error_json(code: &str, message: &str) -> Value {
     to_wire(&wire::Reply::Error {
         code: code.to_string(),
         message: message.to_string(),
+        request: None,
     })
 }
 
 pub(super) fn error_outcome(code: &str, message: &str) -> RequestOutcome {
     RequestOutcome {
         reply: Some(error_json(code, message)),
+        subscribe: None,
+        broadcasts: Vec::new(),
+    }
+}
+
+pub(super) fn error_outcome_for_request(code: &str, message: &str, request: &str) -> RequestOutcome {
+    RequestOutcome {
+        reply: Some(to_wire(&wire::Reply::Error {
+            code: code.to_string(),
+            message: message.to_string(),
+            request: Some(request.to_string()),
+        })),
         subscribe: None,
         broadcasts: Vec::new(),
     }

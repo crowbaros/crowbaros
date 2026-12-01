@@ -782,6 +782,10 @@ pub enum Reply {
         code: String,
         #[serde(default = "default_error_message")]
         message: String,
+        /// Optional request ID when the error replies to a specific permission
+        /// or Share card answer (`answer` / `answer-share`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
     Status(StatusInfo),
     Activity {

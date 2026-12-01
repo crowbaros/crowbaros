@@ -441,6 +441,9 @@ pub struct FulcrumClient {
     /// connection stayed healthy. Drained before the next request so a brief
     /// compositor stall never drops the socket and wipes active Allowances.
     pending_late_replies: usize,
+    /// When Lever last attempted to connect to Fulcrum's agent socket, used to
+    /// throttle background reconnects while disconnected.
+    last_connect_attempt: Option<Instant>,
 }
 
 enum ExchangeError {
@@ -462,14 +465,50 @@ impl FulcrumClient {
             path,
             stream: None,
             pending_late_replies: 0,
+            last_connect_attempt: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn is_connected(&self) -> bool {
+        self.stream.is_some()
     }
 
     /// Best-effort eager connect at startup so Fulcrum observes Lever's socket
     /// lifetime even before the first snapshot or share read.
     pub fn try_connect(&mut self, timeout: Duration) {
+        self.last_connect_attempt = Some(Instant::now());
         let deadline = Instant::now() + timeout;
         let _ = self.ensure_connected(deadline);
+    }
+
+    /// Time until the next background reconnect attempt when disconnected, or
+    /// `None` while already connected.
+    pub fn next_reconnect_wait(&self, min_interval: Duration) -> Option<Duration> {
+        if self.stream.is_some() {
+            return None;
+        }
+        match self.last_connect_attempt {
+            Some(last) => Some(min_interval.saturating_sub(last.elapsed())),
+            None => Some(Duration::ZERO),
+        }
+    }
+
+    /// Attempts to reconnect if disconnected and `min_interval` has elapsed
+    /// since the last attempt (or immediately when `force` is true).
+    pub fn reconnect_if_needed(&mut self, timeout: Duration, min_interval: Duration, force: bool) -> bool {
+        if self.stream.is_some() {
+            return true;
+        }
+        if !force
+            && self
+                .last_connect_attempt
+                .is_some_and(|last| last.elapsed() < min_interval)
+        {
+            return false;
+        }
+        self.try_connect(timeout);
+        self.stream.is_some()
     }
 
     fn ensure_connected(&mut self, deadline: Instant) -> Result<&mut FramedStream, String> {
@@ -587,7 +626,8 @@ impl FulcrumClient {
     /// Revokes all Fulcrum shares for `thread`. If Fulcrum does not confirm
     /// the revocation (`{"reply":"ok"}`) within `timeout` — for example after a
     /// timeout while draining a late reply — drops the persistent connection
-    /// fail-closed so Fulcrum immediately clears all Allowances on disconnect.
+    /// fail-closed so Fulcrum immediately clears all Allowances on disconnect,
+    /// then immediately attempts a clean reconnect so future grants work.
     pub fn revoke_thread_shares(&mut self, thread: &str, timeout: Duration) -> bool {
         let req = json!({ "op": "revoke_thread_shares", "thread": thread });
         match self.exchange(&req, timeout, true) {
@@ -595,6 +635,7 @@ impl FulcrumClient {
             _ => {
                 self.stream = None;
                 self.pending_late_replies = 0;
+                self.try_connect(Duration::from_millis(100));
                 false
             }
         }
@@ -1373,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn unconfirmed_revoke_drops_connection_fail_closed() {
+    fn unconfirmed_revoke_drops_connection_fail_closed_and_reconnects() {
         use crowbar_ipc::frames;
         use std::os::unix::net::UnixListener;
 
@@ -1382,24 +1423,33 @@ mod tests {
         let listener = UnixListener::bind(&sock).unwrap();
 
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let ver: Value = frames::read_frame(&mut stream, 65536).unwrap();
+            let (mut stream1, _) = listener.accept().unwrap();
+            let ver: Value = frames::read_frame(&mut stream1, 65536).unwrap();
             assert_eq!(ver["version"], FULCRUM_VERSION);
-            frames::write_frame(&mut stream, &json!({ "version": FULCRUM_VERSION })).unwrap();
+            frames::write_frame(&mut stream1, &json!({ "version": FULCRUM_VERSION })).unwrap();
             // Receive revoke_thread_shares and stall without answering until client drops socket.
-            let req: Value = frames::read_frame(&mut stream, 65536).unwrap();
+            let req: Value = frames::read_frame(&mut stream1, 65536).unwrap();
             assert_eq!(req["op"], "revoke_thread_shares");
-            let next: Result<Value, _> = frames::read_frame(&mut stream, 65536);
+            let next: Result<Value, _> = frames::read_frame(&mut stream1, 65536);
             assert!(
                 matches!(next, Err(frames::FrameError::Closed)),
                 "unconfirmed revoke must drop the socket so Fulcrum clears grants fail-closed: {next:?}"
             );
+
+            // Client immediately reconnects on a fresh Agent socket so future grants succeed.
+            let (mut stream2, _) = listener.accept().unwrap();
+            let ver2: Value = frames::read_frame(&mut stream2, 65536).unwrap();
+            assert_eq!(ver2["version"], FULCRUM_VERSION);
+            frames::write_frame(&mut stream2, &json!({ "version": FULCRUM_VERSION })).unwrap();
         });
 
         let mut client = FulcrumClient::new(sock.clone());
         client.try_connect(Duration::from_secs(1));
         assert!(!client.revoke_thread_shares("t-1", Duration::from_millis(40)));
-        assert!(client.stream.is_none());
+        assert!(
+            client.is_connected(),
+            "after fail-closed drop, client should immediately establish a fresh connection"
+        );
         server.join().unwrap();
         let _ = std::fs::remove_file(&sock);
     }

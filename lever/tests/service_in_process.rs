@@ -3971,9 +3971,10 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         "ending turn must unblock paused MCP peer 60"
     );
 
-    // 2. Placeholder-titled Act arriving after an MCP share read NEVER writes
-    // raw clipboard text to SQLite (even before the title arrives), AND late
-    // post-completion updates stay redacted.
+    // 2. While an MCP share audit is pending:
+    //    - an unrelated act that already established a non-share title keeps & updates its detail on `title: None`
+    //    - an unknown act arriving under an arbitrary non-placeholder title never writes raw clipboard text to SQLite
+    //    - late post-completion `done` updates preserve the saved `ShareAudit` JSON (never wipe to NULL or leak raw text).
     let _ = svc.handle_request(
         1,
         false,
@@ -3981,6 +3982,18 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         &json!({ "op": "send", "thread": tid, "text": "t2" }),
         &mut log,
     );
+    // Start an unrelated non-share act BEFORE any share read happens.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-unrelated".into(),
+        is_new: true,
+        kind: Some("command".into()),
+        title: Some("Run ls".into()),
+        state: Some("working".into()),
+        detail: Some("ls -la".into()),
+    });
+    svc.on_harness_readable(&mut log);
+
     fulcrum.grant(&tid, "once");
     fulcrum.set_clipboard(json!({
         "reply": "clipboard",
@@ -4005,12 +4018,23 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
     );
     assert_eq!(mcp_ok.reply.unwrap()["ok"], true);
 
+    // Unrelated act gets a normal `title: None` completion while the share audit is pending.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-unrelated".into(),
+        is_new: false,
+        kind: None,
+        title: None,
+        state: Some("done".into()),
+        detail: Some("ls -la\nCargo.toml".into()),
+    });
+    // Share act arrives first under an arbitrary non-placeholder display title with raw clipboard text.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-retro".into(),
         is_new: true,
         kind: Some("read".into()),
-        title: Some("Tool".into()),
+        title: Some("Fetching tool result".into()),
         state: Some("running".into()),
         detail: Some("LEAKED_CLIPBOARD_BEFORE_TITLE".into()),
     });
@@ -4023,17 +4047,20 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         .join("\n");
     assert!(
         !first_broadcast.contains("LEAKED_CLIPBOARD_BEFORE_TITLE"),
-        "placeholder act broadcast must redact before first SQLite write: {first_broadcast}"
+        "act broadcast must redact before first SQLite write even under arbitrary title: {first_broadcast}"
     );
     let mid_resume = svc
         .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
         .reply
         .unwrap();
+    let mid_serialized = serde_json::to_string(&mid_resume).unwrap();
     assert!(
-        !serde_json::to_string(&mid_resume)
-            .unwrap()
-            .contains("LEAKED_CLIPBOARD_BEFORE_TITLE"),
+        !mid_serialized.contains("LEAKED_CLIPBOARD_BEFORE_TITLE"),
         "raw clipboard text must NEVER reach SQLite before title arrives"
+    );
+    assert!(
+        mid_serialized.contains("Cargo.toml"),
+        "unrelated act receiving title:None update during pending share audit must keep its detail: {mid_serialized}"
     );
 
     handle.push_event(HarnessEvent::Act {
@@ -4045,7 +4072,7 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         state: Some("done".into()),
         detail: Some("LEAKED_CLIPBOARD_BEFORE_TITLE".into()),
     });
-    // Late post-completion update omitting title must also remain redacted.
+    // Late post-completion update omitting title must remain redacted AND preserve the saved ShareAudit JSON.
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-retro".into(),
@@ -4065,6 +4092,33 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         !serialized.contains("LEAKED_CLIPBOARD_BEFORE_TITLE") && !serialized.contains("LATE_POST_COMPLETION_SECRET"),
         "share act must keep raw clipboard text out of SQLite across initial and late updates: {serialized}"
     );
+    let retro_act = resumed["turns"].as_array().unwrap().last().unwrap()["acts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["title"] == "crowbar_read_clipboard")
+        .expect("crowbar_read_clipboard act must be present");
+    let audit_detail = retro_act["detail"]
+        .as_str()
+        .expect("late post-completion update must preserve saved ShareAudit JSON, not wipe it to null");
+    assert!(
+        audit_detail.contains("\"kind\":\"clipboard\"") && audit_detail.contains("\"bytes\":29"),
+        "saved ShareAudit metadata must survive late done update: {audit_detail}"
+    );
+
+    // `answer-share` errors include the exact `request` ID for shell correlation.
+    let no_req = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({ "op": "answer-share", "thread": tid, "request": "sh-missing", "answer": "once" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(no_req["code"], "no-request");
+    assert_eq!(no_req["request"], "sh-missing");
 
     // 3. Paused Share card expires via `share_request_timeout` on `on_wake`.
     let paused2 = svc.handle_request(
@@ -4218,4 +4272,45 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
         "restarted service must explicitly note that queued clipboard share was cleared: {ctx}"
     );
     assert!(!ctx.contains("EPHEMERAL_QUEUED_SECRET"));
+}
+
+#[test]
+fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
+    use crowbar_ipc::frames::{self, VERSION_1};
+    use std::os::unix::net::UnixListener;
+
+    let dir = TempDir::new();
+    let sock = dir.0.join("late-fulcrum.sock");
+
+    // Start Lever BEFORE Fulcrum has bound its agent socket (boot startup race).
+    let (mut svc, _handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), sock.clone());
+    let wait_ms = svc.poll_timeout_ms();
+    assert!(
+        wait_ms > 0 && wait_ms <= 2_000,
+        "disconnected Fulcrum client must schedule a bounded reconnect wake, got {wait_ms}"
+    );
+
+    // Fulcrum starts later and begins accepting on the agent socket.
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let ver: serde_json::Value = frames::read_frame(&mut stream, 65536).unwrap();
+        assert_eq!(ver["version"], VERSION_1);
+        frames::write_frame(&mut stream, &json!({ "version": VERSION_1 })).unwrap();
+        // Hold the socket open briefly until test finishes.
+        let _: Result<serde_json::Value, _> = frames::read_frame(&mut stream, 65536);
+    });
+
+    // First request from the Agent's surface (`is_person = false`) forces an
+    // immediate reconnect to Fulcrum even before any snapshot or share RPC.
+    let status = svc.handle_request(1, false, false, &json!({ "op": "status" }), &mut log);
+    assert_eq!(status.reply.unwrap()["reply"], "status");
+    assert_eq!(
+        svc.poll_timeout_ms(),
+        -1,
+        "once reconnected and idle, poll timeout must return -1 with no busy wakes"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+    server.join().unwrap();
 }

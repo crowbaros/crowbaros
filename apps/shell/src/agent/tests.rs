@@ -218,7 +218,8 @@ fn parses_every_lever_surface_message() {
         })),
         Some(LeverMessage::Error {
             code: "no-model".into(),
-            message: "No Model is available.".into()
+            message: "No Model is available.".into(),
+            request: None,
         })
     );
 
@@ -693,6 +694,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         AgentEvent::Error {
             code: "no-thread".into(),
             message: "There is no thread t-1.".into(),
+            request: None,
         },
         true,
     );
@@ -830,6 +832,7 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
         let _ = late.send(events::Event::Agent(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
+            request: None,
         }));
     });
 
@@ -1003,6 +1006,7 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
         let _ = late.send(events::Event::Agent(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
+            request: None,
         }));
     });
 
@@ -1085,6 +1089,7 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
         let _ = late.send(events::Event::Agent(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
+            request: None,
         }));
     });
 
@@ -1127,6 +1132,7 @@ fn run_with_deadline<F>(
         let _ = late.send(events::Event::Agent(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
+            request: None,
         }));
     });
     futures::executor::block_on(async {
@@ -1348,7 +1354,7 @@ fn surface_client_reports_error_when_stop_sent_while_disconnected() {
 
     let mut got = None;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
-        if let AgentEvent::Error { code, message } = ev {
+        if let AgentEvent::Error { code, message, .. } = ev {
             got = Some((code, message));
             return true;
         }
@@ -2247,6 +2253,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         AgentEvent::Error {
             code: "no-request".into(),
             message: "No such request.".into(),
+            request: None,
         },
         true,
     );
@@ -2627,6 +2634,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         AgentEvent::Error {
             code: "no-thread".into(),
             message: String::new(),
+            request: None,
         },
         true,
     );
@@ -2647,6 +2655,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         AgentEvent::Error {
             code: "harness-error".into(),
             message: "boom".into(),
+            request: None,
         },
         true,
     );
@@ -3555,6 +3564,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         AgentEvent::Error {
             code: "invalid-effort".into(),
             message: "x".into(),
+            request: None,
         },
         true,
     );
@@ -3566,6 +3576,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         AgentEvent::Error {
             code: "invalid-model".into(),
             message: "x".into(),
+            request: None,
         },
         true,
     );
@@ -3826,6 +3837,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         AgentEvent::Error {
             code: "harness-error".into(),
             message: "boom".into(),
+            request: None,
         },
         true,
     );

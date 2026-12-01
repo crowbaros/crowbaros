@@ -1006,6 +1006,7 @@ fn opening_the_picker_again_asks_again_for_what_could_not_be_had() {
     let _ = ctrl.handle_event(AgentEvent::Error {
         code: "harness".into(),
         message: "The harness did not answer.".into(),
+        request: None,
     });
     assert!(ctrl.state().modes_error.is_some());
     // While the picker stays up it shows what went wrong and asks no more.
@@ -1209,12 +1210,49 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     let err_effects = ctrl.handle_event(AgentEvent::Error {
         code: "working".into(),
         message: "already working".into(),
+        request: None,
     });
     assert!(err_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target }
             if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
     )));
+
+    // Re-picking Allowance on an already-allowed thread must NOT stick in
+    // `pending_clipboard_allowance` if Fulcrum coalesces the no-op grant.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-real".into(),
+        kind: "clipboard".into(),
+        target: None,
+    }]));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Allowance,
+    )));
+    // Fulcrum sends no SharesChanged (coalesced), then later revokes (SharesChanged([])).
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    assert_eq!(
+        ctrl.current_clipboard_share(),
+        ClipboardShareMode::Off,
+        "re-picking Allowance on an already-allowed thread must not leave a stale pending allowance"
+    );
+
+    // Archiving a thread clears any in-flight `pending_clipboard_allowance` so
+    // it does not leak if the thread is later unarchived/reopened.
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Allowance,
+    )));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
+    let archive_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Archive));
+    assert!(archive_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-real" && kind.is_none() && target.is_none()
+    )));
+    assert_eq!(
+        ctrl.current_clipboard_share(),
+        ClipboardShareMode::Off,
+        "archiving a thread must clear pending_clipboard_allowance"
+    );
 }
 
 #[test]
@@ -1327,6 +1365,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     let race_effects = ctrl.handle_event(AgentEvent::Error {
         code: "no-request".into(),
         message: "That share request no longer waits.".into(),
+        request: Some("sh-race".into()),
     });
     assert!(race_effects.iter().any(|e| matches!(
         e,
@@ -1334,8 +1373,23 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
     )));
 
-    // An ordinary permission card's `no-request` error must NOT revoke a
-    // separate Share card's grant queued behind it.
+    // Share card clicked FIRST (slow path via Fulcrum worker), permission card
+    // clicked SECOND (fast path directly to Lever): when the permission card's
+    // `no-request` arrives first, OR an unrelated composer `not-shared` arrives,
+    // neither may revoke or remove the Share card's pending grant.
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-second".into(),
+            kind: "clipboard".into(),
+            target: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
     let _ = ctrl.handle_event(AgentEvent::Request {
         thread: "t-clip".into(),
         turn: 1,
@@ -1356,33 +1410,43 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             sending: None,
         },
     });
-    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
-        thread: "t-clip".into(),
-        turn: 1,
-        request: ShareRequest {
-            id: "sh-second".into(),
-            kind: "clipboard".into(),
-            target: None,
-            state: RequestState::Waiting,
-            answer: None,
-            sending: None,
-            error: None,
-        },
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-second".into(),
+        answer: "once".into(),
     });
     let _ = ctrl.handle_intent(AgentIntent::AnswerRequest {
         request: "req-perm".into(),
         answer: "once".into(),
     });
-    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
-        request: "sh-second".into(),
-        answer: "once".into(),
-    });
+    // Permission card error (request: None) arrives BEFORE Share card settles.
     let perm_err = ctrl.handle_event(AgentEvent::Error {
         code: "no-request".into(),
         message: "Permission request no longer waits.".into(),
+        request: None,
     });
     assert!(
         !perm_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
-        "permission card no-request must not revoke a queued Share card's grant"
+        "out-of-order permission card no-request must not revoke a Share card's grant"
+    );
+    // Unrelated composer `not-shared` error (request: None) must NOT remove `sh-second`.
+    let send_err = ctrl.handle_event(AgentEvent::Error {
+        code: "not-shared".into(),
+        message: "Fulcrum has no active clipboard share for this message.".into(),
+        request: None,
+    });
+    assert!(!send_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })));
+    // Now `sh-second` itself fails with its own exact request ID -> MUST revoke!
+    let exact_err = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "That share request no longer waits.".into(),
+        request: Some("sh-second".into()),
+    });
+    assert!(
+        exact_err.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare { thread, kind, target }
+                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+        )),
+        "exact request-id match must still revoke sh-second after unrelated errors"
     );
 }

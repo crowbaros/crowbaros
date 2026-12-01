@@ -155,7 +155,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireReply::ProjectMade { thread, cwd, created } => Some(LeverMessage::ProjectMade { thread, cwd, created }),
             WireReply::Dirs(listing) => Some(LeverMessage::Dirs(listing)),
             WireReply::Ok => Some(LeverMessage::Ok),
-            WireReply::Error { code, message } => Some(LeverMessage::Error { code, message }),
+            WireReply::Error { code, message, request } => Some(LeverMessage::Error { code, message, request }),
             WireReply::McpResult { .. } | WireReply::Unknown => None,
         },
         ServerMessage::Event(event) => match event {

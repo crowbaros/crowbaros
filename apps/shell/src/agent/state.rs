@@ -1322,7 +1322,7 @@ impl AgentState {
                 self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
                 true
             }
-            AgentEvent::Error { code, message } => {
+            AgentEvent::Error { code, message, .. } => {
                 self.loading = false;
                 self.sending = false;
                 for turn in &mut self.turns {

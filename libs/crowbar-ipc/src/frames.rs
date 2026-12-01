@@ -401,7 +401,6 @@ fn write_all_before(stream: &mut UnixStream, buf: &[u8], deadline: Instant) -> R
 /// next call without losing frame alignment.
 pub struct FramedStream {
     stream: UnixStream,
-    max_frame: usize,
     decoder: FrameDecoder,
 }
 
@@ -411,7 +410,6 @@ impl FramedStream {
         let stream = connect_sys::connect_before(path, deadline)?;
         Ok(Self {
             stream,
-            max_frame,
             decoder: FrameDecoder::new(max_frame),
         })
     }
@@ -424,7 +422,6 @@ impl FramedStream {
     pub fn from_stream(stream: UnixStream, max_frame: usize) -> Self {
         Self {
             stream,
-            max_frame,
             decoder: FrameDecoder::new(max_frame),
         }
     }
@@ -494,9 +491,6 @@ impl FramedStream {
 
     /// Reads and deserializes one JSON frame using the stream's current timeout settings.
     pub fn read_frame<T: DeserializeOwned>(&mut self) -> Result<T, FrameError> {
-        if self.decoder.is_empty() {
-            return read_frame(&mut self.stream, self.max_frame);
-        }
         let mut chunk = [0u8; 8192];
         loop {
             if let Some(body) = self.decoder.next_frame()? {
@@ -704,6 +698,34 @@ mod tests {
             .read_frame_before(Instant::now() + Duration::from_secs(2))
             .expect("subsequent frame stays aligned");
         assert_eq!(second, json!({ "reply": "next", "n": 2 }));
+        sender.join().unwrap();
+    }
+
+    #[test]
+    fn framed_stream_blocking_read_frame_preserves_partial_frame_across_timeout() {
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        reader.set_read_timeout(Some(Duration::from_millis(30))).unwrap();
+        let mut client = FramedStream::from_stream(reader, 1024);
+        let frame = encode_frame(&json!({ "reply": "blocking", "ok": true }));
+        let split = 7;
+
+        let sender = std::thread::spawn(move || {
+            writer.write_all(&frame[..split]).unwrap();
+            std::thread::sleep(Duration::from_millis(80));
+            writer.write_all(&frame[split..]).unwrap();
+        });
+
+        let first = client.read_frame::<Value>();
+        assert!(
+            matches!(first, Err(FrameError::TimedOut)),
+            "expected timeout: {first:?}"
+        );
+
+        client.stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let resumed: Value = client
+            .read_frame()
+            .expect("blocking read_frame must preserve partial bytes across SO_RCVTIMEO timeout");
+        assert_eq!(resumed, json!({ "reply": "blocking", "ok": true }));
         sender.join().unwrap();
     }
 }

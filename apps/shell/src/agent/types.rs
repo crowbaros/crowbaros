@@ -707,6 +707,7 @@ pub enum LeverMessage {
     Error {
         code: String,
         message: String,
+        request: Option<String>,
     },
     Message {
         thread: String,
@@ -1003,6 +1004,7 @@ pub enum AgentEvent {
     Error {
         code: String,
         message: String,
+        request: Option<String>,
     },
 }
 
@@ -1121,7 +1123,7 @@ impl LeverMessage {
             LeverMessage::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
             LeverMessage::Failed { thread, turn, message } => Some(AgentEvent::Failed { thread, turn, message }),
             LeverMessage::Interrupted { thread, turn } => Some(AgentEvent::Interrupted { thread, turn }),
-            LeverMessage::Error { code, message } => Some(AgentEvent::Error { code, message }),
+            LeverMessage::Error { code, message, request } => Some(AgentEvent::Error { code, message, request }),
             LeverMessage::Ok => None,
         }
     }

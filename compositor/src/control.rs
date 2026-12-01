@@ -257,13 +257,19 @@ impl State {
     }
 
     pub(crate) fn control_ready(&mut self, id: u64, readiness: Readiness) {
+        let pending_read = self.agent_has_pending_read(id);
         let mut close = readiness.hung_up && !readiness.readable;
         if let Some(connection) = self.controls.connections.get_mut(&id) {
             let mut buffer = [0u8; 4096];
             loop {
                 if connection.input.len() >= MAX_FRAME * 4 {
-                    log::warning!("closed a control connection: unread input exceeded {}", MAX_FRAME * 4);
-                    close = true;
+                    if pending_read {
+                        log::warning!(
+                            "closed a control connection: unread input exceeded {} while a share read was pending",
+                            MAX_FRAME * 4
+                        );
+                        close = true;
+                    }
                     break;
                 }
                 match connection.stream.read(&mut buffer) {

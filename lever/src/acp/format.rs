@@ -387,9 +387,10 @@ pub(super) fn content_block_text(block: &ContentBlock) -> Option<String> {
 }
 
 /// Extracts replayed user-message text during ACP `session/load` while
-/// excluding Lever's assistant-only blocks (desktop context, attached Shares)
-/// and stripping any `<shared-clipboard>` / `<shared-primary-selection>` fences
-/// so raw clipboard or selection contents never enter Lever's SQLite database.
+/// excluding Lever's assistant-only blocks (desktop context, attached Shares).
+/// Share fences (`<shared-clipboard>` / `<shared-selection>`) are stripped
+/// once on the fully assembled turn message in `HistoryBuilder::finish` so a
+/// fence split across multiple chunks cannot leave payload text behind.
 pub(super) fn user_message_chunk_text(block: &ContentBlock) -> Option<String> {
     match block {
         ContentBlock::Text(text) => {
@@ -401,8 +402,7 @@ pub(super) fn user_message_chunk_text(block: &ContentBlock) -> Option<String> {
             if assistant_only {
                 return None;
             }
-            let cleaned = crate::fulcrum::strip_share_fences(&text.text);
-            (!cleaned.is_empty()).then_some(cleaned)
+            (!text.text.is_empty()).then(|| text.text.clone())
         }
         ContentBlock::ResourceLink(link) => Some(format!("[resource: {}]", link.name)),
         _ => None,

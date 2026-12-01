@@ -176,6 +176,13 @@ pub(super) struct PendingDelete {
     pub(super) warning: Option<String>,
 }
 
+/// Classification state for a harness tool call identified as a Share read.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ShareActState {
+    pub(super) kind: &'static str,
+    pub(super) audit_consumed: bool,
+}
+
 #[derive(Default)]
 pub(super) struct TurnTracker {
     pub(super) working_turns: HashMap<String, WorkingTurn>,
@@ -196,9 +203,14 @@ pub(super) struct TurnTracker {
     /// `(thread_id, kind)` so completed act rows show audit metadata without
     /// ever storing raw clipboard text in SQLite.
     pub(super) share_audits: HashMap<(String, String), VecDeque<ShareAudit>>,
-    /// Maps `(thread_id, harness_call_id)` to `"clipboard"` / `"selection"` so
-    /// follow-up `ToolCallUpdate`s that omit `title` are still sanitized.
-    pub(super) share_act_calls: HashMap<(String, String), &'static str>,
+    /// Maps `(thread_id, harness_call_id)` to Share classification and whether
+    /// its `ShareAudit` has already been consumed, so late `ToolCallUpdate`s
+    /// never leak raw output, wipe saved audits, or steal another call's audit.
+    pub(super) share_act_calls: HashMap<(String, String), ShareActState>,
+    /// Acts already seen with a concrete non-share title while no share audit
+    /// was pending, so follow-up `title: None` updates on unrelated acts keep
+    /// their detail even if a share read runs concurrently.
+    pub(super) known_non_share_acts: HashSet<(String, String)>,
     pub(super) pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
     /// mapped to the last turn number that ran on the pre-move session. The
@@ -302,9 +314,14 @@ impl TurnTracker {
         audit
     }
 
+    pub(super) fn clear_pending_share_audits_for_thread(&mut self, thread_id: &str) {
+        self.share_audits.retain(|(tid, _), _| tid != thread_id);
+    }
+
     pub(super) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
         self.share_act_calls.retain(|(tid, _), _| tid != thread_id);
+        self.known_non_share_acts.retain(|(tid, _)| tid != thread_id);
     }
 
     pub(super) fn has_pending_steer(&self, thread_id: &str) -> bool {
@@ -1056,6 +1073,11 @@ impl Service {
         error: Option<&str>,
         log: &mut Log,
     ) {
+        // Drop any unconsumed MCP share audits when the turn finishes so a
+        // failed or unreported share call cannot hold detail withholding open
+        // into later turns, while keeping `share_act_calls` intact for late
+        // updates until the thread is archived or deleted.
+        self.turns.clear_pending_share_audits_for_thread(thread_id);
         // What waits behind a turn that ended done or failed goes next. After
         // a Stop or an interruption it waits for the person.
         if matches!(state, "done" | "failed") && self.has_queued(thread_id) {

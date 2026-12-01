@@ -1238,3 +1238,44 @@ fn history_builder_excludes_assistant_share_blocks_and_retroactively_clears_shar
         "retroactive share-tool identification must clear earlier raw detail"
     );
 }
+
+#[test]
+fn history_builder_strips_share_fence_split_across_multiple_user_chunks() {
+    let dialect = OpenCodeAcpDialect::default();
+    let mut hb = HistoryBuilder::new();
+    // Chunk 1: opening fence only (no closing tag yet).
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m-split",
+            "content": { "type": "text", "text": "<shared-clipboard>\n" }
+        }),
+        &dialect,
+    );
+    // Chunk 2: secret payload without tags.
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m-split",
+            "content": { "type": "text", "text": "SPLIT_CHUNK_SECRET_PAYLOAD\n" }
+        }),
+        &dialect,
+    );
+    // Chunk 3: closing fence followed by the person's real message.
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m-split",
+            "content": { "type": "text", "text": "</shared-clipboard>\n\nSummarize this please." }
+        }),
+        &dialect,
+    );
+
+    let (history, _, _) = hb.finish(None, None);
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.turns[0].message, "Summarize this please.");
+    assert!(
+        !history.turns[0].message.contains("SPLIT_CHUNK_SECRET_PAYLOAD"),
+        "split-chunk share fence must never leave raw payload in imported message"
+    );
+}

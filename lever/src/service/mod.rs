@@ -46,6 +46,11 @@ pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the harness says nothing in a turn it began itself before Lever
 /// takes that turn as done. ACP gives such a turn no end of its own.
 pub const DEFAULT_WAKE_QUIET: Duration = Duration::from_secs(10);
+/// Minimum interval between background reconnect attempts to Fulcrum's agent
+/// socket when Lever started ahead of Fulcrum or dropped the socket fail-closed.
+const FULCRUM_RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
+/// Short timeout for non-critical proactive reconnect attempts to Fulcrum.
+const FULCRUM_RECONNECT_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub struct Service {
     store: Store,
@@ -175,6 +180,20 @@ impl Service {
             || self.harness.as_ref().is_some_and(|h| h.probing_models())
     }
 
+    /// Attempts to re-establish Lever's persistent Agent socket to Fulcrum
+    /// when configured and currently disconnected.
+    pub(super) fn maybe_reconnect_fulcrum(&mut self, force: bool) {
+        if let Some(client) = self.fulcrum.as_mut() {
+            client.reconnect_if_needed(FULCRUM_RECONNECT_TIMEOUT, FULCRUM_RECONNECT_INTERVAL, force);
+        }
+    }
+
+    fn next_fulcrum_reconnect(&self) -> Option<Duration> {
+        self.fulcrum
+            .as_ref()
+            .and_then(|c| c.next_reconnect_wait(FULCRUM_RECONNECT_INTERVAL))
+    }
+
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
     /// nothing but its peers and its harness.
     pub fn poll_timeout_ms(&self) -> libc::c_int {
@@ -197,6 +216,7 @@ impl Service {
         let discovery = self.discovery.next_wait(Instant::now());
         let share_timeout = self.next_share_request_timeout();
         let capture_expiry = self.next_capture_expiry();
+        let fulcrum_reconnect = self.next_fulcrum_reconnect();
         match [
             self.idle_remaining(),
             retry,
@@ -205,6 +225,7 @@ impl Service {
             discovery,
             share_timeout,
             capture_expiry,
+            fulcrum_reconnect,
         ]
         .into_iter()
         .flatten()
@@ -232,6 +253,7 @@ impl Service {
     /// the harness if no thread has worked for `idle_timeout`.
     pub fn on_wake(&mut self, log: &mut Log) -> Effects {
         sys::reap_orphans(self.harness.as_ref().and_then(|h| h.pid()));
+        self.maybe_reconnect_fulcrum(false);
         self.give_up_unanswered_live_list(log);
         if self.discovery.take_due(Instant::now()) {
             self.trigger_discovery(log);

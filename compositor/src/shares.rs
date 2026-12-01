@@ -267,10 +267,10 @@ impl State {
     ///
     /// Only real physical presses (`pressed == true`) on a visible Agent's
     /// surface — excluding bare modifier keys — authorize a single upcoming
-    /// `grant_share`. Synthetic Agent input always invalidates any pending
-    /// human-input verification, and releases never create one (so releasing
-    /// `Super` after `Super+Space` or releasing a drag from another window
-    /// cannot open a grant window).
+    /// `grant_share`. Synthetic Agent input targeting the Agent's surface
+    /// invalidates any pending human-input verification, and releases never
+    /// create one (so releasing `Super` after `Super+Space` or releasing a drag
+    /// from another window cannot open a grant window).
     pub(crate) fn note_seat_input(
         &mut self,
         source: InputSource,
@@ -1117,37 +1117,38 @@ fn decode_and_bound_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let pixel_count = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(|| "clipboard PNG size overflow".to_string())?;
+    let expected = match frame.color_type {
+        png::ColorType::Rgba => pixel_count
+            .checked_mul(4)
+            .ok_or_else(|| "clipboard PNG size overflow".to_string())?,
+        png::ColorType::GrayscaleAlpha => pixel_count
+            .checked_mul(2)
+            .ok_or_else(|| "clipboard PNG size overflow".to_string())?,
+        _ => return Err("clipboard PNG could not be normalized to RGBA8".to_string()),
+    };
+    if frame.buffer_size() < expected {
+        return Err("clipboard PNG frame is truncated".to_string());
+    }
+
+    let longest = width.max(height);
+    if longest <= MAX_IMAGE_EDGE && bytes.len() <= CLIPBOARD_IMAGE_CAP {
+        return Ok(bytes.to_vec());
+    }
+
     let rgba = match frame.color_type {
         png::ColorType::Rgba => {
-            let expected = pixel_count
-                .checked_mul(4)
-                .ok_or_else(|| "clipboard PNG size overflow".to_string())?;
-            if frame.buffer_size() < expected {
-                return Err("clipboard PNG RGBA frame is truncated".to_string());
-            }
             decoded.truncate(expected);
             decoded
         }
         png::ColorType::GrayscaleAlpha => {
-            let expected = pixel_count
-                .checked_mul(2)
-                .ok_or_else(|| "clipboard PNG size overflow".to_string())?;
-            if frame.buffer_size() < expected {
-                return Err("clipboard PNG grayscale frame is truncated".to_string());
-            }
             let mut expanded = Vec::with_capacity(pixel_count * 4);
             for &[g, a] in decoded[..expected].as_chunks::<2>().0 {
                 expanded.extend_from_slice(&[g, g, g, a]);
             }
             expanded
         }
-        _ => return Err("clipboard PNG could not be normalized to RGBA8".to_string()),
+        _ => unreachable!(),
     };
-
-    let longest = width.max(height);
-    if longest <= MAX_IMAGE_EDGE && bytes.len() <= CLIPBOARD_IMAGE_CAP {
-        return Ok(bytes.to_vec());
-    }
 
     let (dst_w, dst_h, out_rgba) = if longest > MAX_IMAGE_EDGE {
         let (nw, nh) = scaled_dimensions(width, height, MAX_IMAGE_EDGE);

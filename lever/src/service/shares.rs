@@ -3,7 +3,11 @@
 //! (ADR 0044).
 
 use super::Service;
-use super::wire::{Broadcast, PeerReply, RequestOutcome, error_outcome, share_request_event_json, to_wire, unix_now};
+use super::turns::ShareActState;
+use super::wire::{
+    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, share_request_event_json, to_wire,
+    unix_now,
+};
 use crate::fulcrum::{self, ClipboardPayload, FulcrumError, SelectionPayload};
 use crate::harness::PromptImage;
 use crate::log::Log;
@@ -530,9 +534,10 @@ impl Service {
             return error_outcome("invalid-request", "Expected a string answer field.");
         };
         if !matches!(answer, "once" | "allowance" | "no") {
-            return error_outcome(
+            return error_outcome_for_request(
                 "invalid-answer",
                 &format!("Share requests offer once, allowance, or no, not {answer}."),
+                request_id,
             );
         }
         let Some((tool, kind, turn)) = self
@@ -542,7 +547,7 @@ impl Service {
             .filter(|w| w.thread_id == thread_id)
             .map(|w| (w.tool.clone(), w.kind.clone(), w.turn))
         else {
-            return error_outcome("no-request", "That share request no longer waits.");
+            return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
         };
 
         if answer == "no" {
@@ -596,9 +601,10 @@ impl Service {
                     }],
                 }
             }
-            Err(FulcrumError::NotShared) => error_outcome(
+            Err(FulcrumError::NotShared) => error_outcome_for_request(
                 "not-shared",
                 "Fulcrum has no active share for this thread; approve it in the Agent's surface first.",
+                request_id,
             ),
             Err(FulcrumError::Locked) => {
                 let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
@@ -614,7 +620,7 @@ impl Service {
                 });
                 let mut record = waiting.record;
                 record.state = "withdrawn".to_string();
-                let mut outcome = error_outcome("locked", "The desktop is locked.");
+                let mut outcome = error_outcome_for_request("locked", "The desktop is locked.", request_id);
                 outcome.broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: share_request_event_json(thread_id, turn, &record),
@@ -630,7 +636,7 @@ impl Service {
                 });
                 let mut record = waiting.record;
                 record.state = "withdrawn".to_string();
-                let mut outcome = error_outcome("unavailable", &msg);
+                let mut outcome = error_outcome_for_request("unavailable", &msg, request_id);
                 outcome.broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: share_request_event_json(thread_id, turn, &record),
@@ -770,10 +776,20 @@ impl Service {
 
     /// Sanitizes an act's `detail` before persisting to SQLite so raw clipboard
     /// or primary selection contents returned by MCP can never enter the database
-    /// or its WAL. Keeps share-tool classification across late post-completion
-    /// updates until the thread is archived or deleted, and withholds detail on
-    /// placeholder-titled acts while an unconsumed MCP share audit is pending on
-    /// the thread so raw output cannot land in SQLite before the title arrives.
+    /// or its WAL.
+    ///
+    /// - Acts identified as share tools (by title or prior call ID) never persist
+    ///   raw detail: on their first `done` transition they consume one queued
+    ///   `ShareAudit` JSON record, and any late post-completion updates keep that
+    ///   saved audit untouched (`(None, false)`).
+    /// - Unrelated acts that already established a concrete non-share title while
+    ///   no share audit was pending keep and update their detail normally even on
+    ///   subsequent `title: None` updates.
+    /// - Unknown acts arriving while an unconsumed MCP share audit is pending on
+    ///   the thread have their raw detail withheld (`(None, false)`) without
+    ///   erasing any existing detail, so raw clipboard output cannot land in
+    ///   SQLite under an arbitrary display title before the share title arrives.
+    ///
     /// Returns `(safe_detail, replace_detail)`.
     pub(super) fn sanitize_share_act_detail(
         &mut self,
@@ -786,32 +802,51 @@ impl Service {
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
         let detected = title
             .and_then(fulcrum::share_tool_kind)
-            .or_else(|| self.turns.share_act_calls.get(&call_key).copied());
+            .or_else(|| self.turns.share_act_calls.get(&call_key).map(|s| s.kind));
         let Some(kind) = detected else {
-            let is_placeholder_title = title.is_none_or(|t| {
-                let trimmed = t.trim();
-                trimmed.is_empty()
-                    || trimmed.eq_ignore_ascii_case("tool")
-                    || trimmed.eq_ignore_ascii_case("act")
-                    || trimmed.eq_ignore_ascii_case("mcp")
-            });
-            if is_placeholder_title && self.turns.has_pending_share_audit(thread_id) {
-                return (None, true);
+            if self.turns.known_non_share_acts.contains(&call_key) {
+                return (raw_detail.map(str::to_string), false);
+            }
+            if self.turns.has_pending_share_audit(thread_id) {
+                return (None, false);
+            }
+            if let Some(t) = title
+                && !is_placeholder_act_title(t)
+            {
+                self.turns.known_non_share_acts.insert(call_key);
             }
             return (raw_detail.map(str::to_string), false);
         };
-        // Keep classified through any late post-completion updates (cleared on
-        // thread archive/delete via `clear_share_audits_for_thread`).
-        self.turns.share_act_calls.insert(call_key, kind);
-        let detail = if state == Some("done") {
-            self.turns
+        self.turns.known_non_share_acts.remove(&call_key);
+        let entry = self.turns.share_act_calls.entry(call_key).or_insert(ShareActState {
+            kind,
+            audit_consumed: false,
+        });
+        entry.kind = kind;
+        if entry.audit_consumed {
+            // Preserve the already-saved `ShareAudit` row, drop any raw output,
+            // and never steal a later share call's audit.
+            return (None, false);
+        }
+        if state == Some("done") {
+            entry.audit_consumed = true;
+            let detail = self
+                .turns
                 .take_share_audit(thread_id, kind)
-                .and_then(|audit| serde_json::to_string(&audit).ok())
+                .and_then(|audit| serde_json::to_string(&audit).ok());
+            (detail, true)
         } else {
-            None
-        };
-        (detail, true)
+            (None, true)
+        }
     }
+}
+
+fn is_placeholder_act_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("tool")
+        || trimmed.eq_ignore_ascii_case("act")
+        || trimmed.eq_ignore_ascii_case("mcp")
 }
 
 fn volatile_capture_dirs(xdg_runtime_dir: Option<&std::ffi::OsStr>) -> (PathBuf, PathBuf) {

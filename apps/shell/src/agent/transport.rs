@@ -295,17 +295,23 @@ pub(super) fn start_with_stream_clone(
                 }
             };
             if !matches!(write_outcome, Some(Ok(()))) {
+                let share_request = match request {
+                    ClientRequest::AnswerShare { request, .. } => Some(request),
+                    _ => None,
+                };
                 match op {
                     "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" => {
                         let _ = events_for_cmds.send(Event::Agent(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "The Agent is not reachable right now.".into(),
+                            request: None,
                         }));
                     }
                     "stop" => {
                         let _ = events_for_cmds.send(Event::Agent(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "Could not send Stop — the Agent is not reachable right now.".into(),
+                            request: None,
                         }));
                     }
                     "answer" | "answer-share" | "set-mode" | "set-default-mode" | "set-free-models" | "models"
@@ -313,6 +319,7 @@ pub(super) fn start_with_stream_clone(
                         let _ = events_for_cmds.send(Event::Agent(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "The Agent is not reachable right now.".into(),
+                            request: share_request,
                         }));
                     }
                     _ => {}
@@ -575,7 +582,7 @@ fn resume_thread_before(
     match parsed {
         Some(LeverMessage::Resumed(r)) => Ok(ResumeOutcome::Resumed(r)),
         Some(LeverMessage::Error { code, .. }) if code == "no-thread" => Ok(ResumeOutcome::NotFound),
-        Some(LeverMessage::Error { code, message }) => {
+        Some(LeverMessage::Error { code, message, .. }) => {
             log::warn!("Lever could not resume thread {thread_id} ({code}): {message}");
             Ok(ResumeOutcome::RecoverableError(bootstrap_error_copy(&code, &message)))
         }
@@ -699,7 +706,7 @@ fn connect_and_bootstrap(
                     }
                 }
             }
-            Some(LeverMessage::Error { code, message }) => {
+            Some(LeverMessage::Error { code, message, .. }) => {
                 resume_error = Some(bootstrap_error_copy(&code, &message));
             }
             other => {

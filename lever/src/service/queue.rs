@@ -87,7 +87,8 @@ impl Service {
         // is not taken and falls back to the queue, ambient context is computed
         // freshly at drain time from `from_surface`, while explicit one-shot
         // shares stay bound to the send-time attachment in memory.
-        let has_explicit_shares = !is_person && !shares.is_empty();
+        let has_explicit_shares =
+            attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty();
         let queued = match self.store.insert_queued(
             thread_id,
             turn,
@@ -455,7 +456,7 @@ impl Service {
                 None if queued.had_shares => Some(AttachedSharePayload {
                     thread_id: thread_id.clone(),
                     prompt: Some(
-                        "[Note: the clipboard attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or call read_clipboard if you still need it.]"
+                        "[Note: the share attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or use a share tool if you still need it.]"
                             .to_string(),
                     ),
                     images: Vec::new(),
