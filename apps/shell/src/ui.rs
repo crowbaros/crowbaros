@@ -317,8 +317,8 @@ pub struct Model {
     pub agent_window: Option<WindowHandle<drawer::AgentSurface>>,
     /// Where the Agent's surface shows, and how wide.
     pub drawer_place: drawer::DrawerPlace,
-    /// The file the place is kept in. None keeps it nowhere.
-    pub drawer_place_file: Option<PathBuf>,
+    /// Where the place is kept between one summon and the next.
+    pub drawer_place_keeper: drawer::PlaceKeeper,
     /// The floating Agent mark shown over a fullscreen window.
     pub mark_overlay: Option<(WindowHandle<chrome::MarkOverlay>, String)>,
     /// Unified MVU controller for the Agent's surface and mark.
@@ -370,7 +370,7 @@ impl Model {
             lock: None,
             agent_window: None,
             drawer_place: drawer::DrawerPlace::default(),
-            drawer_place_file: None,
+            drawer_place_keeper: drawer::PlaceKeeper::Nowhere,
             mark_overlay: None,
             agent,
             agent_tx,

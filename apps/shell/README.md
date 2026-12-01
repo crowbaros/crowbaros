@@ -115,10 +115,13 @@ historical behavior evidence, not a current Fedora workflow.
   moves it back. What the surface shows stays through the move, and the
   surface does not move while the project form is open. The widest the
   drawer goes is from its display as it is now, so a display that changed
-  its size keeps the drawer on it. The shell
-  keeps the width, as a part of the display's, and whether the surface is a
-  window, beside the active thread in its runtime directory, so they outlast
-  the shell and not a restart of the machine. Summoned again, the surface
+  its size keeps the drawer on it. The width,
+  as a part of the display's, and whether the surface is a window are kept
+  with the person's other preferences, in `~/.config/crowbaros/drawer.json`,
+  which Base's launcher service writes and reads for the shell
+  (`save_drawer_place`, `drawer_place`), so they outlast a restart of the
+  machine. In a same-user session with no launcher service the shell keeps
+  them in its runtime directory. Summoned again, the surface
   comes up as it was left: the drawer at that width, or the window. From 760
   pixels wide, in either, the list of threads shows beside the thread. The compositor tells the shell of
   each gesture, with the display and whether the keyboard is in the drawer,

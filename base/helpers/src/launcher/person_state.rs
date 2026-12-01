@@ -36,16 +36,55 @@ pub(super) fn preferences(home: &Path, uid: u32, filename: &str) -> Result<Optio
     serde_json::from_slice(&data).map(Some).map_err(|e| e.to_string())
 }
 
+/// The name the place of the Agent's surface is saved under.
+const DRAWER_PLACE: &str = "drawer.json";
+
+/// Where the person left the Agent's surface, for the shell: the drawer's
+/// width as a part of its display's, and whether the surface is a window.
+/// None when none is saved.
+pub(super) fn drawer_place(home: &Path, uid: u32) -> Result<Option<Value>, String> {
+    preferences(home, uid, DRAWER_PLACE)
+}
+
+/// Saves where the person left the Agent's surface, in the person's own
+/// folder under a fixed name. The shell says only a width, as a part of the
+/// display's from 0.05 to 1 or none, and whether the surface is a window:
+/// nothing it says names a file. No symbolic link is followed on the way.
+pub(super) fn save_drawer_place(person: &Account, fraction: Option<f64>, popped: bool) -> Result<Value, String> {
+    if fraction.is_some_and(|part| !part.is_finite() || !(0.05..=1.0).contains(&part)) {
+        return Err("The width must be a part of the display's from 0.05 to 1".into());
+    }
+    std::fs::create_dir_all(person.dir.join(".config/crowbaros")).map_err(|e| e.to_string())?;
+    let folder = person_folder(&person.dir).map_err(|e| e.to_string())?;
+    // Through the folder's own descriptor, so the file lands in the folder
+    // that was opened and no other.
+    let path = PathBuf::from(format!("/proc/self/fd/{}/{DRAWER_PLACE}", folder.as_raw_fd()));
+    let body = json!({"fraction": fraction, "popped": popped}).to_string();
+    let options = crowbar_fs::WriteOptions {
+        refuse_symlink_ancestors: false,
+        ..crowbar_fs::WriteOptions::private()
+    };
+    crowbar_fs::write_atomic(&path, body.as_bytes(), options).map_err(|e| e.to_string())?;
+    Ok(json!({"ok": true}))
+}
+
+/// The person's folder for CrowbarOS's settings, opened through directory
+/// descriptors, following no symlinks from the home down.
+fn person_folder(home: &Path) -> io::Result<std::os::fd::OwnedFd> {
+    let home = home.to_str().ok_or_else(|| io::Error::other("The home is not UTF-8"))?;
+    let mut directory = sys::open_at(libc::AT_FDCWD, home, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    for name in [".config", "crowbaros"] {
+        directory = sys::open_at(directory.as_raw_fd(), name, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    }
+    Ok(directory)
+}
+
 /// Opens a fixed file through directory descriptors, following no symlinks.
 /// A request never chooses this filename. O_NONBLOCK lets us reject a FIFO
 /// without waiting for its writer.
 fn person_file(home: &Path, uid: u32, filename: &str) -> Result<Option<File>, String> {
     let found = (|| -> io::Result<File> {
-        let home = home.to_str().ok_or_else(|| io::Error::other("The home is not UTF-8"))?;
-        let mut directory = sys::open_at(libc::AT_FDCWD, home, libc::O_RDONLY | libc::O_DIRECTORY)?;
-        for name in [".config", "crowbaros"] {
-            directory = sys::open_at(directory.as_raw_fd(), name, libc::O_RDONLY | libc::O_DIRECTORY)?;
-        }
+        let directory = person_folder(home)?;
         let file = sys::open_at(directory.as_raw_fd(), filename, libc::O_RDONLY | libc::O_NONBLOCK)?;
         Ok(File::from(file))
     })();
