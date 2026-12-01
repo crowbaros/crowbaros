@@ -1,0 +1,42 @@
+[
+  {
+    "name": "the helper refuses an unexpected home mount",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "declining snapshot creation leaves the inventory unchanged",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the person lists the named read-only snapshot with its creation time",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "declining rollback leaves the boot selection unchanged",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "rollback is staged and the running system keeps its changes",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the system file is restored from the snapshot",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "home edits, additions and deletions survive rollback",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "the restored root sees the original inventory and completed boot selection",
+    "passed": true,
+    "detail": ""
+  }
+]

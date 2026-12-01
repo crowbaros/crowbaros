@@ -1,0 +1,46 @@
+[23:45:24] guest$ getent passwd 1003
+[23:45:24] crowbar:x:1003:1003::/home/crowbar:/bin/bash
+[23:45:24] PASS: the helper refuses an unexpected home mount
+[23:45:24] guest$ echo captured > /var/lib/lab-a5be4820790e
+[23:45:24] 
+[23:45:24] guest$ chpst -u crowbar:crowbar sh -ec 'mkdir /home/crowbar/lab-a5be4820790e; echo before > /home/crowbar/lab-a5be4820790e/edited; touch /home/crowbar/lab-a5be4820790e/removed'
+[23:45:24] 
+[23:45:25] guest$ chpst -u crowbar:crowbar sudo -n -- /usr/local/bin/crowbar-snapshots list
+[23:45:25] {"pending":null,"snapshots":[]}
+[23:45:25] PASS: declining snapshot creation leaves the inventory unchanged
+[23:45:25] guest$ printf '%s\n' yes | script -qec '/usr/local/bin/crowbar-snapshots create lab-a5be4820790e' /dev/null
+[23:45:25] yes
+Create read-only system snapshot 'lab-a5be4820790e'?
+Your home and personal files will stay as they are.
+Type yes to confirm, or press Enter to cancel.
+[23:45:25] guest$ chpst -u crowbar:crowbar sudo -n -- /usr/local/bin/crowbar-snapshots list
+[23:45:26] {"pending":null,"snapshots":[{"created":"2026-12-01 23:45:24 +0000","exclusive_bytes":16384,"label":"lab-a5be4820790e"}]}
+[23:45:26] PASS: the person lists the named read-only snapshot with its creation time
+[23:45:26] guest$ echo later > /var/lib/lab-a5be4820790e
+[23:45:26] 
+[23:45:26] guest$ chpst -u crowbar:crowbar sh -ec 'echo personal > /home/crowbar/lab-a5be4820790e/edited; rm /home/crowbar/lab-a5be4820790e/removed; echo new > /home/crowbar/lab-a5be4820790e/added'
+[23:45:26] 
+[23:45:26] guest$ chpst -u crowbar:crowbar sudo -n -- /usr/local/bin/crowbar-snapshots list
+[23:45:26] {"pending":null,"snapshots":[{"created":"2026-12-01 23:45:24 +0000","exclusive_bytes":16384,"label":"lab-a5be4820790e"}]}
+[23:45:26] PASS: declining rollback leaves the boot selection unchanged
+[23:45:26] guest$ printf '%s\n' yes | script -qec '/usr/local/bin/crowbar-snapshots rollback lab-a5be4820790e' /dev/null
+[23:45:27] yes
+Restore system at the next boot from snapshot 'lab-a5be4820790e'?
+Your home and personal files will stay as they are.
+Type yes to confirm, or press Enter to cancel.
+[23:45:27] guest$ chpst -u crowbar:crowbar sudo -n -- /usr/local/bin/crowbar-snapshots list
+[23:45:27] {"pending":"lab-a5be4820790e","snapshots":[{"created":"2026-12-01 23:45:24 +0000","exclusive_bytes":16384,"label":"lab-a5be4820790e"}]}
+[23:45:27] guest$ cat /var/lib/lab-a5be4820790e
+[23:45:27] later
+[23:45:27] PASS: rollback is staged and the running system keeps its changes
+[23:45:27] guest$ cat /proc/sys/kernel/random/boot_id
+[23:45:27] 7c31a507-3495-420e-904e-d1ebe6bc1a38
+[23:45:27] guest$ nohup sh -c 'sleep 1; /usr/bin/reboot' >/dev/null 2>&1 &
+[23:45:27] 
+[23:45:43] guest$ cat /var/lib/lab-a5be4820790e
+[23:45:43] captured
+[23:45:43] PASS: the system file is restored from the snapshot
+[23:45:43] PASS: home edits, additions and deletions survive rollback
+[23:45:43] guest$ chpst -u crowbar:crowbar sudo -n -- /usr/local/bin/crowbar-snapshots list
+[23:45:43] {"pending":null,"snapshots":[{"created":"2026-12-01 23:45:24 +0000","exclusive_bytes":16384,"label":"lab-a5be4820790e"}]}
+[23:45:43] PASS: the restored root sees the original inventory and completed boot selection

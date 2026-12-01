@@ -1,0 +1,17 @@
+[
+  {
+    "name": "system continues unchanged until reboot",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "new EFI selector boots the named snapshot",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "home write made after GUI confirmation survives reboot",
+    "passed": true,
+    "detail": ""
+  }
+]
