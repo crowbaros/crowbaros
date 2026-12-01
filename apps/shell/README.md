@@ -112,7 +112,10 @@ historical behavior evidence, not a current Fedora workflow.
   control, or Ctrl+O, moves the surface into a window of its own, app ID
   `com.crowbaros.Agent`, which the compositor lays out with the person's
   other windows and takes for the Agent's surface; the same control there
-  moves it back. What the surface shows stays through the move. The shell
+  moves it back. What the surface shows stays through the move, and the
+  surface does not move while the project form is open. The widest the
+  drawer goes is from its display as it is now, so a display that changed
+  its size keeps the drawer on it. The shell
   keeps the width, as a part of the display's, and whether the surface is a
   window, beside the active thread in its runtime directory, so they outlast
   the shell and not a restart of the machine. Summoned again, the surface
@@ -322,7 +325,8 @@ historical behavior evidence, not a current Fedora workflow.
   an app may ask for 1 to 30 s. A critical card stays until it is clicked.
   A click dismisses a card. Cards take no keyboard, have no buttons and no
   actions, and keep no history, so a card is never taken for an ask. They
-  sit left of the Agent's surface while it is up. Nothing is shown while the
+  sit left of the drawer while it is up, or over it, at the display's edge,
+  when it is dragged too wide to leave a card room. Nothing is shown while the
   desktop is locked: what arrives then is dropped, and locking takes every
   card down. The shell bounds and cleans the text again, clamps every
   timeout, and takes at most 8 notifications waiting to be drawn; what is over

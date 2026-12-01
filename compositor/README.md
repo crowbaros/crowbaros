@@ -102,7 +102,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   display of the last gesture, and what had the keyboard when the surface
   took it, so that the shell's `unfocus_agent` can give it back. After an
   unlock the surface is up as it was, with the keyboard if it held it.
-  The person can pop the surface out of the drawer. It is then a window of
+  The person can pop the surface out of the drawer
+  ([ADR 0043](../docs/adr/0043-the-shells-window-with-the-agents-app-id-is-the-agents-surface.md)). It is then a window of
   the shell's with the app ID `com.crowbaros.Agent`, laid out with the
   person's other windows, and Fulcrum takes it for the Agent's surface in
   every way above: the gesture says whether it has the keyboard,

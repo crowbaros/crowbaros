@@ -73,16 +73,28 @@ pub struct Place {
     pub right: f32,
 }
 
+/// How wide the drawer is and how wide its display, while the drawer is up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Beside {
+    pub drawer: f32,
+    pub display: f32,
+}
+
 /// Where cards sit, or `None` with none: under the bar, and left of the
-/// Agent's surface when it is `agent` wide.
-pub fn place(cards: &[Card], agent: Option<f32>) -> Option<Place> {
+/// drawer while it is up. A drawer dragged so wide that a card would not
+/// fit beside it has the cards over it, at the display's edge, so a card is
+/// never off the display.
+pub fn place(cards: &[Card], agent: Option<Beside>) -> Option<Place> {
     if cards.is_empty() {
         return None;
     }
     let height = cards.iter().map(card_height).sum::<f32>() + GAP * (cards.len() - 1) as f32;
+    let beside = agent
+        .filter(|at| at.display - at.drawer >= WIDTH + 2. * EDGE)
+        .map_or(0., |at| at.drawer);
     Some(Place {
         height,
-        right: EDGE + agent.unwrap_or(0.),
+        right: EDGE + beside,
     })
 }
 
@@ -282,13 +294,16 @@ pub fn connection_ended(model: &Entity<Model>, cx: &mut App) {
 
 /// How wide the drawer is while it is up. A window of the Agent's own takes
 /// no room from the cards.
-fn agent_width(model: &Entity<Model>, cx: &mut App) -> Option<f32> {
+fn agent_width(model: &Entity<Model>, cx: &mut App) -> Option<Beside> {
     if model.read(cx).drawer_place.popped {
         return None;
     }
     let window = model.read(cx).agent_window?;
     window
-        .update(cx, |_, window, _| f32::from(window.viewport_size().width))
+        .update(cx, |surface, window, _| Beside {
+            drawer: f32::from(window.viewport_size().width),
+            display: surface.display_width,
+        })
         .ok()
 }
 
@@ -344,7 +359,7 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's prelude brings its own `test` attribute.
-    use super::{Card, EDGE, GAP, card_height, lines, place};
+    use super::{Beside, Card, EDGE, GAP, WIDTH, card_height, lines, place};
     use crowbar_ipc::notifications::Urgency;
 
     fn card(summary: &str, body: &str) -> Card {
@@ -386,6 +401,12 @@ mod tests {
         let alone = place(&cards, None).unwrap();
         assert_eq!(alone.right, EDGE);
         assert_eq!(alone.height, card_height(&cards[0]) + card_height(&cards[1]) + GAP);
-        assert_eq!(place(&cards, Some(400.)).unwrap().right, EDGE + 400.);
+        let beside = |drawer: f32| place(&cards, Some(Beside { drawer, display: 1280. })).unwrap().right;
+        assert_eq!(beside(400.), EDGE + 400.);
+        // The widest drawer that leaves a card room beside it.
+        assert_eq!(beside(1280. - WIDTH - 2. * EDGE), EDGE + 1280. - WIDTH - 2. * EDGE);
+        // Wider than that, the cards sit over the drawer: none is off the display.
+        assert_eq!(beside(1280. - WIDTH - 2. * EDGE + 1.), EDGE);
+        assert_eq!(beside(1160.), EDGE);
     }
 }

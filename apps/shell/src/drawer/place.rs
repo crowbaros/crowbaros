@@ -47,6 +47,14 @@ pub fn dragged_width(width_at_press: f32, moved_right: f32) -> f32 {
     width_at_press - moved_right
 }
 
+/// How wide the drawer's display is now: what the window system says of it,
+/// or what the summon said where it says nothing a display could be.
+pub fn display_width_now(summoned: f32, reported: Option<f32>) -> f32 {
+    reported
+        .filter(|width| width.is_finite() && *width >= 1.)
+        .map_or(summoned, f32::round)
+}
+
 /// How wide the drawer is on a display.
 pub fn drawer_width(display_width: f32, fraction: Option<f32>) -> f32 {
     match fraction {
@@ -132,6 +140,20 @@ mod tests {
         let steps = [-50., -120., -200.].map(|moved| dragged_width(427., moved));
         assert_eq!(steps[2], dragged_width(427., -200.));
         assert_eq!(clamp_width(1280., dragged_width(427., 400.)), MIN_WIDTH);
+    }
+
+    #[test]
+    fn the_drawers_limit_follows_a_display_that_changed_its_size() {
+        // The display went from 1920 to 1280 wide while the drawer was up:
+        // the widest the drawer may be is from the display as it is now.
+        let now = display_width_now(1920., Some(1280.));
+        assert_eq!(now, 1280.);
+        assert_eq!(clamp_width(now, 1800.), 1280. - ROOM_BESIDE);
+        // With nothing reported, or nothing a display could be, the width
+        // the summon said stands.
+        assert_eq!(display_width_now(1920., None), 1920.);
+        assert_eq!(display_width_now(1920., Some(0.)), 1920.);
+        assert_eq!(display_width_now(1920., Some(f32::NAN)), 1920.);
     }
 
     #[test]

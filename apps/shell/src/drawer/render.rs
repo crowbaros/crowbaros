@@ -2119,7 +2119,7 @@ impl AgentSurface {
                 } else {
                     "Pop out into a window (Ctrl+O)"
                 },
-                true,
+                !controller.project_form_open,
                 p,
             )
             .child(tracked(

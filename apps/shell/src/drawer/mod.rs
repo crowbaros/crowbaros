@@ -603,6 +603,12 @@ impl AgentSurface {
         if self.popped {
             return;
         }
+        // The display may have changed its size since the summon that said
+        // how wide it was, so the limit is from the display as it is now.
+        self.display_width = place::display_width_now(
+            self.display_width,
+            window.display(cx).map(|display| display.bounds().size.width.into()),
+        );
         let width = place::clamp_width(self.display_width, width);
         let viewport = window.viewport_size();
         if (width - f32::from(viewport.width)).abs() < 0.5 {
@@ -649,8 +655,9 @@ impl AgentSurface {
     pub(crate) fn keep_width(&self, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         log::info!(
-            "SHELL agent-surface width={} fraction={:?}",
+            "SHELL agent-surface width={} display={} fraction={:?}",
             (self.display_width - self.left).round(),
+            self.display_width,
             m.drawer_place.fraction
         );
         place::write(m.drawer_place_file.as_deref(), m.drawer_place);
@@ -661,7 +668,9 @@ impl AgentSurface {
     /// Moves the surface between the drawer and a window of its own. What it
     /// shows stays: the thread, and what the message box holds.
     pub(crate) fn move_to(&mut self, popped: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.popped == popped {
+        // A form the person is filling in stays where it is: moving the
+        // surface would put it away, and what they typed with it.
+        if self.popped == popped || self.model.read(cx).agent.project_form_open() {
             return;
         }
         let model = self.model.clone();
@@ -852,6 +861,14 @@ pub fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &mut App)
         Gesture::Show => show_agent_surface(model, &summon, cx),
         Gesture::TakeKeyboard => {
             log::info!("SHELL agent-surface keyboard=true");
+            // Each gesture says how wide its display is now.
+            if let Some(w) = agent {
+                let _ = w.update(cx, |view, _, _| {
+                    if view.output == summon.output {
+                        view.display_width = summon.width;
+                    }
+                });
+            }
             let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::TakeKeyboard));
             if apply_effects_from_app(model, effects, cx) {
                 cx.refresh_windows();
