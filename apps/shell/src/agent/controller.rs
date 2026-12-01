@@ -151,9 +151,11 @@ pub enum AgentEffect {
         from: String,
         thread: String,
     },
-    /// Grants a Share in Fulcrum FIRST and then dispatches `command` to Lever.
+    /// Grants a Share in Fulcrum FIRST (when `grant` is `Some`) and then
+    /// dispatches `command` to Lever on the serialized share worker so it never
+    /// overtakes an in-flight `GrantShare`.
     SendWithShare {
-        grant: ShareGrant,
+        grant: Option<ShareGrant>,
         command: AgentCommand,
     },
     /// Optionally grants a Share in Fulcrum FIRST and then answers Lever's paused Share card.
@@ -299,12 +301,24 @@ pub struct AgentController {
     new_thread_clipboard: ClipboardShareMode,
     /// Existing threads with a one-shot clipboard share staged for their next send.
     pending_once_clipboard: HashSet<String>,
+    /// Existing threads with an in-flight `GrantShare(allowance)` before
+    /// Fulcrum's `SharesChanged` event returns, so a quick `Enter` or off-click
+    /// stays synchronized with the pending grant.
+    pending_clipboard_allowance: HashSet<String>,
     /// Existing threads whose newly enabled clipboard Allowance should attach once on the next send.
     clipboard_attach_on_next_send: HashSet<String>,
     /// Monotonic counter for new-thread `pending:<hex>` share keys.
     pending_share_seq: u64,
     /// New-thread pending share key waiting for Lever's `Sent { thread }`: `(pending_key, is_allowance)`.
     pending_new_thread_share: Option<(String, bool)>,
+    /// Existing thread whose `SendWithShare(once)` is awaiting Lever's reply
+    /// so a rejected send revokes the unused one-shot grant in Fulcrum.
+    pending_once_send: Option<String>,
+    /// Inline Share card answers whose Fulcrum grant is in flight:
+    /// `(request_id, thread_id, had_existing_allowance)`. If Lever withdraws
+    /// the card or returns `no-request` before it completes, any newly added
+    /// grant is revoked.
+    pending_share_answer_grants: Vec<(String, String, bool)>,
     asked_efforts: HashSet<String>,
     asked_commands: Option<Option<String>>,
     /// Lever was asked where the person's home is, on this connection.
@@ -345,9 +359,12 @@ impl AgentController {
             share_menu_open: false,
             new_thread_clipboard: ClipboardShareMode::Off,
             pending_once_clipboard: HashSet::new(),
+            pending_clipboard_allowance: HashSet::new(),
             clipboard_attach_on_next_send: HashSet::new(),
             pending_share_seq: 0,
             pending_new_thread_share: None,
+            pending_once_send: None,
+            pending_share_answer_grants: Vec::new(),
             asked_efforts: HashSet::new(),
             asked_commands: None,
             asked_home: false,
@@ -390,7 +407,7 @@ impl AgentController {
     pub fn current_clipboard_share(&self) -> ClipboardShareMode {
         match self.state.thread.as_deref() {
             Some(tid) => {
-                if self.state.has_clipboard_allowance(tid) {
+                if self.state.has_clipboard_allowance(tid) || self.pending_clipboard_allowance.contains(tid) {
                     ClipboardShareMode::Allowance
                 } else if self.pending_once_clipboard.contains(tid) {
                     ClipboardShareMode::Once
@@ -493,6 +510,17 @@ impl AgentController {
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
+        let error_code = match &event {
+            AgentEvent::Error { code, .. } => Some(code.clone()),
+            _ => None,
+        };
+        let resolved_share_request = match &event {
+            AgentEvent::ShareRequest { request, .. } if request.state != super::types::RequestState::Waiting => Some((
+                request.id.clone(),
+                request.state == super::types::RequestState::Withdrawn,
+            )),
+            _ => None,
+        };
         let dirs_listing = match &event {
             AgentEvent::Dirs(listing) => Some(listing.clone()),
             _ => None,
@@ -582,8 +610,25 @@ impl AgentController {
             }
         }
 
+        if let Some((req_id, withdrawn)) = resolved_share_request
+            && let Some(pos) = self
+                .pending_share_answer_grants
+                .iter()
+                .position(|(id, _, _)| id == &req_id)
+        {
+            let (_, thread, had_allowance) = self.pending_share_answer_grants.remove(pos);
+            if withdrawn && !had_allowance {
+                effects.push(AgentEffect::RevokeShare {
+                    thread,
+                    kind: Some("clipboard".to_string()),
+                    target: None,
+                });
+            }
+        }
+
         if is_disconnected {
             self.submitted = None;
+            self.pending_clipboard_allowance.clear();
             if let Some((from, _)) = self.pending_new_thread_share.take() {
                 effects.push(AgentEffect::RevokeShare {
                     thread: from,
@@ -591,16 +636,58 @@ impl AgentController {
                     target: None,
                 });
             }
+            if let Some(tid) = self.pending_once_send.take()
+                && !self.state.has_clipboard_allowance(&tid)
+            {
+                effects.push(AgentEffect::RevokeShare {
+                    thread: tid,
+                    kind: Some("clipboard".to_string()),
+                    target: None,
+                });
+            }
+            for (_, thread, had_allowance) in self.pending_share_answer_grants.drain(..) {
+                if !had_allowance {
+                    effects.push(AgentEffect::RevokeShare {
+                        thread,
+                        kind: Some("clipboard".to_string()),
+                        target: None,
+                    });
+                }
+            }
         }
-        if is_error && let Some((from, _)) = self.pending_new_thread_share.take() {
-            effects.push(AgentEffect::RevokeShare {
-                thread: from,
-                kind: Some("clipboard".to_string()),
-                target: None,
-            });
+        if is_error {
+            if let Some((from, _)) = self.pending_new_thread_share.take() {
+                effects.push(AgentEffect::RevokeShare {
+                    thread: from,
+                    kind: Some("clipboard".to_string()),
+                    target: None,
+                });
+            }
+            if let Some(tid) = self.pending_once_send.take()
+                && !self.state.has_clipboard_allowance(&tid)
+                && !self.pending_clipboard_allowance.contains(&tid)
+            {
+                effects.push(AgentEffect::RevokeShare {
+                    thread: tid,
+                    kind: Some("clipboard".to_string()),
+                    target: None,
+                });
+            }
+            if error_code.as_deref() == Some("no-request") {
+                for (_, thread, had_allowance) in self.pending_share_answer_grants.drain(..) {
+                    if !had_allowance {
+                        effects.push(AgentEffect::RevokeShare {
+                            thread,
+                            kind: Some("clipboard".to_string()),
+                            target: None,
+                        });
+                    }
+                }
+            }
         }
 
         if is_sent {
+            self.pending_once_send = None;
             if let Some((from, is_allowance)) = self.pending_new_thread_share.take()
                 && is_allowance
                 && let Some(thread) = self.state.thread.clone()
@@ -843,8 +930,10 @@ impl AgentController {
                 self.apply_action(action, &mut effects);
             }
             AgentIntent::SharesChanged(allowances) => {
+                let had_pending = !self.pending_clipboard_allowance.is_empty();
+                self.pending_clipboard_allowance.clear();
                 let prev_mark = self.state.mark;
-                let changed = self.state.set_allowances(allowances);
+                let changed = self.state.set_allowances(allowances) || had_pending;
                 let mark_changed = self.state.mark != prev_mark;
                 if mark_changed {
                     effects.push(AgentEffect::LogMarkChange {
@@ -876,6 +965,15 @@ impl AgentController {
                         kind: Some("clipboard".to_string()),
                         target: None,
                     });
+                }
+                if let Some(req_id) = request.as_deref() {
+                    self.pending_share_answer_grants.retain(|(id, _, _)| id != req_id);
+                } else {
+                    self.pending_once_send = None;
+                    if let Some(tid) = self.state.thread.as_deref() {
+                        self.pending_clipboard_allowance.remove(tid);
+                        self.clipboard_attach_on_next_send.remove(tid);
+                    }
                 }
                 self.state.share_grant_failed(request.as_deref(), message);
                 if request.is_none() {
@@ -1426,7 +1524,8 @@ impl AgentController {
                     (Some(tid), ClipboardShareMode::Off) => {
                         self.pending_once_clipboard.remove(&tid);
                         self.clipboard_attach_on_next_send.remove(&tid);
-                        if self.state.has_clipboard_allowance(&tid) {
+                        let was_pending = self.pending_clipboard_allowance.remove(&tid);
+                        if was_pending || self.state.has_clipboard_allowance(&tid) {
                             effects.push(AgentEffect::RevokeShare {
                                 thread: tid,
                                 kind: Some("clipboard".to_string()),
@@ -1439,6 +1538,7 @@ impl AgentController {
                     }
                     (Some(tid), ClipboardShareMode::Allowance) => {
                         self.pending_once_clipboard.remove(&tid);
+                        self.pending_clipboard_allowance.insert(tid.clone());
                         self.clipboard_attach_on_next_send.insert(tid.clone());
                         effects.push(AgentEffect::GrantShare(ShareGrant {
                             thread: tid,
@@ -1460,7 +1560,8 @@ impl AgentController {
                     Some(tid) => {
                         self.pending_once_clipboard.remove(&tid);
                         self.clipboard_attach_on_next_send.remove(&tid);
-                        if self.state.has_clipboard_allowance(&tid) {
+                        let was_pending = self.pending_clipboard_allowance.remove(&tid);
+                        if was_pending || self.state.has_clipboard_allowance(&tid) {
                             effects.push(AgentEffect::RevokeShare {
                                 thread: tid,
                                 kind: Some("clipboard".to_string()),
@@ -1732,6 +1833,7 @@ impl AgentController {
         // whether Fulcrum must receive a human-verified grant first.
         let mut shares = Vec::new();
         let mut grant_before_send: Option<ShareGrant> = None;
+        let mut route_via_share_worker = false;
         match thread.as_deref() {
             None => match self.new_thread_clipboard {
                 ClipboardShareMode::Off => {}
@@ -1741,9 +1843,7 @@ impl AgentController {
                     self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
                     let pending_key = format!("pending:{:x}-{:x}", std::process::id(), self.pending_share_seq);
                     self.new_thread_clipboard = ClipboardShareMode::Off;
-                    if is_allowance {
-                        self.pending_new_thread_share = Some((pending_key.clone(), true));
-                    }
+                    self.pending_new_thread_share = Some((pending_key.clone(), is_allowance));
                     shares.push(SendShare {
                         kind: "clipboard".to_string(),
                         scope: scope.to_string(),
@@ -1756,10 +1856,12 @@ impl AgentController {
                         target: None,
                         scope: scope.to_string(),
                     });
+                    route_via_share_worker = true;
                 }
             },
             Some(tid) => {
                 if self.pending_once_clipboard.remove(tid) {
+                    self.pending_once_send = Some(tid.to_string());
                     shares.push(SendShare {
                         kind: "clipboard".to_string(),
                         scope: "once".to_string(),
@@ -1772,13 +1874,22 @@ impl AgentController {
                         target: None,
                         scope: "once".to_string(),
                     });
-                } else if self.state.has_clipboard_allowance(tid) && self.clipboard_attach_on_next_send.remove(tid) {
-                    shares.push(SendShare {
-                        kind: "clipboard".to_string(),
-                        scope: "allowance".to_string(),
-                        target: None,
-                        share_thread: None,
-                    });
+                    route_via_share_worker = true;
+                } else {
+                    let pending_allow = self.pending_clipboard_allowance.contains(tid);
+                    if (self.state.has_clipboard_allowance(tid) || pending_allow)
+                        && self.clipboard_attach_on_next_send.remove(tid)
+                    {
+                        shares.push(SendShare {
+                            kind: "clipboard".to_string(),
+                            scope: "allowance".to_string(),
+                            target: None,
+                            share_thread: None,
+                        });
+                        // Ensure the queued `GrantShare(allowance)` finishes in
+                        // Fulcrum before Lever receives this `Send`.
+                        route_via_share_worker = pending_allow;
+                    }
                 }
             }
         }
@@ -1794,8 +1905,11 @@ impl AgentController {
             effort,
             shares,
         };
-        if let Some(grant) = grant_before_send {
-            effects.push(AgentEffect::SendWithShare { grant, command: cmd });
+        if route_via_share_worker {
+            effects.push(AgentEffect::SendWithShare {
+                grant: grant_before_send,
+                command: cmd,
+            });
         } else {
             effects.push(AgentEffect::SendLeverCommand(cmd));
         }
@@ -1825,12 +1939,18 @@ impl AgentController {
             // Both `clipboard` and `selection` MCP reads are unlocked by a Fulcrum
             // `clipboard` share grant (ADR 0044).
             let grant = match answer.as_str() {
-                "once" | "allowance" => Some(ShareGrant {
-                    thread: thread.clone(),
-                    kind: "clipboard".to_string(),
-                    target: None,
-                    scope: answer.clone(),
-                }),
+                "once" | "allowance" => {
+                    let had_allowance = self.state.has_clipboard_allowance(&thread)
+                        || self.pending_clipboard_allowance.contains(&thread);
+                    self.pending_share_answer_grants
+                        .push((request.clone(), thread.clone(), had_allowance));
+                    Some(ShareGrant {
+                        thread: thread.clone(),
+                        kind: "clipboard".to_string(),
+                        target: None,
+                        scope: answer.clone(),
+                    })
+                }
                 _ => None,
             };
             effects.push(AgentEffect::AnswerShareWithGrant {

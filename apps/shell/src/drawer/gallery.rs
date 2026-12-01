@@ -904,11 +904,7 @@ fn scene(name: &str) -> Scene {
             let thread = resumed("t-share", "Check clipboard stack trace", HOME, vec![first, second]);
             Scene {
                 events: with(thread),
-                then: vec![Then::Intent(AgentIntent::SharesChanged(vec![ShareAllowance {
-                    thread: "t-share".into(),
-                    kind: "clipboard".into(),
-                    target: None,
-                }]))],
+                then: Vec::new(),
             }
         }
         "list" => Scene {

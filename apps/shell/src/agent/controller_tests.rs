@@ -1084,7 +1084,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         .iter()
         .find_map(|e| match e {
             AgentEffect::SendWithShare {
-                grant,
+                grant: Some(grant),
                 command: AgentCommand::Send { shares, .. },
             } => {
                 assert_eq!(grant.kind, "clipboard");
@@ -1155,6 +1155,57 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         target: None,
         scope: "allowance".into(),
     })));
+    assert_eq!(
+        ctrl.current_clipboard_share(),
+        ClipboardShareMode::Allowance,
+        "optimistic pending allowance must be reflected before SharesChanged returns"
+    );
+
+    // Quick Enter BEFORE SharesChanged arrives still attaches the clipboard and
+    // routes Send through the serialized share worker so it waits for GrantShare.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("quick send after allow".into()));
+    let quick_send = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(quick_send.iter().any(|e| matches!(
+        e,
+        AgentEffect::SendWithShare {
+            grant: None,
+            command: AgentCommand::Send { shares, .. },
+        } if shares.len() == 1 && shares[0].scope == "allowance"
+    )));
+
+    // Turning Allowance off BEFORE SharesChanged arrives still emits RevokeShare
+    // (ordered strictly after GrantShare on the serialized worker).
+    let off_before_ack = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ClearClipboardShare));
+    assert!(off_before_ack.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+    )));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+
+    // An existing-thread Once send whose Lever `Send` fails revokes its unused grant.
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-real".into(),
+        turn: 3,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-real".into(),
+        turn: 3,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Once,
+    )));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("will fail".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let err_effects = ctrl.handle_event(AgentEvent::Error {
+        code: "working".into(),
+        message: "already working".into(),
+    });
+    assert!(err_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+    )));
 }
 
 #[test]
@@ -1242,5 +1293,34 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             answer,
             ..
         } if request == "sh-1" && answer == "no"
+    )));
+
+    // If Stop/disconnect wins the race and Lever returns `no-request` after the
+    // shell queued a Fulcrum grant for an inline card, the shell revokes it.
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-race".into(),
+            kind: "clipboard".into(),
+            target: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-race".into(),
+        answer: "once".into(),
+    });
+    let race_effects = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "That share request no longer waits.".into(),
+    });
+    assert!(race_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
     )));
 }

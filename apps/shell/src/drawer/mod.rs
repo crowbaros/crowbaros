@@ -240,7 +240,7 @@ enum ShellEffect {
         thread: String,
     },
     SendWithShare {
-        grant: agent::ShareGrant,
+        grant: Option<agent::ShareGrant>,
         command: agent::types::AgentCommand,
     },
     AnswerShareWithGrant {
@@ -340,6 +340,28 @@ fn classify_effect(effect: AgentEffect) -> RoutedEffect {
     }
 }
 
+/// Runs every Fulcrum Share mutation (`grant_share`, `revoke_share`,
+/// `bind_share`) and Share-coupled Lever dispatch in strict FIFO order on one
+/// dedicated worker thread so rapid toggle/send/cancel actions never overtake
+/// one another.
+fn enqueue_share_work(work: impl FnOnce() + Send + 'static) {
+    use std::sync::{OnceLock, mpsc};
+    type Task = Box<dyn FnOnce() + Send + 'static>;
+    static SHARE_TX: OnceLock<mpsc::Sender<Task>> = OnceLock::new();
+    let tx = SHARE_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Task>();
+        let _ = std::thread::Builder::new()
+            .name("crowbar-share-worker".into())
+            .spawn(move || {
+                while let Ok(task) = rx.recv() {
+                    task();
+                }
+            });
+        tx
+    });
+    let _ = tx.send(Box::new(work));
+}
+
 /// Executes one shell-level (non-drawer-view) effect. Returns `true` when
 /// windows should be refreshed.
 fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App) -> bool {
@@ -355,7 +377,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 let m = model.read(cx);
                 (m.compositor.clone(), m.tx.clone())
             };
-            std::thread::spawn(move || {
+            enqueue_share_work(move || {
                 if let Err(err) =
                     compositor.grant_share(&grant.thread, &grant.kind, grant.target.as_deref(), &grant.scope)
                 {
@@ -370,7 +392,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
         }
         ShellEffect::RevokeShare { thread, kind, target } => {
             let compositor = model.read(cx).compositor.clone();
-            std::thread::spawn(move || {
+            enqueue_share_work(move || {
                 if let Err(err) = compositor.revoke_share(&thread, kind.as_deref(), target.as_deref()) {
                     log::warn!("Revoke share failed: {err}");
                 }
@@ -379,7 +401,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
         }
         ShellEffect::BindShare { from, thread } => {
             let compositor = model.read(cx).compositor.clone();
-            std::thread::spawn(move || {
+            enqueue_share_work(move || {
                 if let Err(err) = compositor.bind_share(&from, &thread) {
                     log::warn!("Bind share failed: {err}");
                 }
@@ -391,20 +413,20 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 let m = model.read(cx);
                 (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
             };
-            std::thread::spawn(move || {
-                match compositor.grant_share(&grant.thread, &grant.kind, grant.target.as_deref(), &grant.scope) {
-                    Ok(()) => {
-                        if let Some(agent_tx) = agent_tx {
-                            agent_tx.dispatch(command);
-                        }
-                    }
-                    Err(err) => {
-                        log::warn!("Grant share before send failed: {err}");
-                        let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                            request: None,
-                            message: format!("Could not share clipboard: {err}"),
-                        });
-                    }
+            enqueue_share_work(move || {
+                if let Some(grant) = grant
+                    && let Err(err) =
+                        compositor.grant_share(&grant.thread, &grant.kind, grant.target.as_deref(), &grant.scope)
+                {
+                    log::warn!("Grant share before send failed: {err}");
+                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        request: None,
+                        message: format!("Could not share clipboard: {err}"),
+                    });
+                    return;
+                }
+                if let Some(agent_tx) = agent_tx {
+                    agent_tx.dispatch(command);
                 }
             });
             false
@@ -419,7 +441,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 let m = model.read(cx);
                 (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
             };
-            std::thread::spawn(move || {
+            enqueue_share_work(move || {
                 if let Some(grant) = grant
                     && let Err(err) =
                         compositor.grant_share(&grant.thread, &grant.kind, grant.target.as_deref(), &grant.scope)
