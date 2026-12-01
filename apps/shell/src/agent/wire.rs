@@ -208,6 +208,9 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 context,
                 from_harness: origin.as_deref() == Some("harness"),
             }),
+            WireEvent::TurnContext { thread, turn, context } => {
+                Some(LeverMessage::TurnContext { thread, turn, context })
+            }
             WireEvent::Text { thread, turn, text } => Some(LeverMessage::Text { thread, turn, text }),
             WireEvent::Steered { thread, turn, steer } => Some(LeverMessage::Steered {
                 thread,

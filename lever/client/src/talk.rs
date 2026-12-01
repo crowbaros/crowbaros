@@ -182,6 +182,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Deleted { thread }
         | Event::ThreadUpdated { thread, .. }
         | Event::Message { thread, .. }
+        | Event::TurnContext { thread, .. }
         | Event::Text { thread, .. }
         | Event::Steered { thread, .. }
         | Event::Queued { thread, .. }

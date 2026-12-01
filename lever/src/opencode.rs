@@ -77,13 +77,24 @@ pub fn person_settings(env: &[(String, String)], content: Option<&str>) -> Vec<V
 /// renames them) or as `permissions` (a list of action, resource, and
 /// effect). A rule of the person's that allows
 /// everything is the one Ask first takes the place of, and asks.
-fn rules_for(documents: &[Value], action: &str) -> Value {
+fn rules_for(documents: &[Value], agent_name: &str, action: &str) -> Value {
+    rules_for_with_default(documents, agent_name, action, ASK)
+}
+
+/// Rules for a read-only or Fulcrum-guarded Lever tool that Ask first allows
+/// by default while still honoring any explicit rule in the person's OpenCode
+/// configuration.
+fn rules_for_default_allow(documents: &[Value], agent_name: &str, action: &str) -> Value {
+    rules_for_with_default(documents, agent_name, action, ALLOW)
+}
+
+fn rules_for_with_default(documents: &[Value], agent_name: &str, action: &str, default_effect: &str) -> Value {
     // An action is matched as OpenCode matches it: `*` is any run of
     // characters and `?` any one.
     let named = |name: &str| matches_wildcard(action, name);
     let mut rules: Vec<(String, String)> = Vec::new();
-    for document in documents {
-        match document.get("permission") {
+    let mut collect_rules = |obj: &Value| {
+        match obj.get("permission") {
             Some(Value::String(all)) => rules.push(("*".to_string(), all.clone())),
             Some(Value::Object(by_name)) => {
                 for (_, rule) in by_name.iter().filter(|(name, _)| named(legacy_action(name))) {
@@ -100,18 +111,25 @@ fn rules_for(documents: &[Value], action: &str) -> Value {
             }
             _ => {}
         }
-        for rule in document
-            .get("permissions")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+        for rule in obj.get("permissions").and_then(Value::as_array).into_iter().flatten() {
             let field = |key: &str| rule.get(key).and_then(Value::as_str);
             if let (Some(action), Some(effect)) = (field("action"), field("effect"))
                 && named(action)
             {
                 rules.push((field("resource").unwrap_or("*").to_string(), effect.to_string()));
             }
+        }
+    };
+    for document in documents {
+        collect_rules(document);
+    }
+    // Preserve any explicit rules the person set directly on `agent_name`
+    // (for example in `opencode.json` or `OPENCODE_CONFIG_CONTENT`), applying
+    // them after top-level rules without leaking primary-agent rules into
+    // subagents.
+    for document in documents {
+        if let Some(agent_cfg) = document.get("agent").and_then(|a| a.get(agent_name)) {
+            collect_rules(agent_cfg);
         }
     }
     // A pattern given again is where it was given last: that is the one
@@ -123,10 +141,10 @@ fn rules_for(documents: &[Value], action: &str) -> Value {
     }
     let mut out = Map::new();
     if !last.iter().any(|(pattern, _)| pattern == "*") {
-        out.insert("*".to_string(), Value::from(ASK));
+        out.insert("*".to_string(), Value::from(default_effect));
     }
     for (pattern, effect) in last {
-        let effect = if pattern == "*" && effect == ALLOW {
+        let effect = if default_effect == ASK && pattern == "*" && effect == ALLOW {
             ASK.to_string()
         } else {
             effect
@@ -172,18 +190,26 @@ fn matches_wildcard(input: &str, pattern: &str) -> bool {
 }
 
 /// The Ask first agent's `permission`: it asks before a command, an edit, or
-/// one of Lever's own MCP tools (`crowbar_*`), except where the person's own
-/// rules say otherwise. Emits the concrete tool key (`crowbar_make_project`)
-/// after `crowbar_*` so a person's explicit rule for `crowbar_make_project`
-/// (or a narrower pattern like `crowbar_make_*`) is never overridden by the
-/// wildcard `crowbar_*` ask rule.
+/// mutating Lever MCP tools (`crowbar_*`, `crowbar_make_project`), and allows
+/// read-only `crowbar_desktop_context` by default, except where the person's
+/// own rules say otherwise. Concrete tool keys are emitted after `crowbar_*`
+/// so explicit rules and per-tool defaults take precedence over `crowbar_*`.
 pub fn ask_first_permission(documents: &[Value]) -> Value {
+    ask_first_permission_for(documents, ASK_FIRST_AGENT)
+}
+
+fn ask_first_permission_for(documents: &[Value], agent_name: &str) -> Value {
     let mut permission = Map::new();
-    permission.insert("bash".to_string(), rules_for(documents, "shell"));
-    permission.insert("edit".to_string(), rules_for(documents, "edit"));
-    permission.insert("crowbar_*".to_string(), rules_for(documents, "crowbar_*"));
+    permission.insert("bash".to_string(), rules_for(documents, agent_name, "shell"));
+    permission.insert("edit".to_string(), rules_for(documents, agent_name, "edit"));
+    permission.insert("crowbar_*".to_string(), rules_for(documents, agent_name, "crowbar_*"));
     let make_project = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_MAKE_PROJECT);
-    permission.insert(make_project.clone(), rules_for(documents, &make_project));
+    permission.insert(make_project.clone(), rules_for(documents, agent_name, &make_project));
+    let desktop_context = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_DESKTOP_CONTEXT);
+    permission.insert(
+        desktop_context.clone(),
+        rules_for_default_allow(documents, agent_name, &desktop_context),
+    );
     Value::Object(permission)
 }
 
@@ -363,7 +389,10 @@ pub fn build_harness_env(
 
 fn ask_first_primary_permission(person: &[Value]) -> Value {
     let mut permission = ask_first_permission(person).as_object().cloned().unwrap_or_default();
-    let mut subagent = rules_for(person, "subagent").as_object().cloned().unwrap_or_default();
+    let mut subagent = rules_for(person, ASK_FIRST_AGENT, "subagent")
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     // Unless the person explicitly refused all subagents, route Ask first to
     // Lever's Ask-first subagents instead of OpenCode's unrestricted built-in
     // `general` and `explore` subagents.
@@ -383,7 +412,10 @@ fn ask_first_primary_permission(person: &[Value]) -> Value {
 }
 
 fn ask_first_general_subagent_permission(person: &[Value]) -> Value {
-    let mut permission = ask_first_permission(person).as_object().cloned().unwrap_or_default();
+    let mut permission = ask_first_permission_for(person, ASK_FIRST_GENERAL_SUBAGENT)
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     permission.insert("question".to_string(), Value::from(DENY));
     permission.insert("subagent".to_string(), Value::from(DENY));
     Value::Object(permission)
@@ -392,7 +424,10 @@ fn ask_first_general_subagent_permission(person: &[Value]) -> Value {
 fn ask_first_explore_subagent_permission(person: &[Value]) -> Value {
     let mut permission = Map::new();
     permission.insert("*".to_string(), Value::from(DENY));
-    permission.insert("bash".to_string(), rules_for(person, "shell"));
+    permission.insert(
+        "bash".to_string(),
+        rules_for(person, ASK_FIRST_EXPLORE_SUBAGENT, "shell"),
+    );
     permission.insert("grep".to_string(), Value::from(ALLOW));
     permission.insert("glob".to_string(), Value::from(ALLOW));
     permission.insert("webfetch".to_string(), Value::from(ALLOW));
@@ -441,10 +476,19 @@ fn deny_ask_first_subagents(agents: &mut Map<String, Value>, name: &str) {
 /// the environment, keeping the other agents there, and touches no file in
 /// the person's home.
 pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> String {
-    let mut map = existing
-        .and_then(parse_jsonc)
+    let existing_doc = existing.and_then(parse_jsonc);
+    let mut map = existing_doc
+        .as_ref()
         .and_then(|val| val.as_object().cloned())
         .unwrap_or_default();
+    let effective_person: Vec<Value>;
+    let person_docs: &[Value] = match &existing_doc {
+        Some(doc) if person.last() != Some(doc) => {
+            effective_person = person.iter().cloned().chain(std::iter::once(doc.clone())).collect();
+            &effective_person
+        }
+        _ => person,
+    };
     map.insert("update".to_string(), json!("disable"));
     map.insert("default_agent".to_string(), json!(ASK_FIRST_AGENT));
     let mut agents = map.get("agent").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -453,7 +497,7 @@ pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> Stri
         json!({
             "mode": "primary",
             "description": "Asks before it runs a command or edits a file.",
-            "permission": ask_first_primary_permission(person),
+            "permission": ask_first_primary_permission(person_docs),
         }),
     );
     agents.insert(
@@ -461,7 +505,7 @@ pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> Stri
         json!({
             "mode": "subagent",
             "description": "General-purpose agent for researching complex questions and executing multi-step tasks.",
-            "permission": ask_first_general_subagent_permission(person),
+            "permission": ask_first_general_subagent_permission(person_docs),
         }),
     );
     agents.insert(
@@ -469,7 +513,7 @@ pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> Stri
         json!({
             "mode": "subagent",
             "description": "Fast agent specialized for exploring codebases.",
-            "permission": ask_first_explore_subagent_permission(person),
+            "permission": ask_first_explore_subagent_permission(person_docs),
         }),
     );
     deny_ask_first_subagents(&mut agents, "build");
@@ -900,7 +944,8 @@ mod tests {
                 "bash": { "*": "ask" },
                 "edit": { "*": "ask" },
                 "crowbar_*": { "*": "ask" },
-                "crowbar_make_project": { "*": "ask" }
+                "crowbar_make_project": { "*": "ask" },
+                "crowbar_desktop_context": { "*": "allow" }
             })
         );
 
@@ -919,12 +964,25 @@ mod tests {
                 "bash": { "*": "ask", "git status": "allow", "rm *": "deny" },
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
-                "crowbar_make_project": { "*": "ask" }
+                "crowbar_make_project": { "*": "ask" },
+                "crowbar_desktop_context": { "*": "allow" }
             })
         );
         // Order is what decides, so it is kept.
         let bash: Vec<&String> = permission["bash"].as_object().unwrap().keys().collect();
         assert_eq!(bash, ["*", "git status", "rm *"]);
+        // Concrete CrowbarOS tool keys follow `crowbar_*` so last-match-wins picks them.
+        let top_keys: Vec<&String> = permission.as_object().unwrap().keys().collect();
+        let star_pos = top_keys.iter().position(|k| k.as_str() == "crowbar_*").unwrap();
+        let make_pos = top_keys
+            .iter()
+            .position(|k| k.as_str() == "crowbar_make_project")
+            .unwrap();
+        let ctx_pos = top_keys
+            .iter()
+            .position(|k| k.as_str() == "crowbar_desktop_context")
+            .unwrap();
+        assert!(make_pos > star_pos && ctx_pos > star_pos);
 
         // A refusal of everything stays a refusal, where the person put it.
         let deny_all = json!({ "permission": { "bash": { "git *": "allow", "*": "deny" }, "edit": "deny" } });
@@ -949,7 +1007,8 @@ mod tests {
                 "bash": { "*": "deny", "git status": "allow" },
                 "edit": { "*": "deny" },
                 "crowbar_*": { "*": "deny" },
-                "crowbar_make_project": { "*": "deny" }
+                "crowbar_make_project": { "*": "deny" },
+                "crowbar_desktop_context": { "*": "deny" }
             })
         );
         let listed = json!({ "permissions": [
@@ -963,16 +1022,83 @@ mod tests {
                 "bash": { "*": "ask", "rm *": "deny" },
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
-                "crowbar_make_project": { "*": "ask" }
+                "crowbar_make_project": { "*": "ask" },
+                "crowbar_desktop_context": { "*": "allow" }
             })
         );
 
-        // An explicit refusal of `crowbar_make_project` (or a narrower pattern)
-        // stays refused even though Ask first adds `crowbar_*: ask`.
+        // An explicit refusal or ask rule for `crowbar_make_project` or
+        // `crowbar_desktop_context` (or a narrower pattern) wins over defaults.
         let deny_make = json!({ "permission": { "crowbar_make_project": "deny" } });
         let perm_deny_make = ask_first_permission(&[deny_make]);
         assert_eq!(perm_deny_make["crowbar_*"], json!({ "*": "ask" }));
         assert_eq!(perm_deny_make["crowbar_make_project"], json!({ "*": "deny" }));
+        assert_eq!(perm_deny_make["crowbar_desktop_context"], json!({ "*": "allow" }));
+
+        let ask_ctx = json!({ "permission": { "crowbar_desktop_context": "ask" } });
+        assert_eq!(
+            ask_first_permission(&[ask_ctx])["crowbar_desktop_context"],
+            json!({ "*": "ask" })
+        );
+        let deny_ctx = json!({ "permission": { "crowbar_desktop_context": "deny" } });
+        assert_eq!(
+            ask_first_permission(&[deny_ctx])["crowbar_desktop_context"],
+            json!({ "*": "deny" })
+        );
+        let deny_all_crowbar = json!({ "permission": { "crowbar_*": "deny" } });
+        assert_eq!(
+            ask_first_permission(&[deny_all_crowbar])["crowbar_desktop_context"],
+            json!({ "*": "deny" })
+        );
+
+        // Explicit rules placed directly under `agent["crowbar-ask-first"]` in
+        // `OPENCODE_CONFIG_CONTENT` or user config survive Lever's defaults
+        // for the primary agent without bleeding into Ask first subagents.
+        let existing_agent_override = json!({
+            "agent": {
+                ASK_FIRST_AGENT: {
+                    "permission": {
+                        "crowbar_desktop_context": "deny",
+                        "bash": { "git status": "allow" }
+                    }
+                }
+            }
+        })
+        .to_string();
+        let cfg_with_override: Value =
+            serde_json::from_str(&opencode_config_content(Some(&existing_agent_override), &[])).unwrap();
+        assert_eq!(
+            cfg_with_override["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_desktop_context"],
+            json!({ "*": "deny" })
+        );
+        assert_eq!(
+            cfg_with_override["agent"][ASK_FIRST_AGENT]["permission"]["bash"],
+            json!({ "*": "ask", "git status": "allow" })
+        );
+        assert_eq!(
+            cfg_with_override["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"]["bash"],
+            json!({ "*": "ask" })
+        );
+        assert_eq!(
+            cfg_with_override["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"]["crowbar_desktop_context"],
+            json!({ "*": "allow" })
+        );
+        assert_eq!(
+            cfg_with_override["agent"][ASK_FIRST_EXPLORE_SUBAGENT]["permission"]["bash"],
+            json!({ "*": "ask" })
+        );
+        // Re-running `opencode_config_content` on its own output is idempotent.
+        let first_pass = opencode_config_content(None, &[]);
+        let second_pass = opencode_config_content(Some(&first_pass), &[]);
+        let second_cfg: Value = serde_json::from_str(&second_pass).unwrap();
+        assert_eq!(
+            second_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_desktop_context"],
+            json!({ "*": "allow" })
+        );
+        assert_eq!(
+            second_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_make_project"],
+            json!({ "*": "ask" })
+        );
 
         let deny_pattern = json!({ "permissions": [
             { "action": "crowbar_make_*", "resource": "*", "effect": "deny" }
@@ -993,7 +1119,8 @@ mod tests {
                 "bash": { "*": "ask", "rm *": "deny" },
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
-                "crowbar_make_project": { "*": "ask" }
+                "crowbar_make_project": { "*": "ask" },
+                "crowbar_desktop_context": { "*": "allow" }
             })
         );
         // Older names are renamed whole before any pattern is matched: `ba*`
@@ -1007,7 +1134,8 @@ mod tests {
                 "bash": { "*": "ask", "rm *": "deny" },
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
-                "crowbar_make_project": { "*": "ask" }
+                "crowbar_make_project": { "*": "ask" },
+                "crowbar_desktop_context": { "*": "allow" }
             })
         );
         assert!(matches_wildcard("shell", "*"));

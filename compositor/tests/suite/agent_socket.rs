@@ -328,3 +328,98 @@ fn the_mark_overlay_lands_on_the_fullscreen_windows_display() {
         "mark overlay leaked onto DP-1"
     );
 }
+
+#[test]
+fn the_harness_snapshot_reports_pointer_display_and_enriched_window_fields() {
+    const KEY_LEFTMETA: u32 = 125;
+    const KEY_UP: u32 = 103;
+    const KEY_LEFT: u32 = 105;
+    const KEY_F: u32 = 33;
+    const KEY_L: u32 = 38;
+
+    let compositor = Compositor::start_with(own_uid(), own_uid(), |state| {
+        state.add_output("DP-1", (1280, 800), 60_000);
+        state.add_output("HDMI-A-1", (1024, 768), 60_000);
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+    });
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let press_super = |key: u32| {
+        compositor.key(KEY_LEFTMETA, true);
+        compositor.key(key, true);
+        compositor.key(key, false);
+        compositor.key(KEY_LEFTMETA, false);
+    };
+
+    // Pointer starts on DP-1.
+    let _first = open_window(&compositor, "foot", "left-term");
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(snap.contains(r#""pointer_display":"DP-1""#), "{snap}");
+    assert!(
+        snap.contains(r#""app_id":"foot","title":"left-term","workspace":1,"display":"DP-1","mode":"floating","rect":{"x":48,"y":48,"width":200,"height":100},"attention":false"#),
+        "{snap}"
+    );
+
+    // Tile left (Super+Left) -> mode "tiled".
+    press_super(KEY_LEFT);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(snap.contains(r#""mode":"tiled""#), "{snap}");
+
+    // Maximize (Super+Up) -> mode "maximized".
+    press_super(KEY_UP);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(snap.contains(r#""mode":"maximized""#), "{snap}");
+
+    // Fullscreen (Super+F) -> mode "fullscreen".
+    press_super(KEY_F);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(snap.contains(r#""mode":"fullscreen""#), "{snap}");
+
+    // Move pointer to HDMI-A-1 and open a second window there; it gets display "HDMI-A-1".
+    compositor.pointer(1280 + 200, 150);
+    let _second = open_window(&compositor, "com.crowbaros.Files", "Home");
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(snap.contains(r#""pointer_display":"HDMI-A-1""#), "{snap}");
+    assert!(
+        snap.contains(r#""app_id":"com.crowbaros.Files","title":"Home","workspace":1,"display":"HDMI-A-1","mode":"floating","rect":{"#),
+        "{snap}"
+    );
+    assert!(snap.contains(r#""attention":false"#), "{snap}");
+
+    // A window mapped while locked does not get keyboard focus and sets attention:true.
+    press_super(KEY_L);
+    let _unfocused = open_window(&compositor, "com.crowbaros.Editor", "Draft");
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(snap.contains(r#""locked":true"#), "{snap}");
+    assert!(
+        snap.contains(r#""app_id":"com.crowbaros.Editor","title":"Draft""#) && snap.contains(r#""attention":true"#),
+        "{snap}"
+    );
+    shell_control.send(r#"{"op":"unlock"}"#);
+    while shell_control.message() != r#"{"event":"unlocked"}"# {}
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(snap.contains(r#""locked":false"#), "{snap}");
+
+    // Agent's popped-out window is still excluded even with enriched fields.
+    let mut shell = compositor.shell();
+    let _agent_win = shell
+        .open_toplevel("Agent", AGENT_APP_ID, (300, 200), 0xff10_2030)
+        .unwrap();
+    shell.roundtrip().unwrap();
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(
+        !snap.contains(AGENT_APP_ID),
+        "popped-out Agent's surface leaked into snapshot: {snap}"
+    );
+}
+
+#[test]
+fn the_harness_snapshot_reports_null_pointer_display_with_no_outputs() {
+    let compositor = Compositor::start_with(own_uid(), own_uid(), |state| {
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+    });
+    let mut agent = agent_connect(&compositor);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(snap.contains(r#""pointer_display":null"#), "{snap}");
+}

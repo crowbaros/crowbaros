@@ -18,6 +18,17 @@ use crate::version::LEVER_VERSION;
 use serde_json::{Value, json};
 use std::path::Path;
 
+/// Computed ambient desktop context for one surface turn or steer.
+#[derive(Default)]
+pub(super) struct AmbientContext {
+    /// Persisted / wire JSON record (`None` when unchanged or omitted).
+    pub(super) record: Option<Value>,
+    /// Fenced `<desktop-context>` prompt block (`None` when unchanged or omitted).
+    pub(super) prompt: Option<String>,
+    /// Sequenced snapshot to cache in `last_sent_desktop_context` once dispatched/taken.
+    pub(super) snapshot: Option<(u64, fulcrum::DesktopContext)>,
+}
+
 /// Validated fields from a `send` request.
 struct ParsedSend<'a> {
     text: &'a str,
@@ -74,7 +85,7 @@ impl Service {
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
         outcome.broadcasts.extend(self.drain_queues(log));
         // An answer can free a prompt that waited on it.
-        self.send_held_prompts();
+        outcome.broadcasts.extend(self.send_held_prompts(log));
         // An answer or a Stop can leave the harness with nothing to do.
         self.refresh_idle_timer();
         outcome.broadcasts.extend(self.turns.activity_changed());
@@ -117,7 +128,7 @@ impl Service {
             "archive" | "delete" => self.handle_lifecycle(peer_id, op, value, log),
             "make-project" => self.handle_make_project(value, log),
             "list-dirs" => self.handle_list_dirs(value),
-            "send" => self.send_message(peer_id, is_person, value, None, log),
+            "send" => self.send_message(peer_id, is_person, value, false, log),
             "unqueue" => self.handle_unqueue(value, log),
             "resume" => self.handle_resume(peer_id, value, log),
             "stop" => self.handle_stop(value, log),
@@ -451,14 +462,15 @@ impl Service {
         })
     }
 
-    /// Sends a message to a thread, or begins one. `from_queue` is the
-    /// desktop context of a queued message that now goes as its own turn.
+    /// Sends a message to a thread, or begins one. `from_queue` is `true` when
+    /// draining a queued message as its own turn (so its ambient desktop
+    /// context delta is computed freshly at drain time).
     pub(super) fn send_message(
         &mut self,
         peer_id: u64,
         is_person: bool,
         value: &Value,
-        from_queue: Option<(Option<Value>, Option<String>)>,
+        from_queue: bool,
         log: &mut Log,
     ) -> RequestOutcome {
         let parsed = match self.parse_send_request(value) {
@@ -496,7 +508,7 @@ impl Service {
             );
         }
 
-        let target = match self.resolve_send_target(peer_id, is_person, value, &parsed, from_queue.is_some(), log) {
+        let target = match self.resolve_send_target(peer_id, is_person, value, &parsed, from_queue, log) {
             Ok(target) => target,
             Err(outcome) => return outcome,
         };
@@ -506,11 +518,6 @@ impl Service {
             return outcome;
         }
 
-        let (context_value, context_prompt) = match from_queue {
-            Some(context) => context,
-            None => self.desktop_context(is_person),
-        };
-        let context_json = context_value.as_ref().map(Value::to_string);
         let now = unix_now();
         let title = initial_title(parsed.text);
 
@@ -537,11 +544,15 @@ impl Service {
                 return outcome;
             }
         }
+        // Start turns with `NULL` context; ambient desktop context is computed,
+        // saved, and published in `continue_turn` at the prompt dispatch
+        // boundary so turns stopped or failed before dispatch never record
+        // phantom context.
         let turn = match self.store.begin_turn(
             &target.thread_id,
             thread,
             parsed.text,
-            context_json.as_deref(),
+            None,
             parsed.requested_mode.filter(|_| !target.new_thread),
             now,
         ) {
@@ -558,15 +569,12 @@ impl Service {
             }
         };
 
-        let mut msg_event = json!({
+        let msg_event = json!({
             "event": "message",
             "thread": target.thread_id,
             "turn": turn,
             "text": parsed.text,
         });
-        if let Some(ctx) = context_value {
-            msg_event["context"] = ctx;
-        }
         if target.mode_changed {
             broadcasts.push(Broadcast {
                 thread_id: target.thread_id.clone(),
@@ -603,7 +611,7 @@ impl Service {
             WorkingTurn {
                 turn,
                 message: parsed.text.to_string(),
-                context_prompt,
+                from_surface: !is_person,
                 handoff_prompt,
                 handoff_pending,
                 cwd: target.cwd,
@@ -631,7 +639,7 @@ impl Service {
         }
 
         if self.harness.as_ref().is_some_and(|h| h.is_initialized()) {
-            self.dispatch_turn(&target.thread_id);
+            broadcasts.extend(self.dispatch_turn(&target.thread_id, log));
         }
 
         RequestOutcome {
@@ -645,22 +653,51 @@ impl Service {
         }
     }
 
-    /// The desktop context a message carries, as the record keeps it and as
-    /// the harness is told it. Messages from the Agent's surface carry it,
-    /// fetched from Fulcrum (active window title/app_id, windows by
-    /// workspace, displays — never window contents or clipboard). With
-    /// Fulcrum away, none is sent.
-    pub(super) fn desktop_context(&self, is_person: bool) -> (Option<Value>, Option<String>) {
-        let desktop_context = if !is_person {
-            self.fulcrum_socket
-                .as_deref()
-                .and_then(|path| fulcrum::fetch_snapshot(path, fulcrum::SNAPSHOT_TIMEOUT))
-        } else {
-            None
+    /// Computes the ambient desktop context to push on a turn or steer from the
+    /// Agent's surface: a lean baseline on the first turn of a harness session
+    /// (or after a session reset, project handoff, harness restart, or Lever
+    /// restart), a compact delta when workspace/active/windows changed, or
+    /// empty when nothing changed, for terminal (`is_person`) clients, or when
+    /// Fulcrum is away.
+    pub(super) fn ambient_desktop_context(
+        &mut self,
+        is_person: bool,
+        thread_id: &str,
+        session_id: Option<&str>,
+    ) -> AmbientContext {
+        if is_person {
+            return AmbientContext::default();
+        }
+        let Some(snapshot) = self
+            .fulcrum_socket
+            .as_deref()
+            .and_then(|path| fulcrum::fetch_snapshot(path, fulcrum::SNAPSHOT_TIMEOUT))
+        else {
+            return AmbientContext::default();
         };
-        (
-            desktop_context.as_ref().and_then(|ctx| serde_json::to_value(ctx).ok()),
-            desktop_context.as_ref().map(fulcrum::format_desktop_context),
-        )
+        if let Some(sid) = session_id
+            && let Some(prev) = self.turns.last_desktop_context(thread_id, sid)
+        {
+            let delta = fulcrum::compute_delta(prev, &snapshot);
+            if delta.is_empty() {
+                return AmbientContext::default();
+            }
+            let prompt = fulcrum::format_desktop_context_delta(&snapshot, &delta);
+            let record = fulcrum::delta_context_record(&snapshot, delta);
+            let seq = self.turns.next_desktop_context_seq();
+            return AmbientContext {
+                record: serde_json::to_value(&record).ok(),
+                prompt: Some(prompt),
+                snapshot: Some((seq, snapshot)),
+            };
+        }
+        let prompt = fulcrum::format_desktop_context(&snapshot);
+        let record = snapshot.lean_baseline();
+        let seq = self.turns.next_desktop_context_seq();
+        AmbientContext {
+            record: serde_json::to_value(&record).ok(),
+            prompt: Some(prompt),
+            snapshot: Some((seq, snapshot)),
+        }
     }
 }

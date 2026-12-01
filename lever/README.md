@@ -285,14 +285,33 @@ ACP today:
   `CROWBAR_MCP_AUTH`, and `CROWBAR_MCP_SESSION`). To work across both
   per-session ACP harnesses and harnesses that share one MCP server per working
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
-  when present (refusing unknown or subagent sessions) and otherwise from
+  when present (refusing unknown sessions) and otherwise from
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
-  Lever currently exposes one tool, `make_project(name, place?)`, which creates
+  Lever currently exposes two tools: `make_project(name, place?)` (main thread
+  only; subagents are refused), which creates
   `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
-  existing directory as-is) and ties the calling thread to it. In Ask first,
-  the harness asks the person before calling `make_project` (respecting any
-  explicit refusal of `crowbar_make_project` in the person's OpenCode rules);
-  in Full access, it runs without a request.
+  existing directory as-is) and ties the calling thread to it, and read-only
+  `desktop_context()`, which returns Fulcrum's full enriched snapshot
+  (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
+  displays, `pointer_display`, and `locked`). Main-thread `desktop_context()`
+  calls update Lever's per-session last-seen desktop context so the next turn
+  does not repeat what the harness just read (ADR 0044); live subagent calls
+  succeed without altering the parent session's ambient baseline. In Ask first, the harness asks the person before calling
+  `make_project` (respecting any explicit rule for `crowbar_make_project` in
+  the person's OpenCode rules), while allowing read-only `crowbar_desktop_context`
+  by default unless the person's OpenCode rules say otherwise (top-level rules
+  cover Ask first and its General subagent—Explore starts with a blanket deny
+  and reads user rules only for shell commands—while rules under a specific
+  `agent` entry apply only to that agent); in Full access,
+  both run without a request. Ambient desktop context on messages sent from the
+  Agent's surface is tracked per active harness session `(thread_id, harness_session_id)`
+  in memory: Turn 1 (and the first turn after a session reset, project handoff,
+  harness restart, or Lever restart) sends a lean baseline (workspace, active
+  window, and open windows by workspace with IDs — omitting displays, geometry,
+  layout modes, and attention); subsequent drawer turns and steers send only a
+  compact delta and omit `<desktop-context>` (recording `NULL` in SQLite) when
+  nothing changed; queued messages compute their delta at drain time; and
+  terminal clients (`crowbar-agent`) remain pull-only by default.
 - **Moving a thread to a project folder.** When a thread becomes a project
   (either through `make-project` or through the `make_project` MCP tool),
   Lever keeps it as one thread in SQLite, updates its `cwd` to the project
@@ -1089,11 +1108,7 @@ A request Lever cannot answer gets one of three outcomes:
 
 Pushed to every connection subscribed to `thread`:
 
-- **`message`** — a turn began with the person's message (when sent from the
-  surface socket with Fulcrum reachable, also carries `"context"` with the
-  desktop context snapshot; never window contents or clipboard. When sent to
-  the harness, Lever wraps desktop context in a `<desktop-context>` metadata
-  fence marked as untrusted app metadata, not instructions):
+- **`message`** — a turn began with the person's message:
 
   ```json
   {"event":"message","thread":"t-01a2b3c4d5e6","turn":1,"text":"List the files"}
@@ -1102,9 +1117,19 @@ Pushed to every connection subscribed to `thread`:
   A turn the harness began itself, or one Lever ended when it went quiet and
   that works again, comes with `"text":""` and `"origin":"harness"`.
 
+- **`turn-context`** — ambient desktop context (lean baseline or delta) attached
+  at the moment a surface turn's prompt is dispatched to the harness (never
+  window contents or clipboard, and omitted when unchanged or when Fulcrum is
+  away; wrapped in a `<desktop-context>` metadata fence marked as untrusted app
+  metadata when sent to the harness):
+
+  ```json
+  {"event":"turn-context","thread":"t-01a2b3c4d5e6","turn":1,"context":{"workspace":1,"active":null,"windows":[]}}
+  ```
+
 - **`steered`** — the harness took a message of the person's into the turn
   under way. It shows after what of the answer has come, and carries
-  `"context"` as a `message` does:
+  `"context"` when a desktop context baseline or delta was attached:
 
   ```json
   {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs"}
@@ -1113,7 +1138,8 @@ Pushed to every connection subscribed to `thread`:
 - **`queued`** — a message that waits behind the turn, and each change to it.
   `state` is `queued`, `sent` (it went as its own turn, whose `message` event
   follows), `dropped` (a Stop dropped it), or `removed` (the person took it
-  back). It carries `"context"` as a `message` does:
+  back). Ambient desktop context for queued surface messages is computed
+  freshly when the message drains and dispatches (`turn-context`):
 
   ```json
   {"event":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6","text":"Then run the tests","state":"queued"}

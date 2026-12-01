@@ -783,6 +783,17 @@ impl AgentState {
                 self.thread_mark = Mark::Working;
                 true
             }
+            AgentEvent::TurnContext { thread, turn, context } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.context = Some(context);
+                    true
+                } else {
+                    false
+                }
+            }
             AgentEvent::SteerTaken { thread, .. } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;

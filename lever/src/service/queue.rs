@@ -6,7 +6,6 @@ use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_json, error_outcome, queued_event_json,
     store_failed, unix_now,
 };
-use crate::fulcrum;
 use crate::log::{Event, Log};
 use crate::store::{QueuedRecord, ThreadMeta};
 use serde_json::{Value, json};
@@ -53,34 +52,52 @@ impl Service {
         if wanted.changes(meta) {
             return error_outcome("working", STEER_CHANGES_MESSAGE);
         }
-        let (context, context_prompt) = self.desktop_context(is_person);
-        let context_json = context.as_ref().map(Value::to_string);
+        // If another steer with desktop context is already in flight on this
+        // session, send a fresh lean baseline instead of a delta against the
+        // older confirmed snapshot AND invalidate the session's cached
+        // snapshot for all overlapping steers. Harnesses like OpenCode process
+        // concurrent steer RPCs in separate async tasks and may apply them out
+        // of dispatch order, so forgetting the cache guarantees the next turn
+        // always re-baselines cleanly.
+        let overlapped = self.turns.has_pending_context_steer(thread_id, session_id);
+        let delta_base = (!overlapped).then_some(session_id);
+        let ambient = self.ambient_desktop_context(is_person, thread_id, delta_base);
         // Commit the steering reservation before sending the RPC so a failed
-        // write or commit never dispatches a steer to the harness.
-        let queued =
-            match self
-                .store
-                .insert_queued(thread_id, turn, text, context_json.as_deref(), "steering", unix_now())
-            {
-                Ok(queued) => queued,
-                Err(err) => {
-                    store_failed(log, &err);
-                    return error_outcome("storage-error", &err);
-                }
-            };
+        // write or commit never dispatches a steer to the harness. If the steer
+        // is not taken and falls back to the queue, ambient context is computed
+        // freshly at drain time from `from_surface`.
+        let queued = match self
+            .store
+            .insert_queued(thread_id, turn, text, None, !is_person, "steering", unix_now())
+        {
+            Ok(queued) => queued,
+            Err(err) => {
+                store_failed(log, &err);
+                return error_outcome("storage-error", &err);
+            }
+        };
         let steer = self.turns.next_steer;
         self.turns.next_steer += 1;
         if let Some(harness) = self.harness.as_mut() {
-            harness.steer(thread_id, steer, session_id, context_prompt.as_deref(), text);
+            harness.steer(thread_id, steer, session_id, ambient.prompt.as_deref(), text);
         }
+        let had_context = ambient.prompt.is_some();
+        let ambient_snapshot = if overlapped && had_context {
+            self.turns.mark_overlapping_steers_ambiguous(thread_id, session_id);
+            None
+        } else {
+            ambient.snapshot
+        };
         self.turns.pending_steers.push(PendingSteer {
             steer,
             peer_id: Some(peer_id),
             thread_id: thread_id.to_string(),
+            session_id: session_id.to_string(),
             turn,
             text: text.to_string(),
-            context,
-            context_prompt,
+            context: ambient.record,
+            ambient_snapshot,
+            had_context,
             stopped: false,
             queued,
         });
@@ -129,8 +146,7 @@ impl Service {
             Ok(None) => 0,
             Err(err) => return error_outcome("storage-error", &err),
         };
-        let (context, context_prompt) = self.desktop_context(is_person);
-        let effects = self.queue(Some(peer_id), thread_id, turn, text, context, context_prompt, log);
+        let effects = self.queue(Some(peer_id), thread_id, turn, text, !is_person, log);
         let mut replies = effects.replies.into_iter();
         let reply = replies.next();
         RequestOutcome {
@@ -148,7 +164,6 @@ impl Service {
             peer_id,
             thread_id,
             turn,
-            context_prompt,
             stopped,
             mut queued,
             ..
@@ -169,62 +184,46 @@ impl Service {
             };
         }
         queued.state = to.to_string();
-        self.announce_queued(peer_id, &thread_id, turn, &queued, context_prompt.filter(|_| !stopped))
+        self.announce_queued(peer_id, &thread_id, turn, &queued)
     }
 
     /// Keeps a message behind `turn`, tells who watches the thread, and
     /// answers `peer_id` with `queued`.
-    #[allow(clippy::too_many_arguments)]
     fn queue(
         &mut self,
         peer_id: Option<u64>,
         thread_id: &str,
         turn: u64,
         text: &str,
-        context: Option<Value>,
-        context_prompt: Option<String>,
+        from_surface: bool,
         log: &mut Log,
     ) -> Effects {
-        let context_json = context.as_ref().map(Value::to_string);
-        let queued =
-            match self
-                .store
-                .insert_queued(thread_id, turn, text, context_json.as_deref(), "queued", unix_now())
-            {
-                Ok(queued) => queued,
-                Err(err) => {
-                    store_failed(log, &err);
-                    return Effects {
-                        broadcasts: Vec::new(),
-                        replies: peer_id
-                            .map(|peer_id| PeerReply {
-                                peer_id,
-                                message: error_json("storage-error", &err),
-                                subscribe: None,
-                            })
-                            .into_iter()
-                            .collect(),
-                    };
-                }
-            };
-        self.announce_queued(peer_id, thread_id, turn, &queued, context_prompt)
+        let queued = match self
+            .store
+            .insert_queued(thread_id, turn, text, None, from_surface, "queued", unix_now())
+        {
+            Ok(queued) => queued,
+            Err(err) => {
+                store_failed(log, &err);
+                return Effects {
+                    broadcasts: Vec::new(),
+                    replies: peer_id
+                        .map(|peer_id| PeerReply {
+                            peer_id,
+                            message: error_json("storage-error", &err),
+                            subscribe: None,
+                        })
+                        .into_iter()
+                        .collect(),
+                };
+            }
+        };
+        self.announce_queued(peer_id, thread_id, turn, &queued)
     }
 
     /// Tells who watches a thread of a message that now waits behind `turn`,
     /// or was dropped there, and answers `peer_id` with `queued`.
-    fn announce_queued(
-        &mut self,
-        peer_id: Option<u64>,
-        thread_id: &str,
-        turn: u64,
-        queued: &QueuedRecord,
-        context_prompt: Option<String>,
-    ) -> Effects {
-        if let Some(prompt) = context_prompt {
-            self.turns
-                .queued_prompts
-                .insert(queued.id.clone(), (thread_id.to_string(), prompt));
-        }
+    fn announce_queued(&mut self, peer_id: Option<u64>, thread_id: &str, turn: u64, queued: &QueuedRecord) -> Effects {
         // A thread with no turn working goes on with what waits as soon as
         // nothing else holds it.
         if queued.state == "queued" && !self.turns.working_turns.contains_key(thread_id) {
@@ -253,12 +252,9 @@ impl Service {
         match self.store.drop_queued(thread_id, turn) {
             Ok(dropped) => dropped
                 .into_iter()
-                .map(|(turn, q)| {
-                    self.turns.queued_prompts.remove(&q.id);
-                    Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: queued_event_json(thread_id, turn, &q),
-                    }
+                .map(|(turn, q)| Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: queued_event_json(thread_id, turn, &q),
                 })
                 .collect(),
             Err(err) => {
@@ -295,7 +291,6 @@ impl Service {
                 return error_outcome("storage-error", &err);
             }
         }
-        self.turns.queued_prompts.remove(id);
         queued.state = "removed".to_string();
         RequestOutcome {
             reply: Some(json!({ "reply": "ok" })),
@@ -350,20 +345,11 @@ impl Service {
                     continue;
                 }
             }
-            let prompt = self
-                .turns
-                .queued_prompts
-                .get(&queued.id)
-                .map(|(_, p)| p.clone())
-                .or_else(|| {
-                    queued
-                        .context
-                        .clone()
-                        .and_then(|c| serde_json::from_value::<fulcrum::DesktopContext>(c).ok())
-                        .map(|c| fulcrum::format_desktop_context(&c))
-                });
+            // Compute ambient desktop context freshly at drain time for
+            // messages queued from the Agent's surface.
+            let is_person = !(queued.from_surface || queued.context.is_some());
             let value = json!({ "op": "send", "thread": thread_id, "text": queued.text });
-            let outcome = self.send_message(0, true, &value, Some((queued.context.clone(), prompt)), log);
+            let outcome = self.send_message(0, is_person, &value, true, log);
             if outcome.reply.as_ref().is_none_or(|r| r["reply"] != "sent") {
                 // It waits still, and is tried again at the next pass.
                 if let Err(err) = self.store.set_queued_state(&thread_id, &queued.id, "going", "queued") {
@@ -376,7 +362,6 @@ impl Service {
             }
             self.turns.drain_wanted.remove(&thread_id);
             self.turns.drain_stuck.remove(&thread_id);
-            self.turns.queued_prompts.remove(&queued.id);
             if let Err(err) = self.store.forget_queued(&queued.id) {
                 store_failed(log, &err);
             }
@@ -407,6 +392,10 @@ impl Service {
             store_failed(log, &err);
         }
         let thread_id = pending.thread_id;
+        if let Some((seq, snapshot)) = pending.ambient_snapshot {
+            self.turns
+                .remember_desktop_context(&thread_id, &pending.session_id, seq, snapshot);
+        }
         // The message still goes to who is watching. The turn's end says
         // that not all of it was saved.
         let context_json = pending.context.as_ref().map(Value::to_string);

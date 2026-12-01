@@ -58,7 +58,7 @@ impl Service {
                 turn,
                 message,
             } => self.on_mode_set_failed(&thread_id, turn, &message, log),
-            HarnessEvent::EffortSet { thread_id, turn } => self.on_effort_set(&thread_id, turn),
+            HarnessEvent::EffortSet { thread_id, turn } => self.on_effort_set(&thread_id, turn, log),
             HarnessEvent::EffortSetFailed {
                 thread_id,
                 turn,
@@ -198,8 +198,9 @@ impl Service {
             .filter(|(_, t)| matches!(t.dispatch, TurnDispatch::WaitingForInit))
             .map(|(tid, _)| tid.clone())
             .collect();
+        let mut effects = Effects::default();
         for tid in waiting {
-            self.dispatch_turn(&tid);
+            effects.broadcasts.extend(self.dispatch_turn(&tid, log));
         }
         let needs_probe = std::mem::take(&mut self.catalog.probe_wanted)
             || !self.catalog.pending_models.is_empty()
@@ -212,7 +213,7 @@ impl Service {
                 harness.probe_efforts(&default_cwd(), model);
             }
         }
-        let mut effects = self.dispatch_history_loads();
+        effects.extend(self.dispatch_history_loads());
         effects.extend(self.dispatch_deletes(log));
         effects
     }
@@ -392,7 +393,7 @@ impl Service {
                     }
                 }
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
-                self.continue_turn(thread_id);
+                effects.broadcasts.extend(self.continue_turn(thread_id, log));
             }
         }
         effects
@@ -489,7 +490,7 @@ impl Service {
                 .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel))
             {
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
-                self.continue_turn(thread_id);
+                effects.broadcasts.extend(self.continue_turn(thread_id, log));
             }
         } else if let Some(pos) = self
             .catalog
@@ -628,8 +629,10 @@ impl Service {
                 .get(thread_id)
                 .is_some_and(|a| Some(a.turn) == turn && matches!(a.dispatch, TurnDispatch::WaitingForMode))
         {
-            self.continue_turn(thread_id);
-            return Effects::default();
+            return Effects {
+                broadcasts: self.continue_turn(thread_id, log),
+                replies: Vec::new(),
+            };
         }
         self.catalog.modes_in_flight.retain(|(t, _)| t != thread_id);
         if turn.is_none() {
@@ -649,7 +652,7 @@ impl Service {
         }
     }
 
-    fn on_effort_set(&mut self, thread_id: &str, turn: u64) -> Effects {
+    fn on_effort_set(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
         self.catalog.pending_effort_threads.remove(thread_id);
         if self
             .turns
@@ -657,7 +660,10 @@ impl Service {
             .get(thread_id)
             .is_some_and(|a| a.turn == turn && matches!(a.dispatch, TurnDispatch::WaitingForEffort))
         {
-            self.continue_turn(thread_id);
+            return Effects {
+                broadcasts: self.continue_turn(thread_id, log),
+                replies: Vec::new(),
+            };
         } else {
             self.catalog.modes_in_flight.retain(|(t, _)| t != thread_id);
         }
@@ -972,6 +978,10 @@ impl Service {
                 }]
             }
             TurnOutcome::Stopped => {
+                // Cancellation may have happened before the harness ingested
+                // the prompt into its session history; drop the cached ambient
+                // snapshot so the next turn re-baselines cleanly.
+                self.turns.forget_desktop_context(thread_id);
                 self.end_turn(thread_id, turn, "stopped", None, log);
                 vec![Broadcast {
                     thread_id: thread_id.to_string(),
@@ -983,6 +993,9 @@ impl Service {
                 }]
             }
             TurnOutcome::Failed(msg) => {
+                // If the turn failed, drop the cached ambient snapshot for this
+                // thread so the next retry sends a fresh lean baseline.
+                self.turns.forget_desktop_context(thread_id);
                 self.end_turn(thread_id, turn, "failed", Some(&msg), log);
                 vec![Broadcast {
                     thread_id: thread_id.to_string(),

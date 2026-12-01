@@ -413,11 +413,23 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     let msg_ev = read_frame(&mut surface).unwrap();
     assert_eq!(msg_ev["event"], "message");
     assert_eq!(msg_ev["text"], "what is open?");
-    assert_eq!(msg_ev["context"]["workspace"], 2);
-    assert_eq!(msg_ev["context"]["active"]["app_id"], "foot");
-    assert_eq!(msg_ev["context"]["active"]["title"], "terminal");
-    assert_eq!(msg_ev["context"]["displays"][0]["name"], "Virtual-1");
+    assert!(
+        msg_ev.get("context").is_none(),
+        "message event should not carry premature context before dispatch: {msg_ev}"
+    );
     let evs = turn_events(&mut surface, &tid, 1);
+    let ctx_ev = evs
+        .iter()
+        .find(|ev| ev["event"] == "turn-context" && ev["turn"] == 1)
+        .expect("expected turn-context event on dispatch");
+    assert_eq!(ctx_ev["context"]["workspace"], 2);
+    assert_eq!(ctx_ev["context"]["active"]["id"], "0x2");
+    assert_eq!(ctx_ev["context"]["active"]["app_id"], "foot");
+    assert_eq!(ctx_ev["context"]["active"]["title"], "terminal");
+    assert!(
+        ctx_ev["context"].get("displays").is_none(),
+        "ambient push should omit displays: {ctx_ev}"
+    );
     assert_eq!(text_of(&evs), "seen");
     fulcrum_thread.join().unwrap();
 
@@ -426,13 +438,17 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     assert_eq!(rec["turns"][0]["context"]["active"]["app_id"], "foot");
     assert_eq!(rec["turns"][0]["message"], "what is open?");
 
-    // Harness received fenced desktop context as an assistant-audience block
-    // separate from the person's text, so leading slash commands remain visible.
+    // Harness received fenced lean desktop context (with actionable window IDs
+    // and without displays) as an assistant-audience block separate from the
+    // person's text, so leading slash commands remain visible.
     let log_after_1 = std::fs::read_to_string(&rpc_log).unwrap();
     assert!(log_after_1.contains("<desktop-context>"), "{log_after_1}");
     assert!(log_after_1.contains("[Desktop context"), "{log_after_1}");
-    assert!(log_after_1.contains("terminal (app_id: foot)"), "{log_after_1}");
-    assert!(log_after_1.contains("Virtual-1: 1280x960"), "{log_after_1}");
+    assert!(
+        log_after_1.contains("terminal (id: 0x2, app_id: foot)"),
+        "{log_after_1}"
+    );
+    assert!(!log_after_1.contains("Virtual-1: 1280x960"), "{log_after_1}");
     let prompt_req = log_after_1
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -468,6 +484,10 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
         "expected no context when Fulcrum is away: {msg_ev2}"
     );
     let evs2 = turn_events(&mut surface, &tid, 2);
+    assert!(
+        !evs2.iter().any(|ev| ev["event"] == "turn-context"),
+        "expected no turn-context when Fulcrum is away: {evs2:?}"
+    );
     assert_eq!(text_of(&evs2), "seen");
 
     let log_after_2 = &std::fs::read_to_string(&rpc_log).unwrap()[log_offset..];
@@ -874,6 +894,7 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
             "edit": { "*": "ask" },
             "crowbar_*": { "*": "ask" },
             "crowbar_make_project": { "*": "ask" },
+            "crowbar_desktop_context": { "*": "allow" },
             "subagent": {
                 "*": "ask",
                 "general": "deny",

@@ -68,6 +68,106 @@ fn an_act_with_no_text_says_what_its_output_or_else_its_input_names() {
 }
 
 #[test]
+fn desktop_context_mcp_tool_output_extracts_from_content_and_raw_output() {
+    let snapshot_json = json!({
+        "workspace": 2,
+        "active": {
+            "id": "0x2",
+            "app_id": "foot",
+            "title": "~/Code/crowbaros",
+            "workspace": 2,
+            "display": "DP-1",
+            "mode": "tiled",
+            "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
+            "attention": false
+        },
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            {
+                "id": "0x2",
+                "app_id": "foot",
+                "title": "~/Code/crowbaros",
+                "workspace": 2,
+                "display": "DP-1",
+                "mode": "tiled",
+                "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
+                "attention": false
+            }
+        ],
+        "displays": [
+            { "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 120 }
+        ]
+    })
+    .to_string();
+
+    // 1. OpenCode rawOutput shape `{ "output": "<json>", "metadata": { ... } }`
+    let opencode_raw = json!({
+        "output": snapshot_json,
+        "metadata": { "sessionID": "ses_1", "truncated": false }
+    });
+    let from_opencode = tool_detail(&[], Some(&opencode_raw), Some(&json!({}))).expect("opencode rawOutput detail");
+    let parsed: crowbar_ipc::protocol::DesktopContext = serde_json::from_str(&from_opencode).unwrap();
+    assert_eq!(parsed.workspace, 2);
+    assert_eq!(parsed.pointer_display.as_deref(), Some("DP-1"));
+    assert_eq!(parsed.displays.len(), 1);
+
+    // 2. Raw MCP CallToolResult shape `{ "content": [{ "type": "text", "text": "<json>" }] }`
+    let mcp_raw = json!({
+        "content": [{ "type": "text", "text": snapshot_json }]
+    });
+    let from_mcp = tool_detail(&[], Some(&mcp_raw), None).expect("mcp rawOutput detail");
+    let parsed_mcp: crowbar_ipc::protocol::DesktopContext = serde_json::from_str(&from_mcp).unwrap();
+    assert_eq!(parsed_mcp.windows[0].id, "0x2");
+
+    // 3. Unrelated tools with `rawOutput.output` keep existing fallback behavior
+    //    (do not hijack persisted act detail with arbitrary stdout).
+    let unrelated_out = json!({ "output": "total 42\ndrwxr-xr-x", "exit": 0 });
+    assert_eq!(
+        tool_detail(&[], Some(&unrelated_out), Some(&json!({ "command": "ls -la" }))),
+        Some("ls -la".to_string())
+    );
+    assert_eq!(tool_detail(&[], Some(&unrelated_out), None), None);
+
+    // 4. End-to-end ACP replay (`HistoryBuilder`) from an OpenCode-shaped
+    //    `ToolCall` + `ToolCallUpdate` produces an act whose detail parses as
+    //    `DesktopContext` (the exact payload the shell drawer formats).
+    let mut builder = HistoryBuilder::new();
+    let dialect = OpenCodeAcpDialect::default();
+    builder.push_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call-dc-1",
+            "title": "crowbar_desktop_context",
+            "kind": "other",
+            "status": "in_progress",
+            "rawInput": {}
+        }),
+        &dialect,
+    );
+    builder.push_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call-dc-1",
+            "status": "completed",
+            "rawOutput": opencode_raw
+        }),
+        &dialect,
+    );
+    let (history, _, _) = builder.finish(None, None);
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.turns[0].acts.len(), 1);
+    let act = &history.turns[0].acts[0];
+    assert_eq!(act.kind, "other");
+    assert_eq!(act.title, "crowbar_desktop_context");
+    assert_eq!(act.state, "done");
+    let act_ctx: crowbar_ipc::protocol::DesktopContext =
+        serde_json::from_str(act.detail.as_deref().expect("act detail")).unwrap();
+    assert_eq!(act_ctx.workspace, 2);
+    assert_eq!(act_ctx.windows[0].id, "0x2");
+}
+
+#[test]
 fn opencode_config_content_disables_self_update_adds_ask_first_and_preserves_other_keys() {
     let default_cfg: Value = serde_json::from_str(&opencode_config_content(None, &[])).unwrap();
     assert_eq!(default_cfg["update"], json!("disable"));
@@ -88,6 +188,10 @@ fn opencode_config_content_disables_self_update_adds_ask_first_and_preserves_oth
     assert_eq!(
         default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_make_project"],
         json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_desktop_context"],
+        json!({ "*": "allow" })
     );
     assert_eq!(
         default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["subagent"],

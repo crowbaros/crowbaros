@@ -404,8 +404,47 @@ pub(super) fn tool_detail(
         return Some(parts.join("\n"));
     }
     raw_output
-        .and_then(value_to_detail)
+        .and_then(raw_output_to_detail)
         .or_else(|| raw_input.and_then(value_to_detail))
+}
+
+fn raw_output_to_detail(val: &Value) -> Option<String> {
+    if let Some(detail) = value_to_detail(val) {
+        return Some(detail);
+    }
+    // Extract OpenCode's `rawOutput.output` or raw MCP `rawOutput.content` text
+    // strictly when the payload is a `desktop_context` JSON snapshot so
+    // unrelated tools keep their existing fallback behavior.
+    let map = val.as_object()?;
+    let candidate = map
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let blocks = map.get("content")?.as_array()?;
+            let parts: Vec<&str> = blocks
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    if obj.get("type").and_then(Value::as_str) == Some("text") {
+                        obj.get("text").and_then(Value::as_str).filter(|s| !s.is_empty())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        })?;
+    let parsed: Value = serde_json::from_str(&candidate).ok()?;
+    let is_snapshot_obj = parsed
+        .as_object()
+        .is_some_and(|obj| obj.contains_key("workspace") && obj.contains_key("windows"));
+    if is_snapshot_obj && serde_json::from_value::<crowbar_ipc::protocol::DesktopContext>(parsed).is_ok() {
+        return Some(candidate);
+    }
+    None
 }
 
 fn truncate_detail_lines(text: &str) -> String {

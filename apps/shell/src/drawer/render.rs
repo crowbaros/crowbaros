@@ -311,10 +311,42 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.toggle_sized(label, open, action, color, true, p, cx)
+    }
+
+    fn compact_toggle(
+        &self,
+        label: String,
+        open: bool,
+        action: ThreadAction,
+        color: u32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.toggle_sized(label, open, action, color, false, p, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn toggle_sized(
+        &self,
+        label: String,
+        open: bool,
+        action: ThreadAction,
+        color: u32,
+        stretch: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let control = control_id(&action);
+        let text = if stretch {
+            div().flex_1().min_w_0().text_ellipsis().child(label)
+        } else {
+            div().flex_none().child(label)
+        };
         div()
             .id(SharedString::from(control.clone()))
             .relative()
+            .when(!stretch, |d| d.flex_none())
             .flex()
             .items_center()
             .gap(px(4.))
@@ -328,7 +360,7 @@ impl AgentSurface {
                     .flex_none()
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 14.)),
             )
-            .child(div().flex_1().min_w_0().text_ellipsis().child(label))
+            .child(text)
             .child(tracked(&self.frame, control, true))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.action(action.clone(), w, cx);
@@ -540,10 +572,12 @@ impl AgentSurface {
             agent::ActTone::Failed => p.danger(),
             agent::ActTone::Muted => p.muted,
         };
-        let detail = act.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
+        let detail = act.formatted_detail();
+        let detail = detail.as_deref();
         let open = controller.expanded_acts.contains(&act.id);
         let id = format!("act:{}", act.id);
         let toggle = ThreadAction::Act(act.id.clone());
+        let display_title = act.display_title();
         let mut row = div().w_full().flex().flex_col().gap(px(3.)).child(
             div()
                 .id(SharedString::from(id.clone()))
@@ -568,19 +602,21 @@ impl AgentSurface {
                         .text_size(px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
-                        .child(act.kind_label()),
+                        .child(act.display_kind_label()),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .font_family("IBM Plex Mono")
+                        .when(!act.is_desktop_context(), |d| d.font_family("IBM Plex Mono"))
                         .text_size(px(style::SMALL))
                         .text_color(rgb(p.text))
                         .text_ellipsis()
                         .child(
-                            if matches!(act.kind.as_str(), "command" | "fetch" | "think" | "search") {
-                                act.title.clone()
+                            if act.is_desktop_context()
+                                || matches!(act.kind.as_str(), "command" | "fetch" | "think" | "search")
+                            {
+                                display_title
                             } else {
                                 // A row with nothing at its right has that room for its title.
                                 let room = if display.label == "Done" && !self.act_outcomes.contains_key(&act.id) {
@@ -588,7 +624,7 @@ impl AgentSurface {
                                 } else {
                                     self.act_chars
                                 };
-                                style::middle_ellipsis(&act.title, room)
+                                style::middle_ellipsis(&display_title, room)
                             },
                         ),
                 )
@@ -1977,12 +2013,60 @@ fn sign_in_control(id: &'static str, p: Palette) -> Stateful<Div> {
         .child("Sign in")
 }
 
-/// What a folded desktop context says of itself: how many windows it named.
+/// What a folded desktop context says of itself in the turn's work header:
+/// how many windows a baseline named, or how many changes a delta carried.
 pub(crate) fn context_label(ctx: &agent::types::DesktopContext) -> String {
+    if let Some(delta) = &ctx.delta {
+        return match delta.change_count() {
+            0 => "Desktop updated".to_string(),
+            1 => "Desktop · 1 change".to_string(),
+            n => format!("Desktop · {n} changes"),
+        };
+    }
     match ctx.windows.len() {
-        0 => "Desktop context  ·  no windows".to_string(),
-        1 => "Desktop context  ·  1 window".to_string(),
-        n => format!("Desktop context  ·  {n} windows"),
+        0 => "Desktop · no windows".to_string(),
+        1 => "Desktop · 1 window".to_string(),
+        n => format!("Desktop · {n} windows"),
+    }
+}
+
+/// All desktop context payloads pushed on this turn, in delivery order: the
+/// turn's initial context (if any) followed by each steer's context.
+pub(crate) fn turn_contexts(turn: &agent::Turn) -> Vec<(Option<usize>, &agent::types::DesktopContext)> {
+    let mut out = Vec::new();
+    if let Some(ctx) = turn.context.as_ref() {
+        out.push((None, ctx));
+    }
+    for (idx, steer) in turn.steered.iter().enumerate() {
+        if let Some(ctx) = steer.context.as_ref() {
+            out.push((Some(idx + 1), ctx));
+        }
+    }
+    out
+}
+
+/// Label for the turn work header's desktop context toggle across both initial
+/// turn context and any steer context payloads.
+pub(crate) fn turn_context_label(contexts: &[(Option<usize>, &agent::types::DesktopContext)]) -> Option<String> {
+    match contexts {
+        [] => None,
+        [(_, ctx)] => Some(context_label(ctx)),
+        many => {
+            if many.iter().all(|(_, ctx)| ctx.delta.is_some()) {
+                let total: usize = many
+                    .iter()
+                    .filter_map(|(_, ctx)| ctx.delta.as_deref())
+                    .map(|d| d.change_count())
+                    .sum();
+                Some(match total {
+                    0 => "Desktop updated".to_string(),
+                    1 => "Desktop · 1 change".to_string(),
+                    n => format!("Desktop · {n} changes"),
+                })
+            } else {
+                Some(format!("Desktop · {} updates", many.len()))
+            }
+        }
     }
 }
 
@@ -3368,49 +3452,6 @@ impl AgentSurface {
         } else {
             turn_col = turn_col.child(message_bubble(turn.message.clone(), p));
         }
-        match &turn.context {
-            Some(ctx) => {
-                let open = controller.expanded_context.contains(&turn.turn);
-                let mut ctx_box = div().w_full().flex().flex_col().gap(px(4.)).child(self.toggle(
-                    context_label(ctx),
-                    open,
-                    ThreadAction::Context(turn.turn),
-                    p.muted,
-                    p,
-                    cx,
-                ));
-                if open {
-                    let mut lines = div()
-                        .w_full()
-                        .pl(px(12.))
-                        .border_l_2()
-                        .border_color(rgb(style::hairline(p)))
-                        .flex()
-                        .flex_col();
-                    for line in agent::format_context_summary(ctx) {
-                        lines = lines.child(
-                            div()
-                                .font_family("IBM Plex Mono")
-                                .text_size(px(style::META))
-                                .line_height(px(17.))
-                                .text_color(rgb(p.muted))
-                                .child(line),
-                        );
-                    }
-                    ctx_box = ctx_box.child(lines);
-                }
-                turn_col = turn_col.child(ctx_box);
-            }
-            None if turn.from_harness => {}
-            None => {
-                turn_col = turn_col.child(
-                    div()
-                        .text_size(px(style::SMALL))
-                        .text_color(rgb(p.muted))
-                        .child("No desktop context"),
-                );
-            }
-        }
         let elapsed = turn.elapsed(now).map(|seconds| match seconds {
             0 if !working => "under a second".to_string(),
             seconds => agent::format_elapsed(seconds),
@@ -3421,45 +3462,108 @@ impl AgentSurface {
             n => Some(format!("{n} acts")),
         };
         let acts_open = working || controller.opened_turns.contains(&turn.turn);
+        let contexts = turn_contexts(turn);
+        let context_open = !contexts.is_empty() && controller.expanded_context.contains(&turn.turn);
+        let context_toggle = turn_context_label(&contexts)
+            .map(|label| self.compact_toggle(label, context_open, ThreadAction::Context(turn.turn), p.muted, p, cx));
         let asks = turn
             .requests
             .iter()
             .any(|req| agent::request_view(&turn.state, req) == agent::RequestView::Waiting);
-        if working && !self.reachable {
-            turn_col = turn_col.child(turn_status("Paused".into(), p.muted));
-        } else if working && asks {
-            turn_col = turn_col.child(turn_status("Waiting for you".into(), p.warning()));
-        } else if working {
-            turn_col = turn_col.child(turn_status(
-                match &elapsed {
-                    Some(elapsed) => format!("Working for {elapsed}"),
-                    None => "Working…".to_string(),
-                },
-                p.focus,
-            ));
-        } else if let Some(acts) = &acts {
-            let label = match (&turn.state, &elapsed) {
-                (agent::TurnState::Stopped, Some(elapsed)) => {
-                    format!("Stopped after {elapsed}  ·  {acts}")
-                }
-                (_, Some(elapsed)) => format!("Worked for {elapsed}  ·  {acts}"),
-                (_, None) => acts.clone(),
+        if working {
+            let status = if !self.reachable {
+                turn_status("Paused".into(), p.muted)
+            } else if asks {
+                turn_status("Waiting for you".into(), p.warning())
+            } else {
+                turn_status(
+                    match &elapsed {
+                        Some(elapsed) => format!("Working for {elapsed}"),
+                        None => "Working…".to_string(),
+                    },
+                    p.focus,
+                )
             };
             turn_col = turn_col.child(
                 div()
                     .w_full()
-                    .pb(px(8.))
-                    .border_b_1()
-                    .border_color(rgb(style::hairline(p)))
-                    .child(self.toggle(
-                        label,
-                        controller.opened_turns.contains(&turn.turn),
-                        ThreadAction::Acts(turn.turn),
-                        p.muted,
-                        p,
-                        cx,
-                    )),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(status)
+                    .when_some(context_toggle, |row, ct| row.child(ct)),
             );
+        } else if acts.is_some() || context_toggle.is_some() {
+            let mut header = div()
+                .w_full()
+                .pb(px(8.))
+                .border_b_1()
+                .border_color(rgb(style::hairline(p)))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.));
+            if let Some(acts) = &acts {
+                let label = match (&turn.state, &elapsed) {
+                    (agent::TurnState::Stopped, Some(elapsed)) => {
+                        format!("Stopped after {elapsed}  ·  {acts}")
+                    }
+                    (_, Some(elapsed)) => format!("Worked for {elapsed}  ·  {acts}"),
+                    (_, None) => acts.clone(),
+                };
+                header = header.child(div().flex_1().min_w_0().child(self.toggle(
+                    label,
+                    controller.opened_turns.contains(&turn.turn),
+                    ThreadAction::Acts(turn.turn),
+                    p.muted,
+                    p,
+                    cx,
+                )));
+            }
+            if let Some(ct) = context_toggle {
+                header = header.child(ct);
+            }
+            turn_col = turn_col.child(header);
+        }
+        if !contexts.is_empty() && context_open {
+            let mut lines = div()
+                .w_full()
+                .pl(px(12.))
+                .border_l_2()
+                .border_color(rgb(style::hairline(p)))
+                .flex()
+                .flex_col();
+            let multiple = contexts.len() > 1;
+            let steer_count = turn.steered.len();
+            for (entry_ix, (steer_num, ctx)) in contexts.iter().enumerate() {
+                if multiple {
+                    let heading = match steer_num {
+                        None => "On send".to_string(),
+                        Some(_) if steer_count <= 1 => "On steer".to_string(),
+                        Some(n) => format!("Steer {n}"),
+                    };
+                    lines = lines.child(
+                        div()
+                            .when(entry_ix > 0, |d| d.pt(px(6.)))
+                            .text_size(px(style::META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.muted))
+                            .child(heading),
+                    );
+                }
+                for line in agent::format_context_summary(ctx) {
+                    lines = lines.child(
+                        div()
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(style::META))
+                            .line_height(px(17.))
+                            .text_color(rgb(p.muted))
+                            .child(line),
+                    );
+                }
+            }
+            turn_col = turn_col.child(lines);
         }
         if !turn.acts.is_empty() && acts_open {
             let mut list = div()
@@ -4106,7 +4210,7 @@ impl Render for AgentSurface {
             } else {
                 (
                     "Start a thread",
-                    "Each message carries your desktop context: the active window, the open windows by workspace, and the displays. Never what a window holds.".into(),
+                    "The Agent sees which windows are open when a thread starts or your desktop changes, and can inspect full desktop state on demand. Never what a window or the clipboard holds.".into(),
                 )
             };
             let hints = state.connected && !state.no_harness && state.missing_model.is_none();
@@ -4679,25 +4783,214 @@ mod tests {
     }
 
     #[test]
-    fn a_folded_desktop_context_says_how_many_windows_it_named() {
+    fn a_folded_desktop_context_says_how_many_windows_or_changes_it_named() {
         let mut ctx = DesktopContext {
             workspace: 1,
             active: None,
             locked: false,
+            pointer_display: None,
             windows: Vec::new(),
             displays: Vec::new(),
+            delta: None,
         };
-        assert_eq!(context_label(&ctx), "Desktop context  ·  no windows");
+        assert_eq!(context_label(&ctx), "Desktop · no windows");
         let window = crowbar_ipc::protocol::DesktopWindow {
             id: "0x1".into(),
             app_id: "foot".into(),
             title: "~".into(),
             workspace: 1,
+            display: None,
+            mode: None,
+            rect: None,
+            attention: false,
         };
         ctx.windows.push(window.clone());
-        assert_eq!(context_label(&ctx), "Desktop context  ·  1 window");
-        ctx.windows.push(window);
-        assert_eq!(context_label(&ctx), "Desktop context  ·  2 windows");
+        assert_eq!(context_label(&ctx), "Desktop · 1 window");
+        ctx.windows.push(window.clone());
+        assert_eq!(context_label(&ctx), "Desktop · 2 windows");
+
+        ctx.delta = Some(Box::new(crowbar_ipc::protocol::DesktopContextDelta {
+            workspace_changed: Some((1, 2)),
+            ..Default::default()
+        }));
+        assert_eq!(context_label(&ctx), "Desktop · 1 change");
+        ctx.delta.as_mut().unwrap().opened.push(window);
+        assert_eq!(context_label(&ctx), "Desktop · 2 changes");
+    }
+
+    #[test]
+    fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
+        let detail = serde_json::json!({
+            "workspace": 2,
+            "active": {
+                "id": "0x2",
+                "app_id": "foot",
+                "title": "~/Code/crowbaros",
+                "workspace": 2,
+                "display": "DP-1",
+                "mode": "tiled",
+                "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
+                "attention": false
+            },
+            "locked": false,
+            "pointer_display": "DP-1",
+            "windows": [
+                {
+                    "id": "0x2",
+                    "app_id": "foot",
+                    "title": "~/Code/crowbaros",
+                    "workspace": 2,
+                    "display": "DP-1",
+                    "mode": "tiled",
+                    "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
+                    "attention": false
+                }
+            ],
+            "displays": [
+                { "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 120 }
+            ]
+        })
+        .to_string();
+
+        let done_act = Act {
+            id: "a-ctx".into(),
+            kind: "other".into(),
+            title: "crowbar_desktop_context".into(),
+            state: ActState::Done,
+            detail: Some(detail),
+        };
+        assert!(done_act.is_desktop_context());
+        assert_eq!(done_act.display_kind_label(), "Desktop");
+        assert_eq!(done_act.display_title(), "Checked desktop context");
+        let formatted = done_act.formatted_detail().unwrap();
+        assert!(formatted.contains("Workspace 2"), "{formatted}");
+        assert!(formatted.contains("Pointer: DP-1"), "{formatted}");
+        assert!(formatted.contains("tiled · DP-1 · 960x1008 at 0,24"), "{formatted}");
+        assert!(formatted.contains("Displays: DP-1 1920x1080"), "{formatted}");
+
+        let working_act = Act {
+            id: "a-ctx-2".into(),
+            kind: "other".into(),
+            title: "desktop_context".into(),
+            state: ActState::Working,
+            detail: None,
+        };
+        assert_eq!(working_act.display_kind_label(), "Desktop");
+        assert_eq!(working_act.display_title(), "Checking desktop context");
+
+        // Non-MCP acts whose path or command happens to end with `desktop_context`
+        // must not be rewritten.
+        let file_read = Act {
+            id: "a-read".into(),
+            kind: "read".into(),
+            title: "/home/crowbar/docs/desktop_context".into(),
+            state: ActState::Done,
+            detail: None,
+        };
+        assert!(!file_read.is_desktop_context());
+        assert_eq!(file_read.display_kind_label(), "Read");
+        assert_eq!(file_read.display_title(), "/home/crowbar/docs/desktop_context");
+
+        let shell_cmd = Act {
+            id: "a-cmd".into(),
+            kind: "command".into(),
+            title: "cat /tmp/desktop_context".into(),
+            state: ActState::Done,
+            detail: None,
+        };
+        assert!(!shell_cmd.is_desktop_context());
+        assert_eq!(shell_cmd.display_kind_label(), "Command");
+
+        // `kind == "read"` matches only `crowbar`-prefixed MCP names (not plain files),
+        // and failed desktop_context acts avoid past-tense "Checked".
+        let read_mcp = Act {
+            id: "a-mcp-read".into(),
+            kind: "read".into(),
+            title: "crowbar_desktop_context".into(),
+            state: ActState::Failed,
+            detail: Some("Desktop context is not available right now.".into()),
+        };
+        assert!(read_mcp.is_desktop_context());
+        assert_eq!(read_mcp.display_kind_label(), "Desktop");
+        assert_eq!(read_mcp.display_title(), "Check desktop context");
+
+        let plain_read = Act {
+            id: "a-plain-read".into(),
+            kind: "read".into(),
+            title: "desktop_context".into(),
+            state: ActState::Done,
+            detail: None,
+        };
+        assert!(!plain_read.is_desktop_context());
+
+        let repo_path_read = Act {
+            id: "a-repo-read".into(),
+            kind: "read".into(),
+            title: "crowbaros/notes/desktop_context".into(),
+            state: ActState::Done,
+            detail: None,
+        };
+        assert!(!repo_path_read.is_desktop_context());
+    }
+
+    #[test]
+    fn turn_contexts_include_steer_deltas_in_delivery_order() {
+        let delta_ctx = DesktopContext {
+            workspace: 2,
+            active: None,
+            locked: false,
+            pointer_display: None,
+            windows: Vec::new(),
+            displays: Vec::new(),
+            delta: Some(Box::new(crowbar_ipc::protocol::DesktopContextDelta {
+                workspace_changed: Some((1, 2)),
+                ..Default::default()
+            })),
+        };
+        let mut turn = crate::agent::Turn {
+            turn: 2,
+            message: "continue".into(),
+            context: None,
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            subagents: Vec::new(),
+            mode: Some("ask-first".into()),
+            answer: "Working.".into(),
+            state: TurnState::Done,
+            started: Some(10),
+            ended: Some(20),
+            from_harness: false,
+            steered: vec![crate::agent::types::Steer {
+                text: "look at ws 2".into(),
+                at: 4,
+                context: Some(delta_ctx.clone()),
+            }],
+            queued: Vec::new(),
+        };
+        let steer_only = super::turn_contexts(&turn);
+        assert_eq!(steer_only.len(), 1);
+        assert_eq!(steer_only[0].0, Some(1));
+        assert_eq!(
+            super::turn_context_label(&steer_only).as_deref(),
+            Some("Desktop · 1 change")
+        );
+
+        // When both initial turn baseline and steer delta are present, both are listed in order.
+        turn.context = Some(DesktopContext {
+            workspace: 1,
+            active: None,
+            locked: false,
+            pointer_display: None,
+            windows: Vec::new(),
+            displays: Vec::new(),
+            delta: None,
+        });
+        let both = super::turn_contexts(&turn);
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].0, None);
+        assert_eq!(both[1].0, Some(1));
+        assert_eq!(super::turn_context_label(&both).as_deref(), Some("Desktop · 2 updates"));
     }
 
     #[test]

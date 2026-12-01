@@ -125,6 +125,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  turn_number INTEGER NOT NULL,\n\
                  text TEXT NOT NULL,\n\
                  context TEXT,\n\
+                 from_surface INTEGER NOT NULL DEFAULT 0,\n\
                  state TEXT NOT NULL,\n\
                  created_at INTEGER NOT NULL\n\
              );\n\
@@ -155,6 +156,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "threads", "needs_history", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "threads", "needs_handoff", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "ignored_sessions", "thread_id", "TEXT")?;
+    ensure_column(conn, "queued", "from_surface", "INTEGER NOT NULL DEFAULT 0")?;
 
     // Any turn or subagent left working by a Lever that ended abruptly is
     // interrupted, and a request that waited went with the harness that asked it.

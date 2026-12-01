@@ -761,6 +761,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "free-models",
                 "interrupted",
                 "message",
+                "turn-context",
                 "models",
                 "note",
                 "queued",
@@ -823,8 +824,45 @@ fn lever_speaks_every_message_documented_in_readme() {
     )
     .unwrap();
 
-    let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, None, None);
-    let mut peer = handshake(&lever.person);
+    let fulcrum_sock = dir.0.join("fulcrum.sock");
+    let fulcrum_listener = std::os::unix::net::UnixListener::bind(&fulcrum_sock).unwrap();
+    let fulcrum_thread = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = fulcrum_listener.accept() {
+            let hello = read_raw_frame(&mut stream).unwrap();
+            assert_eq!(hello, json!({ "version": 1 }));
+            write_frame(&mut stream, &json!({ "version": 1 })).unwrap();
+            let req = read_raw_frame(&mut stream).unwrap();
+            assert_eq!(req["op"], "snapshot");
+            write_frame(
+                &mut stream,
+                &json!({
+                    "reply": "snapshot",
+                    "workspace": 1,
+                    "active": null,
+                    "locked": false,
+                    "pointer_display": null,
+                    "windows": [],
+                    "displays": []
+                }),
+            )
+            .unwrap();
+        }
+    });
+
+    let extra: Vec<String> = vec![
+        "--harness".into(),
+        STUB_BIN.into(),
+        "--harness-name".into(),
+        "Stub".into(),
+        "--harness-arg".into(),
+        "--script".into(),
+        "--harness-arg".into(),
+        script.to_str().unwrap().into(),
+        "--fulcrum-socket".into(),
+        fulcrum_sock.to_str().unwrap().into(),
+    ];
+    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut peer = handshake(&lever.surface);
     let mut seen_replies: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
     let mut seen_events: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
     let record = |v: Value,
@@ -1049,6 +1087,7 @@ fn lever_speaks_every_message_documented_in_readme() {
 
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();
     let seen_event_names: BTreeSet<String> = seen_events.keys().cloned().collect();
+    let _ = fulcrum_thread.join();
     assert_eq!(seen_reply_names, doc_replies);
     assert_eq!(seen_event_names, doc_events);
 

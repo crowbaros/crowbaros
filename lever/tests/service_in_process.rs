@@ -1380,3 +1380,1522 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
             .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
     );
 }
+
+struct FakeFulcrum {
+    sock: PathBuf,
+    snapshot: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FakeFulcrum {
+    fn start(dir: &std::path::Path, initial: serde_json::Value) -> Self {
+        use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
+        use std::os::unix::net::UnixListener;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let sock = dir.join("fulcrum-agent.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).expect("bind fake fulcrum socket");
+        listener.set_nonblocking(true).expect("nonblocking listener");
+        let snapshot = Arc::new(Mutex::new(initial));
+        let stop = Arc::new(AtomicBool::new(false));
+        let snap_ref = Arc::clone(&snapshot);
+        let stop_ref = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            while !stop_ref.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                        let v: serde_json::Value = match frames::read_frame(&mut stream, DEFAULT_MAX_FRAME) {
+                            Ok(v) => v,
+                            Err(_) => continue,
+                        };
+                        if v["version"] != 1 {
+                            continue;
+                        }
+                        if frames::write_frame(&mut stream, &json!({ "version": 1 })).is_err() {
+                            continue;
+                        }
+                        let req: serde_json::Value = match frames::read_frame(&mut stream, DEFAULT_MAX_FRAME) {
+                            Ok(r) => r,
+                            Err(_) => continue,
+                        };
+                        if req["op"] == "snapshot" {
+                            let reply = snap_ref.lock().unwrap().clone();
+                            let _ = frames::write_frame(&mut stream, &reply);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            sock,
+            snapshot,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn set(&self, next: serde_json::Value) {
+        *self.snapshot.lock().unwrap() = next;
+    }
+}
+
+impl Drop for FakeFulcrum {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::os::unix::net::UnixStream::connect(&self.sock);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+        let _ = std::fs::remove_file(&self.sock);
+    }
+}
+
+fn build_service_with_fulcrum(
+    dir: &TempDir,
+    caps: HarnessCapabilities,
+    fulcrum_socket: PathBuf,
+) -> (Service, FakeHarnessHandle, Log, PathBuf) {
+    let db_path = dir.0.join("lever.db");
+    let log_path = dir.0.join("lever.log");
+    let tool_sock = dir.0.join("tool.sock");
+    let store = Store::open(&db_path, unix_now()).expect("open real sqlite store");
+    let log = Log::open(log_path).expect("open log");
+    let handle = FakeHarnessHandle::new(caps);
+    let svc = Service::new(
+        store,
+        Some(fake_config()),
+        Box::new(handle.factory()),
+        None,
+        Some(fulcrum_socket),
+        tool_sock,
+        DEFAULT_IDLE_TIMEOUT,
+        DEFAULT_STOP_TIMEOUT,
+        DEFAULT_WAKE_QUIET,
+        DEFAULT_DISCOVERY_DEBOUNCE,
+    );
+    (svc, handle, log, db_path)
+}
+
+fn enriched_snapshot_a() -> serde_json::Value {
+    json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x1",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            {
+                "id": "0x1",
+                "app_id": "foot",
+                "title": "shell",
+                "workspace": 1,
+                "display": "DP-1",
+                "mode": "floating",
+                "rect": { "x": 48, "y": 48, "width": 800, "height": 600 },
+                "attention": false
+            },
+            {
+                "id": "0x2",
+                "app_id": "com.crowbaros.Files",
+                "title": "Home",
+                "workspace": 2,
+                "display": "DP-1",
+                "mode": "tiled",
+                "rect": { "x": 0, "y": 24, "width": 640, "height": 900 },
+                "attention": false
+            }
+        ],
+        "displays": [
+            { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 }
+        ]
+    })
+}
+
+fn finish_turn(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread_id: &str, turn: u64) {
+    handle.push_events([
+        HarnessEvent::TextChunk {
+            thread_id: thread_id.into(),
+            text: format!("ok-{turn}"),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: thread_id.into(),
+            turn,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    svc.on_harness_readable(log);
+}
+
+#[test]
+fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Turn 1 from drawer: sends lean baseline with window IDs and no displays.
+    let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "turn 1" }), &mut log);
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    let prompt1 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 1 prompt");
+    let prompt1_text = prompt1.expect("turn 1 baseline context");
+    assert!(prompt1_text.contains("<desktop-context>"), "{prompt1_text}");
+    assert!(prompt1_text.contains("shell (id: 0x1, app_id: foot)"), "{prompt1_text}");
+    assert!(
+        prompt1_text.contains("Home (id: 0x2, app_id: com.crowbaros.Files)"),
+        "{prompt1_text}"
+    );
+    assert!(
+        !prompt1_text.contains("DP-1"),
+        "baseline must omit displays: {prompt1_text}"
+    );
+    assert!(
+        !prompt1_text.contains("floating"),
+        "baseline must omit modes: {prompt1_text}"
+    );
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    // Turn 2 with unchanged ambient state (even when display/mode/rect/attention/pointer_display change):
+    // sends NO <desktop-context> and records NULL in SQLite.
+    let mut enriched_only = enriched_snapshot_a();
+    enriched_only["pointer_display"] = json!("HDMI-A-1");
+    enriched_only["windows"][0]["mode"] = json!("maximized");
+    enriched_only["windows"][0]["attention"] = json!(true);
+    fulcrum.set(enriched_only);
+
+    let out2 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "turn 2" }),
+        &mut log,
+    );
+    assert!(
+        !out2.broadcasts.iter().any(|b| b.message["event"] == "turn-context"),
+        "unchanged turn must not emit turn-context"
+    );
+    let prompt2 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 2 prompt");
+    assert!(
+        prompt2.is_none(),
+        "unchanged turn must omit <desktop-context>: {prompt2:?}"
+    );
+    finish_turn(&mut svc, &handle, &mut log, &tid, 2);
+
+    // Verify SQLite stored NULL for Turn 2 context.
+    let check_store = Store::open(&db_path, unix_now()).unwrap();
+    let rec = check_store.get_thread(&tid).unwrap().unwrap();
+    assert!(rec.turns[0].context.is_some());
+    assert!(rec.turns[1].context.is_none(), "turn 2 context in SQLite must be NULL");
+
+    // Turn 3 with desktop changes (workspace switch, opened, closed, retitled, active changed):
+    // sends compact delta only.
+    fulcrum.set(json!({
+        "reply": "snapshot",
+        "workspace": 2,
+        "active": "0x3",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "vim", "workspace": 1 },
+            { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "main.rs", "workspace": 2 }
+        ],
+        "displays": [
+            { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 }
+        ]
+    }));
+    let out3 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "turn 3" }),
+        &mut log,
+    );
+    let ctx3 = out3
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "turn-context")
+        .expect("turn 3 turn-context event");
+    assert!(ctx3.message["context"]["delta"].is_object());
+    let prompt3 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 3 prompt")
+        .expect("turn 3 delta context");
+    assert!(prompt3.contains("Desktop context delta"), "{prompt3}");
+    assert!(prompt3.contains("Workspace: 1 -> 2"), "{prompt3}");
+    assert!(
+        prompt3.contains("Active window: main.rs (id: 0x3, app_id: com.crowbaros.Editor)"),
+        "{prompt3}"
+    );
+    assert!(prompt3.contains("Opened:\n- Workspace 2: main.rs"), "{prompt3}");
+    assert!(prompt3.contains("Closed:\n- Workspace 2: Home"), "{prompt3}");
+    assert!(
+        prompt3.contains("Retitled:\n- Workspace 1: \"shell\" -> \"vim\""),
+        "{prompt3}"
+    );
+
+    // Steer 1 while Turn 3 is running with unchanged desktop: no <desktop-context>, NULL in SQLite.
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "steer unchanged" }),
+        &mut log,
+    );
+    let (steer_id_1, steer_ctx_1) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 1 call");
+    assert!(
+        steer_ctx_1.is_none(),
+        "unchanged steer must omit context: {steer_ctx_1:?}"
+    );
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: steer_id_1,
+        taken: Ok(()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Steer 2 while Turn 3 is running with a newly moved window: sends compact delta & updates last-seen.
+    fulcrum.set(json!({
+        "reply": "snapshot",
+        "workspace": 2,
+        "active": "0x3",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "vim", "workspace": 2 },
+            { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "main.rs", "workspace": 2 }
+        ],
+        "displays": []
+    }));
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "steer moved" }),
+        &mut log,
+    );
+    let (steer_id_2, steer_ctx_2) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 2 call");
+    let steer_ctx_2 = steer_ctx_2.expect("moved steer carries delta");
+    assert!(
+        steer_ctx_2.contains("Moved:\n- Workspace 1 -> 2: vim (id: 0x1, app_id: foot)"),
+        "{steer_ctx_2}"
+    );
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: steer_id_2,
+        taken: Ok(()),
+    });
+    svc.on_harness_readable(&mut log);
+    finish_turn(&mut svc, &handle, &mut log, &tid, 3);
+
+    // Verify steers.context in SQLite: NULL for unchanged steer, delta JSON for changed steer.
+    let rec = check_store.get_thread(&tid).unwrap().unwrap();
+    assert_eq!(rec.turns[2].steered.len(), 2);
+    assert!(rec.turns[2].steered[0].context.is_none());
+    assert!(rec.turns[2].steered[1].context.is_some());
+
+    // Turn 4 with same desktop as Steer 2: unchanged -> no <desktop-context>!
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "turn 4" }),
+        &mut log,
+    );
+    let prompt4 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 4 prompt");
+    assert!(
+        prompt4.is_none(),
+        "turn 4 after accepted steer must omit context: {prompt4:?}"
+    );
+}
+
+#[test]
+fn queued_message_computes_ambient_delta_at_drain_time_and_terminal_stays_pull_only() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let mut caps = full_capabilities();
+    caps.supports_steering = false;
+    let (mut svc, handle, mut log, db_path) = build_service_with_fulcrum(&dir, caps, fulcrum.sock.clone());
+
+    // Turn 1 from drawer (baseline State A).
+    let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t1" }), &mut log);
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.take_calls();
+
+    // Queue a drawer message while desktop is STILL State A (no change yet).
+    let q_out = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "queued from drawer" }),
+        &mut log,
+    );
+    assert_eq!(q_out.reply.unwrap()["reply"], "queued");
+
+    // Also queue a terminal message behind it.
+    let q_term = svc.handle_request(
+        2,
+        true,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "queued from terminal" }),
+        &mut log,
+    );
+    assert_eq!(q_term.reply.unwrap()["reply"], "queued");
+
+    // Before Turn 1 finishes, desktop opens a new window 0x9.
+    fulcrum.set(json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x9",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+            { "id": "0x9", "app_id": "com.crowbaros.Calc", "title": "Calculator", "workspace": 1 }
+        ],
+        "displays": []
+    }));
+
+    // Finishing Turn 1 drains the drawer-queued message as Turn 2, computing a fresh delta at drain time!
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    let prompt2 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt {
+                turn: 2, context, text, ..
+            } => Some((context, text)),
+            _ => None,
+        })
+        .expect("drained turn 2 prompt");
+    assert_eq!(prompt2.1, "queued from drawer");
+    let ctx2 = prompt2.0.expect("drain-time delta for newly opened Calculator");
+    assert!(
+        ctx2.contains("Calculator (id: 0x9, app_id: com.crowbaros.Calc)"),
+        "{ctx2}"
+    );
+
+    // Change desktop again before Turn 2 finishes; terminal-queued Turn 3 must still carry NO ambient context!
+    fulcrum.set(json!({
+        "reply": "snapshot",
+        "workspace": 3,
+        "active": null,
+        "locked": false,
+        "windows": [],
+        "displays": []
+    }));
+    finish_turn(&mut svc, &handle, &mut log, &tid, 2);
+    let prompt3 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt {
+                turn: 3, context, text, ..
+            } => Some((context, text)),
+            _ => None,
+        })
+        .expect("drained turn 3 prompt");
+    assert_eq!(prompt3.1, "queued from terminal");
+    assert!(
+        prompt3.0.is_none(),
+        "terminal queued message must not push ambient context"
+    );
+
+    let check_store = Store::open(&db_path, unix_now()).unwrap();
+    let rec = check_store.get_thread(&tid).unwrap().unwrap();
+    assert!(rec.turns[1].context.is_some());
+    assert!(rec.turns[2].context.is_none());
+}
+
+#[test]
+fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_baseline() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Drawer Turn 1 sends baseline State A.
+    let out1 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "check desktop" }),
+        &mut log,
+    );
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.take_calls();
+
+    // Extract MCP auth and session token provided to the harness.
+    let servers = handle.mcp_servers_for(&tid);
+    let auth = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_AUTH)
+        .unwrap()
+        .1
+        .clone();
+    let session_tok = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_SESSION)
+        .unwrap()
+        .1
+        .clone();
+
+    // Desktop changes mid-turn (new window + displays + pointer_display + geometry/mode/attention).
+    fulcrum.set(json!({
+        "reply": "snapshot",
+        "workspace": 2,
+        "active": "0x5",
+        "locked": false,
+        "pointer_display": "HDMI-A-1",
+        "windows": [
+            {
+                "id": "0x5",
+                "app_id": "com.crowbaros.Viewer",
+                "title": "photo.png",
+                "workspace": 2,
+                "display": "HDMI-A-1",
+                "mode": "fullscreen",
+                "rect": { "x": 1280, "y": 0, "width": 1920, "height": 1080 },
+                "attention": true
+            }
+        ],
+        "displays": [
+            { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 },
+            { "name": "HDMI-A-1", "width": 1920, "height": 1080, "x": 1280, "y": 0, "scale": 180 }
+        ]
+    }));
+
+    // Harness calls `desktop_context` MCP tool -> returns full enriched JSON.
+    let mcp_out = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    let mcp_reply = mcp_out.reply.unwrap();
+    assert_eq!(mcp_reply["reply"], "mcp-result");
+    assert_eq!(mcp_reply["ok"], true, "{mcp_reply}");
+    let payload: serde_json::Value = serde_json::from_str(mcp_reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["workspace"], 2);
+    assert_eq!(payload["pointer_display"], "HDMI-A-1");
+    assert_eq!(payload["locked"], false);
+    assert_eq!(payload["displays"].as_array().unwrap().len(), 2);
+    assert_eq!(payload["windows"][0]["id"], "0x5");
+    assert_eq!(payload["windows"][0]["display"], "HDMI-A-1");
+    assert_eq!(payload["windows"][0]["mode"], "fullscreen");
+    assert_eq!(payload["windows"][0]["rect"]["width"], 1920);
+    assert_eq!(payload["windows"][0]["attention"], true);
+
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    // Turn 2 from drawer while desktop is still at that exact state:
+    // omitted because `desktop_context` updated the session's last-seen snapshot!
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "next turn" }),
+        &mut log,
+    );
+    let prompt2 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 2 prompt");
+    assert!(
+        prompt2.is_none(),
+        "turn after MCP desktop_context with no further changes must omit context: {prompt2:?}"
+    );
+    finish_turn(&mut svc, &handle, &mut log, &tid, 2);
+
+    // Terminal (`is_person = true`) thread gets NO ambient push, yet CAN call `desktop_context` via MCP!
+    let term_out = svc.handle_request(2, true, false, &json!({ "op": "send", "text": "from cli" }), &mut log);
+    let term_tid = term_out.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    handle.set_session_mode("s-term", "ask-first");
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: term_tid.clone(),
+        session_id: "s-term".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    svc.on_harness_readable(&mut log);
+    let term_prompt = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { thread_id, context, .. } if thread_id == term_tid => Some(context),
+            _ => None,
+        })
+        .expect("terminal prompt");
+    assert!(term_prompt.is_none(), "terminal send must carry no ambient context");
+
+    let term_servers = handle.mcp_servers_for(&term_tid);
+    let term_session_tok = term_servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_SESSION)
+        .unwrap()
+        .1
+        .clone();
+    let term_mcp = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": term_session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(term_mcp.reply.unwrap()["ok"], true);
+    finish_turn(&mut svc, &handle, &mut log, &term_tid, 1);
+
+    let check_store = Store::open(&db_path, unix_now()).unwrap();
+    let term_rec = check_store.get_thread(&term_tid).unwrap().unwrap();
+    assert!(term_rec.turns[0].context.is_none());
+}
+
+#[test]
+fn desktop_context_resets_to_baseline_after_project_handoff_and_lever_restart() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Turn 1 sends baseline State A.
+    let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "hello" }), &mut log);
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.take_calls();
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    // Move thread to a project folder (session reset + handoff).
+    let proj_dir = dir.0.join("demo-proj");
+    let mp = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "make-project", "thread": tid, "path": proj_dir.to_str().unwrap() }),
+        &mut log,
+    );
+    assert_eq!(mp.reply.unwrap()["reply"], "project-made");
+
+    // Next turn on unchanged desktop MUST send a fresh lean baseline (not omitted, not delta)!
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "after handoff" }),
+        &mut log,
+    );
+    handle.set_session_mode("s-2", "ask-first");
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-2".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    svc.on_harness_readable(&mut log);
+    let prompt2 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 2 prompt")
+        .expect("baseline after project handoff");
+    assert!(prompt2.contains("<desktop-context>"), "{prompt2}");
+    assert!(
+        !prompt2.contains("Desktop context delta"),
+        "expected fresh baseline, not delta: {prompt2}"
+    );
+    assert!(prompt2.contains("shell (id: 0x1, app_id: foot)"), "{prompt2}");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 2);
+
+    // Simulate Lever restart: drop Service, open fresh Service on the same SQLite DB.
+    drop(svc);
+    let store2 = Store::open(&db_path, unix_now()).unwrap();
+    let handle2 = FakeHarnessHandle::new(full_capabilities());
+    let mut svc2 = Service::new(
+        store2,
+        Some(fake_config()),
+        Box::new(handle2.factory()),
+        None,
+        Some(fulcrum.sock.clone()),
+        dir.0.join("tool2.sock"),
+        DEFAULT_IDLE_TIMEOUT,
+        DEFAULT_STOP_TIMEOUT,
+        DEFAULT_WAKE_QUIET,
+        DEFAULT_DISCOVERY_DEBOUNCE,
+    );
+    let _ = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "after lever restart" }),
+        &mut log,
+    );
+    drive_init_and_session(&mut svc2, &handle2, &mut log, &tid, "s-2", "ask-first");
+    let prompt3 = handle2
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 3 prompt")
+        .expect("baseline after Lever restart");
+    assert!(prompt3.contains("<desktop-context>"), "{prompt3}");
+    assert!(
+        !prompt3.contains("Desktop context delta"),
+        "expected fresh baseline after restart: {prompt3}"
+    );
+    assert!(prompt3.contains("shell (id: 0x1, app_id: foot)"), "{prompt3}");
+}
+
+#[test]
+fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_coherent() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Turn 1 starts at State A, then fails before answering (e.g. provider error).
+    let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "try 1" }), &mut log);
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.take_calls();
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Failed("529 overloaded".into()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Retry on unchanged State A MUST still send a fresh lean baseline.
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "try 2" }),
+        &mut log,
+    );
+    let retry_ctx = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("retry prompt")
+        .expect("retry after failed turn carries baseline");
+    assert!(retry_ctx.contains("<desktop-context>"), "{retry_ctx}");
+    assert!(!retry_ctx.contains("Desktop context delta"), "{retry_ctx}");
+
+    // While Turn 2 is in flight (confirmed State A), desktop opens window X (State B).
+    let state_b = json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x3",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+            { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "win-x", "workspace": 1 }
+        ],
+        "displays": []
+    });
+    fulcrum.set(state_b.clone());
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "steer 1" }),
+        &mut log,
+    );
+    let (steer1, ctx1) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 1");
+    assert!(ctx1.as_deref().unwrap().contains("win-x"));
+
+    // Before Steer 1 settles, window Y also opens (State C) and Steer 2 arrives.
+    // Because Steer 1 is not yet confirmed, Steer 2 diffs against confirmed State A
+    // and carries BOTH win-x and win-y.
+    let state_c = json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x4",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+            { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "win-x", "workspace": 1 },
+            { "id": "0x4", "app_id": "com.crowbaros.Calc", "title": "win-y", "workspace": 1 }
+        ],
+        "displays": []
+    });
+    fulcrum.set(state_c.clone());
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "steer 2" }),
+        &mut log,
+    );
+    let (steer2, ctx2) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 2");
+    let ctx2 = ctx2.expect("steer 2 carries fresh lean baseline while steer 1 is in flight");
+    assert!(!ctx2.contains("Desktop context delta"), "must be baseline: {ctx2}");
+    assert!(ctx2.contains("win-x"), "steer 2 must include win-x: {ctx2}");
+    assert!(ctx2.contains("win-y"), "steer 2 must include win-y: {ctx2}");
+
+    // Steer 1 is REJECTED (queued behind turn 2) while Steer 2 is ACCEPTED.
+    // The harness received both win-x and win-y on Steer 2, and confirmed state is now C.
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: steer1,
+        taken: Err("busy".into()),
+    });
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: steer2,
+        taken: Ok(()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Finish Turn 2: queued Steer 1 drains as Turn 3 at State C. Because Steer 1
+    // and Steer 2 overlapped in flight (ambiguous harness application order),
+    // Lever invalidated the cached snapshot and re-baselines cleanly on Turn 3.
+    finish_turn(&mut svc, &handle, &mut log, &tid, 2);
+    let drained_prompt = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { text, context, .. } if text == "steer 1" => Some(context),
+            _ => None,
+        })
+        .expect("queued steer 1 drained as turn 3")
+        .expect("turn 3 after overlapping steers re-baselines cleanly");
+    assert!(
+        !drained_prompt.contains("Desktop context delta"),
+        "expected fresh baseline after overlapping steers: {drained_prompt}"
+    );
+    assert!(drained_prompt.contains("win-x") && drained_prompt.contains("win-y"));
+
+    // Now while Turn 3 is in flight (empty queue, confirmed State C):
+    // test MCP pull between steer dispatch and ack, AND reversed steer acknowledgements.
+    let servers = handle.mcp_servers_for(&tid);
+    let auth = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_AUTH)
+        .unwrap()
+        .1
+        .clone();
+    let session_tok = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_SESSION)
+        .unwrap()
+        .1
+        .clone();
+
+    fulcrum.set(state_b);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "steer 3" }),
+        &mut log,
+    );
+    let steer3 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .expect("steer 3");
+
+    // MCP pull happens while Steer 3 (State B) is in flight, observing State C.
+    // Because the harness may apply the pending steer after the tool result,
+    // Lever invalidates the cache instead of caching State C, and late Steer 3
+    // ack cannot reinstate State B.
+    fulcrum.set(state_c);
+    let mcp_out = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(mcp_out.reply.unwrap()["ok"], true);
+
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: steer3,
+        taken: Ok(()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Next steer (Steer 4 at State A) sends a fresh lean baseline because the
+    // steer/MCP overlap invalidated the cached snapshot.
+    fulcrum.set(enriched_snapshot_a());
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "steer 4" }),
+        &mut log,
+    );
+    let (steer4, ctx4) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 4");
+    let ctx4 = ctx4.expect("steer 4 after steer/MCP overlap must re-baseline");
+    assert!(
+        !ctx4.contains("Desktop context delta"),
+        "expected fresh baseline after steer/MCP overlap: {ctx4}"
+    );
+
+    // Overlapping Steer 5 (State D) while Steer 4 is in flight, followed by an
+    // MCP pull at State A BEFORE either steer settles: the MCP pull must NOT
+    // repopulate the cache at State A while overlapping steers remain pending.
+    let state_d = json!({
+        "reply": "snapshot",
+        "workspace": 3,
+        "active": "0x4",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x4", "app_id": "com.crowbaros.Calc", "title": "win-y", "workspace": 3 }
+        ],
+        "displays": []
+    });
+    fulcrum.set(state_d);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "steer 5" }),
+        &mut log,
+    );
+    let steer5 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .expect("steer 5");
+
+    fulcrum.set(enriched_snapshot_a());
+    let mcp_overlap = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(mcp_overlap.reply.unwrap()["ok"], true);
+
+    // Settle in reverse: steer5 (State D) first, then steer4 (State A).
+    // Even though the MCP pull observed State A while both steers were pending,
+    // Lever kept the cache invalidated so Turn 4 at State A still sends a fresh
+    // lean baseline instead of omitting context.
+    for steer in [steer5, steer4] {
+        handle.push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
+    }
+    svc.on_harness_readable(&mut log);
+
+    // Finish Turn 3; Turn 4 at State A sends a fresh lean baseline (self-healing).
+    finish_turn(&mut svc, &handle, &mut log, &tid, 3);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "turn 4" }),
+        &mut log,
+    );
+    let prompt4 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { turn: 4, context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 4 prompt")
+        .expect("turn 4 after overlapping steers + MCP pull must re-baseline cleanly");
+    assert!(
+        !prompt4.contains("Desktop context delta"),
+        "expected fresh baseline after overlapping steers + MCP pull: {prompt4}"
+    );
+    assert!(prompt4.contains("Workspace: 1"), "{prompt4}");
+
+    // Deleting a thread while a steer is still pending after the turn finishes
+    // must be refused with `working` so a late steer ack cannot revive a deleted
+    // thread's context cache or broadcast `steered` after `deleted`.
+    fulcrum.set(enriched_snapshot_a());
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "pending steer before delete" }),
+        &mut log,
+    );
+    let late_steer = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .expect("pending steer");
+    // Turn 4 finishes while `late_steer` is still unanswered.
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 4,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+    let del_refused = svc.handle_request(1, false, false, &json!({ "op": "delete", "thread": tid }), &mut log);
+    assert_eq!(del_refused.reply.unwrap()["code"], "working");
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: late_steer,
+        taken: Err("turn ended".into()),
+    });
+    svc.on_harness_readable(&mut log);
+}
+
+#[test]
+fn stop_before_dispatch_and_cancelled_turn_keep_desktop_context_truthful() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // 1. Send Turn 1 and stop BEFORE SessionReady / prompt dispatch.
+    let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "wait" }), &mut log);
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    assert!(
+        !out1.broadcasts.iter().any(|b| b.message["event"] == "turn-context"),
+        "turn waiting for init/session must not publish context before dispatch"
+    );
+    let msg1 = out1
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "message")
+        .unwrap();
+    assert!(msg1.message.get("context").is_none());
+
+    let stop_out = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
+    assert_eq!(stop_out.reply.unwrap()["reply"], "ok");
+    let check_store = Store::open(&db_path, unix_now()).unwrap();
+    let rec1 = check_store.get_thread(&tid).unwrap().unwrap();
+    assert_eq!(rec1.turns[0].state, "stopped");
+    assert!(
+        rec1.turns[0].context.is_none(),
+        "turn stopped before dispatch must leave turns.context NULL in SQLite"
+    );
+
+    // 2. Turn 2 dispatches its prompt (publishes turn-context and saves baseline),
+    //    then ends as TurnOutcome::Stopped (cancelled before harness may have consumed it).
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "cancel in flight" }),
+        &mut log,
+    );
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.set_session_mode("s-1", "ask-first");
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    let ready_effects = svc.on_harness_readable(&mut log);
+    assert!(
+        ready_effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "turn-context" && b.message["turn"] == 2),
+        "dispatch must broadcast turn-context"
+    );
+    handle.take_calls();
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Stopped,
+    });
+    svc.on_harness_readable(&mut log);
+
+    // 3. Turn 3 on unchanged State A MUST send a fresh lean baseline (not empty).
+    let out3 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "after stop" }),
+        &mut log,
+    );
+    assert!(
+        out3.broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "turn-context" && b.message["turn"] == 3),
+        "turn after cancelled turn must publish fresh baseline context"
+    );
+    let prompt3 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { turn: 3, context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 3 prompt")
+        .expect("turn 3 after TurnOutcome::Stopped must carry baseline");
+    assert!(prompt3.contains("<desktop-context>"), "{prompt3}");
+    assert!(!prompt3.contains("Desktop context delta"), "{prompt3}");
+}
+
+#[test]
+fn desktop_context_mcp_subagent_isolation_and_error_paths() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "start" }), &mut log);
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-main", "ask-first");
+    handle.take_calls();
+
+    let servers = handle.mcp_servers_for(&tid);
+    let auth = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_AUTH)
+        .unwrap()
+        .1
+        .clone();
+    let session_tok = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_SESSION)
+        .unwrap()
+        .1
+        .clone();
+
+    // Non-empty arguments are refused.
+    let bad_args = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": { "extra": 1 }
+        }),
+        &mut log,
+    );
+    assert_eq!(bad_args.reply.unwrap()["ok"], false);
+
+    // Start a live subagent on the thread.
+    handle.register_subagent("s-sub", None);
+    handle.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: tid.clone(),
+        harness_subagent_id: "s-sub".into(),
+        title: Some("Inspector".into()),
+        state: Some("working".into()),
+        error: None,
+        from_launcher: false,
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Desktop moves to Workspace 2 while Turn 1 and the subagent are active.
+    let state_b = json!({
+        "reply": "snapshot",
+        "workspace": 2,
+        "active": "0x2",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 }
+        ],
+        "displays": []
+    });
+    fulcrum.set(state_b);
+
+    // 1. Subagent calls desktop_context via `_meta` session -> succeeds with compact JSON,
+    //    and MUST NOT advance the parent session's ambient baseline.
+    let sub_call = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "meta_session": "s-sub",
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    let sub_reply = sub_call.reply.unwrap();
+    assert_eq!(sub_reply["ok"], true, "{sub_reply}");
+    let sub_text = sub_reply["text"].as_str().unwrap();
+    assert!(!sub_text.contains('\n'), "MCP JSON should be compact: {sub_text}");
+
+    // 2. Token-only fallback (no meta_session) while a subagent is working also
+    //    succeeds and MUST NOT advance the parent session's baseline.
+    let tok_call = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(tok_call.reply.unwrap()["ok"], true);
+
+    // Finish subagent and Turn 1; Turn 2 MUST still send the Workspace 1 -> 2 delta!
+    handle.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: tid.clone(),
+        harness_subagent_id: "s-sub".into(),
+        title: Some("Inspector".into()),
+        state: Some("done".into()),
+        error: None,
+        from_launcher: false,
+    });
+    svc.on_harness_readable(&mut log);
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    // Calling desktop_context when no turn/subagent is active fails cleanly.
+    let idle_call = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(idle_call.reply.unwrap()["ok"], false);
+
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "turn 2" }),
+        &mut log,
+    );
+    let prompt2 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { turn: 2, context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 2 prompt")
+        .expect("parent turn 2 must still receive delta after subagent pulls");
+    assert!(prompt2.contains("Workspace: 1 -> 2"), "{prompt2}");
+
+    // Missing/unreachable Fulcrum returns a clean MCP error while turn 2 is active.
+    let _ = std::fs::remove_file(&fulcrum.sock);
+    let no_fulcrum = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(no_fulcrum.reply.unwrap()["ok"], false);
+
+    // Stopped turn rejects desktop_context.
+    let _ = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
+    let stopped_call = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(stopped_call.reply.unwrap()["ok"], false);
+}
+
+#[test]
+fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Turn 1 establishes confirmed State A (windows 0x1, 0x2 — no win-x).
+    let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "start" }), &mut log);
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.take_calls();
+
+    // Case 1: win-x opens (State B) -> Steer 1 sends delta opening win-x.
+    let state_b = json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x3",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+            { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "win-x", "workspace": 1 }
+        ],
+        "displays": []
+    });
+    fulcrum.set(state_b.clone());
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "open x" }),
+        &mut log,
+    );
+    let (s1, ctx1) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 1");
+    assert!(ctx1.as_deref().unwrap().contains("Desktop context delta"));
+    assert!(ctx1.as_deref().unwrap().contains("win-x"));
+
+    // Before Steer 1 is acknowledged, win-x closes and win-y opens (State C, no win-x).
+    // Steer 2 MUST send a fresh lean baseline (listing win-y and omitting win-x) so
+    // accepting both Steer 1 and Steer 2 leaves the harness knowing win-x is closed.
+    let state_c = json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x4",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+            { "id": "0x4", "app_id": "com.crowbaros.Calc", "title": "win-y", "workspace": 1 }
+        ],
+        "displays": []
+    });
+    fulcrum.set(state_c);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "close x open y" }),
+        &mut log,
+    );
+    let (s2, ctx2) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 2");
+    let ctx2 = ctx2.expect("overlapping steer 2 must send fresh baseline");
+    assert!(!ctx2.contains("Desktop context delta"), "must be baseline: {ctx2}");
+    assert!(ctx2.contains("win-y"), "{ctx2}");
+    assert!(!ctx2.contains("win-x"), "baseline must reflect win-x closed: {ctx2}");
+
+    // Both accepted in dispatch order.
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: s1,
+        taken: Ok(()),
+    });
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: s2,
+        taken: Ok(()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Case 2: pure revert (win-x opens in Steer 3, then closes back to confirmed State C in Steer 4).
+    // Steer 4 must NOT be omitted; it must send a fresh lean baseline without win-x.
+    fulcrum.set(state_b);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "reopen x" }),
+        &mut log,
+    );
+    let (s3, _) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 3");
+
+    fulcrum.set(json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x4",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+            { "id": "0x4", "app_id": "com.crowbaros.Calc", "title": "win-y", "workspace": 1 }
+        ],
+        "displays": []
+    }));
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "revert to c" }),
+        &mut log,
+    );
+    let (s4, ctx4) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 4");
+    let ctx4 = ctx4.expect("reverted overlapping steer must send fresh baseline, not omit");
+    assert!(!ctx4.contains("Desktop context delta"), "must be baseline: {ctx4}");
+    assert!(!ctx4.contains("win-x"), "baseline must reflect win-x closed: {ctx4}");
+
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: s3,
+        taken: Ok(()),
+    });
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: s4,
+        taken: Ok(()),
+    });
+    svc.on_harness_readable(&mut log);
+}

@@ -40,20 +40,33 @@ fn sample_context() -> DesktopContext {
             app_id: "foot".into(),
             title: "work".into(),
             workspace: 2,
+            display: None,
+            mode: None,
+            rect: None,
+            attention: false,
         }),
         locked: false,
+        pointer_display: None,
         windows: vec![
             DesktopWindow {
                 id: "0x1".into(),
                 app_id: "com.crowbaros.StudioSettings".into(),
                 title: "Settings".into(),
                 workspace: 1,
+                display: None,
+                mode: None,
+                rect: None,
+                attention: false,
             },
             DesktopWindow {
                 id: "0x2".into(),
                 app_id: "foot".into(),
                 title: "work".into(),
                 workspace: 2,
+                display: None,
+                mode: None,
+                rect: None,
+                attention: false,
             },
         ],
         displays: vec![DesktopDisplay {
@@ -64,6 +77,7 @@ fn sample_context() -> DesktopContext {
             y: 0,
             scale: 120,
         }],
+        delta: None,
     }
 }
 
@@ -4530,4 +4544,74 @@ fn an_effort_the_harness_gave_no_name_shows_by_its_id() {
         true,
     );
     assert_eq!(state.effort_label(Some("acme/small"), "medium"), "Medium");
+}
+
+#[test]
+fn format_context_summary_renders_deltas_clearly() {
+    let win = DesktopWindow {
+        id: "0x3".into(),
+        app_id: "com.crowbaros.Editor".into(),
+        title: "notes.md".into(),
+        workspace: 2,
+        display: None,
+        mode: None,
+        rect: None,
+        attention: false,
+    };
+    let ctx = DesktopContext {
+        workspace: 2,
+        active: Some(win.clone()),
+        locked: false,
+        pointer_display: None,
+        windows: Vec::new(),
+        displays: Vec::new(),
+        delta: Some(Box::new(crowbar_ipc::protocol::DesktopContextDelta {
+            workspace_changed: Some((1, 2)),
+            active_changed: true,
+            opened: vec![win.clone()],
+            closed: Vec::new(),
+            moved: vec![crowbar_ipc::protocol::MovedWindow {
+                from_workspace: 1,
+                window: win.clone(),
+            }],
+            retitled: vec![crowbar_ipc::protocol::RetitledWindow {
+                previous_title: "draft.md".into(),
+                previous_app_id: None,
+                window: win,
+            }],
+        })),
+    };
+    let lines = format_context_summary(&ctx);
+    assert_eq!(lines[0], "Workspace 1 → 2");
+    assert_eq!(lines[1], "Active: notes.md (com.crowbaros.Editor) [0x3]");
+    assert_eq!(lines[2], "Opened: W2: notes.md (com.crowbaros.Editor) [0x3]");
+    assert_eq!(lines[3], "Moved: notes.md (com.crowbaros.Editor) [0x3] W1 → W2");
+    assert_eq!(
+        lines[4],
+        "Retitled: [0x3] \"draft.md\" → \"notes.md\" (com.crowbaros.Editor)"
+    );
+
+    // TurnContext event updates the existing turn's context once dispatched.
+    let mut state = AgentState::new(true);
+    state.thread = Some("t-ctx".into());
+    assert!(state.apply(
+        AgentEvent::Message {
+            thread: "t-ctx".into(),
+            turn: 1,
+            text: "hello".into(),
+            context: None,
+            from_harness: false,
+        },
+        true,
+    ));
+    assert!(state.turns[0].context.is_none());
+    assert!(state.apply(
+        AgentEvent::TurnContext {
+            thread: "t-ctx".into(),
+            turn: 1,
+            context: ctx.clone(),
+        },
+        true,
+    ));
+    assert_eq!(state.turns[0].context.as_ref(), Some(&ctx));
 }
