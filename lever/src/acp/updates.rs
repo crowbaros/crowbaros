@@ -551,7 +551,13 @@ impl AcpHarness {
                 if self.take_launcher_call(thread_id, child_sid, &tc, &clean_title, raw_update, events) {
                     return;
                 }
-                let detail = tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref());
+                let is_share = crate::fulcrum::share_tool_kind(&clean_title).is_some();
+                if is_share {
+                    self.share_tool_calls.insert(call_id.clone());
+                }
+                let detail = (!is_share)
+                    .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
+                    .flatten();
                 events.push(HarnessEvent::SubagentAct {
                     thread_id: thread_id.to_string(),
                     harness_subagent_id: child_sid.to_string(),
@@ -572,15 +578,26 @@ impl AcpHarness {
                 if self.take_launcher_update(thread_id, child_sid, Some(child_sid), &tcu, events) {
                     return;
                 }
-                let detail = tool_detail(
-                    tcu.fields.content.as_deref().unwrap_or(&[]),
-                    tcu.fields.raw_output.as_ref(),
-                    tcu.fields.raw_input.as_ref(),
-                );
                 let clean_title = tcu
                     .fields
                     .title
                     .map(|t| self.dialect.strip_child_title_prefix(&t, child_title.as_deref()));
+                if clean_title
+                    .as_deref()
+                    .is_some_and(|t| crate::fulcrum::share_tool_kind(t).is_some())
+                {
+                    self.share_tool_calls.insert(call_id.clone());
+                }
+                let is_share = self.share_tool_calls.contains(&call_id);
+                let detail = (!is_share)
+                    .then(|| {
+                        tool_detail(
+                            tcu.fields.content.as_deref().unwrap_or(&[]),
+                            tcu.fields.raw_output.as_ref(),
+                            tcu.fields.raw_input.as_ref(),
+                        )
+                    })
+                    .flatten();
                 events.push(HarnessEvent::SubagentAct {
                     thread_id: thread_id.to_string(),
                     harness_subagent_id: child_sid.to_string(),
@@ -707,7 +724,13 @@ impl AcpHarness {
                 if self.take_launcher_call(&thread_id, session_id, &tc, &tc.title, raw_update, events) {
                     return;
                 }
-                let detail = tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref());
+                let is_share = crate::fulcrum::share_tool_kind(&tc.title).is_some();
+                if is_share {
+                    self.share_tool_calls.insert(call_id.clone());
+                }
+                let detail = (!is_share)
+                    .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
+                    .flatten();
                 events.push(HarnessEvent::Act {
                     thread_id,
                     harness_call_id: call_id,
@@ -727,11 +750,24 @@ impl AcpHarness {
                 if self.take_launcher_update(&thread_id, session_id, None, &tcu, events) {
                     return;
                 }
-                let detail = tool_detail(
-                    tcu.fields.content.as_deref().unwrap_or(&[]),
-                    tcu.fields.raw_output.as_ref(),
-                    tcu.fields.raw_input.as_ref(),
-                );
+                if tcu
+                    .fields
+                    .title
+                    .as_deref()
+                    .is_some_and(|t| crate::fulcrum::share_tool_kind(t).is_some())
+                {
+                    self.share_tool_calls.insert(call_id.clone());
+                }
+                let is_share = self.share_tool_calls.contains(&call_id);
+                let detail = (!is_share)
+                    .then(|| {
+                        tool_detail(
+                            tcu.fields.content.as_deref().unwrap_or(&[]),
+                            tcu.fields.raw_output.as_ref(),
+                            tcu.fields.raw_input.as_ref(),
+                        )
+                    })
+                    .flatten();
                 events.push(HarnessEvent::Act {
                     thread_id,
                     harness_call_id: call_id,

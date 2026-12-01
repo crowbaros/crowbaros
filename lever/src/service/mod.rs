@@ -11,6 +11,7 @@ mod mcp_tools;
 mod ops;
 mod queue;
 mod requests;
+mod shares;
 mod subagents;
 mod turns;
 mod wire;
@@ -26,11 +27,13 @@ use turns::{TurnDispatch, TurnTracker, WorkingSubagent};
 use wire::{store_failed, subagent_event_json};
 
 use crate::discovery::SessionDiscoverer;
+use crate::fulcrum::{self, FulcrumClient};
 use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessFactory, HarnessLaunchOptions};
 use crate::log::{Event, Log};
 use crate::store::{Store, SubagentRecord};
 use crate::sys;
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -46,7 +49,7 @@ pub const DEFAULT_WAKE_QUIET: Duration = Duration::from_secs(10);
 pub struct Service {
     store: Store,
     harness_config: Option<HarnessConfig>,
-    fulcrum_socket: Option<PathBuf>,
+    fulcrum: Option<FulcrumClient>,
     harness: Option<Box<dyn Harness>>,
     harness_factory: Box<dyn HarnessFactory>,
     harness_gen: u64,
@@ -66,6 +69,18 @@ pub struct Service {
     catalog: CatalogState,
     journal: WriteBehindJournal,
     mcp: McpTools,
+    /// Connected Agent's surface peer IDs (used to decide whether an unshared
+    /// MCP tool call can pause for an inline Share card).
+    surface_peers: HashSet<u64>,
+    /// Deferred replies to other peers queued by a synchronous request handler
+    /// (for example `answer-share` unblocking a paused MCP tool peer).
+    pending_peer_replies: Vec<PeerReply>,
+    /// Broadcasts queued outside `handle_request` (e.g. a paused tool peer
+    /// disconnecting in `on_peer_gone`), flushed on `on_wake`.
+    pending_peer_broadcasts: Vec<Broadcast>,
+    /// Volatile `0600` PNG files created in `$XDG_RUNTIME_DIR` when a harness
+    /// does not advertise `prompt_capabilities.image`, keyed by thread ID.
+    capture_files: HashMap<String, Vec<PathBuf>>,
 }
 
 impl Service {
@@ -82,10 +97,14 @@ impl Service {
         wake_quiet: Duration,
         discovery_debounce: Duration,
     ) -> Self {
+        let mut fulcrum = fulcrum_socket.map(FulcrumClient::new);
+        if let Some(client) = fulcrum.as_mut() {
+            client.try_connect(fulcrum::SNAPSHOT_TIMEOUT);
+        }
         Self {
             store,
             harness_config,
-            fulcrum_socket,
+            fulcrum,
             harness: None,
             harness_factory,
             harness_gen: 0,
@@ -101,7 +120,17 @@ impl Service {
             catalog: CatalogState::default(),
             journal: WriteBehindJournal::default(),
             mcp: McpTools::new(tool_socket),
+            surface_peers: HashSet::new(),
+            pending_peer_replies: Vec::new(),
+            pending_peer_broadcasts: Vec::new(),
+            capture_files: HashMap::new(),
         }
+    }
+
+    /// Drains any deferred peer replies queued by a request handler (such as
+    /// `answer-share` or `stop` unblocking a paused MCP tool peer).
+    pub fn take_peer_replies(&mut self) -> Vec<PeerReply> {
+        std::mem::take(&mut self.pending_peer_replies)
     }
 
     pub fn harness_stdout_fd(&self) -> Option<RawFd> {
@@ -185,9 +214,10 @@ impl Service {
         }
         self.save_endings();
         let mut effects = Effects {
-            broadcasts: self.send_held_prompts(log),
-            replies: Vec::new(),
+            broadcasts: std::mem::take(&mut self.pending_peer_broadcasts),
+            replies: std::mem::take(&mut self.pending_peer_replies),
         };
+        effects.broadcasts.extend(self.send_held_prompts(log));
         // A turn the harness began that it has said nothing in since the
         // person stopped it, with nothing of it still working, has stopped:
         // the harness need not be.
@@ -287,6 +317,9 @@ impl Service {
     /// An in-flight `session/set_config_option` RPC keeps its thread locked
     /// until the harness answers, with `peer_id` cleared so no reply is sent.
     pub fn on_peer_gone(&mut self, peer_id: u64) {
+        self.surface_peers.remove(&peer_id);
+        let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
+        self.pending_peer_broadcasts.extend(withdrawn);
         self.catalog.on_peer_gone(peer_id);
         self.turns.on_peer_gone(peer_id);
         self.discovery.on_peer_gone(peer_id);
@@ -360,6 +393,10 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.cleanup_all_captures();
+        // Dropping the persistent Fulcrum socket immediately clears any
+        // memory-only Allowances held by Fulcrum for this Lever instance.
+        self.fulcrum = None;
         if self.harness.is_some() {
             self.stop_harness("on Lever stop", log);
         }
@@ -495,6 +532,8 @@ impl Service {
         let mut replies = self.fail_pending_peer_requests(why);
         self.catalog.modes_in_flight.clear();
         let mut broadcasts = self.withdraw_requests(|_| true, log);
+        broadcasts.extend(self.withdraw_waiting_shares(|_| true, why));
+        replies.extend(self.take_peer_replies());
         // What the harness had yet to say it took into a turn waits behind it.
         for pending in std::mem::take(&mut self.turns.pending_steers) {
             let effects = self.queue_untaken(pending, log);

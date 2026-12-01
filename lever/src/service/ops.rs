@@ -3,6 +3,7 @@
 
 use super::Service;
 use super::discovery::PendingSend;
+use super::shares::{AttachedSharePayload, parse_send_shares};
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, default_cwd, error_outcome,
@@ -15,6 +16,7 @@ use crate::log::Log;
 use crate::store::NewThread;
 use crate::sys;
 use crate::version::LEVER_VERSION;
+use crowbar_ipc::protocol::SendShare;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -37,6 +39,7 @@ struct ParsedSend<'a> {
     requested_model: Option<&'a str>,
     requested_mode: Option<&'a str>,
     requested_effort: Option<&'a str>,
+    shares: Vec<SendShare>,
 }
 
 /// Resolved target thread state ready to begin a new turn.
@@ -106,13 +109,17 @@ impl Service {
 
         if is_tool {
             return match op {
-                "mcp-call" => self.handle_mcp_call(value, log),
+                "mcp-call" => self.handle_mcp_call(peer_id, value, log),
                 _ => error_outcome("unsupported", "This request is not supported on the tool socket."),
             };
+        }
+        if !is_person {
+            self.surface_peers.insert(peer_id);
         }
 
         match op {
             "answer" => self.handle_answer(value, log),
+            "answer-share" => self.handle_answer_share(value),
             "set-mode" => self.handle_set_mode(peer_id, value, log),
             "set-default-mode" => self.handle_set_default_mode(value, log),
             "watch" => {
@@ -246,6 +253,18 @@ impl Service {
                         .turns
                         .iter()
                         .any(|turn| turn.subagents.iter().any(|sub| sub.state == "working"));
+                let mut waiting_shares: Vec<_> = self
+                    .turns
+                    .waiting_shares
+                    .values()
+                    .filter(|w| w.thread_id == thread_id)
+                    .collect();
+                waiting_shares.sort_by(|a, b| a.id.cmp(&b.id));
+                for waiting in waiting_shares {
+                    if let Some(turn) = record.turns.iter_mut().find(|t| t.turn == waiting.turn) {
+                        turn.share_requests.push(waiting.record.clone());
+                    }
+                }
                 RequestOutcome {
                     reply: Some(thread_record_json(&record)),
                     subscribe: Some(thread_id.to_string()),
@@ -316,6 +335,7 @@ impl Service {
                 ));
             }
         };
+        let shares = parse_send_shares(value)?;
         Ok(ParsedSend {
             text,
             requested_thread,
@@ -323,6 +343,7 @@ impl Service {
             requested_model,
             requested_mode,
             requested_effort,
+            shares,
         })
     }
 
@@ -419,6 +440,7 @@ impl Service {
                     &session_id,
                     &meta,
                     parsed.text,
+                    &parsed.shares,
                     wanted,
                     log,
                 ));
@@ -604,6 +626,15 @@ impl Service {
         // turn opens a fresh session in the project's folder.
         self.flush_pending_session_reset(&target.thread_id);
 
+        let attached = if !is_person && !parsed.shares.is_empty() {
+            self.fetch_attached_shares(&target.thread_id, &parsed.shares, log)
+        } else {
+            AttachedSharePayload::default()
+        };
+        if let Some(alias) = attached.pending_alias {
+            self.turns.pending_share_aliases.insert(target.thread_id.clone(), alias);
+        }
+
         let handoff_pending = handoff_prompt.is_some();
         self.idle_since = None;
         self.turns.working_turns.insert(
@@ -614,6 +645,9 @@ impl Service {
                 from_surface: !is_person,
                 handoff_prompt,
                 handoff_pending,
+                share_prompt: attached.prompt,
+                share_images: attached.images,
+                share_audits: attached.audits,
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
                 desired_model: target.desired_model,
@@ -669,9 +703,9 @@ impl Service {
             return AmbientContext::default();
         }
         let Some(snapshot) = self
-            .fulcrum_socket
-            .as_deref()
-            .and_then(|path| fulcrum::fetch_snapshot(path, fulcrum::SNAPSHOT_TIMEOUT))
+            .fulcrum
+            .as_mut()
+            .and_then(|client| client.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT))
         else {
             return AmbientContext::default();
         };

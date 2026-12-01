@@ -71,9 +71,18 @@ pub struct HarnessCapabilities {
     pub supports_load_session: bool,
     /// Whether the harness can delete a native session from its store.
     pub supports_delete_session: bool,
+    /// Whether the harness accepts native image blocks (`ContentBlock::Image`) in prompts.
+    pub supports_prompt_images: bool,
     /// Whether sending a parent prompt while a subagent has a waiting request
     /// strands that request, requiring Lever to hold prompts until answered.
     pub holds_prompt_during_subagent_request: bool,
+}
+
+/// Base64-encoded image block attached to a prompt or steer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptImage {
+    pub mime_type: String,
+    pub data_base64: String,
 }
 
 /// One Model option offered by a harness.
@@ -452,7 +461,15 @@ pub trait Harness {
     fn forget_session(&mut self, thread_id: &str);
 
     /// Sends a person's prompt turn to `session_id`.
-    fn send_prompt(&mut self, thread_id: &str, turn: u64, session_id: &str, context: Option<&str>, text: &str);
+    fn send_prompt(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        session_id: &str,
+        context: Option<&str>,
+        images: &[PromptImage],
+        text: &str,
+    );
     /// Whether `session_id` can accept a steering request right now. Checked
     /// before Lever commits a steering reservation to SQLite so an adapter
     /// decline needs no post-commit fallback write and a failed commit never
@@ -462,7 +479,15 @@ pub trait Harness {
     }
     /// Steers a message into the running turn of `session_id`. Callers check
     /// [`Self::can_steer`] and commit the steering reservation first.
-    fn steer(&mut self, thread_id: &str, steer: u64, session_id: &str, context: Option<&str>, text: &str);
+    fn steer(
+        &mut self,
+        thread_id: &str,
+        steer: u64,
+        session_id: &str,
+        context: Option<&str>,
+        images: &[PromptImage],
+        text: &str,
+    );
     /// Requests cancellation of an active turn or subagent session.
     fn cancel_session(&mut self, session_id: &str);
     /// Answers (or withdraws with `None`) a waiting permission request.

@@ -895,6 +895,8 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
             "crowbar_*": { "*": "ask" },
             "crowbar_make_project": { "*": "ask" },
             "crowbar_desktop_context": { "*": "allow" },
+            "crowbar_read_clipboard": { "*": "allow" },
+            "crowbar_read_selection": { "*": "allow" },
             "subagent": {
                 "*": "ask",
                 "general": "deny",

@@ -210,6 +210,10 @@ fn ask_first_permission_for(documents: &[Value], agent_name: &str) -> Value {
         desktop_context.clone(),
         rules_for_default_allow(documents, agent_name, &desktop_context),
     );
+    for tool in [crate::mcp::TOOL_READ_CLIPBOARD, crate::mcp::TOOL_READ_SELECTION] {
+        let key = format!("{}_{tool}", crate::mcp::MCP_SERVER_NAME);
+        permission.insert(key.clone(), rules_for_default_allow(documents, agent_name, &key));
+    }
     Value::Object(permission)
 }
 
@@ -945,7 +949,9 @@ mod tests {
                 "edit": { "*": "ask" },
                 "crowbar_*": { "*": "ask" },
                 "crowbar_make_project": { "*": "ask" },
-                "crowbar_desktop_context": { "*": "allow" }
+                "crowbar_desktop_context": { "*": "allow" },
+                "crowbar_read_clipboard": { "*": "allow" },
+                "crowbar_read_selection": { "*": "allow" }
             })
         );
 
@@ -965,7 +971,9 @@ mod tests {
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
                 "crowbar_make_project": { "*": "ask" },
-                "crowbar_desktop_context": { "*": "allow" }
+                "crowbar_desktop_context": { "*": "allow" },
+                "crowbar_read_clipboard": { "*": "allow" },
+                "crowbar_read_selection": { "*": "allow" }
             })
         );
         // Order is what decides, so it is kept.
@@ -982,7 +990,15 @@ mod tests {
             .iter()
             .position(|k| k.as_str() == "crowbar_desktop_context")
             .unwrap();
-        assert!(make_pos > star_pos && ctx_pos > star_pos);
+        let clip_pos = top_keys
+            .iter()
+            .position(|k| k.as_str() == "crowbar_read_clipboard")
+            .unwrap();
+        let sel_pos = top_keys
+            .iter()
+            .position(|k| k.as_str() == "crowbar_read_selection")
+            .unwrap();
+        assert!(make_pos > star_pos && ctx_pos > star_pos && clip_pos > star_pos && sel_pos > star_pos);
 
         // A refusal of everything stays a refusal, where the person put it.
         let deny_all = json!({ "permission": { "bash": { "git *": "allow", "*": "deny" }, "edit": "deny" } });
@@ -1008,7 +1024,9 @@ mod tests {
                 "edit": { "*": "deny" },
                 "crowbar_*": { "*": "deny" },
                 "crowbar_make_project": { "*": "deny" },
-                "crowbar_desktop_context": { "*": "deny" }
+                "crowbar_desktop_context": { "*": "deny" },
+                "crowbar_read_clipboard": { "*": "deny" },
+                "crowbar_read_selection": { "*": "deny" }
             })
         );
         let listed = json!({ "permissions": [
@@ -1023,17 +1041,22 @@ mod tests {
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
                 "crowbar_make_project": { "*": "ask" },
-                "crowbar_desktop_context": { "*": "allow" }
+                "crowbar_desktop_context": { "*": "allow" },
+                "crowbar_read_clipboard": { "*": "allow" },
+                "crowbar_read_selection": { "*": "allow" }
             })
         );
 
-        // An explicit refusal or ask rule for `crowbar_make_project` or
-        // `crowbar_desktop_context` (or a narrower pattern) wins over defaults.
+        // An explicit refusal or ask rule for `crowbar_make_project`,
+        // `crowbar_desktop_context`, `crowbar_read_clipboard`, or
+        // `crowbar_read_selection` (or a narrower pattern) wins over defaults.
         let deny_make = json!({ "permission": { "crowbar_make_project": "deny" } });
         let perm_deny_make = ask_first_permission(&[deny_make]);
         assert_eq!(perm_deny_make["crowbar_*"], json!({ "*": "ask" }));
         assert_eq!(perm_deny_make["crowbar_make_project"], json!({ "*": "deny" }));
         assert_eq!(perm_deny_make["crowbar_desktop_context"], json!({ "*": "allow" }));
+        assert_eq!(perm_deny_make["crowbar_read_clipboard"], json!({ "*": "allow" }));
+        assert_eq!(perm_deny_make["crowbar_read_selection"], json!({ "*": "allow" }));
 
         let ask_ctx = json!({ "permission": { "crowbar_desktop_context": "ask" } });
         assert_eq!(
@@ -1045,11 +1068,21 @@ mod tests {
             ask_first_permission(&[deny_ctx])["crowbar_desktop_context"],
             json!({ "*": "deny" })
         );
-        let deny_all_crowbar = json!({ "permission": { "crowbar_*": "deny" } });
+        let ask_clip = json!({ "permission": { "crowbar_read_clipboard": "ask" } });
         assert_eq!(
-            ask_first_permission(&[deny_all_crowbar])["crowbar_desktop_context"],
+            ask_first_permission(&[ask_clip])["crowbar_read_clipboard"],
+            json!({ "*": "ask" })
+        );
+        let deny_sel = json!({ "permission": { "crowbar_read_selection": "deny" } });
+        assert_eq!(
+            ask_first_permission(&[deny_sel])["crowbar_read_selection"],
             json!({ "*": "deny" })
         );
+        let deny_all_crowbar = json!({ "permission": { "crowbar_*": "deny" } });
+        let perm_deny_all = ask_first_permission(&[deny_all_crowbar]);
+        assert_eq!(perm_deny_all["crowbar_desktop_context"], json!({ "*": "deny" }));
+        assert_eq!(perm_deny_all["crowbar_read_clipboard"], json!({ "*": "deny" }));
+        assert_eq!(perm_deny_all["crowbar_read_selection"], json!({ "*": "deny" }));
 
         // Explicit rules placed directly under `agent["crowbar-ask-first"]` in
         // `OPENCODE_CONFIG_CONTENT` or user config survive Lever's defaults
@@ -1120,7 +1153,9 @@ mod tests {
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
                 "crowbar_make_project": { "*": "ask" },
-                "crowbar_desktop_context": { "*": "allow" }
+                "crowbar_desktop_context": { "*": "allow" },
+                "crowbar_read_clipboard": { "*": "allow" },
+                "crowbar_read_selection": { "*": "allow" }
             })
         );
         // Older names are renamed whole before any pattern is matched: `ba*`
@@ -1135,7 +1170,9 @@ mod tests {
                 "edit": { "*": "ask", "secret/**": "deny" },
                 "crowbar_*": { "*": "ask" },
                 "crowbar_make_project": { "*": "ask" },
-                "crowbar_desktop_context": { "*": "allow" }
+                "crowbar_desktop_context": { "*": "allow" },
+                "crowbar_read_clipboard": { "*": "allow" },
+                "crowbar_read_selection": { "*": "allow" }
             })
         );
         assert!(matches_wildcard("shell", "*"));

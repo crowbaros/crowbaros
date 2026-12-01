@@ -2,13 +2,16 @@
 
 use super::Service;
 use super::catalog::PendingSetModel;
+use super::shares::WaitingShare;
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, UNSAVED_MESSAGE, error_json,
-    error_outcome, store_failed, unix_now,
+    error_outcome, store_failed, turn_shares_event_json, unix_now,
 };
 use crate::fulcrum::DesktopContext;
+use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, ThreadMeta};
+use crowbar_ipc::protocol::ShareAudit;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -55,6 +58,13 @@ pub(super) struct WorkingTurn {
     /// the harness has not yet acknowledged; cleared in SQLite only once the
     /// harness answers or finishes the prompt so an early crash retries it.
     pub(super) handoff_pending: bool,
+    /// Fenced explicit Share content fetched from Fulcrum once on send (held
+    /// in memory only — never persisted to SQLite).
+    pub(super) share_prompt: Option<String>,
+    /// Attached image blocks from explicit Shares (held in memory only).
+    pub(super) share_images: Vec<PromptImage>,
+    /// Lightweight audit metadata for explicit Shares attached to this turn.
+    pub(super) share_audits: Vec<ShareAudit>,
     pub(super) cwd: String,
     pub(super) existing_session_id: Option<String>,
     pub(super) desired_model: Option<String>,
@@ -111,6 +121,8 @@ pub(super) struct PendingSteer {
     pub(super) text: String,
     /// The desktop context delta it carries, as the record keeps it.
     pub(super) context: Option<Value>,
+    /// Lightweight audit metadata for explicit Shares attached to this steer.
+    pub(super) shares: Vec<ShareAudit>,
     /// Sequenced snapshot to record in `last_sent_desktop_context` once the
     /// harness confirms it took this steer (`None` when unchanged or when
     /// overlapping steers make harness application order uncertain).
@@ -162,6 +174,18 @@ pub(super) struct TurnTracker {
     pub(super) working_subagents: HashMap<String, WorkingSubagent>,
     /// Requests that wait, by Lever's request ID.
     pub(super) waiting: HashMap<String, Waiting>,
+    /// Inline Share requests pausing MCP `read_clipboard`/`read_selection` calls.
+    pub(super) waiting_shares: HashMap<String, WaitingShare>,
+    /// Maps a newly created `thread_id` to its `"pending:..."` Fulcrum share
+    /// key until the shell finishes `bind_share` (or the thread ends).
+    pub(super) pending_share_aliases: HashMap<String, String>,
+    /// Lightweight audit records of recent MCP share reads keyed by
+    /// `(thread_id, kind)` so completed act rows show audit metadata without
+    /// ever storing raw clipboard text in SQLite.
+    pub(super) share_audits: HashMap<(String, String), VecDeque<ShareAudit>>,
+    /// Maps `(thread_id, harness_call_id)` to `"clipboard"` / `"selection"` so
+    /// follow-up `ToolCallUpdate`s that omit `title` are still sanitized.
+    pub(super) share_act_calls: HashMap<(String, String), &'static str>,
     pub(super) pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
     /// mapped to the last turn number that ran on the pre-move session. The
@@ -210,6 +234,7 @@ impl TurnTracker {
             || !self.working_turns.is_empty()
             || !self.working_subagents.is_empty()
             || !self.waiting.is_empty()
+            || !self.waiting_shares.is_empty()
             || !self.pending_steers.is_empty()
     }
 
@@ -219,6 +244,7 @@ impl TurnTracker {
         self.working_turns.contains_key(thread_id)
             || self.working_subagents.values().any(|s| s.thread_id == thread_id)
             || self.waiting.values().any(|w| w.thread_id == thread_id)
+            || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
             || self.pending_steers.iter().any(|p| p.thread_id == thread_id)
     }
 
@@ -234,6 +260,32 @@ impl TurnTracker {
 
     pub(super) fn has_waiting_request(&self, thread_id: &str) -> bool {
         self.waiting.values().any(|w| w.thread_id == thread_id)
+            || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
+    }
+
+    pub(super) fn record_share_audit(&mut self, thread_id: &str, kind: &str, audit: ShareAudit) {
+        let queue = self
+            .share_audits
+            .entry((thread_id.to_string(), kind.to_string()))
+            .or_default();
+        if queue.len() >= 16 {
+            queue.pop_front();
+        }
+        queue.push_back(audit);
+    }
+
+    pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<ShareAudit> {
+        let key = (thread_id.to_string(), kind.to_string());
+        let audit = self.share_audits.get_mut(&key)?.pop_front();
+        if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
+            self.share_audits.remove(&key);
+        }
+        audit
+    }
+
+    pub(super) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
+        self.share_audits.retain(|(tid, _), _| tid != thread_id);
+        self.share_act_calls.retain(|(tid, _), _| tid != thread_id);
     }
 
     pub(super) fn has_pending_steer(&self, thread_id: &str) -> bool {
@@ -355,7 +407,12 @@ impl TurnTracker {
             .collect();
         working.sort();
         working.dedup();
-        let mut waiting: Vec<String> = self.waiting.values().map(|w| w.thread_id.clone()).collect();
+        let mut waiting: Vec<String> = self
+            .waiting
+            .values()
+            .map(|w| w.thread_id.clone())
+            .chain(self.waiting_shares.values().map(|w| w.thread_id.clone()))
+            .collect();
         waiting.sort();
         waiting.dedup();
         (working, waiting)
@@ -563,6 +620,10 @@ impl Service {
             |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
             log,
         );
+        broadcasts.extend(self.withdraw_waiting_shares(
+            |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
+            "This turn was stopped.",
+        ));
 
         // Stop drops what waits on the thread, behind the turn it stops or
         // the ones before it, and what the harness has yet to say it took:
@@ -790,7 +851,17 @@ impl Service {
         else {
             return Vec::new();
         };
-        let (turn, from_surface, message, handoff_prompt, desired_effort, mode) = {
+        let (
+            turn,
+            from_surface,
+            message,
+            handoff_prompt,
+            share_prompt,
+            share_images,
+            share_audits,
+            desired_effort,
+            mode,
+        ) = {
             let Some(active) = self.turns.working_turns.get(thread_id) else {
                 return Vec::new();
             };
@@ -799,6 +870,9 @@ impl Service {
                 active.from_surface,
                 active.message.clone(),
                 active.handoff_prompt.clone(),
+                active.share_prompt.clone(),
+                active.share_images.clone(),
+                active.share_audits.clone(),
                 active.desired_effort.clone(),
                 active.mode.clone(),
             )
@@ -846,19 +920,38 @@ impl Service {
         // Bounded by `fulcrum::SNAPSHOT_TIMEOUT` (200 ms) so a stalled Fulcrum
         // cannot hold up harness-event dispatch indefinitely.
         let ambient = self.ambient_desktop_context(!from_surface, thread_id, Some(&session_id));
-        let combined_context = match (&handoff_prompt, &ambient.prompt) {
-            (Some(handoff), Some(ctx)) => Some(format!("{handoff}\n\n{ctx}")),
-            (Some(handoff), None) => Some(handoff.clone()),
-            (None, Some(ctx)) => Some(ctx.clone()),
-            (None, None) => None,
-        };
+        let (resolved_images, image_fallback_blocks) = self.resolve_share_images(thread_id, share_images);
+        let mut context_parts = Vec::new();
+        if let Some(handoff) = &handoff_prompt {
+            context_parts.push(handoff.as_str());
+        }
+        if let Some(ctx) = &ambient.prompt {
+            context_parts.push(ctx.as_str());
+        }
+        if let Some(shared) = &share_prompt {
+            context_parts.push(shared.as_str());
+        }
+        for block in &image_fallback_blocks {
+            context_parts.push(block.as_str());
+        }
+        let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
         if let Some(harness) = self.harness.as_mut() {
-            harness.send_prompt(thread_id, turn, &session_id, combined_context.as_deref(), &message);
+            harness.send_prompt(
+                thread_id,
+                turn,
+                &session_id,
+                combined_context.as_deref(),
+                &resolved_images,
+                &message,
+            );
         }
         if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
             active.dispatch = TurnDispatch::PromptInFlight {
                 session_id: session_id.clone(),
             };
+            // Drop in-memory share payload immediately after dispatch.
+            active.share_prompt = None;
+            active.share_images.clear();
         }
         if let Some((seq, snapshot)) = ambient.snapshot {
             self.turns
@@ -877,6 +970,17 @@ impl Service {
                     "turn": turn,
                     "context": record,
                 }),
+            });
+        }
+        if !share_audits.is_empty() {
+            if let Ok(encoded) = serde_json::to_string(&share_audits)
+                && let Err(err) = self.store.set_turn_shares(thread_id, turn, &encoded)
+            {
+                self.could_not_save(thread_id, &err, log);
+            }
+            broadcasts.push(Broadcast {
+                thread_id: thread_id.to_string(),
+                message: turn_shares_event_json(thread_id, turn, &share_audits),
             });
         }
         broadcasts
@@ -1158,6 +1262,9 @@ impl Service {
                 from_surface: false,
                 handoff_prompt: None,
                 handoff_pending: false,
+                share_prompt: None,
+                share_images: Vec::new(),
+                share_audits: Vec::new(),
                 cwd: meta.cwd,
                 existing_session_id: meta.harness_session_id,
                 desired_model: None,

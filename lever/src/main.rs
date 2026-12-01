@@ -272,6 +272,7 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
             b.message["event"].as_str(),
             Some(
                 "request"
+                    | "share-request"
                     | "message"
                     | "thread-updated"
                     | "subagent"
@@ -815,6 +816,8 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
                 peer.on_gone(log);
             }
             keep[idx] = alive;
+            let extra_replies = service.take_peer_replies();
+            deliver_replies(&extra_replies, &mut peers, &keep, log);
             deliver_broadcasts(&broadcasts, &mut peers, &keep, log, &service);
         }
 

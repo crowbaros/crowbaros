@@ -131,6 +131,16 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_turn_shares(&self, thread_id: &str, turn_number: u64, shares: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET shares = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                params![shares, thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not save turn shares: {e}"))?;
+        Ok(())
+    }
+
     pub fn append_answer(&self, thread_id: &str, turn_number: u64, chunk: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
@@ -351,15 +361,16 @@ impl Store {
         turn_number: u64,
         text: &str,
         context: Option<&str>,
+        shares: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
         let kept = self
             .conn
             .execute(
-                "INSERT INTO steers (thread_id, turn_number, text, context, at, created_at) \
-                 SELECT ?1, ?2, ?3, ?4, length(CAST(answer AS BLOB)), ?5 FROM turns \
+                "INSERT INTO steers (thread_id, turn_number, text, context, shares, at, created_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, length(CAST(answer AS BLOB)), ?6 FROM turns \
                  WHERE thread_id = ?1 AND turn_number = ?2",
-                params![thread_id, turn_number as i64, text, context, now],
+                params![thread_id, turn_number as i64, text, context, shares, now],
             )
             .map_err(|e| format!("could not insert steered message: {e}"))?;
         if kept == 0 {

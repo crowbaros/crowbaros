@@ -147,6 +147,57 @@ impl DesktopContext {
     }
 }
 
+/// Lightweight audit metadata for a Share attached to a turn/steer or taken
+/// via MCP (`kind`, `target`, `mime`, `bytes`, `truncated`, `timestamp`).
+/// Raw clipboard or selection contents are never persisted or carried here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareAudit {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub mime: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    #[serde(default)]
+    pub timestamp: i64,
+}
+
+/// An explicit Share requested when sending a message from the Agent's surface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendShare {
+    pub kind: String,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_thread: Option<String>,
+}
+
+/// An inline Share request shown in the drawer when an MCP tool call needs a
+/// Share from the person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareRequestWire {
+    #[serde(rename = "request")]
+    pub id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default = "default_waiting")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+}
+
+/// Base64-encoded image payload returned by an MCP tool call (for example a
+/// shared clipboard PNG).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpImageBlock {
+    pub data: String,
+    pub mime_type: String,
+}
+
 /// Lever's canonical mode IDs and their human-readable names.
 pub const CANONICAL_MODES: [(&str, &str); 3] = [
     ("ask-first", "Ask first"),
@@ -503,6 +554,12 @@ pub struct SteerWire {
         deserialize_with = "deserialize_lenient_context"
     )]
     pub context: Option<DesktopContext>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub shares: Vec<ShareAudit>,
 }
 
 /// One turn on the wire (inside a `resumed` reply).
@@ -530,10 +587,22 @@ pub struct TurnWire {
         deserialize_with = "deserialize_lenient_context"
     )]
     pub context: Option<DesktopContext>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub shares: Vec<ShareAudit>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub acts: Vec<ActWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub requests: Vec<RequestWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub share_requests: Vec<ShareRequestWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub notes: Vec<NoteWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
@@ -620,6 +689,8 @@ pub enum ClientRequest {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        shares: Vec<SendShare>,
     },
     Stop {
         thread: String,
@@ -627,6 +698,11 @@ pub enum ClientRequest {
         turn: Option<u64>,
     },
     Answer {
+        thread: String,
+        request: String,
+        answer: String,
+    },
+    AnswerShare {
         thread: String,
         request: String,
         answer: String,
@@ -788,6 +864,8 @@ pub enum Reply {
     McpResult {
         ok: bool,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<McpImageBlock>,
     },
     /// Any unrecognized future reply tag, kept so clients can preserve reply
     /// accounting instead of dropping the connection.
@@ -866,6 +944,11 @@ pub enum Event {
         turn: u64,
         context: DesktopContext,
     },
+    TurnShares {
+        thread: String,
+        turn: u64,
+        shares: Vec<ShareAudit>,
+    },
     Text {
         thread: String,
         turn: u64,
@@ -900,6 +983,12 @@ pub enum Event {
         turn: u64,
         #[serde(flatten)]
         request: RequestWire,
+    },
+    ShareRequest {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        request: ShareRequestWire,
     },
     Subagent {
         thread: String,
@@ -1176,6 +1265,7 @@ mod tests {
             mode: Some("plan".into()),
             model: None,
             effort: Some("high".into()),
+            shares: Vec::new(),
         };
         let encoded = serde_json::to_value(&req).unwrap();
         assert_eq!(
@@ -1183,6 +1273,50 @@ mod tests {
             json!({ "op": "send", "thread": "t-1", "text": "hello", "mode": "plan", "effort": "high" })
         );
         assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), req);
+
+        let share_req = ClientRequest::AnswerShare {
+            thread: "t-1".into(),
+            request: "sh-1".into(),
+            answer: "allowance".into(),
+        };
+        let encoded_share = serde_json::to_value(&share_req).unwrap();
+        assert_eq!(
+            encoded_share,
+            json!({ "op": "answer-share", "thread": "t-1", "request": "sh-1", "answer": "allowance" })
+        );
+        assert_eq!(
+            serde_json::from_value::<ClientRequest>(encoded_share).unwrap(),
+            share_req
+        );
+
+        let share_ev = Event::ShareRequest {
+            thread: "t-1".into(),
+            turn: 1,
+            request: ShareRequestWire {
+                id: "sh-1".into(),
+                kind: "clipboard".into(),
+                target: None,
+                state: "waiting".into(),
+                answer: None,
+            },
+        };
+        let encoded_ev = serde_json::to_value(&share_ev).unwrap();
+        assert_eq!(serde_json::from_value::<Event>(encoded_ev).unwrap(), share_ev);
+
+        let turn_shares = Event::TurnShares {
+            thread: "t-1".into(),
+            turn: 1,
+            shares: vec![ShareAudit {
+                kind: "clipboard".into(),
+                target: None,
+                mime: "text/plain;charset=utf-8".into(),
+                bytes: 42,
+                truncated: false,
+                timestamp: 1700000000,
+            }],
+        };
+        let encoded_ts = serde_json::to_value(&turn_shares).unwrap();
+        assert_eq!(serde_json::from_value::<Event>(encoded_ts).unwrap(), turn_shares);
 
         let event = Event::Act {
             thread: "t-1".into(),

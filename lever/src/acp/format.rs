@@ -1,11 +1,11 @@
 //! ACP payload formatting, config option parsing, diff rendering, and ID redaction.
 
 use super::dialect::AcpDialect;
-use crate::harness::{EffortOption, EffortSelector, HarnessCommand, ModelCatalog, ModelOption};
+use crate::harness::{EffortOption, EffortSelector, HarnessCommand, ModelCatalog, ModelOption, PromptImage};
 use crate::mcp::{self, McpServerSpec};
 use agent_client_protocol_schema::v1::{
-    Annotations, AvailableCommand, AvailableCommandInput, ContentBlock, EnvVariable, McpServer, McpServerStdio, Role,
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
+    Annotations, AvailableCommand, AvailableCommandInput, ContentBlock, EnvVariable, ImageContent, McpServer,
+    McpServerStdio, Role, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
     SessionConfigSelectOptions, TextContent, ToolCallContent, ToolCallStatus, ToolCallUpdateFields, ToolKind,
 };
 use serde_json::Value;
@@ -29,13 +29,20 @@ pub(super) struct ModeSelector {
     pub(super) current_value: String,
 }
 
-/// A prompt's content: desktop context, for the Model's eyes alone so a slash
-/// command at the start of the person's text is still one, then the text.
-pub(super) fn prompt_blocks(context: Option<&str>, text: &str) -> Vec<ContentBlock> {
+/// A prompt's content: desktop context and shared content, for the Model's eyes
+/// alone so a slash command at the start of the person's text is still one,
+/// followed by any attached image blocks, then the text.
+pub(super) fn prompt_blocks(context: Option<&str>, images: &[PromptImage], text: &str) -> Vec<ContentBlock> {
     let mut blocks = Vec::new();
     if let Some(ctx) = context {
         blocks.push(ContentBlock::Text(
             TextContent::new(format!("{ctx}\n")).annotations(Annotations::new().audience(vec![Role::Assistant])),
+        ));
+    }
+    for img in images {
+        blocks.push(ContentBlock::Image(
+            ImageContent::new(img.data_base64.clone(), img.mime_type.clone())
+                .annotations(Annotations::new().audience(vec![Role::Assistant])),
         ));
     }
     blocks.push(ContentBlock::from(text.to_string()));

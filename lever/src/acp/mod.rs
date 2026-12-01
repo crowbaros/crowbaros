@@ -158,6 +158,11 @@ pub struct AcpHarness {
     supports_delete_session: bool,
     /// The harness says it can steer a message into a running prompt.
     supports_steering: bool,
+    /// The harness advertises `prompt_capabilities.image` in ACP `initialize`.
+    supports_prompt_images: bool,
+    /// Tool call IDs known to be clipboard/selection share pulls whose raw
+    /// output must never be persisted into SQLite `acts.detail`.
+    share_tool_calls: HashSet<String>,
     probing_models: bool,
     listing_sessions: bool,
     live_sessions_acc: Vec<ExternalSession>,
@@ -279,6 +284,8 @@ impl AcpHarness {
             supports_close_session: false,
             supports_delete_session: false,
             supports_steering: false,
+            supports_prompt_images: false,
+            share_tool_calls: HashSet::new(),
             probing_models: false,
             listing_sessions: false,
             live_sessions_acc: Vec::new(),
@@ -509,6 +516,7 @@ impl Harness for AcpHarness {
             supports_list_sessions: self.initialized && self.supports_list_sessions,
             supports_load_session: self.initialized && self.supports_load_session,
             supports_delete_session: self.initialized && self.supports_delete_session,
+            supports_prompt_images: self.initialized && self.supports_prompt_images,
             holds_prompt_during_subagent_request: self.dialect.holds_prompt_during_subagent_request(),
         }
     }
@@ -721,9 +729,20 @@ impl Harness for AcpHarness {
         true
     }
 
-    fn send_prompt(&mut self, thread_id: &str, turn: u64, session_id: &str, context: Option<&str>, text: &str) {
+    fn send_prompt(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        session_id: &str,
+        context: Option<&str>,
+        images: &[crate::harness::PromptImage],
+        text: &str,
+    ) {
         self.transport_failures.remove(thread_id);
-        let req = PromptRequest::new(SessionId::new(session_id.to_string()), prompt_blocks(context, text));
+        let req = PromptRequest::new(
+            SessionId::new(session_id.to_string()),
+            prompt_blocks(context, images, text),
+        );
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_prompt, &req);
         self.pending.insert(
             id,
@@ -735,7 +754,15 @@ impl Harness for AcpHarness {
         let _ = self.transport.on_writable();
     }
 
-    fn steer(&mut self, thread_id: &str, steer: u64, session_id: &str, context: Option<&str>, text: &str) {
+    fn steer(
+        &mut self,
+        thread_id: &str,
+        steer: u64,
+        session_id: &str,
+        context: Option<&str>,
+        images: &[crate::harness::PromptImage],
+        text: &str,
+    ) {
         if !self.initialized || !self.supports_steering {
             return;
         }
@@ -744,7 +771,7 @@ impl Harness for AcpHarness {
         };
         let params = json!({
             "sessionId": session_id,
-            "prompt": prompt_blocks(context, text),
+            "prompt": prompt_blocks(context, images, text),
         });
         let id = self.transport.send_request(method, &params);
         self.pending.insert(

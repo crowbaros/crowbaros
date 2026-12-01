@@ -10,8 +10,8 @@
 //! passed exclusively via environment variables (never command-line arguments).
 
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
-use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
-use crowbar_ipc::protocol::{ClientRequest, Reply};
+use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, LARGE_MAX_FRAME};
+use crowbar_ipc::protocol::{ClientRequest, McpImageBlock, Reply};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::os::unix::net::UnixStream;
@@ -25,6 +25,10 @@ pub const MCP_SERVER_NAME: &str = "crowbar";
 pub const TOOL_MAKE_PROJECT: &str = "make_project";
 /// The read-only MCP tool that returns Fulcrum's full desktop state snapshot.
 pub const TOOL_DESKTOP_CONTEXT: &str = "desktop_context";
+/// The Fulcrum-guarded MCP tool that reads the person's clipboard.
+pub const TOOL_READ_CLIPBOARD: &str = "read_clipboard";
+/// The Fulcrum-guarded MCP tool that reads the person's primary selection.
+pub const TOOL_READ_SELECTION: &str = "read_selection";
 
 /// Environment variable holding Lever's private tool Unix socket path.
 pub const ENV_MCP_SOCKET: &str = "CROWBAR_MCP_SOCKET";
@@ -117,6 +121,36 @@ pub fn tool_definitions() -> Value {
                 "idempotentHint": true,
                 "openWorldHint": false
             }
+        },
+        {
+            "name": TOOL_READ_CLIPBOARD,
+            "description": "Read the person's current clipboard (UTF-8 text up to 64 KiB, or a PNG image) when the clipboard is shared with this thread. If not yet shared, the person is asked inline in the Agent's surface. Always unavailable while the desktop is locked.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_READ_SELECTION,
+            "description": "Read the person's current primary selection (highlighted UTF-8 text up to 64 KiB) when the clipboard is shared with this thread. If not yet shared, the person is asked inline in the Agent's surface. Always unavailable while the desktop is locked.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }
     ])
 }
@@ -195,6 +229,7 @@ pub fn run_stdio_bridge() -> Result<(), String> {
 pub struct ToolCallOutcome {
     pub ok: bool,
     pub text: String,
+    pub image: Option<McpImageBlock>,
 }
 
 /// Runs the MCP JSON-RPC 2.0 line loop over arbitrary `reader`/`writer` streams
@@ -306,11 +341,22 @@ where
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let meta_session = extract_meta_session(&params, extra_meta_session_key);
                 let outcome = on_tool_call(tool_name, &arguments, meta_session.as_deref());
+                let mut content = Vec::new();
+                if !outcome.text.is_empty() || outcome.image.is_none() {
+                    content.push(json!({ "type": "text", "text": outcome.text }));
+                }
+                if let Some(img) = outcome.image {
+                    content.push(json!({
+                        "type": "image",
+                        "data": img.data,
+                        "mimeType": img.mime_type
+                    }));
+                }
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {
-                        "content": [{ "type": "text", "text": outcome.text }],
+                        "content": content,
                         "isError": !outcome.ok
                     }
                 })
@@ -348,7 +394,11 @@ fn call_lever_tool(
 ) -> ToolCallOutcome {
     match call_lever_tool_inner(socket_path, auth, session, tool, arguments, meta_session) {
         Ok(outcome) => outcome,
-        Err(err) => ToolCallOutcome { ok: false, text: err },
+        Err(err) => ToolCallOutcome {
+            ok: false,
+            text: err,
+            image: None,
+        },
     }
 }
 
@@ -383,17 +433,24 @@ fn call_lever_tool_inner(
     };
     frames::write_frame(&mut stream, &req).map_err(|e| format!("Failed to send tool call to Lever: {e}"))?;
 
-    let reply: Reply = frames::read_frame(&mut stream, DEFAULT_MAX_FRAME).map_err(|e| match e {
+    // Share-gated tools may pause indefinitely while an inline Share card
+    // waits for the person's answer in the drawer (ADR 0044).
+    if matches!(tool, TOOL_READ_CLIPBOARD | TOOL_READ_SELECTION) {
+        let _ = stream.set_read_timeout(None);
+    }
+
+    let reply: Reply = frames::read_frame(&mut stream, LARGE_MAX_FRAME).map_err(|e| match e {
         frames::FrameError::TooLong { .. } => "Lever sent an oversized tool frame.".to_string(),
         frames::FrameError::Closed => "Lever closed the tool socket before answering.".to_string(),
         frames::FrameError::Json(err) => format!("Lever sent invalid JSON on tool socket: {err}"),
         other => format!("Failed reading from Lever tool socket: {other}"),
     })?;
     match reply {
-        Reply::McpResult { ok, text } => Ok(ToolCallOutcome { ok, text }),
+        Reply::McpResult { ok, text, image } => Ok(ToolCallOutcome { ok, text, image }),
         Reply::Error { message, .. } => Ok(ToolCallOutcome {
             ok: false,
             text: message,
+            image: None,
         }),
         _ => Err("Lever returned an unexpected tool response.".to_string()),
     }
@@ -426,6 +483,7 @@ mod tests {
                 ToolCallOutcome {
                     ok: true,
                     text: "Project ready at /home/person/Code/demo".to_string(),
+                    image: None,
                 }
             },
         )
@@ -448,6 +506,10 @@ mod tests {
         assert_eq!(lines[2]["result"]["tools"][0]["name"], "make_project");
         assert_eq!(lines[2]["result"]["tools"][1]["name"], "desktop_context");
         assert_eq!(lines[2]["result"]["tools"][1]["annotations"]["readOnlyHint"], true);
+        assert_eq!(lines[2]["result"]["tools"][2]["name"], "read_clipboard");
+        assert_eq!(lines[2]["result"]["tools"][2]["annotations"]["readOnlyHint"], true);
+        assert_eq!(lines[2]["result"]["tools"][3]["name"], "read_selection");
+        assert_eq!(lines[2]["result"]["tools"][3]["annotations"]["readOnlyHint"], true);
 
         assert_eq!(lines[3]["id"], 3);
         assert_eq!(lines[3]["result"]["isError"], false);
@@ -476,6 +538,7 @@ mod tests {
         serve_stdio(input.as_bytes(), &mut out, |_, _, _| ToolCallOutcome {
             ok: true,
             text: String::new(),
+            image: None,
         })
         .unwrap();
         let lines: Vec<Value> = String::from_utf8(out)
@@ -511,5 +574,33 @@ mod tests {
             Some("/tmp/demo")
         );
         assert_eq!(format_make_project_detail(&json!({"name": "   "}), home), None);
+    }
+
+    #[test]
+    fn stdio_protocol_returns_image_content_block_when_present() {
+        let input =
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_clipboard","arguments":{}}}"#
+                .to_string()
+                + "\n";
+        let mut out = Vec::new();
+        serve_stdio(input.as_bytes(), &mut out, |tool, _, _| {
+            assert_eq!(tool, TOOL_READ_CLIPBOARD);
+            ToolCallOutcome {
+                ok: true,
+                text: "Shared clipboard PNG image (6 bytes).".to_string(),
+                image: Some(McpImageBlock {
+                    mime_type: "image/png".to_string(),
+                    data: "iVBORw0K".to_string(),
+                }),
+            }
+        })
+        .unwrap();
+        let line: Value = serde_json::from_str(String::from_utf8(out).unwrap().trim()).unwrap();
+        assert_eq!(line["id"], 7);
+        assert_eq!(line["result"]["isError"], false);
+        assert_eq!(line["result"]["content"][0]["type"], "text");
+        assert_eq!(line["result"]["content"][1]["type"], "image");
+        assert_eq!(line["result"]["content"][1]["mimeType"], "image/png");
+        assert_eq!(line["result"]["content"][1]["data"], "iVBORw0K");
     }
 }

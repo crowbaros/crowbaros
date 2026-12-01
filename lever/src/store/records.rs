@@ -1,5 +1,7 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
+use crowbar_ipc::protocol::{ShareAudit, ShareRequestWire};
+
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
     pub archived: bool,
@@ -61,6 +63,8 @@ pub struct TurnRecord {
     pub turn: u64,
     pub message: String,
     pub context: Option<serde_json::Value>,
+    /// Lightweight audit metadata for Shares attached to this turn (never raw content).
+    pub shares: Vec<ShareAudit>,
     pub answer: String,
     pub state: String,
     pub error: Option<String>,
@@ -75,6 +79,8 @@ pub struct TurnRecord {
     pub ended: Option<i64>,
     pub acts: Vec<ActRecord>,
     pub requests: Vec<RequestRecord>,
+    /// In-memory waiting inline Share requests overlaid on resume.
+    pub share_requests: Vec<ShareRequestWire>,
     pub notes: Vec<NoteRecord>,
     pub subagents: Vec<SubagentRecord>,
     /// Messages the person sent while the turn worked, which the harness
@@ -109,6 +115,8 @@ pub struct SteerRecord {
     pub text: String,
     /// The desktop context it carried, when it was sent from the drawer.
     pub context: Option<serde_json::Value>,
+    /// Lightweight audit metadata for Shares attached to this steer (never raw content).
+    pub shares: Vec<ShareAudit>,
     /// How much of the turn's answer, in bytes, had come when the harness
     /// took it: where in the answer it was taken.
     pub at: u64,

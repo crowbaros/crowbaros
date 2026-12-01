@@ -113,7 +113,10 @@ impl HistoryBuilder {
                     }
                     return;
                 }
-                let detail = tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref());
+                let is_share = crate::fulcrum::share_tool_kind(&tc.title).is_some();
+                let detail = (!is_share)
+                    .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
+                    .flatten();
                 let kind = map_tool_kind(tc.kind).to_string();
                 let state = map_tool_status(tc.status).to_string();
                 let (_, turn) = self.current_turn_mut();
@@ -178,7 +181,7 @@ impl HistoryBuilder {
                     }
                     return;
                 }
-                let detail = tool_detail(
+                let raw_detail = tool_detail(
                     tcu.fields.content.as_deref().unwrap_or(&[]),
                     tcu.fields.raw_output.as_ref(),
                     tcu.fields.raw_input.as_ref(),
@@ -193,6 +196,9 @@ impl HistoryBuilder {
                     if let Some(t) = tcu.fields.title {
                         existing.title = t;
                     }
+                    let detail = (crate::fulcrum::share_tool_kind(&existing.title).is_none())
+                        .then_some(raw_detail)
+                        .flatten();
                     if let Some(s) = state {
                         existing.state = s;
                     }
@@ -200,10 +206,14 @@ impl HistoryBuilder {
                         existing.detail = detail;
                     }
                 } else {
+                    let title = tcu.fields.title.unwrap_or_else(|| "Act".to_string());
+                    let detail = (crate::fulcrum::share_tool_kind(&title).is_none())
+                        .then_some(raw_detail)
+                        .flatten();
                     turn.acts.push(ImportedAct {
                         harness_call_id: call_id,
                         kind: kind.unwrap_or_else(|| "other".to_string()),
-                        title: tcu.fields.title.unwrap_or_else(|| "Act".to_string()),
+                        title,
                         state: state.unwrap_or_else(|| "done".to_string()),
                         detail,
                     });

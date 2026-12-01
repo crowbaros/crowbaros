@@ -1,6 +1,7 @@
 //! Active-turn steering and queued-message drain (ADR 0037).
 
 use super::Service;
+use super::shares::AttachedSharePayload;
 use super::turns::{PendingSteer, TurnDispatch, Wanted};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_json, error_outcome, queued_event_json,
@@ -8,6 +9,7 @@ use super::wire::{
 };
 use crate::log::{Event, Log};
 use crate::store::{QueuedRecord, ThreadMeta};
+use crowbar_ipc::protocol::SendShare;
 use serde_json::{Value, json};
 
 impl Service {
@@ -38,6 +40,7 @@ impl Service {
         session_id: &str,
         meta: &ThreadMeta,
         text: &str,
+        shares: &[SendShare],
         wanted: Wanted<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -62,6 +65,17 @@ impl Service {
         let overlapped = self.turns.has_pending_context_steer(thread_id, session_id);
         let delta_base = (!overlapped).then_some(session_id);
         let ambient = self.ambient_desktop_context(is_person, thread_id, delta_base);
+        let attached = if !is_person && !shares.is_empty() {
+            self.fetch_attached_shares(thread_id, shares, log)
+        } else {
+            AttachedSharePayload::default()
+        };
+        let combined_prompt = match (&ambient.prompt, &attached.prompt) {
+            (Some(a), Some(s)) => Some(format!("{a}\n\n{s}")),
+            (Some(a), None) => Some(a.clone()),
+            (None, Some(s)) => Some(s.clone()),
+            (None, None) => None,
+        };
         // Commit the steering reservation before sending the RPC so a failed
         // write or commit never dispatches a steer to the harness. If the steer
         // is not taken and falls back to the queue, ambient context is computed
@@ -78,8 +92,24 @@ impl Service {
         };
         let steer = self.turns.next_steer;
         self.turns.next_steer += 1;
+        let (resolved_images, image_fallback_blocks) = self.resolve_share_images(thread_id, attached.images);
+        let mut prompt_parts: Vec<&str> = Vec::new();
+        if let Some(p) = combined_prompt.as_deref() {
+            prompt_parts.push(p);
+        }
+        for block in &image_fallback_blocks {
+            prompt_parts.push(block.as_str());
+        }
+        let steer_context = (!prompt_parts.is_empty()).then(|| prompt_parts.join("\n\n"));
         if let Some(harness) = self.harness.as_mut() {
-            harness.steer(thread_id, steer, session_id, ambient.prompt.as_deref(), text);
+            harness.steer(
+                thread_id,
+                steer,
+                session_id,
+                steer_context.as_deref(),
+                &resolved_images,
+                text,
+            );
         }
         let had_context = ambient.prompt.is_some();
         let ambient_snapshot = if overlapped && had_context {
@@ -96,6 +126,7 @@ impl Service {
             turn,
             text: text.to_string(),
             context: ambient.record,
+            shares: attached.audits,
             ambient_snapshot,
             had_context,
             stopped: false,
@@ -399,11 +430,15 @@ impl Service {
         // The message still goes to who is watching. The turn's end says
         // that not all of it was saved.
         let context_json = pending.context.as_ref().map(Value::to_string);
+        let shares_json = (!pending.shares.is_empty())
+            .then(|| serde_json::to_string(&pending.shares).ok())
+            .flatten();
         if let Err(err) = self.store.insert_steer(
             &thread_id,
             pending.turn,
             &pending.text,
             context_json.as_deref(),
+            shares_json.as_deref(),
             unix_now(),
         ) {
             self.could_not_save(&thread_id, &err, log);
@@ -416,6 +451,11 @@ impl Service {
         });
         if let Some(context) = pending.context {
             event["context"] = context;
+        }
+        if !pending.shares.is_empty()
+            && let Ok(shares) = serde_json::to_value(&pending.shares)
+        {
+            event["shares"] = shares;
         }
         Effects {
             broadcasts: vec![Broadcast {
