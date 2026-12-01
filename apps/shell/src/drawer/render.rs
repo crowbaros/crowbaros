@@ -4922,6 +4922,15 @@ mod tests {
             detail: None,
         };
         assert!(!plain_read.is_desktop_context());
+
+        let repo_path_read = Act {
+            id: "a-repo-read".into(),
+            kind: "read".into(),
+            title: "crowbaros/notes/desktop_context".into(),
+            state: ActState::Done,
+            detail: None,
+        };
+        assert!(!repo_path_read.is_desktop_context());
     }
 
     #[test]

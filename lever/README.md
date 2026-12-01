@@ -1126,7 +1126,7 @@ Pushed to every connection subscribed to `thread`:
 
 - **`steered`** — the harness took a message of the person's into the turn
   under way. It shows after what of the answer has come, and carries
-  `"context"` as a `message` does:
+  `"context"` when a desktop context baseline or delta was attached:
 
   ```json
   {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs"}
@@ -1135,7 +1135,8 @@ Pushed to every connection subscribed to `thread`:
 - **`queued`** — a message that waits behind the turn, and each change to it.
   `state` is `queued`, `sent` (it went as its own turn, whose `message` event
   follows), `dropped` (a Stop dropped it), or `removed` (the person took it
-  back). It carries `"context"` as a `message` does:
+  back). Ambient desktop context for queued surface messages is computed
+  freshly when the message drains and dispatches (`turn-context`):
 
   ```json
   {"event":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6","text":"Then run the tests","state":"queued"}

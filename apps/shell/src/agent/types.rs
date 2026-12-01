@@ -62,13 +62,13 @@ impl Act {
     /// Whether this act is an on-demand `desktop_context` MCP tool call.
     pub fn is_desktop_context(&self) -> bool {
         let lower = self.title.trim().to_ascii_lowercase();
-        let crowbar_qualified = matches!(
-            lower.as_str(),
-            "crowbar_desktop_context"
-                | "crowbar/desktop_context"
-                | "crowbar:desktop_context"
-                | "mcp__crowbar__desktop_context"
-        ) || (lower.starts_with("crowbar") && lower.ends_with("desktop_context"));
+        let crowbar_qualified = lower == "mcp__crowbar__desktop_context"
+            || lower
+                .strip_prefix("crowbar")
+                .and_then(|rest| rest.strip_suffix("desktop_context"))
+                .is_some_and(|sep| {
+                    !sep.is_empty() && sep.chars().all(|c| matches!(c, '_' | ':' | '/' | '.' | '-' | ' '))
+                });
         match self.kind.as_str() {
             "other" => lower == "desktop_context" || crowbar_qualified,
             "read" => crowbar_qualified,

@@ -124,7 +124,7 @@ impl Service {
         self.turns.held_stops.remove(thread);
         self.turns.drain_wanted.remove(thread);
         self.turns.pending_session_resets.remove(thread);
-        self.turns.forget_desktop_context(thread);
+        self.turns.purge_desktop_context(thread);
         self.mcp.forget_thread(thread);
         if let Some(h) = self.harness.as_mut() {
             h.forget_session(thread);

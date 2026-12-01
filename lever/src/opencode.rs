@@ -77,18 +77,18 @@ pub fn person_settings(env: &[(String, String)], content: Option<&str>) -> Vec<V
 /// renames them) or as `permissions` (a list of action, resource, and
 /// effect). A rule of the person's that allows
 /// everything is the one Ask first takes the place of, and asks.
-fn rules_for(documents: &[Value], action: &str) -> Value {
-    rules_for_with_default(documents, action, ASK)
+fn rules_for(documents: &[Value], agent_name: &str, action: &str) -> Value {
+    rules_for_with_default(documents, agent_name, action, ASK)
 }
 
 /// Rules for a read-only or Fulcrum-guarded Lever tool that Ask first allows
 /// by default while still honoring any explicit rule in the person's OpenCode
 /// configuration.
-fn rules_for_default_allow(documents: &[Value], action: &str) -> Value {
-    rules_for_with_default(documents, action, ALLOW)
+fn rules_for_default_allow(documents: &[Value], agent_name: &str, action: &str) -> Value {
+    rules_for_with_default(documents, agent_name, action, ALLOW)
 }
 
-fn rules_for_with_default(documents: &[Value], action: &str, default_effect: &str) -> Value {
+fn rules_for_with_default(documents: &[Value], agent_name: &str, action: &str, default_effect: &str) -> Value {
     // An action is matched as OpenCode matches it: `*` is any run of
     // characters and `?` any one.
     let named = |name: &str| matches_wildcard(action, name);
@@ -123,11 +123,12 @@ fn rules_for_with_default(documents: &[Value], action: &str, default_effect: &st
     for document in documents {
         collect_rules(document);
     }
-    // Preserve any explicit rules the person set directly on the Ask first
-    // agent (for example in `opencode.json` or `OPENCODE_CONFIG_CONTENT`),
-    // applying them after top-level rules just as OpenCode does.
+    // Preserve any explicit rules the person set directly on `agent_name`
+    // (for example in `opencode.json` or `OPENCODE_CONFIG_CONTENT`), applying
+    // them after top-level rules without leaking primary-agent rules into
+    // subagents.
     for document in documents {
-        if let Some(agent_cfg) = document.get("agent").and_then(|a| a.get(ASK_FIRST_AGENT)) {
+        if let Some(agent_cfg) = document.get("agent").and_then(|a| a.get(agent_name)) {
             collect_rules(agent_cfg);
         }
     }
@@ -194,16 +195,20 @@ fn matches_wildcard(input: &str, pattern: &str) -> bool {
 /// own rules say otherwise. Concrete tool keys are emitted after `crowbar_*`
 /// so explicit rules and per-tool defaults take precedence over `crowbar_*`.
 pub fn ask_first_permission(documents: &[Value]) -> Value {
+    ask_first_permission_for(documents, ASK_FIRST_AGENT)
+}
+
+fn ask_first_permission_for(documents: &[Value], agent_name: &str) -> Value {
     let mut permission = Map::new();
-    permission.insert("bash".to_string(), rules_for(documents, "shell"));
-    permission.insert("edit".to_string(), rules_for(documents, "edit"));
-    permission.insert("crowbar_*".to_string(), rules_for(documents, "crowbar_*"));
+    permission.insert("bash".to_string(), rules_for(documents, agent_name, "shell"));
+    permission.insert("edit".to_string(), rules_for(documents, agent_name, "edit"));
+    permission.insert("crowbar_*".to_string(), rules_for(documents, agent_name, "crowbar_*"));
     let make_project = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_MAKE_PROJECT);
-    permission.insert(make_project.clone(), rules_for(documents, &make_project));
+    permission.insert(make_project.clone(), rules_for(documents, agent_name, &make_project));
     let desktop_context = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_DESKTOP_CONTEXT);
     permission.insert(
         desktop_context.clone(),
-        rules_for_default_allow(documents, &desktop_context),
+        rules_for_default_allow(documents, agent_name, &desktop_context),
     );
     Value::Object(permission)
 }
@@ -384,7 +389,10 @@ pub fn build_harness_env(
 
 fn ask_first_primary_permission(person: &[Value]) -> Value {
     let mut permission = ask_first_permission(person).as_object().cloned().unwrap_or_default();
-    let mut subagent = rules_for(person, "subagent").as_object().cloned().unwrap_or_default();
+    let mut subagent = rules_for(person, ASK_FIRST_AGENT, "subagent")
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     // Unless the person explicitly refused all subagents, route Ask first to
     // Lever's Ask-first subagents instead of OpenCode's unrestricted built-in
     // `general` and `explore` subagents.
@@ -404,7 +412,10 @@ fn ask_first_primary_permission(person: &[Value]) -> Value {
 }
 
 fn ask_first_general_subagent_permission(person: &[Value]) -> Value {
-    let mut permission = ask_first_permission(person).as_object().cloned().unwrap_or_default();
+    let mut permission = ask_first_permission_for(person, ASK_FIRST_GENERAL_SUBAGENT)
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     permission.insert("question".to_string(), Value::from(DENY));
     permission.insert("subagent".to_string(), Value::from(DENY));
     Value::Object(permission)
@@ -413,7 +424,10 @@ fn ask_first_general_subagent_permission(person: &[Value]) -> Value {
 fn ask_first_explore_subagent_permission(person: &[Value]) -> Value {
     let mut permission = Map::new();
     permission.insert("*".to_string(), Value::from(DENY));
-    permission.insert("bash".to_string(), rules_for(person, "shell"));
+    permission.insert(
+        "bash".to_string(),
+        rules_for(person, ASK_FIRST_EXPLORE_SUBAGENT, "shell"),
+    );
     permission.insert("grep".to_string(), Value::from(ALLOW));
     permission.insert("glob".to_string(), Value::from(ALLOW));
     permission.insert("webfetch".to_string(), Value::from(ALLOW));
@@ -1038,12 +1052,14 @@ mod tests {
         );
 
         // Explicit rules placed directly under `agent["crowbar-ask-first"]` in
-        // `OPENCODE_CONFIG_CONTENT` or user config also survive Lever's defaults.
+        // `OPENCODE_CONFIG_CONTENT` or user config survive Lever's defaults
+        // for the primary agent without bleeding into Ask first subagents.
         let existing_agent_override = json!({
             "agent": {
                 ASK_FIRST_AGENT: {
                     "permission": {
-                        "crowbar_desktop_context": "deny"
+                        "crowbar_desktop_context": "deny",
+                        "bash": { "git status": "allow" }
                     }
                 }
             }
@@ -1054,6 +1070,22 @@ mod tests {
         assert_eq!(
             cfg_with_override["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_desktop_context"],
             json!({ "*": "deny" })
+        );
+        assert_eq!(
+            cfg_with_override["agent"][ASK_FIRST_AGENT]["permission"]["bash"],
+            json!({ "*": "ask", "git status": "allow" })
+        );
+        assert_eq!(
+            cfg_with_override["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"]["bash"],
+            json!({ "*": "ask" })
+        );
+        assert_eq!(
+            cfg_with_override["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"]["crowbar_desktop_context"],
+            json!({ "*": "allow" })
+        );
+        assert_eq!(
+            cfg_with_override["agent"][ASK_FIRST_EXPLORE_SUBAGENT]["permission"]["bash"],
+            json!({ "*": "ask" })
         );
         // Re-running `opencode_config_content` on its own output is idempotent.
         let first_pass = opencode_config_content(None, &[]);

@@ -2226,7 +2226,8 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
             _ => None,
         })
         .expect("steer 2");
-    let ctx2 = ctx2.expect("steer 2 carries full delta against confirmed state A");
+    let ctx2 = ctx2.expect("steer 2 carries fresh lean baseline while steer 1 is in flight");
+    assert!(!ctx2.contains("Desktop context delta"), "must be baseline: {ctx2}");
     assert!(ctx2.contains("win-x"), "steer 2 must include win-x: {ctx2}");
     assert!(ctx2.contains("win-y"), "steer 2 must include win-y: {ctx2}");
 
@@ -2319,6 +2320,8 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
 
     // Reversed steer acknowledgements: Steer 4 (State A) then Steer 5 (State D),
     // settled in reverse order (5 then 4) -> confirmed state stays D.
+    // First assert that Steer 4 diffs against MCP's State C (closing both win-x
+    // and win-y), proving late Steer 3 ack (State B) did not overwrite State C.
     fulcrum.set(enriched_snapshot_a());
     let _ = svc.handle_request(
         1,
@@ -2327,14 +2330,20 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         &json!({ "op": "send", "thread": tid, "text": "steer 4" }),
         &mut log,
     );
-    let steer4 = handle
+    let (steer4, ctx4) = handle
         .take_calls()
         .into_iter()
         .find_map(|c| match c {
-            RecordedCall::Steer { steer, .. } => Some(steer),
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
             _ => None,
         })
         .expect("steer 4");
+    let ctx4 = ctx4.expect("steer 4 carries C -> A delta");
+    assert!(ctx4.contains("Closed:"), "{ctx4}");
+    assert!(
+        ctx4.contains("win-y"),
+        "steer 4 must close win-y (proving MCP state C survived late steer 3 ack): {ctx4}"
+    );
 
     let state_d = json!({
         "reply": "snapshot",
@@ -2674,4 +2683,159 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
         &mut log,
     );
     assert_eq!(stopped_call.reply.unwrap()["ok"], false);
+}
+
+#[test]
+fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Turn 1 establishes confirmed State A (windows 0x1, 0x2 — no win-x).
+    let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "start" }), &mut log);
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.take_calls();
+
+    // Case 1: win-x opens (State B) -> Steer 1 sends delta opening win-x.
+    let state_b = json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x3",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+            { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "win-x", "workspace": 1 }
+        ],
+        "displays": []
+    });
+    fulcrum.set(state_b.clone());
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "open x" }),
+        &mut log,
+    );
+    let (s1, ctx1) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 1");
+    assert!(ctx1.as_deref().unwrap().contains("Desktop context delta"));
+    assert!(ctx1.as_deref().unwrap().contains("win-x"));
+
+    // Before Steer 1 is acknowledged, win-x closes and win-y opens (State C, no win-x).
+    // Steer 2 MUST send a fresh lean baseline (listing win-y and omitting win-x) so
+    // accepting both Steer 1 and Steer 2 leaves the harness knowing win-x is closed.
+    let state_c = json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x4",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+            { "id": "0x4", "app_id": "com.crowbaros.Calc", "title": "win-y", "workspace": 1 }
+        ],
+        "displays": []
+    });
+    fulcrum.set(state_c);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "close x open y" }),
+        &mut log,
+    );
+    let (s2, ctx2) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 2");
+    let ctx2 = ctx2.expect("overlapping steer 2 must send fresh baseline");
+    assert!(!ctx2.contains("Desktop context delta"), "must be baseline: {ctx2}");
+    assert!(ctx2.contains("win-y"), "{ctx2}");
+    assert!(!ctx2.contains("win-x"), "baseline must reflect win-x closed: {ctx2}");
+
+    // Both accepted in dispatch order.
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: s1,
+        taken: Ok(()),
+    });
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: s2,
+        taken: Ok(()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Case 2: pure revert (win-x opens in Steer 3, then closes back to confirmed State C in Steer 4).
+    // Steer 4 must NOT be omitted; it must send a fresh lean baseline without win-x.
+    fulcrum.set(state_b);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "reopen x" }),
+        &mut log,
+    );
+    let (s3, _) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 3");
+
+    fulcrum.set(json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x4",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+            { "id": "0x4", "app_id": "com.crowbaros.Calc", "title": "win-y", "workspace": 1 }
+        ],
+        "displays": []
+    }));
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "revert to c" }),
+        &mut log,
+    );
+    let (s4, ctx4) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, context, .. } => Some((steer, context)),
+            _ => None,
+        })
+        .expect("steer 4");
+    let ctx4 = ctx4.expect("reverted overlapping steer must send fresh baseline, not omit");
+    assert!(!ctx4.contains("Desktop context delta"), "must be baseline: {ctx4}");
+    assert!(!ctx4.contains("win-x"), "baseline must reflect win-x closed: {ctx4}");
+
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: s3,
+        taken: Ok(()),
+    });
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: s4,
+        taken: Ok(()),
+    });
+    svc.on_harness_readable(&mut log);
 }

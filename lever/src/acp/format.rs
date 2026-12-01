@@ -412,30 +412,37 @@ fn raw_output_to_detail(val: &Value) -> Option<String> {
     if let Some(detail) = value_to_detail(val) {
         return Some(detail);
     }
+    // Extract OpenCode's `rawOutput.output` or raw MCP `rawOutput.content` text
+    // strictly when the payload is a `desktop_context` JSON snapshot so
+    // unrelated tools keep their existing fallback behavior.
     let map = val.as_object()?;
-    if let Some(output) = map
+    let candidate = map
         .get("output")
         .and_then(Value::as_str)
-        .map(str::trim_end)
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        return Some(output.to_string());
-    }
-    if let Some(blocks) = map.get("content").and_then(Value::as_array) {
-        let parts: Vec<&str> = blocks
-            .iter()
-            .filter_map(|item| {
-                let obj = item.as_object()?;
-                if obj.get("type").and_then(Value::as_str) == Some("text") {
-                    obj.get("text").and_then(Value::as_str).filter(|s| !s.is_empty())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if !parts.is_empty() {
-            return Some(parts.join("\n"));
-        }
+        .map(str::to_string)
+        .or_else(|| {
+            let blocks = map.get("content")?.as_array()?;
+            let parts: Vec<&str> = blocks
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    if obj.get("type").and_then(Value::as_str) == Some("text") {
+                        obj.get("text").and_then(Value::as_str).filter(|s| !s.is_empty())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        })?;
+    let parsed: Value = serde_json::from_str(&candidate).ok()?;
+    let is_snapshot_obj = parsed
+        .as_object()
+        .is_some_and(|obj| obj.contains_key("workspace") && obj.contains_key("windows"));
+    if is_snapshot_obj && serde_json::from_value::<crowbar_ipc::protocol::DesktopContext>(parsed).is_ok() {
+        return Some(candidate);
     }
     None
 }

@@ -52,7 +52,12 @@ impl Service {
         if wanted.changes(meta) {
             return error_outcome("working", STEER_CHANGES_MESSAGE);
         }
-        let ambient = self.ambient_desktop_context(is_person, thread_id, Some(session_id));
+        // If another steer with desktop context is already in flight on this
+        // session, send a fresh lean baseline instead of a delta against the
+        // older confirmed snapshot so overlapping accepted steers can never
+        // miss a reverted change (for example a window that opened and closed).
+        let delta_base = (!self.turns.has_pending_context_steer(thread_id, session_id)).then_some(session_id);
+        let ambient = self.ambient_desktop_context(is_person, thread_id, delta_base);
         // Commit the steering reservation before sending the RPC so a failed
         // write or commit never dispatches a steer to the harness. If the steer
         // is not taken and falls back to the queue, ambient context is computed

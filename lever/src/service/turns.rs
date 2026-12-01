@@ -236,6 +236,16 @@ impl TurnTracker {
         self.pending_steers.iter().any(|p| p.thread_id == thread_id)
     }
 
+    /// Whether a steer carrying ambient desktop context is already in flight on
+    /// `(thread_id, session_id)`. When true, a concurrent steer sends a fresh
+    /// lean baseline rather than a delta against the older confirmed state so
+    /// overlapping accepted steers can never miss a reverted change.
+    pub(super) fn has_pending_context_steer(&self, thread_id: &str, session_id: &str) -> bool {
+        self.pending_steers
+            .iter()
+            .any(|p| p.thread_id == thread_id && p.session_id == session_id && p.ambient_snapshot.is_some())
+    }
+
     /// Whether a thread is being deleted: what its harness says of it now
     /// goes nowhere.
     pub(super) fn deleting(&self, thread_id: &str) -> bool {
@@ -297,6 +307,13 @@ impl TurnTracker {
     pub(super) fn forget_desktop_context(&mut self, thread_id: &str) {
         let floor = self.next_desktop_context_seq();
         self.desktop_context_floor.insert(thread_id.to_string(), floor);
+        self.last_sent_desktop_context.retain(|(tid, _), _| tid != thread_id);
+    }
+
+    /// Permanently removes all in-memory desktop context tracking for a deleted
+    /// thread so `desktop_context_floor` does not retain dead keys.
+    pub(super) fn purge_desktop_context(&mut self, thread_id: &str) {
+        self.desktop_context_floor.remove(thread_id);
         self.last_sent_desktop_context.retain(|(tid, _), _| tid != thread_id);
     }
 
@@ -809,22 +826,9 @@ impl Service {
         }
 
         self.catalog.pending_effort_threads.remove(thread_id);
+        // Bounded by `fulcrum::SNAPSHOT_TIMEOUT` (200 ms) so a stalled Fulcrum
+        // cannot hold up harness-event dispatch indefinitely.
         let ambient = self.ambient_desktop_context(!from_surface, thread_id, Some(&session_id));
-        let mut broadcasts = Vec::new();
-        if let Some(record) = ambient.record {
-            if let Err(err) = self.store.set_turn_context(thread_id, turn, &record.to_string()) {
-                self.could_not_save(thread_id, &err, log);
-            }
-            broadcasts.push(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: json!({
-                    "event": "turn-context",
-                    "thread": thread_id,
-                    "turn": turn,
-                    "context": record,
-                }),
-            });
-        }
         let combined_context = match (&handoff_prompt, &ambient.prompt) {
             (Some(handoff), Some(ctx)) => Some(format!("{handoff}\n\n{ctx}")),
             (Some(handoff), None) => Some(handoff.clone()),
@@ -842,6 +846,21 @@ impl Service {
         if let Some((seq, snapshot)) = ambient.snapshot {
             self.turns
                 .remember_desktop_context(thread_id, &session_id, seq, snapshot);
+        }
+        let mut broadcasts = Vec::new();
+        if let Some(record) = ambient.record {
+            if let Err(err) = self.store.set_turn_context(thread_id, turn, &record.to_string()) {
+                self.could_not_save(thread_id, &err, log);
+            }
+            broadcasts.push(Broadcast {
+                thread_id: thread_id.to_string(),
+                message: json!({
+                    "event": "turn-context",
+                    "thread": thread_id,
+                    "turn": turn,
+                    "context": record,
+                }),
+            });
         }
         broadcasts
     }
