@@ -2297,7 +2297,10 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         })
         .expect("steer 3");
 
-    // MCP pull happens while Steer 3 is in flight, observing State C.
+    // MCP pull happens while Steer 3 (State B) is in flight, observing State C.
+    // Because the harness may apply the pending steer after the tool result,
+    // Lever invalidates the cache instead of caching State C, and late Steer 3
+    // ack cannot reinstate State B.
     fulcrum.set(state_c);
     let mcp_out = svc.handle_request(
         99,
@@ -2314,17 +2317,14 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     );
     assert_eq!(mcp_out.reply.unwrap()["ok"], true);
 
-    // Late Steer 3 ack arrives with older State B -> must NOT overwrite State C.
     handle.push_event(HarnessEvent::SteerAnswered {
         steer: steer3,
         taken: Ok(()),
     });
     svc.on_harness_readable(&mut log);
 
-    // Reversed steer acknowledgements: Steer 4 (State A) then Steer 5 (State D),
-    // settled in reverse order (5 then 4) -> confirmed state stays D.
-    // First assert that Steer 4 diffs against MCP's State C (closing both win-x
-    // and win-y), proving late Steer 3 ack (State B) did not overwrite State C.
+    // Next steer (Steer 4 at State A) sends a fresh lean baseline because the
+    // steer/MCP overlap invalidated the cached snapshot.
     fulcrum.set(enriched_snapshot_a());
     let _ = svc.handle_request(
         1,
@@ -2341,13 +2341,15 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
             _ => None,
         })
         .expect("steer 4");
-    let ctx4 = ctx4.expect("steer 4 carries C -> A delta");
-    assert!(ctx4.contains("Closed:"), "{ctx4}");
+    let ctx4 = ctx4.expect("steer 4 after steer/MCP overlap must re-baseline");
     assert!(
-        ctx4.contains("win-y"),
-        "steer 4 must close win-y (proving MCP state C survived late steer 3 ack): {ctx4}"
+        !ctx4.contains("Desktop context delta"),
+        "expected fresh baseline after steer/MCP overlap: {ctx4}"
     );
 
+    // Overlapping Steer 5 (State D) while Steer 4 is in flight, followed by an
+    // MCP pull at State A BEFORE either steer settles: the MCP pull must NOT
+    // repopulate the cache at State A while overlapping steers remain pending.
     let state_d = json!({
         "reply": "snapshot",
         "workspace": 3,
@@ -2377,17 +2379,32 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         })
         .expect("steer 5");
 
+    fulcrum.set(enriched_snapshot_a());
+    let mcp_overlap = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(mcp_overlap.reply.unwrap()["ok"], true);
+
     // Settle in reverse: steer5 (State D) first, then steer4 (State A).
-    // Because Steer 4 and Steer 5 overlapped in flight, harnesses that process
-    // concurrent steers asynchronously (like OpenCode) may apply Steer 4 after
-    // Steer 5; Lever therefore invalidates the cache so Turn 4 re-baselines
-    // cleanly at State D rather than risking a stale desktop picture.
+    // Even though the MCP pull observed State A while both steers were pending,
+    // Lever kept the cache invalidated so Turn 4 at State A still sends a fresh
+    // lean baseline instead of omitting context.
     for steer in [steer5, steer4] {
         handle.push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
     }
     svc.on_harness_readable(&mut log);
 
-    // Finish Turn 3; Turn 4 at State D sends a fresh lean baseline (self-healing).
+    // Finish Turn 3; Turn 4 at State A sends a fresh lean baseline (self-healing).
     finish_turn(&mut svc, &handle, &mut log, &tid, 3);
     let _ = svc.handle_request(
         1,
@@ -2404,12 +2421,12 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
             _ => None,
         })
         .expect("turn 4 prompt")
-        .expect("turn 4 after overlapping steers must re-baseline cleanly");
+        .expect("turn 4 after overlapping steers + MCP pull must re-baseline cleanly");
     assert!(
         !prompt4.contains("Desktop context delta"),
-        "expected fresh baseline after overlapping steers: {prompt4}"
+        "expected fresh baseline after overlapping steers + MCP pull: {prompt4}"
     );
-    assert!(prompt4.contains("Workspace: 3"), "{prompt4}");
+    assert!(prompt4.contains("Workspace: 1"), "{prompt4}");
 
     // Deleting a thread while a steer is still pending after the turn finishes
     // must be refused with `working` so a late steer ack cannot revive a deleted

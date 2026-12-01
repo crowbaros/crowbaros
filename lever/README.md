@@ -300,8 +300,9 @@ ACP today:
   `make_project` (respecting any explicit rule for `crowbar_make_project` in
   the person's OpenCode rules), while allowing read-only `crowbar_desktop_context`
   by default unless the person's OpenCode rules say otherwise (top-level rules
-  cover Ask first and its subagents, while rules under a specific `agent` entry
-  apply only to that agent); in Full access,
+  cover Ask first and its General subagent—Explore starts with a blanket deny
+  and reads user rules only for shell commands—while rules under a specific
+  `agent` entry apply only to that agent); in Full access,
   both run without a request. Ambient desktop context on messages sent from the
   Agent's surface is tracked per active harness session `(thread_id, harness_session_id)`
   in memory: Turn 1 (and the first turn after a session reset, project handoff,

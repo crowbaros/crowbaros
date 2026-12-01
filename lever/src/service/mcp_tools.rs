@@ -396,9 +396,16 @@ impl Service {
                 let can_remember =
                     !is_subagent && (meta_session.is_some() || !self.turns.has_working_subagent(&thread_id));
                 if can_remember && let Some(sid) = caller_session_id.as_deref() {
-                    let seq = self.turns.next_desktop_context_seq();
-                    self.turns
-                        .remember_desktop_context(&thread_id, sid, seq, snapshot.clone());
+                    if self.turns.has_pending_context_steer(&thread_id, sid) {
+                        // A context-bearing steer is still in flight on this session and
+                        // may be applied by the harness after this tool result; keep the
+                        // session invalidated so the next turn re-baselines cleanly.
+                        self.turns.mark_overlapping_steers_ambiguous(&thread_id, sid);
+                    } else {
+                        let seq = self.turns.next_desktop_context_seq();
+                        self.turns
+                            .remember_desktop_context(&thread_id, sid, seq, snapshot.clone());
+                    }
                 }
                 RequestOutcome {
                     reply: Some(json!({
