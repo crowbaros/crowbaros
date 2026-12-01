@@ -94,7 +94,7 @@ jobs:
               crowbar-install/*|.github/workflows/ci.yml) install=true ;;
             esac
             case "$f" in
-              base/*|compositor/*|lever/*|crowbar-install/*|libs/*|apps/shell/*|apps/files/*|apps/editor/*|apps/monitor/*|apps/viewer/*|apps/calc/*|apps/theme-studio/*|apps/studio-settings/*|.github/workflows/ci.yml) boot=true ;;
+              base/*|compositor/*|lever/*|crowbar-install/*|libs/*|apps/shell/*|apps/files/*|apps/editor/*|apps/monitor/*|apps/viewer/*|apps/calc/*|apps/software/*|apps/theme-studio/*|apps/studio-settings/*|.github/workflows/ci.yml) boot=true ;;
             esac
           done < "$files"
           printf 'code=%s\ncompositor=%s\nlever=%s\ninstall=%s\nboot=%s\n' "$code" "$compositor" "$lever" "$install" "$boot" | tee -a "$GITHUB_OUTPUT"
@@ -204,7 +204,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     strategy:
       matrix:
-        project: [apps/shell, apps/files, apps/editor, apps/monitor, apps/viewer, apps/calc, libs/crowbar-calc, apps/theme-studio, apps/studio-settings, libs/crowbar-ui]
+        project: [apps/shell, apps/files, apps/editor, apps/monitor, apps/viewer, apps/calc, apps/software, libs/crowbar-calc, apps/theme-studio, apps/studio-settings, libs/crowbar-ui]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -508,9 +508,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .lab/base/target
-          key: base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock', 'base/notify/Cargo.lock', 'crowbar-install/Cargo.lock') }}-${{ github.sha }}
+          key: base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/software/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock', 'base/notify/Cargo.lock', 'crowbar-install/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock', 'base/notify/Cargo.lock', 'crowbar-install/Cargo.lock') }}-
+            base-build-${{ hashFiles('base/config.json', 'compositor/Cargo.lock', 'apps/shell/Cargo.lock', 'apps/files/Cargo.lock', 'apps/editor/Cargo.lock', 'apps/monitor/Cargo.lock', 'apps/viewer/Cargo.lock', 'apps/calc/Cargo.lock', 'apps/software/Cargo.lock', 'apps/theme-studio/Cargo.lock', 'libs/crowbar-calc/Cargo.lock', 'apps/studio-settings/Cargo.lock', 'libs/crowbar-fs/Cargo.lock', 'libs/crowbar-ipc/Cargo.lock', 'libs/crowbar-theme/Cargo.lock', 'libs/crowbar-ui/Cargo.lock', 'base/helpers/Cargo.lock', 'lever/Cargo.lock', 'base/portal/Cargo.lock', 'base/notify/Cargo.lock', 'crowbar-install/Cargo.lock') }}-
             base-build-
 
       # Cargo rebuilds a crate whose files are newer than its last build, and

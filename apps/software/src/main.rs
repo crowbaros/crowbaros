@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MIT
+use crowbar_ui::{
+    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app, titlebar,
+    watch_component_theme,
+};
+use crowbaros_software::{Filter, Package, installed};
+use gpui::{
+    Application, Bounds, Context, Entity, Focusable, KeyBinding, ScrollStrategy, Subscription, UniformListScrollHandle,
+    Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size, uniform_list,
+};
+use gpui_component::{
+    Root,
+    input::{Input, InputEvent, InputState},
+};
+
+actions!(packages, [Find, Quit, Tab, BackTab]);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Control {
+    Filter(Filter),
+    Refresh,
+    Close,
+}
+
+enum Inventory {
+    Loading,
+    Ready(Vec<Package>),
+    Error(String),
+}
+
+struct Packages {
+    inventory: Inventory,
+    filter: Filter,
+    visible: Vec<usize>,
+    scroll: UniformListScrollHandle,
+    input: Entity<InputState>,
+    palette: UiPalette,
+    controls: FocusPool<Control>,
+    _input: Subscription,
+}
+
+impl Packages {
+    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        w.set_window_title("Packages");
+        let (_, palette) = watch_component_theme(cx, |this, _, palette, cx| {
+            this.palette = palette;
+            cx.notify();
+        });
+        let input = cx.new(|cx| InputState::new(w, cx).placeholder("Filter by name or description"));
+        let subscription = cx.subscribe(&input, |this: &mut Self, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refilter(cx);
+            }
+        });
+        input.read(cx).focus_handle(cx).focus(w);
+        let mut app = Self {
+            inventory: Inventory::Loading,
+            filter: Filter::All,
+            visible: Vec::new(),
+            scroll: UniformListScrollHandle::default(),
+            input,
+            palette,
+            controls: FocusPool::new(),
+            _input: subscription,
+        };
+        app.load(cx);
+        app
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.inventory = Inventory::Loading;
+        self.visible.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async { installed() }).await;
+            let _ = this.update(cx, |app, cx| {
+                app.inventory = match result {
+                    Ok(packages) => {
+                        if std::env::var_os("CROWBAR_PACKAGES_CHECK").is_some() {
+                            eprintln!("PACKAGES loaded={}", packages.len());
+                        }
+                        Inventory::Ready(packages)
+                    }
+                    Err(error) => Inventory::Error(error),
+                };
+                app.refilter(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        if let Inventory::Ready(packages) = &self.inventory {
+            let query = self.input.read(cx).value().trim().to_lowercase();
+            self.visible = packages
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.matches(self.filter, &query))
+                .map(|(i, _)| i)
+                .collect();
+            if !self.visible.is_empty() {
+                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            }
+        }
+        cx.notify();
+    }
+
+    fn control(&mut self, action: Control, w: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let label = match action {
+            Control::Filter(f) => f.label(),
+            Control::Refresh if matches!(self.inventory, Inventory::Error(_)) => "Retry",
+            Control::Refresh => "Refresh",
+            Control::Close => "Close",
+        };
+        let variant = if action == Control::Filter(self.filter) {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        };
+        let handle = self.controls.handle(action, cx);
+        let entity = cx.weak_entity();
+        let enabled = action != Control::Refresh || !matches!(self.inventory, Inventory::Loading);
+        action_button(
+            label,
+            &handle,
+            label,
+            self.palette,
+            w,
+            variant,
+            enabled,
+            move |w, cx| {
+                let _ = entity.update(cx, |app, cx| match action {
+                    Control::Close => w.remove_window(),
+                    Control::Refresh if !matches!(app.inventory, Inventory::Loading) => app.load(cx),
+                    Control::Refresh => (),
+                    Control::Filter(filter) => {
+                        app.filter = filter;
+                        app.refilter(cx);
+                    }
+                });
+            },
+        )
+    }
+}
+
+impl Render for Packages {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let entity = cx.entity();
+        let list = uniform_list("installed-rows", self.visible.len(), move |range, _, cx| {
+            let app = entity.read(cx);
+            let Inventory::Ready(packages) = &app.inventory else {
+                return Vec::new();
+            };
+            range
+                .map(|i| {
+                    let package = &packages[app.visible[i]];
+                    let reason = if package.manual { "Manual" } else { "Dependency" };
+                    div()
+                        .w_full()
+                        .h(px(64.))
+                        .px_4()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .border_b_1()
+                        .border_color(rgb(p.line))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().truncate().child(package.name.clone()))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(rgb(p.muted))
+                                        .child(package.description.clone()),
+                                ),
+                        )
+                        .child(div().font_family(FONT_MONO).text_xs().child(package.version.clone()))
+                        .child(
+                            div()
+                                .w(px(100.))
+                                .text_right()
+                                .text_sm()
+                                .text_color(rgb(p.muted))
+                                .child(reason)
+                                .when(package.state != "Installed", |d| d.child(div().child(package.state))),
+                        )
+                })
+                .collect()
+        })
+        .track_scroll(self.scroll.clone())
+        .w_full()
+        .flex_1()
+        .min_h_0();
+        let summary = match &self.inventory {
+            Inventory::Loading => "Reading installed packages…".into(),
+            Inventory::Error(error) => error.clone(),
+            Inventory::Ready(rows) if rows.is_empty() => "No packages are registered in XBPS.".into(),
+            Inventory::Ready(_) if self.visible.is_empty() => "No matching packages.".into(),
+            Inventory::Ready(rows) => format!("Showing {} of {} packages", self.visible.len(), rows.len()),
+        };
+        let close = self.control(Control::Close, w, cx);
+        let filters =
+            [Filter::All, Filter::Manual, Filter::Dependencies].map(|f| self.control(Control::Filter(f), w, cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .key_context("Packages")
+            .bg(rgb(p.canvas))
+            .text_color(rgb(p.text))
+            .font_family(FONT_UI)
+            .on_action(cx.listener(|app, _: &Find, w, cx| app.input.read(cx).focus_handle(cx).focus(w)))
+            .on_action(|_: &Quit, w, _| w.remove_window())
+            .on_action(|_: &Tab, w, _| w.focus_next())
+            .on_action(|_: &BackTab, w, _| w.focus_prev())
+            .child(titlebar("Packages", close, p))
+            .child(
+                div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_xl().child("Installed packages"))
+                            .child(self.control(Control::Refresh, w, cx)),
+                    )
+                    .child(Input::new(&self.input))
+                    .child(div().flex().gap_2().children(filters)),
+            )
+            .child(div().px_4().pb_2().text_sm().text_color(rgb(p.muted)).child(summary))
+            .child(list)
+    }
+}
+
+fn main() {
+    if std::env::args().any(|a| a == "--version") {
+        println!("crowbaros-software {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if rustix::process::geteuid().is_root() {
+        eprintln!("Open Packages as the person's account.");
+        std::process::exit(1);
+    }
+    Application::new().with_assets(gpui_component_assets::Assets).run(|cx| {
+        bootstrap_component_app(cx);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-l", Find, Some("Packages")),
+            KeyBinding::new("ctrl-q", Quit, Some("Packages")),
+            KeyBinding::new("tab", Tab, Some("Packages")),
+            KeyBinding::new("shift-tab", BackTab, Some("Packages")),
+        ]);
+        let bounds = Bounds::centered(None, size(px(760.), px(580.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(440.), px(340.))),
+                app_id: Some("com.crowbaros.Software".into()),
+                ..Default::default()
+            },
+            |w, cx| {
+                let packages = cx.new(|cx| Packages::new(w, cx));
+                cx.new(|cx| Root::new(packages, w, cx))
+            },
+        )
+        .expect("open Packages window");
+    });
+}

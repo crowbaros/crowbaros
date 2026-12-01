@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Packages
+Comment=Browse installed Void packages
+Exec=crowbaros-software
+Icon=system-software-install
+Terminal=false
+Categories=System;PackageManager;
+Keywords=software;xbps;dependencies;
+StartupWMClass=com.crowbaros.Software
