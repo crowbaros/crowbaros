@@ -571,6 +571,14 @@ impl AgentSurface {
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
     }
 
+    /// Sends a failed turn's message again, as the person would: the same
+    /// words, sent as the thread's next message.
+    pub(crate) fn send_again(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.dispatch_intent(AgentIntent::DraftChanged(message), window, cx);
+        self.dispatch_intent(AgentIntent::Enter, window, cx);
+        window.focus(&self.input.focus_handle(cx));
+    }
+
     /// Puts the surface away. The keyboard goes back to the window that had
     /// it, if the surface holds it. A working turn keeps going behind it.
     pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {

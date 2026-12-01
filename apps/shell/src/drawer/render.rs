@@ -630,23 +630,21 @@ impl AgentSurface {
                             },
                         ),
                 )
-                .when_some(
-                    // What the person answered says more than that the act
-                    // is done, and an act that is done says nothing.
-                    self.act_outcomes
-                        .get(&act.id)
-                        .map(|outcome| (outcome.clone(), p.muted))
-                        .or_else(|| (display.label != "Done").then(|| (display.label.to_string(), state_color))),
-                    |row, (label, color)| {
-                        row.child(
+                .children(
+                    act_says(self.act_outcomes.get(&act.id).map(String::as_str), display.label)
+                        .into_iter()
+                        .map(|said| {
+                            let (label, color) = match said {
+                                ActSays::Answered(outcome) => (outcome, p.muted),
+                                ActSays::Stands(label) => (label, state_color),
+                            };
                             div()
                                 .flex_none()
                                 .text_size(px(style::META))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(color))
-                                .child(label),
-                        )
-                    },
+                                .child(label.to_string())
+                        }),
                 ),
         );
         if let (Some(detail), true) = (detail, open) {
@@ -1341,6 +1339,27 @@ pub(crate) fn act_outcomes(turns: &[agent::Turn]) -> std::collections::HashMap<S
     outcomes
 }
 
+/// One thing an act's row says after its title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActSays<'a> {
+    /// What the person answered the act's request with.
+    Answered(&'a str),
+    /// How the act stands.
+    Stands(&'a str),
+}
+
+/// What an act's row says after its title: what the person answered its
+/// request with, and how the act stands unless it is done, which says
+/// nothing. An act that was allowed and then failed says both, so the
+/// answer never stands in for how the act ended.
+pub(crate) fn act_says<'a>(outcome: Option<&'a str>, stands: &'a str) -> Vec<ActSays<'a>> {
+    outcome
+        .map(ActSays::Answered)
+        .into_iter()
+        .chain((stands != "Done").then_some(ActSays::Stands(stands)))
+        .collect()
+}
+
 /// What a folded desktop context says of itself: how many windows it named.
 pub(crate) fn context_label(ctx: &agent::types::DesktopContext) -> String {
     match ctx.windows.len() {
@@ -1441,11 +1460,32 @@ pub(crate) fn table_cells(rows: &[String]) -> (bool, Vec<Vec<String>>) {
         .map(|(_, row)| {
             let row = row.trim();
             let row = row.strip_prefix('|').unwrap_or(row);
-            let row = row.strip_suffix('|').unwrap_or(row);
-            row.split('|').map(|cell| cell.trim().to_string()).collect()
+            // The pipe that ends the row, unless it is an escaped one of
+            // the last cell's.
+            let row = match row.strip_suffix('|') {
+                Some(rest) if !rest.ends_with('\\') => rest,
+                _ => row,
+            };
+            split_cells(row)
         })
         .collect();
     (headed, cells)
+}
+
+/// A table row's cells. A pipe after a backslash is part of its cell, and
+/// stays escaped for the line's own reading to undo.
+fn split_cells(row: &str) -> Vec<String> {
+    let mut cells = vec![String::new()];
+    let mut escaped = false;
+    for c in row.chars() {
+        if c == '|' && !escaped {
+            cells.push(String::new());
+        } else if let Some(cell) = cells.last_mut() {
+            cell.push(c);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    cells.into_iter().map(|cell| cell.trim().to_string()).collect()
 }
 
 fn answer(turn: u64, text: &str, p: Palette) -> Div {
@@ -2388,12 +2428,13 @@ impl AgentSurface {
                     .hover(move |s| s.bg(rgb(style::mix(p.canvas, p.danger(), 0.2))))
                     .child("Send again")
                     .child(tracked(&self.frame, id, true))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        // As the person would: the same words, sent as
-                        // the thread's next message.
-                        this.dispatch_intent(AgentIntent::DraftChanged(message.clone()), w, cx);
-                        this.dispatch_intent(AgentIntent::Enter, w, cx);
-                        w.focus(&this.input.focus_handle(cx));
+                    .on_click({
+                        let message = message.clone();
+                        cx.listener(move |this, _, w, cx| this.send_again(message.clone(), w, cx))
+                    })
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.send_again(message.clone(), w, cx);
                     }))
             });
             turn_col = turn_col.child(failure_card_with(err.clone(), action, p));
@@ -3592,5 +3633,35 @@ mod tests {
         let (headed, cells) = table_cells(&plain);
         assert!(!headed);
         assert_eq!(cells, [["a", "b"], ["c", "d"]]);
+    }
+
+    #[test]
+    fn an_escaped_pipe_is_part_of_its_cell() {
+        let rows: Vec<String> = [r"| `a\|b` | matches either letter |", r"| a\\ | b |"]
+            .map(String::from)
+            .to_vec();
+        let (_, cells) = table_cells(&rows);
+        // The pipe stays escaped: the line's own reading shows it as a pipe.
+        assert_eq!(cells[0], [r"`a\|b`", "matches either letter"]);
+        // A backslash that is itself escaped does not escape the pipe after it.
+        assert_eq!(cells[1], [r"a\\", "b"]);
+        // An escaped pipe that ends the last cell is not the row's end.
+        let (_, cells) = table_cells(&[r"| a | b\|".to_string()]);
+        assert_eq!(cells[0], ["a", r"b\|"]);
+    }
+
+    #[test]
+    fn an_act_that_was_allowed_and_then_failed_says_both() {
+        use super::{ActSays, act_says};
+        assert_eq!(act_says(None, "Done"), []);
+        assert_eq!(act_says(Some("Allow once"), "Done"), [ActSays::Answered("Allow once")]);
+        assert_eq!(act_says(None, "Failed"), [ActSays::Stands("Failed")]);
+        for stands in ["Failed", "Working…", "Stopped", "Interrupted"] {
+            assert_eq!(
+                act_says(Some("Allow once"), stands),
+                [ActSays::Answered("Allow once"), ActSays::Stands(stands)],
+                "{stands} is hidden behind the answer"
+            );
+        }
     }
 }
