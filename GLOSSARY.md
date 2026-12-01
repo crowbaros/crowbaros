@@ -112,11 +112,11 @@ _Avoid_: Notification, indicator, badge
 What the Agent is given of the desktop without a share, with a message sent from the Agent's surface and whenever it asks: the title and app ID of the window with the keyboard, every window by workspace, and the displays. Never what a window or the clipboard holds.
 
 **Share**:
-The person's act, in the Agent's surface, that gives the Agent the clipboard, a capture of one of the person's windows or displays, or the use of one of their windows. A share is for once, or it is an allowance.
+The person's act, in the Agent's surface, that gives the Agent the clipboard or primary selection, a capture of one of the person's windows or displays, or the use of one of their windows. A share is for once, or it is an allowance.
 _Avoid_: Attach, grant
 
 **Allowance**:
-A share that lasts for one thread: the Agent may take the clipboard and any capture again without asking. It ends with the thread, when the person switches it off, or when Lever or the machine restarts, and nothing is taken while the desktop is locked. Each take shows in the mark, in an outline the compositor draws around what was captured, and in the thread.
+A share that lasts for one thread: the Agent may take the clipboard, primary selection, or captures of the pinned window or display again without asking. It ends with the thread, when the person switches it off, when a pinned window closes, or when Fulcrum, Lever, or the machine restarts, and nothing is taken while the desktop is locked. Each take shows in the mark, in an outline the compositor draws around what was captured, and in the thread.
 _Avoid_: Permission, consent
 
 **Agent's workspace**:
