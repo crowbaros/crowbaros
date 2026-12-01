@@ -445,7 +445,8 @@ impl Service {
         };
         match self.read_share_from_fulcrum(thread_id, tool) {
             Ok((text, image, audit)) => {
-                self.turns.record_share_audit(thread_id, kind, audit);
+                let payload_hint = (audit.mime != "empty" && image.is_none()).then_some(text.as_str());
+                self.turns.record_share_audit(thread_id, kind, audit, payload_hint);
                 RequestOutcome {
                     reply: Some(mcp_result_json(true, text, image)),
                     subscribe: None,
@@ -531,7 +532,7 @@ impl Service {
             return error_outcome("invalid-request", "Expected a non-empty string request field.");
         };
         let Some(answer) = value.get("answer").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string answer field.");
+            return error_outcome_for_request("invalid-request", "Expected a string answer field.", request_id);
         };
         if !matches!(answer, "once" | "allowance" | "no") {
             return error_outcome_for_request(
@@ -582,7 +583,8 @@ impl Service {
         match self.read_share_from_fulcrum(thread_id, &tool) {
             Ok((text, image, audit)) => {
                 let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
-                self.turns.record_share_audit(thread_id, &kind, audit);
+                let payload_hint = (audit.mime != "empty" && image.is_none()).then_some(text.as_str());
+                self.turns.record_share_audit(thread_id, &kind, audit, payload_hint);
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result_json(true, text, image),
@@ -778,37 +780,52 @@ impl Service {
     /// or primary selection contents returned by MCP can never enter the database
     /// or its WAL.
     ///
-    /// - Acts identified as share tools (by title or prior call ID) never persist
-    ///   raw detail: on their first `done` transition they consume one queued
-    ///   `ShareAudit` JSON record, and any late post-completion updates keep that
-    ///   saved audit untouched (`(None, false)`).
-    /// - Unrelated acts that already established a concrete non-share title while
-    ///   no share audit was pending keep and update their detail normally even on
-    ///   subsequent `title: None` updates.
-    /// - Unknown acts arriving while an unconsumed MCP share audit is pending on
-    ///   the thread have their raw detail withheld (`(None, false)`) without
-    ///   erasing any existing detail, so raw clipboard output cannot land in
-    ///   SQLite under an arbitrary display title before the share title arrives.
+    /// - When `is_new` is true (`ToolCall`), resets prior tracking for
+    ///   `(thread_id, harness_call_id)` to match `Store::upsert_act` so a call ID
+    ///   reused on a later turn records its own fresh `ShareAudit`.
+    /// - Acts identified as share tools (by title, prior call ID, or matching the
+    ///   in-memory payload fingerprint just returned by MCP on this thread) never
+    ///   persist raw detail: on their first `done` transition they consume one
+    ///   queued `ShareAudit` JSON record, and late post-completion updates keep
+    ///   that saved audit untouched (`(None, false)`).
+    /// - Unrelated acts that already established a concrete non-share title keep
+    ///   and update their detail normally (unless their detail matches a pending
+    ///   share payload fingerprint).
+    /// - Unknown or placeholder-titled acts arriving while an unconsumed MCP
+    ///   share audit is pending have raw detail withheld (`(None, false)`).
     ///
     /// Returns `(safe_detail, replace_detail)`.
     pub(super) fn sanitize_share_act_detail(
         &mut self,
         thread_id: &str,
         harness_call_id: &str,
+        is_new: bool,
         title: Option<&str>,
         state: Option<&str>,
         raw_detail: Option<&str>,
     ) -> (Option<String>, bool) {
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
+        if is_new {
+            self.turns.share_act_calls.remove(&call_key);
+            self.turns.known_non_share_acts.remove(&call_key);
+        }
         let detected = title
             .and_then(fulcrum::share_tool_kind)
-            .or_else(|| self.turns.share_act_calls.get(&call_key).map(|s| s.kind));
+            .or_else(|| self.turns.share_act_calls.get(&call_key).map(|s| s.kind))
+            .or_else(|| raw_detail.and_then(|d| self.turns.match_pending_share_payload(thread_id, d)));
         let Some(kind) = detected else {
             if self.turns.known_non_share_acts.contains(&call_key) {
                 return (raw_detail.map(str::to_string), false);
             }
             if self.turns.has_pending_share_audit(thread_id) {
-                return (None, false);
+                if title.is_none_or(is_placeholder_act_title) {
+                    return (None, false);
+                }
+                // Concrete non-placeholder title whose detail did not match any
+                // pending share payload: record it as non-share so concurrent
+                // unrelated acts (e.g., `Run ls`) never lose their output.
+                self.turns.known_non_share_acts.insert(call_key);
+                return (raw_detail.map(str::to_string), false);
             }
             if let Some(t) = title
                 && !is_placeholder_act_title(t)

@@ -1123,6 +1123,11 @@ A request Lever cannot answer gets one of three outcomes:
   {"reply":"error","code":"invalid-request","message":"Expected a JSON object with a string op field."}
   ```
 
+  Errors returned for an `answer-share` request also carry an optional
+  `"request"` string field echoing the share request ID (for example
+  `"sh-01a2b3c4d5e6"`) so the Agent's surface can correlate the failure to that
+  exact Share card regardless of dispatch order.
+
 - A frame that is not JSON gets no reply, and Lever closes the connection. The
   peer connects again and states its version to go on.
 

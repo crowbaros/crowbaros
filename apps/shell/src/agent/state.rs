@@ -1322,7 +1322,28 @@ impl AgentState {
                 self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
                 true
             }
-            AgentEvent::Error { code, message, .. } => {
+            AgentEvent::Error { code, message, request } => {
+                if let Some(req_id) = request.as_deref() {
+                    let card_error = if code == "no-request" {
+                        "That request no longer waits for an answer.".to_string()
+                    } else {
+                        calm_turn_error(&message)
+                    };
+                    let mut matched_card = false;
+                    for turn in &mut self.turns {
+                        for share_req in &mut turn.share_requests {
+                            if share_req.id == req_id {
+                                share_req.sending = None;
+                                share_req.error = Some(card_error.clone());
+                                matched_card = true;
+                            }
+                        }
+                    }
+                    if !matched_card {
+                        self.error = Some(card_error);
+                    }
+                    return true;
+                }
                 self.loading = false;
                 self.sending = false;
                 for turn in &mut self.turns {

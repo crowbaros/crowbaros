@@ -4120,6 +4120,94 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
     assert_eq!(no_req["code"], "no-request");
     assert_eq!(no_req["request"], "sh-missing");
 
+    // 2b. Pre-announced arbitrary title BEFORE MCP read + reused `harness_call_id` on a new turn:
+    // Finish turn 2 and start turn 3.
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "t3" }),
+        &mut log,
+    );
+    // Announce the tool call with an arbitrary non-placeholder title BEFORE MCP runs,
+    // reusing `call-retro` from turn 2!
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("Fetching tool result".into()),
+        state: Some("working".into()),
+        detail: None,
+    });
+    svc.on_harness_readable(&mut log);
+
+    fulcrum.grant(&tid, "once");
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "PRE_ANNOUNCED_SECRET_CLIPBOARD_T3",
+        "bytes": 33,
+        "truncated": false
+    }));
+    let mcp_t3 = svc.handle_request(
+        64,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(mcp_t3.reply.unwrap()["ok"], true);
+
+    // Titleless completion carries the raw clipboard output -> payload fingerprint
+    // must classify it as a share act BEFORE SQLite write AND record its fresh audit
+    // despite reusing `call-retro` from turn 2.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: false,
+        kind: None,
+        title: None,
+        state: Some("done".into()),
+        detail: Some("PRE_ANNOUNCED_SECRET_CLIPBOARD_T3".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let resumed_t3 = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let ser_t3 = serde_json::to_string(&resumed_t3).unwrap();
+    assert!(
+        !ser_t3.contains("PRE_ANNOUNCED_SECRET_CLIPBOARD_T3"),
+        "pre-announced arbitrary-title share act must never leak raw clipboard text into SQLite: {ser_t3}"
+    );
+    let t3_act = resumed_t3["turns"].as_array().unwrap().last().unwrap()["acts"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    let t3_detail = t3_act["detail"]
+        .as_str()
+        .expect("reused harness_call_id on turn 3 must record its own fresh ShareAudit");
+    assert!(
+        t3_detail.contains("\"kind\":\"clipboard\"") && t3_detail.contains("\"bytes\":33"),
+        "turn 3 reused call ID must store fresh 33-byte ShareAudit: {t3_detail}"
+    );
+
     // 3. Paused Share card expires via `share_request_timeout` on `on_wake`.
     let paused2 = svc.handle_request(
         61,

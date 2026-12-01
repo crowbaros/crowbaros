@@ -113,8 +113,9 @@ impl Service {
                 _ => error_outcome("unsupported", "This request is not supported on the tool socket."),
             };
         }
-        if !is_person && self.surface_peers.insert(peer_id) {
-            self.maybe_reconnect_fulcrum(true);
+        if !is_person {
+            let is_new_surface = self.surface_peers.insert(peer_id);
+            self.maybe_reconnect_fulcrum(is_new_surface);
         }
 
         match op {

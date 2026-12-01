@@ -183,6 +183,15 @@ pub(super) struct ShareActState {
     pub(super) audit_consumed: bool,
 }
 
+/// Queued MCP Share read audit waiting for its ACP act row, paired with a
+/// bounded in-memory payload fingerprint (never persisted to SQLite) so raw
+/// share output arriving under an arbitrary or pre-announced title is still
+/// recognized and sanitized before reaching SQLite.
+pub(super) struct PendingShareAudit {
+    pub(super) audit: ShareAudit,
+    pub(super) fingerprint: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct TurnTracker {
     pub(super) working_turns: HashMap<String, WorkingTurn>,
@@ -202,7 +211,7 @@ pub(super) struct TurnTracker {
     /// Lightweight audit records of recent MCP share reads keyed by
     /// `(thread_id, kind)` so completed act rows show audit metadata without
     /// ever storing raw clipboard text in SQLite.
-    pub(super) share_audits: HashMap<(String, String), VecDeque<ShareAudit>>,
+    pub(super) share_audits: HashMap<(String, String), VecDeque<PendingShareAudit>>,
     /// Maps `(thread_id, harness_call_id)` to Share classification and whether
     /// its `ShareAudit` has already been consumed, so late `ToolCallUpdate`s
     /// never leak raw output, wipe saved audits, or steal another call's audit.
@@ -288,7 +297,17 @@ impl TurnTracker {
             || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
     }
 
-    pub(super) fn record_share_audit(&mut self, thread_id: &str, kind: &str, audit: ShareAudit) {
+    pub(super) fn record_share_audit(
+        &mut self,
+        thread_id: &str,
+        kind: &str,
+        audit: ShareAudit,
+        payload_text: Option<&str>,
+    ) {
+        let fingerprint = payload_text
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(bounded_share_fingerprint);
         let queue = self
             .share_audits
             .entry((thread_id.to_string(), kind.to_string()))
@@ -296,7 +315,7 @@ impl TurnTracker {
         if queue.len() >= 16 {
             queue.pop_front();
         }
-        queue.push_back(audit);
+        queue.push_back(PendingShareAudit { audit, fingerprint });
     }
 
     pub(super) fn has_pending_share_audit(&self, thread_id: &str) -> bool {
@@ -305,17 +324,42 @@ impl TurnTracker {
             .any(|((tid, _), queue)| tid == thread_id && !queue.is_empty())
     }
 
+    /// Checks whether `raw_detail` matches a pending in-memory Share payload
+    /// for `thread_id`, catching Share tool outputs even when the harness
+    /// announced the tool call under an arbitrary display title before MCP ran.
+    pub(super) fn match_pending_share_payload(&self, thread_id: &str, raw_detail: &str) -> Option<&'static str> {
+        let haystack = raw_detail.trim();
+        if haystack.is_empty() {
+            return None;
+        }
+        for ((tid, kind), queue) in &self.share_audits {
+            if tid != thread_id {
+                continue;
+            }
+            for item in queue {
+                let Some(fp) = item.fingerprint.as_deref() else {
+                    continue;
+                };
+                if haystack == fp || (fp.len() >= 12 && haystack.contains(fp)) {
+                    return Some(if kind == "selection" { "selection" } else { "clipboard" });
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<ShareAudit> {
         let key = (thread_id.to_string(), kind.to_string());
-        let audit = self.share_audits.get_mut(&key)?.pop_front();
+        let pending = self.share_audits.get_mut(&key)?.pop_front()?;
         if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
             self.share_audits.remove(&key);
         }
-        audit
+        Some(pending.audit)
     }
 
     pub(super) fn clear_pending_share_audits_for_thread(&mut self, thread_id: &str) {
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
+        self.known_non_share_acts.retain(|(tid, _)| tid != thread_id);
     }
 
     pub(super) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
@@ -1359,4 +1403,16 @@ impl Service {
             .flatten()
             .and_then(|m| m.latest_turn)
     }
+}
+
+fn bounded_share_fingerprint(trimmed: &str) -> String {
+    const MAX_FINGERPRINT_BYTES: usize = 256;
+    if trimmed.len() <= MAX_FINGERPRINT_BYTES {
+        return trimmed.to_string();
+    }
+    let mut end = MAX_FINGERPRINT_BYTES;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    trimmed[..end].to_string()
 }

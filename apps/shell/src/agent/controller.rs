@@ -614,6 +614,8 @@ impl AgentController {
             && let Some((thread, had_allowance)) = self.pending_share_answers.remove(&req_id)
             && withdrawn
             && !had_allowance
+            && !self.state.has_clipboard_allowance(&thread)
+            && !self.pending_clipboard_allowance.contains(&thread)
         {
             effects.push(AgentEffect::RevokeShare {
                 thread,
@@ -655,10 +657,13 @@ impl AgentController {
             if let Some(req_id) = error_request.as_deref() {
                 // Error belongs to a specific `answer-share` request: correlate
                 // by exact request ID so unrelated permission errors or sends
-                // can never revoke the wrong Share grant.
+                // can never revoke the wrong Share grant, and never revoke if
+                // the thread now holds a clipboard Allowance.
                 if let Some((thread, had_allowance)) = self.pending_share_answers.remove(req_id)
                     && error_code.as_deref() != Some("not-shared")
                     && !had_allowance
+                    && !self.state.has_clipboard_allowance(&thread)
+                    && !self.pending_clipboard_allowance.contains(&thread)
                 {
                     effects.push(AgentEffect::RevokeShare {
                         thread,
@@ -969,16 +974,16 @@ impl AgentController {
                 request,
                 message,
             } => {
-                if let Some((from, _)) = self.pending_new_thread_share.take() {
-                    effects.push(AgentEffect::RevokeShare {
-                        thread: from,
-                        kind: Some("clipboard".to_string()),
-                        target: None,
-                    });
-                }
                 if let Some(req_id) = request.as_deref() {
                     self.pending_share_answers.remove(req_id);
                 } else {
+                    if let Some((from, _)) = self.pending_new_thread_share.take() {
+                        effects.push(AgentEffect::RevokeShare {
+                            thread: from,
+                            kind: Some("clipboard".to_string()),
+                            target: None,
+                        });
+                    }
                     let failed_tid = thread.as_deref().or(self.state.thread.as_deref());
                     if let Some(tid) = failed_tid {
                         self.pending_clipboard_allowance.remove(tid);

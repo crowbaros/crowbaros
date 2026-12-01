@@ -482,11 +482,14 @@ impl FulcrumClient {
         let _ = self.ensure_connected(deadline);
     }
 
-    /// Time until the next background reconnect attempt when disconnected, or
-    /// `None` while already connected.
+    /// Time until the next background reconnect attempt when disconnected or
+    /// when the peer closed the socket, or `None` while healthy and connected.
     pub fn next_reconnect_wait(&self, min_interval: Duration) -> Option<Duration> {
-        if self.stream.is_some() {
-            return None;
+        if let Some(stream) = self.stream.as_ref() {
+            if !stream.is_peer_closed() {
+                return None;
+            }
+            return Some(Duration::ZERO);
         }
         match self.last_connect_attempt {
             Some(last) => Some(min_interval.saturating_sub(last.elapsed())),
@@ -494,13 +497,28 @@ impl FulcrumClient {
         }
     }
 
-    /// Attempts to reconnect if disconnected and `min_interval` has elapsed
-    /// since the last attempt (or immediately when `force` is true).
+    /// Drops the stored stream immediately if the remote peer has closed it
+    /// (e.g., Fulcrum restarted while Lever stayed idle).
+    fn drop_if_peer_closed(&mut self) -> bool {
+        if self.stream.as_ref().is_some_and(FramedStream::is_peer_closed) {
+            self.stream = None;
+            self.pending_late_replies = 0;
+            self.last_connect_attempt = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Attempts to reconnect if disconnected (or peer closed) and `min_interval`
+    /// has elapsed since the last attempt (or immediately when `force` is true).
     pub fn reconnect_if_needed(&mut self, timeout: Duration, min_interval: Duration, force: bool) -> bool {
+        let just_dropped = self.drop_if_peer_closed();
         if self.stream.is_some() {
             return true;
         }
         if !force
+            && !just_dropped
             && self
                 .last_connect_attempt
                 .is_some_and(|last| last.elapsed() < min_interval)
@@ -635,7 +653,7 @@ impl FulcrumClient {
             _ => {
                 self.stream = None;
                 self.pending_late_replies = 0;
-                self.try_connect(Duration::from_millis(100));
+                self.try_connect(Duration::from_millis(250));
                 false
             }
         }
@@ -1451,6 +1469,50 @@ mod tests {
             "after fail-closed drop, client should immediately establish a fresh connection"
         );
         server.join().unwrap();
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn reconnect_if_needed_detects_peer_close_after_fulcrum_restart() {
+        use crowbar_ipc::frames;
+        use std::os::unix::net::UnixListener;
+
+        let sock = std::path::PathBuf::from(format!("/tmp/lever-fulcrum-restart-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock);
+        let listener1 = UnixListener::bind(&sock).unwrap();
+
+        let s1 = std::thread::spawn(move || {
+            let (mut stream, _) = listener1.accept().unwrap();
+            let ver: Value = frames::read_frame(&mut stream, 65536).unwrap();
+            assert_eq!(ver["version"], FULCRUM_VERSION);
+            frames::write_frame(&mut stream, &json!({ "version": FULCRUM_VERSION })).unwrap();
+            // Simulate Fulcrum exiting by closing stream and listener1.
+        });
+
+        let mut client = FulcrumClient::new(sock.clone());
+        client.try_connect(Duration::from_secs(1));
+        s1.join().unwrap();
+        assert_eq!(
+            client.next_reconnect_wait(Duration::from_secs(2)),
+            Some(Duration::ZERO),
+            "peer hangup must be detected immediately without waiting for an RPC"
+        );
+
+        // Simulate a fresh Fulcrum instance binding the same socket path.
+        let _ = std::fs::remove_file(&sock);
+        let listener2 = UnixListener::bind(&sock).unwrap();
+        let s2 = std::thread::spawn(move || {
+            let (mut stream, _) = listener2.accept().unwrap();
+            let ver: Value = frames::read_frame(&mut stream, 65536).unwrap();
+            assert_eq!(ver["version"], FULCRUM_VERSION);
+            frames::write_frame(&mut stream, &json!({ "version": FULCRUM_VERSION })).unwrap();
+        });
+
+        assert!(
+            client.reconnect_if_needed(Duration::from_secs(1), Duration::from_secs(2), false),
+            "reconnect_if_needed must drop closed peer and reconnect to restarted Fulcrum"
+        );
+        s2.join().unwrap();
         let _ = std::fs::remove_file(&sock);
     }
 }

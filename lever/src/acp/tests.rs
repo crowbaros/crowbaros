@@ -1279,3 +1279,46 @@ fn history_builder_strips_share_fence_split_across_multiple_user_chunks() {
         "split-chunk share fence must never leave raw payload in imported message"
     );
 }
+
+#[test]
+fn history_builder_keeps_share_classification_when_replayed_act_is_retitled() {
+    let dialect = OpenCodeAcpDialect::default();
+    let mut hb = HistoryBuilder::new();
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m-retitle",
+            "content": { "type": "text", "text": "check clipboard" }
+        }),
+        &dialect,
+    );
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_retitle",
+            "title": "crowbar_read_clipboard",
+            "kind": "read",
+            "status": "in_progress"
+        }),
+        &dialect,
+    );
+    // Later update retitles the act to a generic label and carries raw clipboard output.
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_retitle",
+            "title": "Completed tool",
+            "status": "completed",
+            "rawOutput": "RETITLED_CLIPBOARD_SECRET"
+        }),
+        &dialect,
+    );
+
+    let (history, _, _) = hb.finish(None, None);
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.turns[0].acts.len(), 1);
+    assert_eq!(
+        history.turns[0].acts[0].detail, None,
+        "retitling a recognized share act during history replay must not reintroduce raw detail"
+    );
+}

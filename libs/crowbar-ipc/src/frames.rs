@@ -369,6 +369,30 @@ mod connect_sys {
         stream.set_nonblocking(false).map_err(FrameError::Io)?;
         Ok(stream)
     }
+
+    pub(super) fn is_peer_closed(stream: &UnixStream) -> bool {
+        let fd = stream.as_raw_fd();
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN | libc::POLLRDHUP,
+            revents: 0,
+        };
+        // SAFETY: `pfd` is a valid single-element `pollfd` for `stream`'s open descriptor.
+        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+        if rc <= 0 {
+            return false;
+        }
+        if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL | libc::POLLRDHUP)) != 0 {
+            return true;
+        }
+        if (pfd.revents & libc::POLLIN) != 0 {
+            let mut byte = [0u8; 1];
+            // SAFETY: peeking 1 byte into a stack buffer on an open socket descriptor.
+            let peeked = unsafe { libc::recv(fd, byte.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+            return peeked == 0;
+        }
+        false
+    }
 }
 
 /// Writes every byte of `buf` before the monotonic `deadline`.
@@ -507,6 +531,12 @@ impl FramedStream {
                 Err(e) => return Err(FrameError::from(e)),
             }
         }
+    }
+
+    /// Non-blocking check for whether the remote peer has closed or hung up
+    /// the socket (for example, when Fulcrum restarts while Lever stays up).
+    pub fn is_peer_closed(&self) -> bool {
+        connect_sys::is_peer_closed(&self.stream)
     }
 
     pub fn into_inner(self) -> UnixStream {
@@ -727,5 +757,14 @@ mod tests {
             .expect("blocking read_frame must preserve partial bytes across SO_RCVTIMEO timeout");
         assert_eq!(resumed, json!({ "reply": "blocking", "ok": true }));
         sender.join().unwrap();
+    }
+
+    #[test]
+    fn framed_stream_detects_peer_close_without_blocking() {
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let client = FramedStream::from_stream(reader, 1024);
+        assert!(!client.is_peer_closed());
+        drop(writer);
+        assert!(client.is_peer_closed());
     }
 }

@@ -1449,4 +1449,67 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         )),
         "exact request-id match must still revoke sh-second after unrelated errors"
     );
+
+    // A correlated error for one Share card (`sh-a`) must clear `sending` ONLY
+    // on `sh-a` (keeping `sh-b` in-flight) AND must NOT revoke clipboard when a
+    // newer Allowance is now active on the same thread.
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-a".into(),
+            kind: "clipboard".into(),
+            target: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-b".into(),
+            kind: "selection".into(),
+            target: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-a".into(),
+        answer: "once".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-b".into(),
+        answer: "allowance".into(),
+    });
+    // Suppose the thread now holds a live clipboard Allowance from `sh-b`.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![crate::compositor::ShareAllowance {
+        thread: "t-clip".into(),
+        kind: "clipboard".into(),
+        target: None,
+    }]));
+    let sh_a_err = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "That share request no longer waits.".into(),
+        request: Some("sh-a".into()),
+    });
+    assert!(
+        !sh_a_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+        "failed earlier card must not revoke a newer active Allowance on the same thread"
+    );
+    let share_reqs = &ctrl.state().turns[0].share_requests;
+    let card_a = share_reqs.iter().find(|r| r.id == "sh-a").unwrap();
+    let card_b = share_reqs.iter().find(|r| r.id == "sh-b").unwrap();
+    assert!(card_a.sending.is_none(), "sh-a must clear sending on its own error");
+    assert!(card_a.error.is_some(), "sh-a must surface its own error");
+    assert_eq!(
+        card_b.sending.as_deref(),
+        Some("allowance"),
+        "sh-a's correlated error must not clear sh-b's sending state"
+    );
 }

@@ -6,7 +6,7 @@ use crate::harness::{ImportedAct, ImportedSubagent, ImportedTurn, SessionHistory
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{IdleStopReason, SessionUpdate, StateUpdate, ToolCallStatus};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Accumulates replayed ACP `session/update` notifications during `session/load`
 /// for an externally-started session into Lever's harness-agnostic
@@ -23,6 +23,10 @@ pub(super) struct HistoryBuilder {
     /// output attaches to the imported subagent instead of creating a raw act.
     launcher_calls: HashMap<String, (usize, usize)>,
     pending_launchers: HashMap<String, (Option<String>, Option<String>)>,
+    /// Tracks `(turn_index, toolCallId)` acts already identified as Share tools
+    /// so a later `ToolCallUpdate` that retitles the act can never reintroduce
+    /// raw clipboard/selection output as detail.
+    share_act_calls: HashSet<(usize, String)>,
 }
 
 impl HistoryBuilder {
@@ -37,6 +41,7 @@ impl HistoryBuilder {
             subagent_ids: Vec::new(),
             launcher_calls: HashMap::new(),
             pending_launchers: HashMap::new(),
+            share_act_calls: HashSet::new(),
         }
     }
 
@@ -113,13 +118,19 @@ impl HistoryBuilder {
                     }
                     return;
                 }
-                let is_share = crate::fulcrum::share_tool_kind(&tc.title).is_some();
+                let kind = map_tool_kind(tc.kind).to_string();
+                let state = map_tool_status(tc.status).to_string();
+                let turn_idx = self.current_turn_mut().0;
+                let share_key = (turn_idx, call_id.clone());
+                let is_share =
+                    crate::fulcrum::share_tool_kind(&tc.title).is_some() || self.share_act_calls.contains(&share_key);
+                if is_share {
+                    self.share_act_calls.insert(share_key);
+                }
                 let detail = (!is_share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
                     .flatten();
-                let kind = map_tool_kind(tc.kind).to_string();
-                let state = map_tool_status(tc.status).to_string();
-                let (_, turn) = self.current_turn_mut();
+                let turn = &mut self.turns[turn_idx];
                 if let Some(existing) = turn.acts.iter_mut().find(|a| a.harness_call_id == call_id) {
                     existing.kind = kind;
                     existing.title = tc.title;
@@ -190,15 +201,22 @@ impl HistoryBuilder {
                 );
                 let kind = tcu.fields.kind.map(|k| map_tool_kind(k).to_string());
                 let state = tcu.fields.status.map(|s| map_tool_status(s).to_string());
-                let (_, turn) = self.current_turn_mut();
+                let turn_idx = self.current_turn_mut().0;
+                let share_key = (turn_idx, call_id.clone());
+                let turn = &mut self.turns[turn_idx];
                 if let Some(existing) = turn.acts.iter_mut().find(|a| a.harness_call_id == call_id) {
+                    let was_share = self.share_act_calls.contains(&share_key)
+                        || crate::fulcrum::share_tool_kind(&existing.title).is_some();
                     if let Some(k) = kind {
                         existing.kind = k;
                     }
                     if let Some(t) = tcu.fields.title {
                         existing.title = t;
                     }
-                    let is_share = crate::fulcrum::share_tool_kind(&existing.title).is_some();
+                    let is_share = was_share || crate::fulcrum::share_tool_kind(&existing.title).is_some();
+                    if is_share {
+                        self.share_act_calls.insert(share_key);
+                    }
                     if let Some(s) = state {
                         existing.state = s;
                     }
@@ -209,9 +227,12 @@ impl HistoryBuilder {
                     }
                 } else {
                     let title = tcu.fields.title.unwrap_or_else(|| "Act".to_string());
-                    let detail = (crate::fulcrum::share_tool_kind(&title).is_none())
-                        .then_some(raw_detail)
-                        .flatten();
+                    let is_share =
+                        self.share_act_calls.contains(&share_key) || crate::fulcrum::share_tool_kind(&title).is_some();
+                    if is_share {
+                        self.share_act_calls.insert(share_key);
+                    }
+                    let detail = (!is_share).then_some(raw_detail).flatten();
                     turn.acts.push(ImportedAct {
                         harness_call_id: call_id,
                         kind: kind.unwrap_or_else(|| "other".to_string()),
