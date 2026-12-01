@@ -376,6 +376,9 @@ pub struct AgentSurface {
     pub(crate) project_name_input: Entity<crowbar_ui::TextInput>,
     pub(crate) project_folder_input: Entity<crowbar_ui::TextInput>,
     pub(crate) scroll: ScrollHandle,
+    /// The project popup's list of folders, so the row the keys are on can
+    /// be brought into view.
+    pub(crate) project_scroll: ScrollHandle,
     pub(crate) scroll_to_bottom: bool,
     pub(crate) output: String,
     pub(crate) left: f32,
@@ -494,7 +497,7 @@ impl AgentSurface {
         });
         let picker_sub = cx.observe(&picker_search, |_, _, cx| cx.notify());
         let project_search = cx.new(|cx| {
-            let mut field = crowbar_ui::TextInput::new("Search…", 128, cx)
+            let mut field = crowbar_ui::TextInput::new("Filter, or type a path", 512, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
                 .with_text_size(14.)
                 .with_line_height(20.)
@@ -558,6 +561,7 @@ impl AgentSurface {
             project_name_input,
             project_folder_input,
             scroll: ScrollHandle::new(),
+            project_scroll: ScrollHandle::new(),
             scroll_to_bottom: false,
             output,
             left,
@@ -770,6 +774,13 @@ impl AgentSurface {
                 cx.notify();
             }
         }
+    }
+
+    /// Shows one provider's Models in the picker.
+    pub(crate) fn pick_provider(&mut self, provider: String, cx: &mut Context<Self>) {
+        self.picker_provider = Some(provider);
+        self.picker_search.update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
     }
 
     /// Brings up the picker of Model, effort, and mode, or puts it away.

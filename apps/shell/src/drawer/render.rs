@@ -1074,12 +1074,11 @@ impl AgentSurface {
     /// and its mode, each a control that brings up the picker. Where the
     /// Agent cannot be reached there is nothing to pick, and it says so.
     fn settings(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Div {
-        if !state.configured {
-            return div().flex_1();
-        }
-        if state.no_harness {
-            return self.status_line(state, p);
-        }
+        let live = match settings_line(state.configured, state.no_harness, state.connected) {
+            SettingsLine::Nothing => return div().flex_1(),
+            SettingsLine::Status => return self.status_line(state, p),
+            SettingsLine::Controls { live } => live,
+        };
         let model = state.shown_model();
         let mut runs_on = match &model {
             Some(model) => state.model_label(model),
@@ -1093,7 +1092,6 @@ impl AgentSurface {
         let full_access = mode.as_deref() == Some("full-access");
         // Lifted off the box's own fill, so each reads as a control.
         let fill = style::mix(field_fill(p), p.text, 0.08);
-        let live = state.connected;
         let chip = |id: &'static str, control: &'static str| {
             div()
                 .id(id)
@@ -1219,10 +1217,21 @@ impl AgentSurface {
                 .text_color(rgb(p.text))
                 .when(on, |r| r.bg(rgb(p.surface)).font_weight(FontWeight::SEMIBOLD))
                 .when(!locked, |r| r.cursor_pointer().hover(move |s| s.bg(rgb(p.surface))))
+                .tab_index(0)
+                .border_1()
+                .border_color(transparent_black())
+                .focus(move |s| s.border_color(rgb(p.focus)))
                 .child(div().flex_1().min_w_0().text_ellipsis().child(label))
                 .when(on, |r| r.child(div().flex_none().child(icon("check", p.focus, 14.))))
                 .child(tracked(&self.frame, control, false))
-                .on_click(cx.listener(move |this, _, w, cx| {
+                .on_click({
+                    let run = run.clone();
+                    cx.listener(move |this, _, w, cx| {
+                        this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                    })
+                })
+                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
                     this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
                 }))
         };
@@ -1258,12 +1267,19 @@ impl AgentSurface {
                     .when(!on, |r| {
                         r.text_color(rgb(p.muted)).hover(move |s| s.text_color(rgb(p.text)))
                     })
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .child(div().w_full().text_ellipsis().child(each.name.clone()))
                     .child(tracked(&self.frame, format!("picker-provider:{}", each.id), false))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.picker_provider = Some(pick.clone());
-                        this.picker_search.update(cx, |input, cx| input.set_text("", cx));
-                        cx.notify();
+                    .on_click({
+                        let pick = pick.clone();
+                        cx.listener(move |this, _, _, cx| this.pick_provider(pick.clone(), cx))
+                    })
+                    .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                        cx.stop_propagation();
+                        this.pick_provider(pick.clone(), cx);
                     })),
             );
         }
@@ -1364,12 +1380,23 @@ impl AgentSurface {
                     .when(!locked, |c| {
                         c.cursor_pointer().hover(move |s| s.text_color(rgb(p.text)))
                     })
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .child(label)
                     .when(on, |c| {
                         c.child(icon("check", if caution { p.warning() } else { p.focus }, 12.))
                     })
                     .child(tracked(&self.frame, control, false))
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                    .on_click({
+                        let run = run.clone();
+                        cx.listener(move |this, _, w, cx| {
+                            this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                        })
+                    })
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
                         this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
                     }))
             };
@@ -1496,7 +1523,10 @@ impl AgentSurface {
             .child(search)
             .child(
                 div()
+                    .id("agent-picker-lists")
                     .w_full()
+                    .max_h(px(picker_lists_room(window.viewport_size().height.into())))
+                    .overflow_y_scroll()
                     .p(px(8.))
                     .flex()
                     .when(locked, |d| d.opacity(0.55))
@@ -1808,6 +1838,12 @@ pub(crate) fn act_says<'a>(outcome: Option<&'a str>, stands: &'a str) -> Vec<Act
 /// folders whose name has what the person typed. Each is its name, whether
 /// it is the way up, and its path.
 pub(crate) fn folder_rows(proj: &agent::controller::ProjectFormState, query: &str) -> Vec<(String, bool, String)> {
+    // A path typed in full is somewhere to go, not a name to narrow by: it
+    // reaches a folder the list leaves out, as a hidden one, or one past
+    // the most Lever lists.
+    if let Some(path) = typed_path(query, proj.browse_home.as_deref()) {
+        return vec![(format!("Go to {}", query.trim()), false, path)];
+    }
     let query = query.trim().to_lowercase();
     let up = proj
         .browse_parent
@@ -1819,6 +1855,62 @@ pub(crate) fn folder_rows(proj: &agent::controller::ProjectFormState, query: &st
         .filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query))
         .map(|entry| (format!("{}/", entry.name), false, entry.path.clone()));
     up.chain(entries).collect()
+}
+
+/// The row the keys are on after a step up or down a list of `rows`, going
+/// round at either end.
+pub(crate) fn stepped_row(row: usize, rows: usize, up: bool) -> usize {
+    if rows == 0 {
+        return 0;
+    }
+    let step = if up { rows - 1 } else { 1 };
+    (row.min(rows - 1) + step) % rows
+}
+
+/// A path the person typed in full in the folder list's field: one from
+/// the root, or from home with `~`. Anything else is part of a name.
+pub(crate) fn typed_path(query: &str, home: Option<&str>) -> Option<String> {
+    let query = query.trim();
+    if query.starts_with('/') {
+        return Some(query.to_string());
+    }
+    let rest = query.strip_prefix('~')?;
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        return None;
+    }
+    Some(format!("{}{rest}", home?.trim_end_matches('/')))
+}
+
+/// What the message box's line of settings shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsLine {
+    /// Nothing: no Agent is set up.
+    Nothing,
+    /// Words that say why there is nothing to pick.
+    Status,
+    /// The thread's Model and mode. They open the picker only while `live`:
+    /// with Lever out of reach they stay, dimmed, so the person still sees
+    /// what the thread runs on.
+    Controls { live: bool },
+}
+
+pub(crate) fn settings_line(configured: bool, no_harness: bool, connected: bool) -> SettingsLine {
+    if !configured {
+        SettingsLine::Nothing
+    } else if no_harness {
+        SettingsLine::Status
+    } else {
+        SettingsLine::Controls { live: connected }
+    }
+}
+
+/// The most room the picker's lists take, on a surface this tall: what is
+/// left once the header, the picker's other rows, and the message box have
+/// theirs. Past it the lists scroll, so nothing of the picker is pushed off
+/// a small window. Never less than three rows.
+pub(crate) fn picker_lists_room(surface_height: f32) -> f32 {
+    const AROUND: f32 = 390.;
+    (surface_height - AROUND).clamp(3. * 30. + 16., 420.)
 }
 
 /// The switch for free hosted Models, as the picker and the Model list both
@@ -3074,6 +3166,7 @@ impl AgentSurface {
                         .w_full()
                         .max_h(px(280.))
                         .overflow_y_scroll()
+                        .track_scroll(&self.project_scroll)
                         .px(px(6.))
                         .flex()
                         .flex_col()
@@ -3159,7 +3252,16 @@ impl AgentSurface {
                                         .when(!can_use, |b| b.opacity(0.5))
                                         .child(if busy { "Making project…" } else { "Use this folder" })
                                         .child(tracked(&self.frame, "project-use-folder".into(), false))
-                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                        .on_click({
+                                            let dir = dir.clone();
+                                            cx.listener(move |this, _, w, cx| {
+                                                if can_use {
+                                                    this.project_use_folder(dir.clone(), w, cx);
+                                                }
+                                            })
+                                        })
+                                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                            cx.stop_propagation();
                                             if can_use {
                                                 this.project_use_folder(dir.clone(), w, cx);
                                             }
@@ -4319,8 +4421,11 @@ impl Render for AgentSurface {
                                     .len()
                             };
                             if rows > 0 {
-                                let step = if key == "up" { rows - 1 } else { 1 };
-                                this.project_row = (this.project_row.min(rows - 1) + step) % rows;
+                                this.project_row = stepped_row(this.project_row, rows, key == "up");
+                                // The row the keys are on is always in view.
+                                if this.project_step == ProjectStep::Folder {
+                                    this.project_scroll.scroll_to_item(this.project_row);
+                                }
                                 cx.notify();
                             }
                         }
@@ -4625,6 +4730,82 @@ mod tests {
         let (headed, cells) = table_cells(&plain);
         assert!(!headed);
         assert_eq!(cells, [["a", "b"], ["c", "d"]]);
+    }
+
+    #[test]
+    fn a_path_typed_in_full_reaches_a_folder_the_list_leaves_out() {
+        use super::{folder_rows, typed_path};
+        use crate::agent::{controller::ProjectFormState, types::DirEntry};
+        let home = Some("/home/crowbar");
+        assert_eq!(typed_path(" /srv/data ", home).as_deref(), Some("/srv/data"));
+        assert_eq!(typed_path("~/.config", home).as_deref(), Some("/home/crowbar/.config"));
+        assert_eq!(typed_path("~", home).as_deref(), Some("/home/crowbar"));
+        // A name is a name: part of one, a `~` in one, and `~` with no home known.
+        assert_eq!(typed_path("code", home), None);
+        assert_eq!(typed_path("~backup", home), None);
+        assert_eq!(typed_path("~/.config", None), None);
+
+        let proj = ProjectFormState {
+            browse_dir: Some("/home/crowbar".into()),
+            browse_parent: Some("/home".into()),
+            browse_home: Some("/home/crowbar".into()),
+            browse_entries: vec![
+                DirEntry {
+                    name: "Code".into(),
+                    path: "/home/crowbar/Code".into(),
+                },
+                DirEntry {
+                    name: "Notes".into(),
+                    path: "/home/crowbar/Notes".into(),
+                },
+            ],
+            ..ProjectFormState::default()
+        };
+        // Words narrow the list; the way up stays.
+        let narrowed = folder_rows(&proj, "co");
+        assert_eq!(narrowed.len(), 2);
+        assert_eq!(
+            narrowed[1],
+            ("Code/".to_string(), false, "/home/crowbar/Code".to_string())
+        );
+        // A hidden folder is not listed, and a path to it is one row that goes there.
+        assert_eq!(
+            folder_rows(&proj, "~/.config"),
+            [(
+                "Go to ~/.config".to_string(),
+                false,
+                "/home/crowbar/.config".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn the_message_box_keeps_its_settings_dimmed_while_lever_is_out_of_reach() {
+        use super::{SettingsLine, settings_line};
+        assert_eq!(settings_line(false, false, true), SettingsLine::Nothing);
+        assert_eq!(settings_line(true, true, true), SettingsLine::Status);
+        assert_eq!(settings_line(true, false, true), SettingsLine::Controls { live: true });
+        // Out of reach, the Model and mode still show, and open nothing.
+        assert_eq!(
+            settings_line(true, false, false),
+            SettingsLine::Controls { live: false }
+        );
+    }
+
+    #[test]
+    fn the_pickers_lists_fit_a_small_window_and_the_keys_go_round_a_list() {
+        use super::{picker_lists_room, stepped_row};
+        // The least window the surface has, 480 tall: three rows, and the rest scrolls.
+        assert_eq!(picker_lists_room(480.), 106.);
+        assert!(picker_lists_room(760.) > picker_lists_room(480.));
+        assert_eq!(picker_lists_room(4000.), 420.);
+
+        assert_eq!(stepped_row(0, 5, false), 1);
+        assert_eq!(stepped_row(4, 5, false), 0);
+        assert_eq!(stepped_row(0, 5, true), 4);
+        // A row past the end, as after the list was narrowed, counts as the last.
+        assert_eq!(stepped_row(9, 5, true), 3);
+        assert_eq!(stepped_row(3, 0, false), 0);
     }
 
     #[test]
