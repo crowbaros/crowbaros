@@ -152,6 +152,25 @@ def theme_studio_check(session, appearance):
     time.sleep(2)
 
 
+def packages_check(session, theme):
+    """The ordinary Packages window loads the guest's XBPS database."""
+    app_class = 'com.crowbaros.Software'
+    logfile = f'/tmp/packages-{theme}.log'
+    expected = int(session.python(
+        "import subprocess; print(len(subprocess.check_output(['xbps-query', '-l']).splitlines()))"))
+    session.check('the guest has installed packages', expected > 0)
+    session.capture(f'packages-{theme}-before')
+    session.as_app('env CROWBAR_PACKAGES_CHECK=1 crowbaros-software', logfile)
+    session.wait(f'Packages opens in {theme}',
+                 lambda: session.snapshot()['active'].get('class') == app_class)
+    session.wait('Packages loads the installed inventory',
+                 lambda: f'PACKAGES loaded={expected}' in session.run('cat ' + logfile).splitlines())
+    session.capture(f'packages-{theme}-installed')
+    session.key('ctrl', 'q')
+    session.wait('Packages closes',
+                 lambda: all(c['class'] != app_class for c in session.snapshot()['clients']))
+
+
 def calculator_check(session, theme):
     """Real keyboard expressions and inter-client copying, in both themes."""
     session.capture(f'calc-{theme}-before')
@@ -540,6 +559,7 @@ def run_theme_apps(session, theme):
     editor_check(session, theme)
     monitor_check(session, theme)
     viewer_check(session, theme)
+    packages_check(session, theme)
     calculator_check(session, theme)
     theme_studio_check(session, theme)
     shell_scenarios.clipboard_picker_check(session, theme)
