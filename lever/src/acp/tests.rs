@@ -1322,3 +1322,88 @@ fn history_builder_keeps_share_classification_when_replayed_act_is_retitled() {
         "retitling a recognized share act during history replay must not reintroduce raw detail"
     );
 }
+
+#[test]
+fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
+    let cfg = HarnessConfig {
+        id: "cat-test".into(),
+        name: "cat-test".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::OpenCodeAcp),
+    };
+    let mut harness = AcpHarness::spawn_with_dialect(
+        &cfg,
+        HarnessLaunchOptions::default(),
+        Box::new(OpenCodeAcpDialect::default()),
+    )
+    .unwrap();
+    assert!(harness.bind_session("t1", "ses-reuse"));
+
+    let mut events = Vec::new();
+    let send_update = |harness: &mut AcpHarness, update: Value, events: &mut Vec<HarnessEvent>| {
+        harness.handle_message(
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "ses-reuse",
+                    "update": update
+                }
+            }),
+            events,
+        );
+    };
+    // Turn 1: `call-1` is `crowbar_read_clipboard` -> detail stripped at ACP layer.
+    send_update(
+        &mut harness,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call-1",
+            "title": "crowbar_read_clipboard",
+            "kind": "read",
+            "status": "completed",
+            "rawOutput": "CLIPBOARD_SECRET"
+        }),
+        &mut events,
+    );
+    assert!(matches!(
+        events.last(),
+        Some(HarnessEvent::Act { harness_call_id, detail: None, .. }) if harness_call_id == "call-1"
+    ));
+
+    // Turn 2: `call-1` is reused for an ordinary non-share tool (`Run ls`).
+    events.clear();
+    send_update(
+        &mut harness,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call-1",
+            "title": "Run ls",
+            "kind": "execute",
+            "status": "in_progress"
+        }),
+        &mut events,
+    );
+    send_update(
+        &mut harness,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call-1",
+            "status": "completed",
+            "rawOutput": "Cargo.toml"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            HarnessEvent::Act { harness_call_id, detail: Some(d), .. }
+                if harness_call_id == "call-1" && d == "Cargo.toml"
+        )),
+        "reusing a prior share call ID for an ordinary tool must preserve its completion output: {events:?}"
+    );
+    Box::new(harness).kill_tree();
+}

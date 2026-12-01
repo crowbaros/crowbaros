@@ -710,6 +710,16 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             });
             i
         });
+        // Watch Fulcrum's persistent Agent socket for peer hangup (`POLLRDHUP` /
+        // `POLLHUP`) so an otherwise idle Lever wakes immediately if Fulcrum
+        // restarts and reconnects on `on_wake`.
+        if let Some(fd) = service.fulcrum_fd() {
+            pollfds.push(libc::pollfd {
+                fd,
+                events: libc::POLLRDHUP,
+                revents: 0,
+            });
+        }
 
         // A peer whose requests wait, and who has made room for their
         // replies, is answered now and not at the next thing that happens.

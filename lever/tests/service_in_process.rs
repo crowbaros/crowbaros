@@ -4208,6 +4208,134 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         "turn 3 reused call ID must store fresh 33-byte ShareAudit: {t3_detail}"
     );
 
+    // Duplicate same-turn `ToolCall` (`is_new: true`) after `done` must preserve
+    // the saved 33-byte ShareAudit and never leak raw output.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("Completed".into()),
+        state: Some("done".into()),
+        detail: Some("DUPLICATE_SAME_TURN_SECRET".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let resumed_dup = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let ser_dup = serde_json::to_string(&resumed_dup).unwrap();
+    assert!(!ser_dup.contains("DUPLICATE_SAME_TURN_SECRET"));
+    let dup_act = resumed_dup["turns"].as_array().unwrap().last().unwrap()["acts"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert!(
+        dup_act["detail"].as_str().is_some_and(|d| d.contains("\"bytes\":33")),
+        "duplicate same-turn ToolCall must preserve saved 33-byte ShareAudit: {dup_act}"
+    );
+
+    // Concurrent reads completing in reverse order (including a short wrapped
+    // clipboard payload `< 12` bytes) each record their own exact audit metadata
+    // and never leak raw text.
+    fulcrum.grant(&tid, "once");
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "abc",
+        "bytes": 3,
+        "truncated": false
+    }));
+    assert_eq!(
+        svc.handle_request(
+            65,
+            true,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": "read_clipboard",
+                "arguments": {}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["ok"],
+        true
+    );
+    fulcrum.grant(&tid, "once");
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "SECOND_CONCURRENT_CLIPBOARD_PAYLOAD",
+        "bytes": 35,
+        "truncated": false
+    }));
+    assert_eq!(
+        svc.handle_request(
+            66,
+            true,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": "read_clipboard",
+                "arguments": {}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["ok"],
+        true
+    );
+    // Second call finishes FIRST under an arbitrary title, then first call finishes with wrapped short payload.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-second".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("Fetching result B".into()),
+        state: Some("done".into()),
+        detail: Some("SECOND_CONCURRENT_CLIPBOARD_PAYLOAD".into()),
+    });
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-first".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("Fetching result A".into()),
+        state: Some("done".into()),
+        detail: Some("{\"text\":\"abc\"}".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let resumed_oo = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let ser_oo = serde_json::to_string(&resumed_oo).unwrap();
+    assert!(
+        !ser_oo.contains("SECOND_CONCURRENT_CLIPBOARD_PAYLOAD") && !ser_oo.contains("{\"text\":\"abc\"}"),
+        "both concurrent arbitrary-title reads must stay redacted: {ser_oo}"
+    );
+    let t3_acts = resumed_oo["turns"].as_array().unwrap().last().unwrap()["acts"]
+        .as_array()
+        .unwrap();
+    let act_b = t3_acts.iter().find(|a| a["title"] == "Fetching result B").unwrap();
+    let act_a = t3_acts.iter().find(|a| a["title"] == "Fetching result A").unwrap();
+    assert!(
+        act_b["detail"].as_str().is_some_and(|d| d.contains("\"bytes\":35")),
+        "reverse-order call B must receive its own 35-byte audit: {act_b}"
+    );
+    assert!(
+        act_a["detail"].as_str().is_some_and(|d| d.contains("\"bytes\":3")),
+        "wrapped short call A must receive its own 3-byte audit: {act_a}"
+    );
+
     // 3. Paused Share card expires via `share_request_timeout` on `on_wake`.
     let paused2 = svc.handle_request(
         61,
@@ -4393,6 +4521,10 @@ fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
     // immediate reconnect to Fulcrum even before any snapshot or share RPC.
     let status = svc.handle_request(1, false, false, &json!({ "op": "status" }), &mut log);
     assert_eq!(status.reply.unwrap()["reply"], "status");
+    assert!(
+        svc.fulcrum_fd().is_some(),
+        "connected Fulcrum socket fd must be exposed to Lever's poll loop for hangup detection"
+    );
     assert_eq!(
         svc.poll_timeout_ms(),
         -1,

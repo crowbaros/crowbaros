@@ -539,6 +539,11 @@ impl FramedStream {
         connect_sys::is_peer_closed(&self.stream)
     }
 
+    /// Raw file descriptor of the underlying Unix socket for `poll(2)` hangup monitoring.
+    pub fn raw_fd(&self) -> std::os::fd::RawFd {
+        std::os::fd::AsRawFd::as_raw_fd(&self.stream)
+    }
+
     pub fn into_inner(self) -> UnixStream {
         self.stream
     }

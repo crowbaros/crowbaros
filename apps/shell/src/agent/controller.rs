@@ -315,10 +315,14 @@ pub struct AgentController {
     /// Existing thread whose `SendWithShare(once)` is awaiting Lever's reply
     /// so a rejected send revokes the unused one-shot grant in Fulcrum.
     pending_once_send: Option<String>,
-    /// In-flight Share card answers keyed by exact `request_id` (`(thread, had_allowance)`),
-    /// so `answer-share` errors and withdrawals correlate directly by request ID
-    /// regardless of dispatch order relative to permission answers or sends.
-    pending_share_answers: HashMap<String, (String, bool)>,
+    /// Monotonic epoch incremented each time an explicit clipboard Allowance is
+    /// granted on a thread so a failed Share card can revoke its own orphaned
+    /// Allowance without ever revoking a newer separate Allowance on that thread.
+    next_allowance_epoch: u64,
+    thread_allowance_epoch: HashMap<String, u64>,
+    /// In-flight Share card answers keyed by exact `request_id`:
+    /// `(thread, had_allowance, grant_epoch)`.
+    pending_share_answers: HashMap<String, (String, bool, u64)>,
     asked_efforts: HashSet<String>,
     asked_commands: Option<Option<String>>,
     /// Lever was asked where the person's home is, on this connection.
@@ -364,6 +368,8 @@ impl AgentController {
             pending_share_seq: 0,
             pending_new_thread_share: None,
             pending_once_send: None,
+            next_allowance_epoch: 0,
+            thread_allowance_epoch: HashMap::new(),
             pending_share_answers: HashMap::new(),
             asked_efforts: HashSet::new(),
             asked_commands: None,
@@ -590,7 +596,7 @@ impl AgentController {
             if is_lifecycle && self.state.list_view {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
-            if (is_disconnected || is_error) && self.on_agent_error() {
+            if (is_disconnected || (is_error && error_request.is_none())) && self.on_agent_error() {
                 notify_drawer = true;
             }
             if is_project_made && self.project.making {
@@ -611,11 +617,10 @@ impl AgentController {
         }
 
         if let Some((req_id, withdrawn)) = resolved_share_request
-            && let Some((thread, had_allowance)) = self.pending_share_answers.remove(&req_id)
+            && let Some((thread, had_allowance, grant_epoch)) = self.pending_share_answers.remove(&req_id)
             && withdrawn
             && !had_allowance
-            && !self.state.has_clipboard_allowance(&thread)
-            && !self.pending_clipboard_allowance.contains(&thread)
+            && self.thread_allowance_epoch.get(&thread).copied().unwrap_or(0) == grant_epoch
         {
             effects.push(AgentEffect::RevokeShare {
                 thread,
@@ -643,8 +648,8 @@ impl AgentController {
                     target: None,
                 });
             }
-            for (_, (thread, had_allowance)) in self.pending_share_answers.drain() {
-                if !had_allowance {
+            for (_, (thread, had_allowance, grant_epoch)) in self.pending_share_answers.drain() {
+                if !had_allowance && self.thread_allowance_epoch.get(&thread).copied().unwrap_or(0) == grant_epoch {
                     effects.push(AgentEffect::RevokeShare {
                         thread,
                         kind: Some("clipboard".to_string()),
@@ -657,13 +662,13 @@ impl AgentController {
             if let Some(req_id) = error_request.as_deref() {
                 // Error belongs to a specific `answer-share` request: correlate
                 // by exact request ID so unrelated permission errors or sends
-                // can never revoke the wrong Share grant, and never revoke if
-                // the thread now holds a clipboard Allowance.
-                if let Some((thread, had_allowance)) = self.pending_share_answers.remove(req_id)
+                // can never revoke the wrong Share grant, and compare allowance
+                // epochs so a failed card revokes its own orphaned Allowance
+                // without revoking a separate newer Allowance on the same thread.
+                if let Some((thread, had_allowance, grant_epoch)) = self.pending_share_answers.remove(req_id)
                     && error_code.as_deref() != Some("not-shared")
                     && !had_allowance
-                    && !self.state.has_clipboard_allowance(&thread)
-                    && !self.pending_clipboard_allowance.contains(&thread)
+                    && self.thread_allowance_epoch.get(&thread).copied().unwrap_or(0) == grant_epoch
                 {
                     effects.push(AgentEffect::RevokeShare {
                         thread,
@@ -1559,6 +1564,7 @@ impl AgentController {
                     }
                     (Some(tid), ClipboardShareMode::Allowance) => {
                         self.pending_once_clipboard.remove(&tid);
+                        self.bump_allowance_epoch(&tid);
                         if !self.state.has_clipboard_allowance(&tid) {
                             self.pending_clipboard_allowance.insert(tid.clone());
                         }
@@ -1954,6 +1960,13 @@ impl AgentController {
         effects.push(AgentEffect::NotifyDrawer);
     }
 
+    fn bump_allowance_epoch(&mut self, thread: &str) -> u64 {
+        self.next_allowance_epoch += 1;
+        let epoch = self.next_allowance_epoch;
+        self.thread_allowance_epoch.insert(thread.to_string(), epoch);
+        epoch
+    }
+
     fn answer_share(&mut self, request: String, answer: String, effects: &mut Vec<AgentEffect>) {
         if let Some((thread, _kind)) = self.state.begin_answer_share(&request, &answer)
             && self.state.configured
@@ -1965,8 +1978,13 @@ impl AgentController {
                 "once" | "allowance" => {
                     let had_allowance = self.state.has_clipboard_allowance(&thread)
                         || self.pending_clipboard_allowance.contains(&thread);
+                    let grant_epoch = if answer == "allowance" {
+                        self.bump_allowance_epoch(&thread)
+                    } else {
+                        self.thread_allowance_epoch.get(&thread).copied().unwrap_or(0)
+                    };
                     self.pending_share_answers
-                        .insert(request.clone(), (thread.clone(), had_allowance));
+                        .insert(request.clone(), (thread.clone(), had_allowance, grant_epoch));
                     Some(ShareGrant {
                         thread: thread.clone(),
                         kind: "clipboard".to_string(),

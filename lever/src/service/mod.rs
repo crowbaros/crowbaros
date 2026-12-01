@@ -163,6 +163,10 @@ impl Service {
             .and_then(|h| h.stdin_fd())
     }
 
+    pub fn fulcrum_fd(&self) -> Option<RawFd> {
+        self.fulcrum.as_ref().and_then(FulcrumClient::raw_fd)
+    }
+
     fn holds_prompt_during_subagent_request(&self) -> bool {
         self.harness
             .as_ref()

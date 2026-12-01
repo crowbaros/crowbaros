@@ -734,6 +734,14 @@ impl AcpHarness {
                     // Keep classified through any late post-completion updates
                     // (cleared per thread in `forget_session`).
                     self.share_tool_calls.insert(share_key);
+                } else {
+                    // A fresh `ToolCall` reusing a prior call ID resets stale
+                    // Share classification from an earlier turn so ordinary
+                    // tools keep their output and arbitrary-title share calls
+                    // reach `Service::sanitize_share_act_detail` with their
+                    // payload intact. Same-turn duplicate `ToolCall`s remain
+                    // protected by `Service::sanitize_share_act_detail`.
+                    self.share_tool_calls.remove(&share_key);
                 }
                 let detail = (!is_share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))

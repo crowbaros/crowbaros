@@ -474,6 +474,12 @@ impl FulcrumClient {
         self.stream.is_some()
     }
 
+    /// Raw file descriptor of the persistent Fulcrum Agent socket when connected,
+    /// so Lever's main `poll(2)` loop wakes immediately on Fulcrum hangup/restart.
+    pub fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        self.stream.as_ref().map(FramedStream::raw_fd)
+    }
+
     /// Best-effort eager connect at startup so Fulcrum observes Lever's socket
     /// lifetime even before the first snapshot or share read.
     pub fn try_connect(&mut self, timeout: Duration) {

@@ -795,26 +795,52 @@ impl Service {
     ///   share audit is pending have raw detail withheld (`(None, false)`).
     ///
     /// Returns `(safe_detail, replace_detail)`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sanitize_share_act_detail(
         &mut self,
         thread_id: &str,
+        turn: u64,
         harness_call_id: &str,
         is_new: bool,
+        act_kind: Option<&str>,
         title: Option<&str>,
         state: Option<&str>,
         raw_detail: Option<&str>,
     ) -> (Option<String>, bool) {
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
+        // Match `Store::upsert_act`'s turn-scoping: reset prior classification
+        // on `is_new` ONLY when a later turn reuses `harness_call_id`, so a
+        // duplicate same-turn `ToolCall` cannot wipe or steal a completed audit.
         if is_new {
-            self.turns.share_act_calls.remove(&call_key);
-            self.turns.known_non_share_acts.remove(&call_key);
+            if self
+                .turns
+                .share_act_calls
+                .get(&call_key)
+                .is_some_and(|s| s.turn != turn)
+            {
+                self.turns.share_act_calls.remove(&call_key);
+            }
+            if self
+                .turns
+                .known_non_share_acts
+                .get(&call_key)
+                .is_some_and(|&prev_turn| prev_turn != turn)
+            {
+                self.turns.known_non_share_acts.remove(&call_key);
+            }
         }
+        let mut matched_audit = None;
         let detected = title
             .and_then(fulcrum::share_tool_kind)
             .or_else(|| self.turns.share_act_calls.get(&call_key).map(|s| s.kind))
-            .or_else(|| raw_detail.and_then(|d| self.turns.match_pending_share_payload(thread_id, d)));
+            .or_else(|| {
+                let (kind, audit) =
+                    raw_detail.and_then(|d| self.turns.take_matching_share_audit(thread_id, act_kind, d))?;
+                matched_audit = Some(audit);
+                Some(kind)
+            });
         let Some(kind) = detected else {
-            if self.turns.known_non_share_acts.contains(&call_key) {
+            if self.turns.known_non_share_acts.contains_key(&call_key) {
                 return (raw_detail.map(str::to_string), false);
             }
             if self.turns.has_pending_share_audit(thread_id) {
@@ -824,22 +850,27 @@ impl Service {
                 // Concrete non-placeholder title whose detail did not match any
                 // pending share payload: record it as non-share so concurrent
                 // unrelated acts (e.g., `Run ls`) never lose their output.
-                self.turns.known_non_share_acts.insert(call_key);
+                self.turns.known_non_share_acts.insert(call_key, turn);
                 return (raw_detail.map(str::to_string), false);
             }
             if let Some(t) = title
                 && !is_placeholder_act_title(t)
             {
-                self.turns.known_non_share_acts.insert(call_key);
+                self.turns.known_non_share_acts.insert(call_key, turn);
             }
             return (raw_detail.map(str::to_string), false);
         };
         self.turns.known_non_share_acts.remove(&call_key);
         let entry = self.turns.share_act_calls.entry(call_key).or_insert(ShareActState {
             kind,
+            turn,
+            pending_audit: None,
             audit_consumed: false,
         });
         entry.kind = kind;
+        if let Some(audit) = matched_audit {
+            entry.pending_audit = Some(audit);
+        }
         if entry.audit_consumed {
             // Preserve the already-saved `ShareAudit` row, drop any raw output,
             // and never steal a later share call's audit.
@@ -847,10 +878,11 @@ impl Service {
         }
         if state == Some("done") {
             entry.audit_consumed = true;
-            let detail = self
-                .turns
-                .take_share_audit(thread_id, kind)
-                .and_then(|audit| serde_json::to_string(&audit).ok());
+            let audit = entry
+                .pending_audit
+                .take()
+                .or_else(|| self.turns.take_share_audit(thread_id, kind));
+            let detail = audit.and_then(|a| serde_json::to_string(&a).ok());
             (detail, true)
         } else {
             (None, true)

@@ -177,9 +177,17 @@ pub(super) struct PendingDelete {
 }
 
 /// Classification state for a harness tool call identified as a Share read.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct ShareActState {
     pub(super) kind: &'static str,
+    /// Turn number of this act instance so a reused `harness_call_id` on a
+    /// later turn resets cleanly while duplicate same-turn `ToolCall`s keep
+    /// their classification and `audit_consumed` state.
+    pub(super) turn: u64,
+    /// Exact `ShareAudit` bound to this call when matched by payload
+    /// fingerprint before completion, so concurrent out-of-order Share reads
+    /// each record their own metadata.
+    pub(super) pending_audit: Option<ShareAudit>,
     pub(super) audit_consumed: bool,
 }
 
@@ -217,9 +225,10 @@ pub(super) struct TurnTracker {
     /// never leak raw output, wipe saved audits, or steal another call's audit.
     pub(super) share_act_calls: HashMap<(String, String), ShareActState>,
     /// Acts already seen with a concrete non-share title while no share audit
-    /// was pending, so follow-up `title: None` updates on unrelated acts keep
-    /// their detail even if a share read runs concurrently.
-    pub(super) known_non_share_acts: HashSet<(String, String)>,
+    /// was pending (mapped to their turn number), so follow-up `title: None`
+    /// updates on unrelated acts keep their detail even if a share read runs
+    /// concurrently.
+    pub(super) known_non_share_acts: HashMap<(String, String), u64>,
     pub(super) pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
     /// mapped to the last turn number that ran on the pre-move session. The
@@ -324,28 +333,50 @@ impl TurnTracker {
             .any(|((tid, _), queue)| tid == thread_id && !queue.is_empty())
     }
 
-    /// Checks whether `raw_detail` matches a pending in-memory Share payload
-    /// for `thread_id`, catching Share tool outputs even when the harness
-    /// announced the tool call under an arbitrary display title before MCP ran.
-    pub(super) fn match_pending_share_payload(&self, thread_id: &str, raw_detail: &str) -> Option<&'static str> {
+    /// Matches `raw_detail` against a pending in-memory Share payload for
+    /// `thread_id` and removes that exact `ShareAudit` from the queue, catching
+    /// raw, JSON-escaped, truncated-prefix, or short-wrapped Share outputs even
+    /// when the harness announced the tool call under an arbitrary display title
+    /// before MCP ran (and preserving exact audit attribution when multiple
+    /// reads complete out of order).
+    pub(super) fn take_matching_share_audit(
+        &mut self,
+        thread_id: &str,
+        act_kind: Option<&str>,
+        raw_detail: &str,
+    ) -> Option<(&'static str, ShareAudit)> {
         let haystack = raw_detail.trim();
         if haystack.is_empty() {
             return None;
         }
-        for ((tid, kind), queue) in &self.share_audits {
+        let allow_short_wrapped = !matches!(act_kind, Some("command" | "edit" | "delete" | "move"));
+        let mut matched: Option<(String, usize)> = None;
+        'outer: for ((tid, kind), queue) in &self.share_audits {
             if tid != thread_id {
                 continue;
             }
-            for item in queue {
+            for (idx, item) in queue.iter().enumerate() {
                 let Some(fp) = item.fingerprint.as_deref() else {
                     continue;
                 };
-                if haystack == fp || (fp.len() >= 12 && haystack.contains(fp)) {
-                    return Some(if kind == "selection" { "selection" } else { "clipboard" });
+                if payload_matches_fingerprint(haystack, fp, allow_short_wrapped) {
+                    matched = Some((kind.clone(), idx));
+                    break 'outer;
                 }
             }
         }
-        None
+        let (kind_key, idx) = matched?;
+        let key = (thread_id.to_string(), kind_key.clone());
+        let pending = self.share_audits.get_mut(&key)?.remove(idx)?;
+        if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
+            self.share_audits.remove(&key);
+        }
+        let static_kind = if kind_key == "selection" {
+            "selection"
+        } else {
+            "clipboard"
+        };
+        Some((static_kind, pending.audit))
     }
 
     pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<ShareAudit> {
@@ -359,13 +390,13 @@ impl TurnTracker {
 
     pub(super) fn clear_pending_share_audits_for_thread(&mut self, thread_id: &str) {
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
-        self.known_non_share_acts.retain(|(tid, _)| tid != thread_id);
+        self.known_non_share_acts.retain(|(tid, _), _| tid != thread_id);
     }
 
     pub(super) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
         self.share_act_calls.retain(|(tid, _), _| tid != thread_id);
-        self.known_non_share_acts.retain(|(tid, _)| tid != thread_id);
+        self.known_non_share_acts.retain(|(tid, _), _| tid != thread_id);
     }
 
     pub(super) fn has_pending_steer(&self, thread_id: &str) -> bool {
@@ -1406,7 +1437,7 @@ impl Service {
 }
 
 fn bounded_share_fingerprint(trimmed: &str) -> String {
-    const MAX_FINGERPRINT_BYTES: usize = 256;
+    const MAX_FINGERPRINT_BYTES: usize = 4096;
     if trimmed.len() <= MAX_FINGERPRINT_BYTES {
         return trimmed.to_string();
     }
@@ -1415,4 +1446,41 @@ fn bounded_share_fingerprint(trimmed: &str) -> String {
         end -= 1;
     }
     trimmed[..end].to_string()
+}
+
+/// Checks whether a tool's `raw_detail` echoes a pending Share payload:
+/// matches exact text, full/prefix substrings (`>= 12` bytes, failing safe on
+/// echoes), JSON-escaped multi-line echoes, first-line echoes (`>= 12` bytes),
+/// and short wrapped payloads (`< 12` bytes) on non-shell/non-edit tools.
+fn payload_matches_fingerprint(haystack: &str, fp: &str, allow_short_wrapped: bool) -> bool {
+    if haystack == fp {
+        return true;
+    }
+    if fp.len() >= 12 && haystack.contains(fp) {
+        return true;
+    }
+    // Truncated prefix of a longer clipboard payload reported by a harness.
+    if haystack.len() >= 12 && fp.starts_with(haystack) {
+        return true;
+    }
+    // First line of a multi-line payload (when long enough to avoid false hits).
+    if let Some(first_line) = fp.lines().next().map(str::trim)
+        && first_line.len() >= 12
+        && haystack.contains(first_line)
+    {
+        return true;
+    }
+    // JSON-escaped echo (e.g. newlines escaped as `\n` inside `rawOutput`).
+    if let Ok(quoted) = serde_json::to_string(fp) {
+        let escaped = quoted.trim_matches('"');
+        if haystack == escaped || (escaped.len() >= 12 && haystack.contains(escaped)) {
+            return true;
+        }
+    }
+    // Short payload (`< 12` bytes) wrapped in JSON/quotes/boilerplate on a
+    // read/other/fetch tool while a Share audit is pending.
+    if allow_short_wrapped && fp.len() < 12 && haystack.len() <= fp.len() + 96 && haystack.contains(fp) {
+        return true;
+    }
+    false
 }

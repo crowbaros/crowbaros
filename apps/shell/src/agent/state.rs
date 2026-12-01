@@ -1323,6 +1323,9 @@ impl AgentState {
                 true
             }
             AgentEvent::Error { code, message, request } => {
+                // Request-correlated `answer-share` errors intentionally return
+                // early without clearing unrelated `loading`/`sending` flags or
+                // other in-flight cards' `sending` state.
                 if let Some(req_id) = request.as_deref() {
                     let card_error = if code == "no-request" {
                         "That request no longer waits for an answer.".to_string()
