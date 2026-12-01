@@ -7,7 +7,7 @@
 use gpui::{prelude::*, *};
 
 use super::{
-    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, controls_on_display, should_answer_with_alt_digit,
+    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, controls_on_display, place, should_answer_with_alt_digit,
     should_take_composer_enter,
     style::{self, Layout},
     tracked,
@@ -2099,6 +2099,7 @@ impl AgentSurface {
                 })),
             );
         }
+        let popped = self.popped;
         if view == View::Thread && state.thread.is_some() {
             bar = bar.child(
                 div()
@@ -2110,6 +2111,25 @@ impl AgentSurface {
             );
         }
         bar.child(
+            style::icon_button(
+                "agent-pop-out",
+                if popped { "dock-right" } else { "pop-out" },
+                if popped {
+                    "Back to the drawer (Ctrl+O)"
+                } else {
+                    "Pop out into a window (Ctrl+O)"
+                },
+                !controller.project_form_open,
+                p,
+            )
+            .child(tracked(
+                &self.frame,
+                if popped { "dock".into() } else { "pop-out".into() },
+                false,
+            ))
+            .on_click(cx.listener(move |this, _, w, cx| this.move_to(!popped, w, cx))),
+        )
+        .child(
             style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
                 .child(tracked(&self.frame, "close".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
@@ -2594,6 +2614,45 @@ impl AgentSurface {
                         ),
                 ),
         )
+    }
+
+    /// The edge the person drags to make the drawer wider or narrower.
+    fn resize_handle(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let grabbed = self.resize_grab.is_some();
+        div()
+            .id("agent-resize")
+            .group("agent-resize")
+            .absolute()
+            .top_0()
+            .left_0()
+            .h_full()
+            .w(px(8.))
+            .cursor_col_resize()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(40.))
+                    .rounded_full()
+                    .bg(rgb(if grabbed { p.accent } else { p.line }))
+                    .group_hover("agent-resize", move |s| s.bg(rgb(p.accent))),
+            )
+            .child(tracked(&self.frame, "resize".into(), false))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        this.resize_grab = None;
+                        this.set_width(place::agent_surface_width(this.display_width), w, cx);
+                        this.keep_width(cx);
+                    } else {
+                        this.resize_grab = Some((event.position.x, w.viewport_size().width.into()));
+                    }
+                    cx.notify();
+                }),
+            )
     }
 }
 
@@ -3218,6 +3277,8 @@ impl Render for AgentSurface {
             })
         };
         let composer_focused = self.input.focus_handle(cx).is_focused(window);
+        let resizing = self.resize_grab.is_some();
+        let this = cx.entity().downgrade();
 
         let main = div()
             .flex_1()
@@ -3367,7 +3428,20 @@ impl Render for AgentSurface {
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
-
+                let modifiers = &event.keystroke.modifiers;
+                if modifiers.control && modifiers.alt && matches!(key, "left" | "right") {
+                    cx.stop_propagation();
+                    let step = if key == "left" { place::STEP } else { -place::STEP };
+                    let width: f32 = w.viewport_size().width.into();
+                    this.set_width(width + step, w, cx);
+                    this.keep_width(cx);
+                    return;
+                }
+                if modifiers.control && !modifiers.alt && !modifiers.shift && key == "o" {
+                    cx.stop_propagation();
+                    this.move_to(!this.popped, w, cx);
+                    return;
+                }
                 let (needs_choice, form_open, list_view, confirm_delete) = {
                     let a = &this.model.read(cx).agent;
                     (
@@ -3435,16 +3509,46 @@ impl Render for AgentSurface {
             .text_size(px(style::UI))
             .text_color(rgb(p.text))
             .bg(rgb(p.canvas))
-            .border_l_1()
-            .border_color(rgb(p.line))
+            .when(!self.popped, |root| root.border_l_1().border_color(rgb(p.line)))
             .when(split, |root| {
                 root.child(self.sidebar(&controller, mark(), p, window, cx))
             })
             .child(main)
+            .when(!self.popped, |root| root.child(self.resize_handle(p, cx)))
+            .when(resizing, |root| {
+                // While the edge is held, the pointer is followed wherever it
+                // goes on the display, not only over the edge.
+                root.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            let moved = this.clone();
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    let _ = moved.update(cx, |this, cx| {
+                                        this.drag_width(event.position.x, event.pressed_button, window, cx)
+                                    });
+                                }
+                            });
+                            let released = this.clone();
+                            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    let _ = released.update(cx, |this, cx| this.end_resize(cx));
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_0(),
+                )
+            })
             .child({
                 let frame = self.frame.clone();
                 let left = self.left;
-                let output = Some(self.output.clone());
+                let output = (!self.popped).then(|| self.output.clone());
+                let popped = self.popped;
                 let list = controller.list_snapshot.clone();
                 canvas(
                     move |_, _, _| {
@@ -3452,7 +3556,7 @@ impl Render for AgentSurface {
                         if let Ok(mut view) = agent_view.lock() {
                             view.controls = controls;
                             view.drawer_output = output;
-
+                            view.popped_out = popped;
                             view.list = list;
                             view.draft = draft;
                         }

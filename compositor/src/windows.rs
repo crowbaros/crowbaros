@@ -197,6 +197,7 @@ impl State {
         self.update_outputs_of(surface);
         self.queue_redraw_for(surface);
         self.focus_new_window(surface);
+        self.window_shown(surface);
         // A new window that did not get the keyboard wants attention until
         // it has it.
         let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus)) == Some(surface);

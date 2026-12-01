@@ -66,6 +66,8 @@ Nothing else is installed.
    The Agent's surface is a drawer. It lists the threads and shows the one in
    front, and where a thread has subagents the person can look into each.
    Pinned, the drawer stays, and the windows are laid out beside it.
+   The person can drag the drawer wider or narrower, and pop it out into a
+   window of its own, laid out with their other windows.
    A person starts a thread from the drawer, from a terminal, from a
    schedule, or from a thing on the desktop: a window, a file, or a
    selection.

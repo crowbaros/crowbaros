@@ -1,16 +1,22 @@
 //! The Agent's surface and the summon gesture (ADR 0035).
 //!
 //! The Agent's surface is the shell's drawer: its layer surface whose
-//! namespace is [`AGENT_NAMESPACE`]. The shell draws it and holds its state:
-//! whether it is up. The compositor owns the gesture that summons it,
-//! Super+Space, which no client hears, and tells the shell of each one. The
-//! shell then shows the surface, puts it away, or moves the keyboard, by
-//! asking (see `control.rs`).
+//! namespace is [`AGENT_NAMESPACE`]. The person can pop it out of the drawer,
+//! and it is then a window of the shell's whose app ID is [`AGENT_APP_ID`],
+//! laid out with the person's other windows. The shell draws it and holds
+//! its state: whether it is up, and which of the two it is. The compositor
+//! owns the gesture that summons it, Super+Space, which no client hears, and
+//! tells the shell of each one. The shell then shows the surface, puts it
+//! away, or moves the keyboard, by asking (see `control.rs`).
 
-use crate::{State, json::quote, log, surface::SurfaceId};
+use crate::{State, identity::Identity, json::quote, log, surface::SurfaceId};
 
 /// The namespace of the shell's layer surface that is the Agent's surface.
 pub const AGENT_NAMESPACE: &str = "crowbaros-agent";
+
+/// The app ID of the shell's window that is the Agent's surface, popped out
+/// of the drawer. An app's window with this app ID is an app's window.
+pub const AGENT_APP_ID: &str = "com.crowbaros.Agent";
 
 /// The namespace of the shell's floating Agent mark overlay over a fullscreen
 /// window.
@@ -95,6 +101,9 @@ impl State {
             return Err("the desktop is locked".into());
         }
         match self.agent_surface() {
+            // As a window it may be under others, or on a workspace that
+            // does not show: it comes forward as any window asked for does.
+            Some(surface) if self.is_agent_window(surface) => self.focus_window(surface),
             Some(surface) => self.set_keyboard_focus(Some(surface)),
             None => self.agent.wants_keyboard = true,
         }
@@ -172,12 +181,45 @@ impl State {
         }
     }
 
-    /// The Agent's surface, while it is shown.
+    /// The Agent's surface, while it is shown: the drawer, or the window it
+    /// was popped out into.
     pub(crate) fn agent_surface(&self) -> Option<SurfaceId> {
         self.mapped_layers()
             .filter(|layer| layer.namespace == AGENT_NAMESPACE)
             .last()
             .map(|layer| layer.surface)
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .rev()
+                    .map(|window| window.surface)
+                    .find(|surface| self.is_agent_window(*surface))
+            })
+    }
+
+    /// Whether a window is the Agent's surface: the shell's own, with the
+    /// Agent's app ID. An app cannot make one, whatever it calls its window.
+    pub(crate) fn is_agent_window(&self, surface: SurfaceId) -> bool {
+        let from_shell = self
+            .surfaces
+            .get(&surface)
+            .and_then(|surface| self.clients.get(&surface.client))
+            .is_some_and(|client| matches!(client.identity, Identity::Shell));
+        from_shell
+            && self
+                .xdg
+                .get(&surface)
+                .is_some_and(|xdg| xdg.mapped && xdg.toplevel.app_id == AGENT_APP_ID)
+            && self.windows.iter().any(|window| window.surface == surface)
+    }
+
+    /// A window was shown. If it is the Agent's surface it has the keyboard
+    /// by now, as a new window does, so nothing waits to give it one.
+    pub(crate) fn window_shown(&mut self, surface: SurfaceId) {
+        if self.is_agent_window(surface) {
+            self.agent.wants_keyboard = false;
+            log::info!("agent surface shown as a window");
+        }
     }
 
     /// Whether the keyboard is in the Agent's surface.

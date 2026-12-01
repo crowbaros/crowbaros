@@ -4,7 +4,7 @@
 
 use std::{io::Write, time::Duration};
 
-use crowbar_compositor::agent::{AGENT_NAMESPACE, MARK_NAMESPACE};
+use crowbar_compositor::agent::{AGENT_APP_ID, AGENT_NAMESPACE, MARK_NAMESPACE};
 use crowbar_probe::{KeyEvent, LayerRequest};
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
     anchor::{BOTTOM, RIGHT, TOP},
@@ -173,6 +173,49 @@ fn the_harness_snapshot_keeps_the_active_window_while_the_agents_surface_has_the
     assert!(
         agent_snap.contains(&format!(r#""active":"{active_id}""#)),
         "expected {active_id} to stay active while the drawer has focus: {agent_snap}"
+    );
+}
+
+/// Popped out into a window, the Agent's surface is still no part of the
+/// desktop context: the Harness's snapshot names the window that had the
+/// keyboard before it, and leaves the Agent's window out of the list. An
+/// app's window with the same app ID is listed like any other.
+#[test]
+fn the_harness_snapshot_leaves_out_the_agents_window_and_keeps_the_window_before_it_active() {
+    let compositor = Compositor::start();
+    let mut agent = agent_connect(&compositor);
+
+    let _foot = open_window(&compositor, "foot", "work-terminal");
+    let before = agent.ask(r#"{"op":"snapshot"}"#);
+    let active_id = before
+        .split(r#""active":""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("foot should be active before the Agent's window opens")
+        .to_string();
+
+    let mut shell = compositor.shell();
+    let _window = shell
+        .open_toplevel("Agent", AGENT_APP_ID, (300, 200), 0xff10_2030)
+        .unwrap();
+    shell.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(
+        snap.contains(&format!(r#""active":"{active_id}""#)),
+        "expected {active_id} to stay active while the Agent's window has the keyboard: {snap}"
+    );
+    assert!(
+        !snap.contains(AGENT_APP_ID),
+        "the Agent's window is in the context: {snap}"
+    );
+    assert!(snap.contains(r#""app_id":"foot""#), "{snap}");
+
+    let _imposter = open_window(&compositor, AGENT_APP_ID, "not the Agent");
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(
+        snap.contains(r#""title":"not the Agent""#),
+        "an app's window was left out of the context: {snap}"
     );
 }
 

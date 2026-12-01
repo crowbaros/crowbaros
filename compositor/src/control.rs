@@ -374,6 +374,8 @@ impl State {
         let windows: Vec<String> = self
             .windows
             .iter()
+            // The Agent's own surface is no part of what the person works on.
+            .filter(|window| !self.is_agent_window(window.surface))
             .map(|window| {
                 let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
                 format!(

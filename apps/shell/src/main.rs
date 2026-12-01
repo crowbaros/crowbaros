@@ -323,6 +323,11 @@ fn main() -> anyhow::Result<()> {
             )
         });
 
+        model.update(cx, |m, _| {
+            m.drawer_place_file = drawer::place_path();
+            m.drawer_place = drawer::read_place(m.drawer_place_file.as_deref());
+        });
+
         cx.open_window(
             layer(
                 "wallpaper",
