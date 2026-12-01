@@ -1,6 +1,6 @@
 # The shell's window with the Agent's app ID is the Agent's surface
 
-**Status:** proposed on November 30, 2026, by Jim Martin. It adds to [ADR 0032](0032-fulcrum-serves-the-shell-and-the-persons-apps.md).
+**Status:** accepted on December 1, 2026, by Jim Martin. Proposed on November 30 by Jim Martin. It adds to [ADR 0032](0032-fulcrum-serves-the-shell-and-the-persons-apps.md).
 
 [ADR 0032](0032-fulcrum-serves-the-shell-and-the-persons-apps.md) settled what Fulcrum offers the shell. Part of that is the Agent's surface: the shell draws it as a layer surface, the drawer, on its trusted socket. Fulcrum takes the summon gesture and tells the shell, gives the surface the keyboard when the shell asks with `focus_agent`, and leaves the surface out of the desktop context a turn is sent.
 
