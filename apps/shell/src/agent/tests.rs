@@ -4576,6 +4576,7 @@ fn format_context_summary_renders_deltas_clearly() {
             }],
             retitled: vec![crowbar_ipc::protocol::RetitledWindow {
                 previous_title: "draft.md".into(),
+                previous_app_id: None,
                 window: win,
             }],
         })),
@@ -4589,4 +4590,28 @@ fn format_context_summary_renders_deltas_clearly() {
         lines[4],
         "Retitled: [0x3] \"draft.md\" → \"notes.md\" (com.crowbaros.Editor)"
     );
+
+    // TurnContext event updates the existing turn's context once dispatched.
+    let mut state = AgentState::new(true);
+    state.thread = Some("t-ctx".into());
+    assert!(state.apply(
+        AgentEvent::Message {
+            thread: "t-ctx".into(),
+            turn: 1,
+            text: "hello".into(),
+            context: None,
+            from_harness: false,
+        },
+        true,
+    ));
+    assert!(state.turns[0].context.is_none());
+    assert!(state.apply(
+        AgentEvent::TurnContext {
+            thread: "t-ctx".into(),
+            turn: 1,
+            context: ctx.clone(),
+        },
+        true,
+    ));
+    assert_eq!(state.turns[0].context.as_ref(), Some(&ctx));
 }

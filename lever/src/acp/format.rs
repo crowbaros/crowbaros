@@ -404,8 +404,40 @@ pub(super) fn tool_detail(
         return Some(parts.join("\n"));
     }
     raw_output
-        .and_then(value_to_detail)
+        .and_then(raw_output_to_detail)
         .or_else(|| raw_input.and_then(value_to_detail))
+}
+
+fn raw_output_to_detail(val: &Value) -> Option<String> {
+    if let Some(detail) = value_to_detail(val) {
+        return Some(detail);
+    }
+    let map = val.as_object()?;
+    if let Some(output) = map
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim_end)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(output.to_string());
+    }
+    if let Some(blocks) = map.get("content").and_then(Value::as_array) {
+        let parts: Vec<&str> = blocks
+            .iter()
+            .filter_map(|item| {
+                let obj = item.as_object()?;
+                if obj.get("type").and_then(Value::as_str) == Some("text") {
+                    obj.get("text").and_then(Value::as_str).filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !parts.is_empty() {
+            return Some(parts.join("\n"));
+        }
+    }
+    None
 }
 
 fn truncate_detail_lines(text: &str) -> String {

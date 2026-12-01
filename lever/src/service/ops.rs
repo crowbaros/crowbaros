@@ -25,8 +25,8 @@ pub(super) struct AmbientContext {
     pub(super) record: Option<Value>,
     /// Fenced `<desktop-context>` prompt block (`None` when unchanged or omitted).
     pub(super) prompt: Option<String>,
-    /// Full snapshot to cache in `last_sent_desktop_context` once dispatched/taken.
-    pub(super) snapshot: Option<fulcrum::DesktopContext>,
+    /// Sequenced snapshot to cache in `last_sent_desktop_context` once dispatched/taken.
+    pub(super) snapshot: Option<(u64, fulcrum::DesktopContext)>,
 }
 
 /// Validated fields from a `send` request.
@@ -85,7 +85,7 @@ impl Service {
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
         outcome.broadcasts.extend(self.drain_queues(log));
         // An answer can free a prompt that waited on it.
-        self.send_held_prompts();
+        outcome.broadcasts.extend(self.send_held_prompts(log));
         // An answer or a Stop can leave the harness with nothing to do.
         self.refresh_idle_timer();
         outcome.broadcasts.extend(self.turns.activity_changed());
@@ -518,19 +518,6 @@ impl Service {
             return outcome;
         }
 
-        let live_session = if !target.new_thread
-            && !target.needs_handoff
-            && !self.turns.pending_session_resets.contains_key(&target.thread_id)
-        {
-            self.harness
-                .as_ref()
-                .and_then(|h| h.session_for_thread(&target.thread_id))
-                .map(str::to_string)
-        } else {
-            None
-        };
-        let ambient = self.ambient_desktop_context(is_person, &target.thread_id, live_session.as_deref());
-        let context_json = ambient.record.as_ref().map(Value::to_string);
         let now = unix_now();
         let title = initial_title(parsed.text);
 
@@ -557,11 +544,15 @@ impl Service {
                 return outcome;
             }
         }
+        // Start turns with `NULL` context; ambient desktop context is computed,
+        // saved, and published in `continue_turn` at the prompt dispatch
+        // boundary so turns stopped or failed before dispatch never record
+        // phantom context.
         let turn = match self.store.begin_turn(
             &target.thread_id,
             thread,
             parsed.text,
-            context_json.as_deref(),
+            None,
             parsed.requested_mode.filter(|_| !target.new_thread),
             now,
         ) {
@@ -578,15 +569,12 @@ impl Service {
             }
         };
 
-        let mut msg_event = json!({
+        let msg_event = json!({
             "event": "message",
             "thread": target.thread_id,
             "turn": turn,
             "text": parsed.text,
         });
-        if let Some(ctx) = ambient.record {
-            msg_event["context"] = ctx;
-        }
         if target.mode_changed {
             broadcasts.push(Broadcast {
                 thread_id: target.thread_id.clone(),
@@ -623,8 +611,7 @@ impl Service {
             WorkingTurn {
                 turn,
                 message: parsed.text.to_string(),
-                context_prompt: ambient.prompt,
-                ambient_snapshot: ambient.snapshot,
+                from_surface: !is_person,
                 handoff_prompt,
                 handoff_pending,
                 cwd: target.cwd,
@@ -652,7 +639,7 @@ impl Service {
         }
 
         if self.harness.as_ref().is_some_and(|h| h.is_initialized()) {
-            self.dispatch_turn(&target.thread_id);
+            broadcasts.extend(self.dispatch_turn(&target.thread_id, log));
         }
 
         RequestOutcome {
@@ -670,10 +657,10 @@ impl Service {
     /// Agent's surface: a lean baseline on the first turn of a harness session
     /// (or after a session reset, project handoff, harness restart, or Lever
     /// restart), a compact delta when workspace/active/windows changed, or
-    /// `(None, None, None)` when nothing changed, for terminal (`is_person`)
-    /// clients, or when Fulcrum is away.
+    /// empty when nothing changed, for terminal (`is_person`) clients, or when
+    /// Fulcrum is away.
     pub(super) fn ambient_desktop_context(
-        &self,
+        &mut self,
         is_person: bool,
         thread_id: &str,
         session_id: Option<&str>,
@@ -697,18 +684,20 @@ impl Service {
             }
             let prompt = fulcrum::format_desktop_context_delta(&snapshot, &delta);
             let record = fulcrum::delta_context_record(&snapshot, delta);
+            let seq = self.turns.next_desktop_context_seq();
             return AmbientContext {
                 record: serde_json::to_value(&record).ok(),
                 prompt: Some(prompt),
-                snapshot: Some(snapshot),
+                snapshot: Some((seq, snapshot)),
             };
         }
         let prompt = fulcrum::format_desktop_context(&snapshot);
         let record = snapshot.lean_baseline();
+        let seq = self.turns.next_desktop_context_seq();
         AmbientContext {
             record: serde_json::to_value(&record).ok(),
             prompt: Some(prompt),
-            snapshot: Some(snapshot),
+            snapshot: Some((seq, snapshot)),
         }
     }
 }

@@ -373,7 +373,7 @@ impl State {
         let active = self
             .window_for_desktop_context()
             .map_or_else(|| "null".to_string(), |root| quote(&window_id(root)));
-        let (px, py) = (self.pointer.0 as i32, self.pointer.1 as i32);
+        let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
         let pointer_display = self
             .outputs
             .iter()

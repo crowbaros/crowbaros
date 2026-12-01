@@ -121,6 +121,16 @@ impl Store {
         Ok(next as u64)
     }
 
+    pub fn set_turn_context(&self, thread_id: &str, turn_number: u64, context: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET context = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                params![context, thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not save turn context: {e}"))?;
+        Ok(())
+    }
+
     pub fn append_answer(&self, thread_id: &str, turn_number: u64, chunk: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(

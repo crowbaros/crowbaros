@@ -180,6 +180,7 @@ pub fn compute_delta(prev: &DesktopContext, curr: &DesktopContext) -> DesktopCon
                 if old.title != win.title || old.app_id != win.app_id {
                     retitled.push(RetitledWindow {
                         previous_title: old.title.clone(),
+                        previous_app_id: (old.app_id != win.app_id).then(|| old.app_id.clone()),
                         window: win.lean(),
                     });
                 }
@@ -318,8 +319,12 @@ pub fn format_desktop_context_delta(curr: &DesktopContext, delta: &DesktopContex
             };
             let id = escape_fence_label(&retitled.window.id);
             let app_id = escape_fence_label(&retitled.window.app_id);
+            let app_part = match &retitled.previous_app_id {
+                Some(prev_app) => format!("app_id: {} -> {app_id}", escape_fence_label(prev_app)),
+                None => format!("app_id: {app_id}"),
+            };
             lines.push(format!(
-                "- Workspace {}: \"{prev_display}\" -> \"{curr_display}\" (id: {id}, app_id: {app_id})",
+                "- Workspace {}: \"{prev_display}\" -> \"{curr_display}\" (id: {id}, {app_part})",
                 retitled.window.workspace
             ));
         }
@@ -351,7 +356,7 @@ pub fn format_desktop_context_json(ctx: &DesktopContext) -> String {
         "windows": ctx.windows.iter().map(encode_window).collect::<Vec<_>>(),
         "displays": ctx.displays,
     });
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+    payload.to_string()
 }
 
 /// Fetches a single desktop context snapshot from Fulcrum's agent socket within
@@ -552,6 +557,22 @@ mod tests {
             text.contains("Retitled:\n- Workspace 1: \"shell\" -> \"cargo test\" (id: 0x1, app_id: foot)"),
             "{text}"
         );
+
+        // App ID change alone still produces a delta preserving the previous app_id.
+        let mut app_changed = next.clone();
+        app_changed.windows[0].app_id = "org.foot.Terminal".into();
+        let app_delta = compute_delta(&next, &app_changed);
+        assert_eq!(app_delta.retitled.len(), 1);
+        assert_eq!(app_delta.retitled[0].previous_app_id.as_deref(), Some("foot"));
+        let app_text = format_desktop_context_delta(&app_changed, &app_delta);
+        assert!(app_text.contains("app_id: foot -> org.foot.Terminal"), "{app_text}");
+
+        // Full MCP JSON output is compact (single line, no pretty-print line bloat).
+        let mcp_json = format_desktop_context_json(&base);
+        assert!(!mcp_json.contains('\n'), "MCP JSON should be compact: {mcp_json}");
+        let parsed: DesktopContext = serde_json::from_str(&mcp_json).unwrap();
+        assert_eq!(parsed.pointer_display.as_deref(), Some("DP-1"));
+        assert_eq!(parsed.displays.len(), 1);
     }
 
     #[test]

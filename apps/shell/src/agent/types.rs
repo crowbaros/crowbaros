@@ -61,18 +61,19 @@ impl Act {
 
     /// Whether this act is an on-demand `desktop_context` MCP tool call.
     pub fn is_desktop_context(&self) -> bool {
-        if self.kind != "other" {
-            return false;
-        }
         let lower = self.title.trim().to_ascii_lowercase();
-        matches!(
+        let crowbar_qualified = matches!(
             lower.as_str(),
-            "desktop_context"
-                | "crowbar_desktop_context"
+            "crowbar_desktop_context"
                 | "crowbar/desktop_context"
                 | "crowbar:desktop_context"
                 | "mcp__crowbar__desktop_context"
-        )
+        ) || (lower.starts_with("crowbar") && lower.ends_with("desktop_context"));
+        match self.kind.as_str() {
+            "other" => lower == "desktop_context" || crowbar_qualified,
+            "read" => crowbar_qualified,
+            _ => false,
+        }
     }
 
     /// Kind column label shown in the turn's work list.
@@ -89,7 +90,8 @@ impl Act {
         if self.is_desktop_context() {
             match self.state {
                 ActState::Pending | ActState::Working => "Checking desktop context".to_string(),
-                ActState::Done | ActState::Failed => "Checked desktop context".to_string(),
+                ActState::Done => "Checked desktop context".to_string(),
+                ActState::Failed => "Check desktop context".to_string(),
             }
         } else {
             self.title.clone()
@@ -548,6 +550,11 @@ pub enum LeverMessage {
         context: Option<DesktopContext>,
         from_harness: bool,
     },
+    TurnContext {
+        thread: String,
+        turn: u64,
+        context: DesktopContext,
+    },
     Text {
         thread: String,
         turn: u64,
@@ -703,6 +710,11 @@ pub enum AgentEvent {
         context: Option<DesktopContext>,
         from_harness: bool,
     },
+    TurnContext {
+        thread: String,
+        turn: u64,
+        context: DesktopContext,
+    },
     Text {
         thread: String,
         turn: u64,
@@ -846,6 +858,9 @@ impl LeverMessage {
                 context,
                 from_harness,
             }),
+            LeverMessage::TurnContext { thread, turn, context } => {
+                Some(AgentEvent::TurnContext { thread, turn, context })
+            }
             LeverMessage::Text { thread, turn, text } => Some(AgentEvent::Text { thread, turn, text }),
             LeverMessage::Act { thread, turn, act } => Some(AgentEvent::Act { thread, turn, act }),
             LeverMessage::Note { thread, turn, note } => Some(AgentEvent::Note { thread, turn, note }),
@@ -1235,7 +1250,11 @@ pub fn format_context_summary(ctx: &DesktopContext) -> Vec<String> {
                     } else {
                         r.window.title.trim()
                     };
-                    format!("[{}] \"{prev}\" → \"{curr}\" ({})", r.window.id, r.window.app_id)
+                    let app = match &r.previous_app_id {
+                        Some(prev_app) => format!("{prev_app} → {}", r.window.app_id),
+                        None => r.window.app_id.clone(),
+                    };
+                    format!("[{}] \"{prev}\" → \"{curr}\" ({app})", r.window.id)
                 })
                 .collect();
             lines.push(format!("Retitled: {}", items.join(" · ")));

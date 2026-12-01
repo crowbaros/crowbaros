@@ -397,6 +397,7 @@ fn the_harness_snapshot_reports_pointer_display_and_enriched_window_fields() {
         "{snap}"
     );
     shell_control.send(r#"{"op":"unlock"}"#);
+    while shell_control.message() != r#"{"event":"unlocked"}"# {}
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
     assert!(snap.contains(r#""locked":false"#), "{snap}");
 

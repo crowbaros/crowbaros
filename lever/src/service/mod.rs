@@ -184,8 +184,10 @@ impl Service {
             self.trigger_discovery(log);
         }
         self.save_endings();
-        self.send_held_prompts();
-        let mut effects = Effects::default();
+        let mut effects = Effects {
+            broadcasts: self.send_held_prompts(log),
+            replies: Vec::new(),
+        };
         // A turn the harness began that it has said nothing in since the
         // person stopped it, with nothing of it still working, has stopped:
         // the harness need not be.
@@ -343,7 +345,7 @@ impl Service {
         self.in_harness_batch = false;
         // A request the harness withdrew, or a subagent's end, can free a
         // prompt that waited on it, as can the end of the batch.
-        self.send_held_prompts();
+        effects.broadcasts.extend(self.send_held_prompts(log));
         if self.harness_env_stale && !self.has_active_work() {
             self.stop_harness("after free hosted Models setting changed", log);
         } else if self.catalog.models_refresh_pending && !self.has_active_work() {

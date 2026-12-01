@@ -70,6 +70,8 @@ pub struct MovedWindow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetitledWindow {
     pub previous_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_app_id: Option<String>,
     pub window: DesktopWindow,
 }
 
@@ -117,7 +119,7 @@ impl DesktopContextDelta {
 pub struct DesktopContext {
     pub workspace: i32,
     pub active: Option<DesktopWindow>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer_display: Option<String>,
@@ -859,6 +861,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<String>,
     },
+    TurnContext {
+        thread: String,
+        turn: u64,
+        context: DesktopContext,
+    },
     Text {
         thread: String,
         turn: u64,
@@ -1402,6 +1409,7 @@ mod tests {
                 }],
                 retitled: vec![RetitledWindow {
                     previous_title: "old.rs".into(),
+                    previous_app_id: None,
                     window: lean.windows[0].clone(),
                 }],
             })),

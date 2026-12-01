@@ -93,8 +93,8 @@ fn rules_for_with_default(documents: &[Value], action: &str, default_effect: &st
     // characters and `?` any one.
     let named = |name: &str| matches_wildcard(action, name);
     let mut rules: Vec<(String, String)> = Vec::new();
-    for document in documents {
-        match document.get("permission") {
+    let mut collect_rules = |obj: &Value| {
+        match obj.get("permission") {
             Some(Value::String(all)) => rules.push(("*".to_string(), all.clone())),
             Some(Value::Object(by_name)) => {
                 for (_, rule) in by_name.iter().filter(|(name, _)| named(legacy_action(name))) {
@@ -111,18 +111,24 @@ fn rules_for_with_default(documents: &[Value], action: &str, default_effect: &st
             }
             _ => {}
         }
-        for rule in document
-            .get("permissions")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+        for rule in obj.get("permissions").and_then(Value::as_array).into_iter().flatten() {
             let field = |key: &str| rule.get(key).and_then(Value::as_str);
             if let (Some(action), Some(effect)) = (field("action"), field("effect"))
                 && named(action)
             {
                 rules.push((field("resource").unwrap_or("*").to_string(), effect.to_string()));
             }
+        }
+    };
+    for document in documents {
+        collect_rules(document);
+    }
+    // Preserve any explicit rules the person set directly on the Ask first
+    // agent (for example in `opencode.json` or `OPENCODE_CONFIG_CONTENT`),
+    // applying them after top-level rules just as OpenCode does.
+    for document in documents {
+        if let Some(agent_cfg) = document.get("agent").and_then(|a| a.get(ASK_FIRST_AGENT)) {
+            collect_rules(agent_cfg);
         }
     }
     // A pattern given again is where it was given last: that is the one
@@ -456,10 +462,19 @@ fn deny_ask_first_subagents(agents: &mut Map<String, Value>, name: &str) {
 /// the environment, keeping the other agents there, and touches no file in
 /// the person's home.
 pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> String {
-    let mut map = existing
-        .and_then(parse_jsonc)
+    let existing_doc = existing.and_then(parse_jsonc);
+    let mut map = existing_doc
+        .as_ref()
         .and_then(|val| val.as_object().cloned())
         .unwrap_or_default();
+    let effective_person: Vec<Value>;
+    let person_docs: &[Value] = match &existing_doc {
+        Some(doc) if person.last() != Some(doc) => {
+            effective_person = person.iter().cloned().chain(std::iter::once(doc.clone())).collect();
+            &effective_person
+        }
+        _ => person,
+    };
     map.insert("update".to_string(), json!("disable"));
     map.insert("default_agent".to_string(), json!(ASK_FIRST_AGENT));
     let mut agents = map.get("agent").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -468,7 +483,7 @@ pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> Stri
         json!({
             "mode": "primary",
             "description": "Asks before it runs a command or edits a file.",
-            "permission": ask_first_primary_permission(person),
+            "permission": ask_first_primary_permission(person_docs),
         }),
     );
     agents.insert(
@@ -476,7 +491,7 @@ pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> Stri
         json!({
             "mode": "subagent",
             "description": "General-purpose agent for researching complex questions and executing multi-step tasks.",
-            "permission": ask_first_general_subagent_permission(person),
+            "permission": ask_first_general_subagent_permission(person_docs),
         }),
     );
     agents.insert(
@@ -484,7 +499,7 @@ pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> Stri
         json!({
             "mode": "subagent",
             "description": "Fast agent specialized for exploring codebases.",
-            "permission": ask_first_explore_subagent_permission(person),
+            "permission": ask_first_explore_subagent_permission(person_docs),
         }),
     );
     deny_ask_first_subagents(&mut agents, "build");
@@ -1020,6 +1035,37 @@ mod tests {
         assert_eq!(
             ask_first_permission(&[deny_all_crowbar])["crowbar_desktop_context"],
             json!({ "*": "deny" })
+        );
+
+        // Explicit rules placed directly under `agent["crowbar-ask-first"]` in
+        // `OPENCODE_CONFIG_CONTENT` or user config also survive Lever's defaults.
+        let existing_agent_override = json!({
+            "agent": {
+                ASK_FIRST_AGENT: {
+                    "permission": {
+                        "crowbar_desktop_context": "deny"
+                    }
+                }
+            }
+        })
+        .to_string();
+        let cfg_with_override: Value =
+            serde_json::from_str(&opencode_config_content(Some(&existing_agent_override), &[])).unwrap();
+        assert_eq!(
+            cfg_with_override["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_desktop_context"],
+            json!({ "*": "deny" })
+        );
+        // Re-running `opencode_config_content` on its own output is idempotent.
+        let first_pass = opencode_config_content(None, &[]);
+        let second_pass = opencode_config_content(Some(&first_pass), &[]);
+        let second_cfg: Value = serde_json::from_str(&second_pass).unwrap();
+        assert_eq!(
+            second_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_desktop_context"],
+            json!({ "*": "allow" })
+        );
+        assert_eq!(
+            second_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_make_project"],
+            json!({ "*": "ask" })
         );
 
         let deny_pattern = json!({ "permissions": [

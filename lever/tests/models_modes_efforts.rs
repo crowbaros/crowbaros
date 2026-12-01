@@ -413,15 +413,23 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     let msg_ev = read_frame(&mut surface).unwrap();
     assert_eq!(msg_ev["event"], "message");
     assert_eq!(msg_ev["text"], "what is open?");
-    assert_eq!(msg_ev["context"]["workspace"], 2);
-    assert_eq!(msg_ev["context"]["active"]["id"], "0x2");
-    assert_eq!(msg_ev["context"]["active"]["app_id"], "foot");
-    assert_eq!(msg_ev["context"]["active"]["title"], "terminal");
     assert!(
-        msg_ev["context"].get("displays").is_none(),
-        "ambient push should omit displays: {msg_ev}"
+        msg_ev.get("context").is_none(),
+        "message event should not carry premature context before dispatch: {msg_ev}"
     );
     let evs = turn_events(&mut surface, &tid, 1);
+    let ctx_ev = evs
+        .iter()
+        .find(|ev| ev["event"] == "turn-context" && ev["turn"] == 1)
+        .expect("expected turn-context event on dispatch");
+    assert_eq!(ctx_ev["context"]["workspace"], 2);
+    assert_eq!(ctx_ev["context"]["active"]["id"], "0x2");
+    assert_eq!(ctx_ev["context"]["active"]["app_id"], "foot");
+    assert_eq!(ctx_ev["context"]["active"]["title"], "terminal");
+    assert!(
+        ctx_ev["context"].get("displays").is_none(),
+        "ambient push should omit displays: {ctx_ev}"
+    );
     assert_eq!(text_of(&evs), "seen");
     fulcrum_thread.join().unwrap();
 
@@ -476,6 +484,10 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
         "expected no context when Fulcrum is away: {msg_ev2}"
     );
     let evs2 = turn_events(&mut surface, &tid, 2);
+    assert!(
+        !evs2.iter().any(|ev| ev["event"] == "turn-context"),
+        "expected no turn-context when Fulcrum is away: {evs2:?}"
+    );
     assert_eq!(text_of(&evs2), "seen");
 
     let log_after_2 = &std::fs::read_to_string(&rpc_log).unwrap()[log_offset..];

@@ -42,11 +42,11 @@ pub(super) enum TurnDispatch {
 pub(super) struct WorkingTurn {
     pub(super) turn: u64,
     pub(super) message: String,
-    pub(super) context_prompt: Option<String>,
-    /// Enriched Fulcrum snapshot represented by `context_prompt`; recorded in
-    /// `TurnTracker::last_sent_desktop_context` once `send_prompt` actually
-    /// dispatches to the harness session.
-    pub(super) ambient_snapshot: Option<DesktopContext>,
+    /// Whether this turn came from the Agent's surface (as opposed to the
+    /// terminal `crowbar-agent` person socket). Ambient desktop context is
+    /// fetched and persisted at the `continue_turn` prompt dispatch boundary
+    /// for surface turns only.
+    pub(super) from_surface: bool,
     /// Bounded prior thread history handed to a fresh session when the thread
     /// moved to a new project folder. Kept apart from `context_prompt` so it
     /// is never recorded as desktop context.
@@ -111,9 +111,9 @@ pub(super) struct PendingSteer {
     pub(super) text: String,
     /// The desktop context delta it carries, as the record keeps it.
     pub(super) context: Option<Value>,
-    /// Snapshot to record in `last_sent_desktop_context` once the harness
-    /// confirms it took this steer.
-    pub(super) ambient_snapshot: Option<DesktopContext>,
+    /// Sequenced snapshot to record in `last_sent_desktop_context` once the
+    /// harness confirms it took this steer.
+    pub(super) ambient_snapshot: Option<(u64, DesktopContext)>,
     /// The person stopped its turn before the harness answered: a message
     /// the harness did not take is dropped, not queued.
     pub(super) stopped: bool,
@@ -173,10 +173,17 @@ pub(super) struct TurnTracker {
     /// thread is free: its turn ended done or failed, or the person sent
     /// another message.
     pub(super) drain_wanted: HashSet<String>,
-    /// Last desktop context snapshot sent to (or pulled via MCP by) each active
-    /// harness session `(thread_id, harness_session_id)`. Cleared in memory on
-    /// harness stop/restart, session detach/reset, or thread deletion.
-    pub(super) last_sent_desktop_context: HashMap<(String, String), DesktopContext>,
+    /// Last confirmed desktop context snapshot (with its monotonic sequence
+    /// number) sent to or pulled via MCP by each active harness session
+    /// `(thread_id, harness_session_id)`. Cleared in memory on harness
+    /// stop/restart, session detach/reset, failed/stopped turn, or deletion.
+    pub(super) last_sent_desktop_context: HashMap<(String, String), (u64, DesktopContext)>,
+    /// Monotonic sequence counter ordering desktop context snapshots across
+    /// turns, steers, MCP pulls, and invalidations.
+    pub(super) desktop_context_seq: u64,
+    /// Minimum sequence accepted for a thread after an invalidation so an
+    /// older in-flight steer cannot reinstate a forgotten baseline.
+    pub(super) desktop_context_floor: HashMap<String, u64>,
     /// Threads whose next queued message Lever could not begin, logged once.
     pub(super) drain_stuck: HashSet<String>,
     /// Threads that had a subagent in the harness now running: what their
@@ -248,32 +255,48 @@ impl TurnTracker {
     pub(super) fn clear_harness_ephemeral(&mut self) {
         self.pending_session_resets.clear();
         self.last_sent_desktop_context.clear();
+        self.desktop_context_floor.clear();
         self.subagent_threads.clear();
         self.held_stops.clear();
         self.harness_children.clear();
     }
 
-    pub(super) fn last_desktop_context(&self, thread_id: &str, session_id: &str) -> Option<&DesktopContext> {
-        // Account for any in-flight steer carrying a newer desktop snapshot on
-        // the same session so back-to-back steers compute deltas in order.
-        if let Some(pending) = self
-            .pending_steers
-            .iter()
-            .rev()
-            .find(|p| p.thread_id == thread_id && p.session_id == session_id && p.ambient_snapshot.is_some())
-        {
-            return pending.ambient_snapshot.as_ref();
-        }
-        self.last_sent_desktop_context
-            .get(&(thread_id.to_string(), session_id.to_string()))
+    pub(super) fn next_desktop_context_seq(&mut self) -> u64 {
+        self.desktop_context_seq += 1;
+        self.desktop_context_seq
     }
 
-    pub(super) fn remember_desktop_context(&mut self, thread_id: &str, session_id: &str, snapshot: DesktopContext) {
+    pub(super) fn last_desktop_context(&self, thread_id: &str, session_id: &str) -> Option<&DesktopContext> {
         self.last_sent_desktop_context
-            .insert((thread_id.to_string(), session_id.to_string()), snapshot);
+            .get(&(thread_id.to_string(), session_id.to_string()))
+            .map(|(_, snapshot)| snapshot)
+    }
+
+    pub(super) fn remember_desktop_context(
+        &mut self,
+        thread_id: &str,
+        session_id: &str,
+        seq: u64,
+        snapshot: DesktopContext,
+    ) {
+        let floor = self.desktop_context_floor.get(thread_id).copied().unwrap_or(0);
+        if seq < floor {
+            return;
+        }
+        let key = (thread_id.to_string(), session_id.to_string());
+        if self
+            .last_sent_desktop_context
+            .get(&key)
+            .is_some_and(|(existing_seq, _)| *existing_seq > seq)
+        {
+            return;
+        }
+        self.last_sent_desktop_context.insert(key, (seq, snapshot));
     }
 
     pub(super) fn forget_desktop_context(&mut self, thread_id: &str) {
+        let floor = self.next_desktop_context_seq();
+        self.desktop_context_floor.insert(thread_id.to_string(), floor);
         self.last_sent_desktop_context.retain(|(tid, _), _| tid != thread_id);
     }
 
@@ -644,7 +667,7 @@ impl Service {
         }
     }
 
-    pub(super) fn dispatch_turn(&mut self, thread_id: &str) {
+    pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         // Defensive guard: `send_message` flushes any idle pre-move session
         // reset before inserting the new turn, and `session_change_pending`
         // prevents starting a turn while pre-move subagents/requests/steers
@@ -673,29 +696,30 @@ impl Service {
             .is_some();
         if has_session {
             let Some(harness) = self.harness.as_mut() else {
-                return;
+                return Vec::new();
             };
             let Some(active) = self.turns.working_turns.get_mut(thread_id) else {
-                return;
+                return Vec::new();
             };
             let Some(session_id) = harness.session_for_thread(thread_id).map(str::to_string) else {
-                return;
+                return Vec::new();
             };
             if let Some(model) = active.desired_model.clone()
                 && harness.session_current_model(&session_id) != Some(model.as_str())
             {
                 harness.set_session_model(thread_id, Some(active.turn), &session_id, &model);
                 active.dispatch = TurnDispatch::WaitingForModel;
+                Vec::new()
             } else {
-                self.continue_turn(thread_id);
+                self.continue_turn(thread_id, log)
             }
         } else {
             let mcp_servers = self.mcp_servers_for_thread(thread_id);
             let Some(harness) = self.harness.as_mut() else {
-                return;
+                return Vec::new();
             };
             let Some(active) = self.turns.working_turns.get_mut(thread_id) else {
-                return;
+                return Vec::new();
             };
             // A harness that was started again has seen none of this
             // thread's acts or subagents, and may still name them.
@@ -713,70 +737,113 @@ impl Service {
                 active.existing_session_id.as_deref(),
                 &mcp_servers,
             );
+            Vec::new()
         }
     }
 
     /// A turn whose session has its Model: the session is set to the
     /// thread's mode, when the harness has modes and it is in another, and
     /// then the prompt is sent.
-    pub(super) fn continue_turn(&mut self, thread_id: &str) {
+    pub(super) fn continue_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         let holds_prompt = self.holds_prompt_during_subagent_request();
         let has_subagent_wait = self.turns.has_waiting_subagent_request(thread_id);
         let in_batch = self.in_harness_batch;
-        let Some(harness) = self.harness.as_mut() else {
-            return;
+        let Some(session_id) = self
+            .harness
+            .as_ref()
+            .and_then(|h| h.session_for_thread(thread_id))
+            .map(str::to_string)
+        else {
+            return Vec::new();
         };
-        let Some(active) = self.turns.working_turns.get_mut(thread_id) else {
-            return;
-        };
-        let Some(session_id) = harness.session_for_thread(thread_id).map(str::to_string) else {
-            return;
+        let (turn, from_surface, message, handoff_prompt, desired_effort, mode) = {
+            let Some(active) = self.turns.working_turns.get(thread_id) else {
+                return Vec::new();
+            };
+            (
+                active.turn,
+                active.from_surface,
+                active.message.clone(),
+                active.handoff_prompt.clone(),
+                active.desired_effort.clone(),
+                active.mode.clone(),
+            )
         };
         // The thread's effort, where the session's Model offers it and the
         // session is at another. One the Model does not offer is not asked.
-        let effort = active.desired_effort.as_deref().filter(|wanted| {
-            harness
-                .session_effort(&session_id)
+        let effort = desired_effort.as_deref().filter(|wanted| {
+            self.harness
+                .as_ref()
+                .and_then(|h| h.session_effort(&session_id))
                 .is_some_and(|selector| selector.offers(wanted) && selector.current != *wanted)
         });
         if let Some(effort) = effort {
-            harness.set_session_effort(thread_id, active.turn, &session_id, effort);
-            active.dispatch = TurnDispatch::WaitingForEffort;
-            return;
+            if let Some(harness) = self.harness.as_mut() {
+                harness.set_session_effort(thread_id, turn, &session_id, effort);
+            }
+            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                active.dispatch = TurnDispatch::WaitingForEffort;
+            }
+            return Vec::new();
         }
-        if harness.capabilities().supports_modes
-            && harness.session_current_mode(&session_id) != Some(active.mode.as_str())
-        {
-            harness.set_session_mode(thread_id, Some(active.turn), &session_id, &active.mode);
-            active.dispatch = TurnDispatch::WaitingForMode;
-        } else if holds_prompt && (in_batch || has_subagent_wait) {
+        let needs_mode = self.harness.as_ref().is_some_and(|h| {
+            h.capabilities().supports_modes && h.session_current_mode(&session_id) != Some(mode.as_str())
+        });
+        if needs_mode {
+            if let Some(harness) = self.harness.as_mut() {
+                harness.set_session_mode(thread_id, Some(turn), &session_id, &mode);
+            }
+            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                active.dispatch = TurnDispatch::WaitingForMode;
+            }
+            return Vec::new();
+        }
+        if holds_prompt && (in_batch || has_subagent_wait) {
             // Within a batch the harness sent, a subagent's request later in
             // it is not yet known: the prompt goes after the batch, once none
             // asks.
-            active.dispatch = TurnDispatch::WaitingForSubagentAnswer;
-        } else {
-            self.catalog.pending_effort_threads.remove(thread_id);
-            let combined_context = match (&active.handoff_prompt, &active.context_prompt) {
-                (Some(handoff), Some(ctx)) => Some(format!("{handoff}\n\n{ctx}")),
-                (Some(handoff), None) => Some(handoff.clone()),
-                (None, Some(ctx)) => Some(ctx.clone()),
-                (None, None) => None,
-            };
-            harness.send_prompt(
-                thread_id,
-                active.turn,
-                &session_id,
-                combined_context.as_deref(),
-                &active.message,
-            );
-            let ambient_snapshot = active.ambient_snapshot.take();
+            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                active.dispatch = TurnDispatch::WaitingForSubagentAnswer;
+            }
+            return Vec::new();
+        }
+
+        self.catalog.pending_effort_threads.remove(thread_id);
+        let ambient = self.ambient_desktop_context(!from_surface, thread_id, Some(&session_id));
+        let mut broadcasts = Vec::new();
+        if let Some(record) = ambient.record {
+            if let Err(err) = self.store.set_turn_context(thread_id, turn, &record.to_string()) {
+                self.could_not_save(thread_id, &err, log);
+            }
+            broadcasts.push(Broadcast {
+                thread_id: thread_id.to_string(),
+                message: json!({
+                    "event": "turn-context",
+                    "thread": thread_id,
+                    "turn": turn,
+                    "context": record,
+                }),
+            });
+        }
+        let combined_context = match (&handoff_prompt, &ambient.prompt) {
+            (Some(handoff), Some(ctx)) => Some(format!("{handoff}\n\n{ctx}")),
+            (Some(handoff), None) => Some(handoff.clone()),
+            (None, Some(ctx)) => Some(ctx.clone()),
+            (None, None) => None,
+        };
+        if let Some(harness) = self.harness.as_mut() {
+            harness.send_prompt(thread_id, turn, &session_id, combined_context.as_deref(), &message);
+        }
+        if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
             active.dispatch = TurnDispatch::PromptInFlight {
                 session_id: session_id.clone(),
             };
-            if let Some(snapshot) = ambient_snapshot {
-                self.turns.remember_desktop_context(thread_id, &session_id, snapshot);
-            }
         }
+        if let Some((seq, snapshot)) = ambient.snapshot {
+            self.turns
+                .remember_desktop_context(thread_id, &session_id, seq, snapshot);
+        }
+        broadcasts
     }
 
     /// Fails the working turn of a thread. A failure that comes for a turn
@@ -792,6 +859,7 @@ impl Service {
             return Vec::new();
         }
         self.turns.working_turns.remove(thread_id);
+        self.turns.forget_desktop_context(thread_id);
         self.end_turn(thread_id, turn, "failed", Some(message), log);
         self.refresh_idle_timer();
         vec![Broadcast {
@@ -829,7 +897,7 @@ impl Service {
 
     /// Sends the prompts that waited on a subagent's request, once no
     /// subagent of their thread asks.
-    pub(super) fn send_held_prompts(&mut self) {
+    pub(super) fn send_held_prompts(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let holds = self.holds_prompt_during_subagent_request();
         let ready: Vec<String> = self
             .turns
@@ -841,9 +909,11 @@ impl Service {
             })
             .map(|(tid, _)| tid.clone())
             .collect();
+        let mut broadcasts = Vec::new();
         for thread_id in ready {
-            self.continue_turn(&thread_id);
+            broadcasts.extend(self.continue_turn(&thread_id, log));
         }
+        broadcasts
     }
 
     pub(super) fn save_endings(&mut self) {
@@ -1049,8 +1119,7 @@ impl Service {
             WorkingTurn {
                 turn,
                 message: String::new(),
-                context_prompt: None,
-                ambient_snapshot: None,
+                from_surface: false,
                 handoff_prompt: None,
                 handoff_pending: false,
                 cwd: meta.cwd,

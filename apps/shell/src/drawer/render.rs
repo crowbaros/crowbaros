@@ -2030,6 +2030,46 @@ pub(crate) fn context_label(ctx: &agent::types::DesktopContext) -> String {
     }
 }
 
+/// All desktop context payloads pushed on this turn, in delivery order: the
+/// turn's initial context (if any) followed by each steer's context.
+pub(crate) fn turn_contexts(turn: &agent::Turn) -> Vec<(Option<usize>, &agent::types::DesktopContext)> {
+    let mut out = Vec::new();
+    if let Some(ctx) = turn.context.as_ref() {
+        out.push((None, ctx));
+    }
+    for (idx, steer) in turn.steered.iter().enumerate() {
+        if let Some(ctx) = steer.context.as_ref() {
+            out.push((Some(idx + 1), ctx));
+        }
+    }
+    out
+}
+
+/// Label for the turn work header's desktop context toggle across both initial
+/// turn context and any steer context payloads.
+pub(crate) fn turn_context_label(contexts: &[(Option<usize>, &agent::types::DesktopContext)]) -> Option<String> {
+    match contexts {
+        [] => None,
+        [(_, ctx)] => Some(context_label(ctx)),
+        many => {
+            if many.iter().all(|(_, ctx)| ctx.delta.is_some()) {
+                let total: usize = many
+                    .iter()
+                    .filter_map(|(_, ctx)| ctx.delta.as_deref())
+                    .map(|d| d.change_count())
+                    .sum();
+                Some(match total {
+                    0 => "Desktop updated".to_string(),
+                    1 => "Desktop · 1 change".to_string(),
+                    n => format!("Desktop · {n} changes"),
+                })
+            } else {
+                Some(format!("Desktop · {} updates", many.len()))
+            }
+        }
+    }
+}
+
 /// Whether a request's title says more than its path does. One that names
 /// the file again does not.
 pub(crate) fn title_adds_to_path(title: &str, path: Option<&str>) -> bool {
@@ -3422,17 +3462,10 @@ impl AgentSurface {
             n => Some(format!("{n} acts")),
         };
         let acts_open = working || controller.opened_turns.contains(&turn.turn);
-        let context_open = turn.context.is_some() && controller.expanded_context.contains(&turn.turn);
-        let context_toggle = turn.context.as_ref().map(|ctx| {
-            self.compact_toggle(
-                context_label(ctx),
-                context_open,
-                ThreadAction::Context(turn.turn),
-                p.muted,
-                p,
-                cx,
-            )
-        });
+        let contexts = turn_contexts(turn);
+        let context_open = !contexts.is_empty() && controller.expanded_context.contains(&turn.turn);
+        let context_toggle = turn_context_label(&contexts)
+            .map(|label| self.compact_toggle(label, context_open, ThreadAction::Context(turn.turn), p.muted, p, cx));
         let asks = turn
             .requests
             .iter()
@@ -3493,9 +3526,7 @@ impl AgentSurface {
             }
             turn_col = turn_col.child(header);
         }
-        if let Some(ctx) = &turn.context
-            && context_open
-        {
+        if !contexts.is_empty() && context_open {
             let mut lines = div()
                 .w_full()
                 .pl(px(12.))
@@ -3503,15 +3534,34 @@ impl AgentSurface {
                 .border_color(rgb(style::hairline(p)))
                 .flex()
                 .flex_col();
-            for line in agent::format_context_summary(ctx) {
-                lines = lines.child(
-                    div()
-                        .font_family("IBM Plex Mono")
-                        .text_size(px(style::META))
-                        .line_height(px(17.))
-                        .text_color(rgb(p.muted))
-                        .child(line),
-                );
+            let multiple = contexts.len() > 1;
+            let steer_count = turn.steered.len();
+            for (entry_ix, (steer_num, ctx)) in contexts.iter().enumerate() {
+                if multiple {
+                    let heading = match steer_num {
+                        None => "On send".to_string(),
+                        Some(_) if steer_count <= 1 => "On steer".to_string(),
+                        Some(n) => format!("Steer {n}"),
+                    };
+                    lines = lines.child(
+                        div()
+                            .when(entry_ix > 0, |d| d.pt(px(6.)))
+                            .text_size(px(style::META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.muted))
+                            .child(heading),
+                    );
+                }
+                for line in agent::format_context_summary(ctx) {
+                    lines = lines.child(
+                        div()
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(style::META))
+                            .line_height(px(17.))
+                            .text_color(rgb(p.muted))
+                            .child(line),
+                    );
+                }
             }
             turn_col = turn_col.child(lines);
         }
@@ -4850,6 +4900,88 @@ mod tests {
         };
         assert!(!shell_cmd.is_desktop_context());
         assert_eq!(shell_cmd.display_kind_label(), "Command");
+
+        // `kind == "read"` matches only `crowbar`-prefixed MCP names (not plain files),
+        // and failed desktop_context acts avoid past-tense "Checked".
+        let read_mcp = Act {
+            id: "a-mcp-read".into(),
+            kind: "read".into(),
+            title: "crowbar_desktop_context".into(),
+            state: ActState::Failed,
+            detail: Some("Desktop context is not available right now.".into()),
+        };
+        assert!(read_mcp.is_desktop_context());
+        assert_eq!(read_mcp.display_kind_label(), "Desktop");
+        assert_eq!(read_mcp.display_title(), "Check desktop context");
+
+        let plain_read = Act {
+            id: "a-plain-read".into(),
+            kind: "read".into(),
+            title: "desktop_context".into(),
+            state: ActState::Done,
+            detail: None,
+        };
+        assert!(!plain_read.is_desktop_context());
+    }
+
+    #[test]
+    fn turn_contexts_include_steer_deltas_in_delivery_order() {
+        let delta_ctx = DesktopContext {
+            workspace: 2,
+            active: None,
+            locked: false,
+            pointer_display: None,
+            windows: Vec::new(),
+            displays: Vec::new(),
+            delta: Some(Box::new(crowbar_ipc::protocol::DesktopContextDelta {
+                workspace_changed: Some((1, 2)),
+                ..Default::default()
+            })),
+        };
+        let mut turn = crate::agent::Turn {
+            turn: 2,
+            message: "continue".into(),
+            context: None,
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            subagents: Vec::new(),
+            mode: Some("ask-first".into()),
+            answer: "Working.".into(),
+            state: TurnState::Done,
+            started: Some(10),
+            ended: Some(20),
+            from_harness: false,
+            steered: vec![crate::agent::types::Steer {
+                text: "look at ws 2".into(),
+                at: 4,
+                context: Some(delta_ctx.clone()),
+            }],
+            queued: Vec::new(),
+        };
+        let steer_only = super::turn_contexts(&turn);
+        assert_eq!(steer_only.len(), 1);
+        assert_eq!(steer_only[0].0, Some(1));
+        assert_eq!(
+            super::turn_context_label(&steer_only).as_deref(),
+            Some("Desktop · 1 change")
+        );
+
+        // When both initial turn baseline and steer delta are present, both are listed in order.
+        turn.context = Some(DesktopContext {
+            workspace: 1,
+            active: None,
+            locked: false,
+            pointer_display: None,
+            windows: Vec::new(),
+            displays: Vec::new(),
+            delta: None,
+        });
+        let both = super::turn_contexts(&turn);
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].0, None);
+        assert_eq!(both[1].0, Some(1));
+        assert_eq!(super::turn_context_label(&both).as_deref(), Some("Desktop · 2 updates"));
     }
 
     #[test]

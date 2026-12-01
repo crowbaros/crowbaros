@@ -393,8 +393,12 @@ impl Service {
                 else {
                     return mcp_error("Desktop context is not available right now.");
                 };
-                if !is_subagent && let Some(sid) = caller_session_id.as_deref() {
-                    self.turns.remember_desktop_context(&thread_id, sid, snapshot.clone());
+                let can_remember =
+                    !is_subagent && (meta_session.is_some() || !self.turns.has_working_subagent(&thread_id));
+                if can_remember && let Some(sid) = caller_session_id.as_deref() {
+                    let seq = self.turns.next_desktop_context_seq();
+                    self.turns
+                        .remember_desktop_context(&thread_id, sid, seq, snapshot.clone());
                 }
                 RequestOutcome {
                     reply: Some(json!({

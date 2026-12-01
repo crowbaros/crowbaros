@@ -375,9 +375,9 @@ impl Service {
             store_failed(log, &err);
         }
         let thread_id = pending.thread_id;
-        if let Some(snapshot) = pending.ambient_snapshot {
+        if let Some((seq, snapshot)) = pending.ambient_snapshot {
             self.turns
-                .remember_desktop_context(&thread_id, &pending.session_id, snapshot);
+                .remember_desktop_context(&thread_id, &pending.session_id, seq, snapshot);
         }
         // The message still goes to who is watching. The turn's end says
         // that not all of it was saved.
