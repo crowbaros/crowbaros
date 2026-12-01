@@ -28,7 +28,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `request`, `list`, `empty`, `first-run`, `commands`,
+Its scenes are `thread`, `request`, `share`, `list`, `empty`, `first-run`, `commands`,
 `models`, `picker`, `trouble`, `failed`, `offline`, `project`, `delete`, and `long`.
 
 GPUI 0.2.2 uses the existing verified layer-shell backport, a patch with
@@ -166,6 +166,21 @@ historical behavior evidence, not a current Fedora workflow.
   summoned again and after the shell restarts, from `resume`. Stop shows
   while the thread works or a request of its waits, and withdraws it. A long
   change shows as Lever cut it, what it takes out and what it puts in.
+- The composer also includes a **Clipboard** Share control on both new and open
+  threads ([ADR 0044](../../docs/adr/0044-lever-sends-desktop-context-as-deltas-and-fulcrum-enforces-shares.md)):
+  **Share clipboard once** attaches the clipboard (and primary selection) to
+  the next message only, while **Allow clipboard for this thread** grants a
+  memory-only Allowance in Fulcrum and switches off in one click from its
+  active chip (`Clipboard · Allowed ×`). When the Agent calls `read_clipboard`
+  or `read_selection` without an active Share, an inline Share card appears in
+  the thread (**Share once**, **Allow for this thread**, **Not now**, also
+  keyboard-accessible with Tab/Enter and `Alt+1/2/3`); the shell grants to
+  Fulcrum over its trusted control channel before answering Lever. Turn-attached
+  Shares fold into the turn's work header (`Shared: Clipboard`) with metadata
+  only (never raw clipboard text), `read_clipboard`/`read_selection` pulls
+  render as readable acts, and the bar mark (and fullscreen `MarkOverlay`)
+  shows `Looking` while any thread holds a live Allowance and highlights on
+  each live take.
 - The person drives a thread from the drawer's message box, with slash
   commands. A `/` that begins the message lists them above the box, narrowed
   as the person
