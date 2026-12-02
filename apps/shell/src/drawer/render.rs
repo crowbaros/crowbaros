@@ -4472,9 +4472,11 @@ impl AgentSurface {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.))
+                    .gap_x(px(12.))
+                    .gap_y(px(4.))
                     .child(status)
                     .when_some(context_toggle, |row, ct| row.child(ct)),
             );
@@ -4485,9 +4487,11 @@ impl AgentSurface {
                 .border_b_1()
                 .border_color(rgb(style::hairline(p)))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.));
+                .gap_x(px(12.))
+                .gap_y(px(4.));
             if let Some(acts) = &acts {
                 let label = match (&turn.state, &elapsed) {
                     (agent::TurnState::Stopped, Some(elapsed)) => {
@@ -4496,7 +4500,7 @@ impl AgentSurface {
                     (_, Some(elapsed)) => format!("Worked for {elapsed}  ·  {acts}"),
                     (_, None) => acts.clone(),
                 };
-                header = header.child(div().flex_1().min_w_0().child(self.toggle(
+                header = header.child(div().flex_none().child(self.toggle(
                     label,
                     controller.opened_turns.contains(&turn.turn),
                     ThreadAction::Acts(turn.turn),
