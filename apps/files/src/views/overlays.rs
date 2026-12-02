@@ -5,7 +5,7 @@
 use crate::{
     FilesApp,
     assets::icon,
-    fs_model::{Entry, SortField, SortOrder},
+    fs_model::{Entry, SortField, SortOrder, archive::Action},
     state::{Overlay, QuickPreviewContent, ViewMode},
     theme::{FONT_MONO, Palette, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL},
 };
@@ -300,6 +300,8 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Conte
         let e_copy = entry.clone();
         let e_cut = entry.clone();
         let e_dup = entry.clone();
+        let e_compress = entry.clone();
+        let e_extract = entry.clone();
         let e_pin = entry.clone();
         let e_trash = entry.clone();
         menu = menu
@@ -342,6 +344,24 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Conte
                     this.duplicate_entry(e_dup.clone(), cx);
                 })),
             )
+            .when(Action::Extract.available(&entry), |menu| {
+                menu.child(row("ctx-extract", "Extract here", "Ctrl+Shift+E").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.dismiss_overlay(cx);
+                        this.archive_entry(Action::Extract, e_extract.clone(), cx);
+                    },
+                )))
+            })
+            .when(Action::Compress.available(&entry), |menu| {
+                menu.child(
+                    row("ctx-compress", "Compress to .tar.zst", "Ctrl+Shift+C").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.dismiss_overlay(cx);
+                            this.archive_entry(Action::Compress, e_compress.clone(), cx);
+                        },
+                    )),
+                )
+            })
             .when(ctrl.clipboard.is_some(), |d| {
                 d.child(
                     row("ctx-paste", "Paste here", "Ctrl+V").on_click(cx.listener(|this, _, _, cx| {
@@ -626,7 +646,7 @@ fn render_quick_preview(
 }
 
 fn render_help(p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
-    let shortcuts: [(&'static str, &'static str); 18] = [
+    let shortcuts = [
         ("Arrows, Enter", "Move and open"),
         ("Space", "Quick preview"),
         ("Backspace", "Parent folder"),
@@ -636,6 +656,8 @@ fn render_help(p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
         ("/", "Search here and below"),
         ("Ctrl+C / X / V", "Copy, cut, paste"),
         ("Ctrl+D", "Duplicate item"),
+        ("Ctrl+Shift+C / E", "Compress / Extract here"),
+        ("Ctrl+Esc", "Cancel archive operation"),
         ("F2", "Rename"),
         ("Delete / Shift+Del", "Trash / Delete permanently"),
         ("Ctrl+Shift+N", "New folder"),

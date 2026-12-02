@@ -38,6 +38,14 @@ demand.
   setuid and setgid, as `cp` does. Files does not copy pipes, sockets, or devices, and
   never reads them for a preview.
 
+- **Archives**: Use **Compress to .tar.zst** on a selected file or folder, or
+  **Extract here** on a `.tar`, `.tar.gz`, `.tgz`, or `.tar.zst` file.
+  Files selects the finished output beside its source. Extraction uses a new
+  folder and picks a free name if one already exists. Compression reports a
+  collision if the archive name is taken. Both operations show bytes processed
+  and a Cancel button. They handle regular files and folders and refuse links
+  and special files.
+
 ## Build and run on Void
 
 Files uses the shell's patched GPUI 0.2.2 (`apps/shell/gpui-source`) and the
@@ -70,6 +78,8 @@ target/release/crowbaros-files ~/Code
 | / | Search in current folder and below |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy, cut, paste |
 | Ctrl+D | Duplicate selected item |
+| Ctrl+Shift+C / Ctrl+Shift+E | Compress to .tar.zst / Extract here |
+| Ctrl+Esc | Cancel the running archive operation |
 | F2 | Rename |
 | Delete / Shift+Delete | Move to Trash / Delete permanently |
 | Ctrl+Shift+N | New folder |

@@ -661,6 +661,16 @@ pub fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesAp
             .text_size(px(TEXT_SUPPORTING))
             .text_color(rgb(p.muted))
             .when_some(ctrl.active_operation, |bar, operation| bar.child(operation))
+            .when_some(ctrl.archive_progress.as_ref(), |bar, progress| {
+                bar.child(fs_model::format_size(progress.bytes())).child(
+                    div()
+                        .id("cancel-archive")
+                        .cursor_pointer()
+                        .text_color(rgb(p.signal_fg()))
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, _, _| this.cancel_archive())),
+                )
+            })
             .when_some(notice, |bar, (msg, color)| {
                 bar.child(div().flex_1().text_color(rgb(color)).child(msg)).child(
                     div()

@@ -54,6 +54,9 @@ actions!(
         CutItem,
         PasteItem,
         DuplicateItem,
+        CompressItem,
+        ExtractItem,
+        CancelArchive,
         RenameItem,
         TrashItem,
         DeletePermanent,
@@ -996,6 +999,54 @@ impl FilesApp {
         }
     }
 
+    fn archive_selected(&mut self, action: fs_model::archive::Action, cx: &mut Context<Self>) {
+        if let Some(entry) = self.controller.pane().selected_entry().cloned() {
+            self.archive_entry(action, entry, cx);
+        }
+    }
+
+    fn archive_entry(&mut self, action: fs_model::archive::Action, entry: Entry, cx: &mut Context<Self>) {
+        if let Some(job) = self.controller.start_archive(action, entry) {
+            let progress = self.controller.archive_progress.as_ref().unwrap().clone();
+            self.spawn_mutation(job, cx);
+            cx.spawn(async move |this, cx| {
+                let mut previous = 0;
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(150))
+                        .await;
+                    let active = this.update(cx, |this, cx| {
+                        if !this
+                            .controller
+                            .archive_progress
+                            .as_ref()
+                            .is_some_and(|p| Arc::ptr_eq(p, &progress))
+                        {
+                            return false;
+                        }
+                        let current = progress.bytes();
+                        if current != previous {
+                            previous = current;
+                            cx.notify();
+                        }
+                        true
+                    });
+                    if !matches!(active, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn cancel_archive(&mut self) {
+        if let Some(progress) = &self.controller.archive_progress {
+            progress.cancel();
+        }
+    }
+
     pub(crate) fn duplicate_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
         if let Some(job) = self.controller.start_duplicate_entry(entry) {
             self.spawn_mutation(job, cx);
@@ -1092,6 +1143,15 @@ impl Render for FilesApp {
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(|this, _: &PasteItem, _, cx| this.paste_into_active(cx)))
             .on_action(cx.listener(Self::on_duplicate))
+            .on_action(cx.listener(|this, _: &CompressItem, _, cx| {
+                this.archive_selected(fs_model::archive::Action::Compress, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ExtractItem, _, cx| {
+                    this.archive_selected(fs_model::archive::Action::Extract, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CancelArchive, _, _| this.cancel_archive()))
             .on_action(cx.listener(Self::on_rename))
             .on_action(cx.listener(|this, _: &TrashItem, _, cx| this.trash_selected(cx)))
             .on_action(cx.listener(|this, _: &DeletePermanent, _, cx| {
@@ -1200,6 +1260,9 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-c", CopyItem, Some("FilesBrowser")),
         KeyBinding::new("ctrl-x", CutItem, Some("FilesBrowser")),
         KeyBinding::new("ctrl-v", PasteItem, Some("FilesBrowser")),
+        KeyBinding::new("ctrl-shift-c", CompressItem, Some("FilesBrowser")),
+        KeyBinding::new("ctrl-shift-e", ExtractItem, Some("FilesBrowser")),
+        KeyBinding::new("ctrl-escape", CancelArchive, Some("FilesBrowser")),
         KeyBinding::new("ctrl-d", DuplicateItem, Some("FilesBrowser")),
         KeyBinding::new("f2", RenameItem, Some("FilesBrowser")),
         KeyBinding::new("delete", TrashItem, Some("FilesBrowser")),

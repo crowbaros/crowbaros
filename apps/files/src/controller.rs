@@ -7,7 +7,7 @@
 
 use crate::{
     cache::{ColumnsCache, ColumnsRequest, ImageProbeCache, ImageProbeRequest, TextPreviewCache, TextPreviewRequest},
-    fs_model::{self, Entry, ImageProbeOutcome, SidebarEntry, SortField, SortOrder},
+    fs_model::{self, Entry, ImageProbeOutcome, SidebarEntry, SortField, SortOrder, archive},
     launcher::ExternalLauncher,
     state::{
         ClipboardOp, FileClipboard, ListingOptions, Location, Overlay, Pane, PromptMode, QuickPreviewContent,
@@ -354,13 +354,37 @@ impl LaunchJob {
 }
 
 enum MutationKind {
-    Paste { clip: FileClipboard, dst_dir: PathBuf },
-    Duplicate { src: PathBuf },
-    Rename { src: PathBuf, new_name: String },
-    NewFolder { dir: PathBuf, name: String },
-    Trash { entry: Entry, trash_root: Option<PathBuf> },
-    Restore { entry: Entry, trash_root: Option<PathBuf> },
-    DeletePermanent { entry: Entry },
+    Archive {
+        action: archive::Action,
+        src: PathBuf,
+        progress: Arc<archive::Progress>,
+    },
+    Paste {
+        clip: FileClipboard,
+        dst_dir: PathBuf,
+    },
+    Duplicate {
+        src: PathBuf,
+    },
+    Rename {
+        src: PathBuf,
+        new_name: String,
+    },
+    NewFolder {
+        dir: PathBuf,
+        name: String,
+    },
+    Trash {
+        entry: Entry,
+        trash_root: Option<PathBuf>,
+    },
+    Restore {
+        entry: Entry,
+        trash_root: Option<PathBuf>,
+    },
+    DeletePermanent {
+        entry: Entry,
+    },
 }
 
 pub struct MutationJob {
@@ -443,6 +467,20 @@ impl MutationJob {
                     Err(e) => MutationResult::err(pane_id, e).with_clear_clipboard(clear_clip),
                 }
             }
+            MutationKind::Archive { action, src, progress } => match archive::run(action, &src, &progress) {
+                Ok(output) => {
+                    let verb = match action {
+                        archive::Action::Extract => "Extracted to",
+                        archive::Action::Compress => "Created",
+                    };
+                    MutationResult::ok(
+                        pane_id,
+                        format!("{verb} {}", fs_model::display_path(&output, &self.home)),
+                        Some(output),
+                    )
+                }
+                Err(error) => MutationResult::err(pane_id, error.to_string()),
+            },
             MutationKind::Duplicate { src } => match fs_model::duplicate_entry(&src) {
                 Ok(dup) => MutationResult::ok(
                     pane_id,
@@ -563,6 +601,7 @@ pub struct FilesController {
     path_resolve_gen: u64,
     initial_open_pending: Option<(u64, u64)>,
     pub active_operation: Option<&'static str>,
+    pub archive_progress: Option<Arc<archive::Progress>>,
     pub quit_requested: bool,
     launcher: Arc<dyn ExternalLauncher>,
     trash_root_override: Option<PathBuf>,
@@ -631,6 +670,7 @@ impl FilesController {
             path_resolve_gen: 0,
             initial_open_pending: Some((initial_job.pane_id, initial_job.generation)),
             active_operation: None,
+            archive_progress: None,
             quit_requested: false,
             launcher,
             trash_root_override: None,
@@ -1054,6 +1094,7 @@ impl FilesController {
     /// the disk may already have changed partway through the operation.
     pub fn recover_mutation_panic(&mut self) -> Option<ReloadBatch> {
         self.active_operation = None;
+        self.archive_progress = None;
         self.status = None;
         self.error = Some("The file operation failed unexpectedly.".into());
         (!self.quit_requested).then(|| self.reload_all(None))
@@ -1093,6 +1134,27 @@ impl FilesController {
             "Moving…"
         };
         self.begin_mutation(verb, MutationKind::Paste { clip, dst_dir })
+    }
+
+    pub fn start_archive(&mut self, action: archive::Action, entry: Entry) -> Option<MutationJob> {
+        if self.pane().location.is_trash() || !action.available(&entry) {
+            return None;
+        }
+        let progress = Arc::new(archive::Progress::default());
+        let label = match action {
+            archive::Action::Extract => "Extracting…",
+            archive::Action::Compress => "Compressing…",
+        };
+        let job = self.begin_mutation(
+            label,
+            MutationKind::Archive {
+                action,
+                src: entry.path,
+                progress: progress.clone(),
+            },
+        )?;
+        self.archive_progress = Some(progress);
+        Some(job)
     }
 
     pub fn start_duplicate_entry(&mut self, entry: Entry) -> Option<MutationJob> {
@@ -1140,6 +1202,7 @@ impl FilesController {
 
     pub fn apply_mutation_result(&mut self, result: MutationResult) -> Option<ReloadBatch> {
         self.active_operation = None;
+        self.archive_progress = None;
         if let Some(spent) = result.clear_clipboard_if_matches
             && self.clipboard.as_ref() == Some(&spent)
         {

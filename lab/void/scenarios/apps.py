@@ -719,6 +719,44 @@ def studio_settings_pages_flow(session, settings, built):
         session.capture(name)
 
 
+def files_archive_roundtrip(session):
+    """Create and extract an archive through the Files window."""
+    person, _ = session.person()
+    folder = session.python("import tempfile; print(tempfile.mkdtemp(prefix='files-archive-'))", person).strip()
+    source = folder + '/notes.txt'
+    archive = source + '.tar.zst'
+    restored = folder + '/notes.txt (copy)/notes.txt'
+
+    def open_selected(path):
+        session.as_app('crowbaros-files ' + shlex.quote(path), '/tmp/files-archive.log')
+        session.wait('Files selected the item in its folder',
+                     lambda: session.snapshot()['active'].get('title') == 'Files — ' + folder)
+
+    def close_files():
+        address = session.snapshot()['active']['address']
+        session.key('ctrl', 'q')
+        session.wait('archive window closed',
+                     lambda: all(c['address'] != address for c in session.snapshot()['clients']))
+
+    try:
+        session.python(f"from pathlib import Path; Path({source!r}).write_bytes(b'Archive round trip')", person)
+        open_selected(source)
+        session.key('ctrl', 'shift', 'c')
+        session.wait('Files published the compressed archive',
+                     lambda: session.guest.ssh('test -s ' + shlex.quote(archive), check=False).returncode == 0)
+        close_files()
+        open_selected(archive)
+        session.key('ctrl', 'shift', 'e')
+        session.wait('Files extracted into a free sibling folder',
+                     lambda: session.guest.ssh('test -f ' + shlex.quote(restored), check=False).returncode == 0)
+        session.check('Files restored the archived bytes and kept the original',
+                      session.guest.ssh('cmp ' + shlex.quote(source) + ' ' + shlex.quote(restored), check=False).returncode == 0)
+        session.capture('files-archive-roundtrip')
+        close_files()
+    finally:
+        session.python(f"import shutil; shutil.rmtree({folder!r})", person)
+
+
 def files_and_browser_defaults(session):
     """Verify Files and Chromium MIME defaults and native dock launches."""
     person, person_home = session.person()
