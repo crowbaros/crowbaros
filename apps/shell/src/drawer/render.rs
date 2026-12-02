@@ -1547,7 +1547,7 @@ impl AgentSurface {
 
         div()
             .flex_none()
-            .h(px(24.))
+            .h(px(26.))
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(rgb(border))
@@ -1559,21 +1559,18 @@ impl AgentSurface {
                     .id(chip_id)
                     .relative()
                     .h_full()
-                    .pl(px(7.))
-                    .pr(px(6.))
+                    .pl(px(8.))
+                    .pr(px(7.))
                     .flex()
                     .items_center()
                     .gap(px(5.))
                     .tab_index(0)
                     .when(live, |d| d.cursor_pointer())
                     .hover(|s| s.opacity(0.88))
-                    .when(allowance, |d| {
-                        d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(ink)))
-                    })
                     .child(
                         div()
                             .flex_none()
-                            .child(icon(kind_icon, if allowance { ink } else { p.muted }, 12.)),
+                            .child(icon(kind_icon, if allowance { ink } else { p.muted }, 13.)),
                     )
                     .child(
                         div()
@@ -1621,7 +1618,7 @@ impl AgentSurface {
                     .id(clear_id)
                     .relative()
                     .flex_none()
-                    .w(px(22.))
+                    .w(px(26.))
                     .h_full()
                     .border_l_1()
                     .border_color(rgb(divider))
@@ -1631,7 +1628,7 @@ impl AgentSurface {
                     .tab_index(0)
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                    .child(icon("close", p.muted, 11.))
+                    .child(icon("close", p.muted, 12.))
                     .child(tracked(&self.frame, clear_control, false))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         cx.stop_propagation();
@@ -1835,17 +1832,28 @@ impl AgentSurface {
                        cx: &mut Context<Self>| {
             let icon_color = if open {
                 p.text
-            } else if active {
+            } else if allowed {
                 ink
+            } else if active {
+                p.text
             } else {
                 p.muted
             };
             let bg = if open {
                 Some(style::hover_fill(p))
-            } else if active {
+            } else if allowed {
                 Some(style::mix(field_fill(p), ink, if p.is_dark() { 0.14 } else { 0.09 }))
+            } else if active {
+                Some(style::hover_fill(p))
             } else {
                 None
+            };
+            let border = if open {
+                rgb(ink).into()
+            } else if allowed {
+                rgb(style::mix(field_fill(p), ink, if p.is_dark() { 0.35 } else { 0.28 })).into()
+            } else {
+                transparent_black()
             };
             let action_click = action.clone();
             let action_enter = action;
@@ -1856,7 +1864,7 @@ impl AgentSurface {
                 .size(px(style::CONTROL))
                 .rounded(px(style::RADIUS_S))
                 .border_1()
-                .border_color(if open { rgb(ink).into() } else { transparent_black() })
+                .border_color(border)
                 .when_some(bg, |d, c| d.bg(rgb(c)))
                 .flex()
                 .items_center()
@@ -1867,18 +1875,7 @@ impl AgentSurface {
                 })
                 .when(!live, |d| d.opacity(0.5))
                 .focus(move |s| s.border_color(rgb(p.focus)))
-                .child(icon(icon_name, icon_color, 14.))
-                .when(allowed && !open, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top(px(2.))
-                            .right(px(2.))
-                            .size(px(4.5))
-                            .rounded_full()
-                            .bg(rgb(ink)),
-                    )
-                })
+                .child(icon(icon_name, icon_color, 16.))
                 .child(tracked(&self.frame, control.into(), false))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
                 .on_click(cx.listener(move |this, _, w, cx| {
@@ -1915,7 +1912,7 @@ impl AgentSurface {
                 ))
                 .child(trigger(
                     "agent-share-window",
-                    "application",
+                    "display",
                     "Share window or display",
                     "share-window",
                     win_open,
@@ -5371,28 +5368,28 @@ impl AgentSurface {
         let show_stop = state.can_stop();
         // Enter takes a row of an open list, so the send control is quiet then.
         let can_send = state.can_send() && !controller.draft.trim().is_empty() && controller.menu.is_none();
+        let compact_stop = column < 520.;
         let send = if show_stop {
             div()
                 .id("stop-agent-turn")
                 .relative()
                 .flex_none()
-                .h(px(style::CONTROL))
-                .pl(px(8.))
-                .pr(px(12.))
+                .when(compact_stop, |b| b.size(px(style::CONTROL)).justify_center())
+                .when(!compact_stop, |b| b.h(px(style::CONTROL)).pl(px(8.)).pr(px(12.)).gap(px(4.)))
                 .rounded_full()
                 .bg(rgb(p.elevated()))
                 .border_1()
                 .border_color(rgb(p.line))
                 .flex()
                 .items_center()
-                .gap(px(4.))
                 .cursor_pointer()
                 .hover(move |s| s.border_color(rgb(p.text)))
                 .text_size(px(style::UI))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text))
                 .child(icon("stop", p.text, 14.))
-                .child("Stop")
+                .when(!compact_stop, |b| b.child("Stop"))
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Stop", p)).into())
                 .child(tracked(&self.frame, "stop".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.dispatch_intent(AgentIntent::StopTurn, w, cx);
@@ -5911,7 +5908,7 @@ impl Render for AgentSurface {
             } else {
                 (
                     "Start a thread",
-                    "The Agent sees which windows are open when a thread starts or your desktop changes, and can inspect full desktop state on demand. It only reads your clipboard or captures a window or display when you share it.".into(),
+                    "The Agent sees which windows are open when a thread starts or your desktop changes, and can inspect full desktop state on demand. It only reads your clipboard or captures a window or display when you share them with the clipboard or screen buttons below.".into(),
                 )
             };
             let hints = state.connected && !state.no_harness && state.missing_model.is_none();
