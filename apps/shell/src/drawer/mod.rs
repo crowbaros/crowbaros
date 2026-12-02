@@ -626,6 +626,9 @@ pub struct AgentSurface {
     /// The project popup's list of folders, so the row the keys are on can
     /// be brought into view.
     pub(crate) project_scroll: ScrollHandle,
+    /// The window/display Share popover's target list, so arrow navigation
+    /// and initial selection keep the highlighted row in view.
+    pub(crate) share_menu_scroll: ScrollHandle,
     pub(crate) scroll_to_bottom: bool,
     pub(crate) output: String,
     pub(crate) left: f32,
@@ -813,6 +816,7 @@ impl AgentSurface {
             project_folder_input,
             scroll: ScrollHandle::new(),
             project_scroll: ScrollHandle::new(),
+            share_menu_scroll: ScrollHandle::new(),
             scroll_to_bottom: false,
             output,
             left,

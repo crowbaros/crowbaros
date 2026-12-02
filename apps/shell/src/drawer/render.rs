@@ -65,6 +65,48 @@ pub(crate) fn button_colors(p: Palette, primary: bool) -> ButtonColors {
     }
 }
 
+/// Picks the initial highlighted row when opening the Window/Display Share
+/// popover:
+/// 1. First pending `Requested` target not yet allowed,
+/// 2. `controller.visual_picker_target` (the active window behind the drawer
+///    per ADR 0044, or last selected target),
+/// 3. First unshared capturable target,
+/// 4. Row `0`.
+pub(crate) fn initial_visual_share_row(controller: &AgentRenderSnapshot, targets: &[VisualShareTarget]) -> usize {
+    let requested = AgentSurface::waiting_visual_request_targets(controller);
+    let matches_requested = |t: &VisualShareTarget| match t {
+        VisualShareTarget::Window(id) => requested.contains(&VisualShareTarget::Window(normalize_window_id(id))),
+        other => requested.contains(other),
+    };
+    targets
+        .iter()
+        .position(|t| matches_requested(t) && !controller.visual_allowances.contains(t))
+        .or_else(|| {
+            controller
+                .visual_picker_target
+                .as_ref()
+                .and_then(|t| targets.iter().position(|c| c == t))
+        })
+        .or_else(|| targets.iter().position(|t| !controller.visual_allowances.contains(t)))
+        .unwrap_or(0)
+}
+
+/// Maps a keyboard-navigable target index in the Window/Display Share popover
+/// to its direct child index inside `share-target-list` (accounting for the
+/// `"This workspace"` and `"Displays"` section headings).
+pub(crate) fn visual_share_scroll_child_index(active_window_count: usize, row: usize) -> usize {
+    if active_window_count == 0 {
+        // Child 0 is the "Displays" heading.
+        1 + row
+    } else if row < active_window_count {
+        // Child 0 is "This workspace", followed directly by active windows.
+        1 + row
+    } else {
+        // After active windows, one child is the "Displays" heading, then displays.
+        2 + row
+    }
+}
+
 /// The name of the control an action is behind, on the shell's control
 /// socket.
 fn control_id(action: &ThreadAction) -> String {
@@ -2333,6 +2375,7 @@ impl AgentSurface {
             .id("share-target-list")
             .max_h(px(380.))
             .overflow_y_scroll()
+            .track_scroll(&self.share_menu_scroll)
             .flex()
             .flex_col()
             .gap(px(4.));
@@ -2364,6 +2407,7 @@ impl AgentSurface {
                 scope: ShareScope::Allowance,
             };
             let allow_upgrade = allow_action.clone();
+            let allow_upgrade_enter = allow_action.clone();
             let allow_click = allow_action.clone();
             let allow_enter = allow_action.clone();
             let allow_control = control_id(&allow_action);
@@ -2540,7 +2584,7 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-upgrade-allow")))
                                         .relative()
                                         .tab_index(0)
-                                        .h(px(24.))
+                                        .h(px(26.))
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
@@ -2552,11 +2596,16 @@ impl AgentSurface {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(p.muted))
                                         .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(p.surface)))
+                                        .focus(move |s| s.border_color(rgb(p.focus)))
                                         .child("Allow")
                                         .child(tracked(&self.frame, allow_control.clone(), false))
                                         .on_click(cx.listener(move |this, _, w, cx| {
                                             cx.stop_propagation();
                                             this.action(allow_upgrade.clone(), w, cx);
+                                        }))
+                                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(allow_upgrade_enter.clone(), w, cx);
                                         })),
                                 )
                                 .child(
@@ -2571,9 +2620,14 @@ impl AgentSurface {
                                         .justify_center()
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(rgb(p.surface)))
+                                        .focus(move |s| s.border_1().border_color(rgb(p.focus)))
                                         .child(icon("close", p.muted, 12.))
                                         .child(tracked(&self.frame, "share-window-off".into(), false))
                                         .on_click(cx.listener(|this, _, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(ThreadAction::ClearVisualShare, w, cx);
+                                        }))
+                                        .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
                                             cx.stop_propagation();
                                             this.action(ThreadAction::ClearVisualShare, w, cx);
                                         })),
@@ -2693,23 +2747,21 @@ impl AgentSurface {
         }
 
         if !controller.shareable_displays.is_empty() {
-            let mut section = div().flex().flex_col().gap(px(2.));
+            let mut displays_header = div()
+                .px(px(8.))
+                .pb(px(1.))
+                .text_size(px(style::META))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.muted))
+                .child("Displays");
             if !active_windows.is_empty() {
-                section = section
+                displays_header = displays_header
                     .mt(px(4.))
                     .pt(px(6.))
                     .border_t_1()
                     .border_color(rgb(style::hairline(p)));
             }
-            section = section.child(
-                div()
-                    .px(px(8.))
-                    .pb(px(1.))
-                    .text_size(px(style::META))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
-                    .child("Displays"),
-            );
+            scroll_rows = scroll_rows.child(displays_header);
             for (idx, display) in controller.shareable_displays.iter().enumerate() {
                 let target = VisualShareTarget::Display(display.clone());
                 let is_allowed = controller.visual_allowances.contains(&target);
@@ -2729,10 +2781,9 @@ impl AgentSurface {
                     is_highlighted,
                     cx,
                 );
-                section = section.child(row);
+                scroll_rows = scroll_rows.child(row);
                 nav_idx += 1;
             }
-            scroll_rows = scroll_rows.child(section);
         }
 
         if !other_windows.is_empty() {
@@ -2755,16 +2806,31 @@ impl AgentSurface {
                         .child("Other workspaces"),
                 );
             for (idx, w) in other_windows.iter().enumerate() {
+                let target = VisualShareTarget::Window(w.id.clone());
+                let is_allowed = controller.visual_allowances.contains(&target);
+                let revoke_action = ThreadAction::RevokeVisualAllowance(target);
+                let revoke_click = revoke_action.clone();
+                let revoke_enter = revoke_action.clone();
+                let revoke_control = control_id(&revoke_action);
                 let short = w.short_label();
                 let detail = w.detail_label();
+                let row_id = SharedString::from(format!("share-target-other-{idx}"));
                 section = section.child(
                     div()
-                        .id(SharedString::from(format!("share-target-other-{idx}")))
+                        .id(row_id.clone())
                         .w_full()
                         .px(px(8.))
                         .py(px(6.))
+                        .rounded(px(style::RADIUS_S))
                         .border_1()
                         .border_color(transparent_black())
+                        .when(is_allowed, |d| {
+                            d.bg(rgb(style::mix(
+                                p.elevated(),
+                                ink,
+                                if p.is_dark() { 0.10 } else { 0.08 },
+                            )))
+                        })
                         .flex()
                         .items_center()
                         .justify_between()
@@ -2776,7 +2842,11 @@ impl AgentSurface {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(div().flex_none().child(icon("application", p.muted, 15.)))
+                                .child(div().flex_none().child(icon(
+                                    "application",
+                                    if is_allowed { ink } else { p.muted },
+                                    15.,
+                                )))
                                 .child(
                                     div()
                                         .flex_1()
@@ -2790,8 +2860,12 @@ impl AgentSurface {
                                                 .overflow_hidden()
                                                 .text_ellipsis()
                                                 .text_size(px(style::UI))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(rgb(p.muted))
+                                                .font_weight(if is_allowed {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(rgb(if is_allowed { p.text } else { p.muted }))
                                                 .child(short),
                                         )
                                         .when_some(detail, |col, title| {
@@ -2801,7 +2875,7 @@ impl AgentSurface {
                                                     .overflow_hidden()
                                                     .text_ellipsis()
                                                     .text_size(px(style::SMALL))
-                                                    .text_color(rgb(caption_ink))
+                                                    .text_color(rgb(if is_allowed { p.muted } else { caption_ink }))
                                                     .child(title),
                                             )
                                         }),
@@ -2810,9 +2884,56 @@ impl AgentSurface {
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(style::META))
-                                .text_color(rgb(p.muted))
-                                .child(format!("Workspace {}", w.workspace)),
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(style::META))
+                                        .text_color(rgb(p.muted))
+                                        .child(format!("Workspace {}", w.workspace)),
+                                )
+                                .when(is_allowed, |right| {
+                                    right
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(5.))
+                                                .child(div().size(px(6.)).rounded_full().bg(rgb(ink)))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(style::META))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(ink))
+                                                        .child("Allowed"),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("{row_id}-revoke")))
+                                                .relative()
+                                                .tab_index(0)
+                                                .size(px(style::CONTROL))
+                                                .rounded(px(style::RADIUS_S))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(rgb(p.surface)))
+                                                .focus(move |s| s.border_1().border_color(rgb(p.focus)))
+                                                .child(icon("close", p.muted, 12.))
+                                                .child(tracked(&self.frame, revoke_control.clone(), false))
+                                                .on_click(cx.listener(move |this, _, w, cx| {
+                                                    cx.stop_propagation();
+                                                    this.action(revoke_click.clone(), w, cx);
+                                                }))
+                                                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                                    cx.stop_propagation();
+                                                    this.action(revoke_enter.clone(), w, cx);
+                                                })),
+                                        )
+                                }),
                         ),
                 );
             }
@@ -5641,7 +5762,8 @@ impl AgentSurface {
         )
     }
 
-    /// Moves the highlighted row in the open Share popover up or down.
+    /// Moves the highlighted row in the open Share popover up or down, and
+    /// scrolls the visual target list so the highlighted row stays in view.
     fn step_share_menu(&mut self, up: bool, cx: &mut Context<Self>) -> bool {
         if self.picker_open {
             return false;
@@ -5654,6 +5776,15 @@ impl AgentSurface {
         };
         if rows > 0 {
             self.share_menu_row = stepped_row(self.share_menu_row, rows, up);
+            if snap.share_menu == Some(ShareMenuKind::Visual) {
+                let active_windows = snap
+                    .shareable_windows
+                    .iter()
+                    .filter(|w| w.workspace == snap.active_workspace)
+                    .count();
+                self.share_menu_scroll
+                    .scroll_to_item(visual_share_scroll_child_index(active_windows, self.share_menu_row));
+            }
             cx.notify();
         }
         true
@@ -5803,26 +5934,21 @@ impl Render for AgentSurface {
                 Some(ShareMenuKind::Clipboard) if controller.clipboard_share == ClipboardShareMode::Allowance => 1,
                 Some(ShareMenuKind::Visual) => {
                     let targets = Self::visual_share_capturable_targets(&controller);
-                    let requested = Self::waiting_visual_request_targets(&controller);
-                    let matches_requested = |t: &VisualShareTarget| match t {
-                        VisualShareTarget::Window(id) => {
-                            requested.contains(&VisualShareTarget::Window(normalize_window_id(id)))
-                        }
-                        other => requested.contains(other),
-                    };
-                    // Prefer the first pending Requested target, then the first unshared
-                    // target, then the controller's default picker target.
-                    targets
-                        .iter()
-                        .position(|t| matches_requested(t) && !controller.visual_allowances.contains(t))
-                        .or_else(|| targets.iter().position(|t| !controller.visual_allowances.contains(t)))
-                        .or_else(|| {
-                            controller
-                                .visual_picker_target
-                                .as_ref()
-                                .and_then(|t| targets.iter().position(|c| c == t))
-                        })
-                        .unwrap_or(0)
+                    let row = initial_visual_share_row(&controller, &targets);
+                    if !targets.is_empty() {
+                        let active_windows = controller
+                            .shareable_windows
+                            .iter()
+                            .filter(|w| w.workspace == controller.active_workspace)
+                            .count();
+                        let child_ix = visual_share_scroll_child_index(active_windows, row);
+                        let scroll = self.share_menu_scroll.clone();
+                        window.on_next_frame(move |window, _| {
+                            scroll.scroll_to_item(child_ix);
+                            window.refresh();
+                        });
+                    }
+                    row
                 }
                 _ => 0,
             };
@@ -7241,5 +7367,63 @@ mod tests {
                 "{stands} is hidden behind the answer"
             );
         }
+    }
+
+    #[test]
+    fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_indices() {
+        use super::{initial_visual_share_row, visual_share_scroll_child_index};
+        use crate::agent::{AgentController, ShareRequest, Turn, TurnState, VisualShareTarget};
+
+        let w1 = VisualShareTarget::Window("0x1".into());
+        let w2 = VisualShareTarget::Window("0x2".into());
+        let d1 = VisualShareTarget::Display("Virtual-1".into());
+        let targets = vec![w1.clone(), w2.clone(), d1.clone()];
+
+        // ADR 0044: with multiple unshared windows and no pending request,
+        // highlight the active window (`visual_picker_target`), not row 0.
+        let mut snap = AgentController::new(true, None, None).render_snapshot();
+        snap.visual_picker_target = Some(w2.clone());
+        assert_eq!(initial_visual_share_row(&snap, &targets), 1);
+
+        // A pending unshared Requested target takes precedence over the active window.
+        snap.state.turns.push(Turn {
+            turn: 1,
+            message: "check display".into(),
+            context: None,
+            shares: Vec::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            share_requests: vec![ShareRequest {
+                id: "req-1".into(),
+                kind: "display".into(),
+                target: Some("Virtual-1".into()),
+                label: Some("Virtual-1".into()),
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+                error: None,
+            }],
+            subagents: Vec::new(),
+            mode: Some("ask-first".into()),
+            answer: String::new(),
+            state: TurnState::Working,
+            started: Some(10),
+            ended: None,
+            from_harness: false,
+            steered: Vec::new(),
+            queued: Vec::new(),
+        });
+        assert_eq!(initial_visual_share_row(&snap, &targets), 2);
+
+        // Once the requested target is already allowed, fall back to the active window.
+        snap.visual_allowances.push(d1);
+        assert_eq!(initial_visual_share_row(&snap, &targets), 1);
+
+        // Scroll child index skips section headings for both windows and displays.
+        assert_eq!(visual_share_scroll_child_index(2, 0), 1);
+        assert_eq!(visual_share_scroll_child_index(2, 1), 2);
+        assert_eq!(visual_share_scroll_child_index(2, 2), 4);
+        assert_eq!(visual_share_scroll_child_index(0, 0), 1);
     }
 }

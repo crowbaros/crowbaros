@@ -89,10 +89,18 @@ pub(crate) fn hairline(p: Palette) -> u32 {
 }
 
 /// Readable accent colour for text, icons, and thin borders on canvas/surface:
-/// `p.accent` on dark grounds, `p.focus` (deeper teal/slate) on light grounds
-/// so accent text and icons keep WCAG-AA contrast.
+/// `p.accent` on dark grounds and `p.focus` on light grounds, adjusted with
+/// `ensure_contrast` when needed so every built-in or custom theme keeps
+/// WCAG-AA (`>= 4.5`) contrast even on tinted share chips and rows.
 pub(crate) fn accent_ink(p: Palette) -> u32 {
-    if p.is_dark() { p.accent } else { p.focus }
+    if p.is_dark() {
+        let tinted = mix(p.elevated(), p.accent, 0.14);
+        crowbar_theme::ensure_contrast(p.accent, tinted, 4.5)
+    } else {
+        let tinted = mix(p.surface, p.focus, 0.09);
+        let first = crowbar_theme::ensure_contrast(p.focus, tinted, 4.5);
+        crowbar_theme::ensure_contrast(first, mix(p.surface, first, 0.09), 4.5)
+    }
 }
 
 /// Focused or hovered row fill inside an elevated popover: subtly lifted above
@@ -340,5 +348,41 @@ mod tests {
         assert_eq!(layout_for(759.), Layout::Single);
         assert_eq!(layout_for(760.), Layout::Split);
         assert_eq!(layout_for(1280.), Layout::Split);
+    }
+
+    #[test]
+    fn accent_ink_meets_wcag_aa_contrast_on_light_and_dark_surfaces() {
+        use super::accent_ink;
+        use crate::appearance::{Palette, Preferences, Theme};
+
+        for theme in [Theme::Dark, Theme::Light, Theme::WarmPaper] {
+            let p = Palette::for_preferences(&Preferences {
+                theme,
+                ..Preferences::default()
+            });
+            let ink = accent_ink(p);
+            let chip_bg = mix(p.surface, ink, if p.is_dark() { 0.14 } else { 0.09 });
+            let row_bg = mix(p.elevated(), ink, if p.is_dark() { 0.10 } else { 0.08 });
+            for (name, bg) in [
+                ("canvas", p.canvas),
+                ("surface", p.surface),
+                ("elevated", p.elevated()),
+                ("chip", chip_bg),
+                ("row", row_bg),
+            ] {
+                let ratio = crowbar_theme::contrast_ratio(ink, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "theme {theme:?}: accent_ink {ink:#08x} on {name} {bg:#08x} has contrast {ratio:.2} < 4.5"
+                );
+            }
+        }
+
+        // Regression guard: raw `p.accent` on light mode's elevated surface fails AA contrast.
+        let light = Palette::for_preferences(&Preferences {
+            theme: Theme::Light,
+            ..Preferences::default()
+        });
+        assert!(crowbar_theme::contrast_ratio(light.accent, light.elevated()) < 4.5);
     }
 }
