@@ -47,11 +47,13 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 18] = [
+pub const SCENES: [&str; 20] = [
     "thread",
     "request",
     "share",
     "share-menu",
+    "share-clipboard-menu",
+    "share-both",
     "list",
     "empty",
     "first-run",
@@ -860,7 +862,7 @@ fn scene(name: &str) -> Scene {
             events: with(request_thread()),
             then: Vec::new(),
         },
-        "share" | "share-menu" => {
+        "share" | "share-menu" | "share-both" => {
             let now = unix_now();
             let mut first = turn(
                 1,
@@ -888,6 +890,18 @@ fn scene(name: &str) -> Scene {
                     mime: "image/png".into(),
                     bytes: 84_200,
                     timestamp: now - 179,
+                    ..Default::default()
+                },
+                ShareAudit {
+                    kind: "display".into(),
+                    target: Some("Virtual-1".into()),
+                    title: Some("Virtual-1".into()),
+                    width: Some(1920),
+                    height: Some(1080),
+                    scale: Some(120),
+                    mime: "image/png".into(),
+                    bytes: 192_400,
+                    timestamp: now - 178,
                     ..Default::default()
                 },
             ];
@@ -927,6 +941,8 @@ fn scene(name: &str) -> Scene {
                 TurnState::Working,
                 (12, 0),
             );
+            // Desktop did not change since Turn 1's baseline; unchanged turns carry no context chrome.
+            second.context = None;
             second.share_requests = vec![ShareRequest {
                 id: "sh-1".into(),
                 kind: "window".into(),
@@ -971,25 +987,101 @@ fn scene(name: &str) -> Scene {
                 connected: true,
                 locked: false,
             };
-            let thread = resumed("t-share", "Review Editor spacing and logs", HOME, vec![first, second]);
+            let turns = if name == "share-both" {
+                vec![first]
+            } else {
+                vec![first, second]
+            };
+            let thread = resumed("t-share", "Review Editor spacing and logs", HOME, turns);
+            let allowances = if name == "share-both" {
+                vec![
+                    ShareAllowance {
+                        thread: "t-share".into(),
+                        kind: "window".into(),
+                        target: Some("0x2".into()),
+                    },
+                    ShareAllowance {
+                        thread: "t-share".into(),
+                        kind: "window".into(),
+                        target: Some("0x3".into()),
+                    },
+                ]
+            } else {
+                vec![ShareAllowance {
+                    thread: "t-share".into(),
+                    kind: "window".into(),
+                    target: Some("0x2".into()),
+                }]
+            };
             let mut then = vec![
                 Then::Intent(AgentIntent::DesktopSnapshot {
                     snapshot,
                     displays: vec!["Virtual-1".into()],
                 }),
-                Then::Intent(AgentIntent::SharesChanged(vec![ShareAllowance {
-                    thread: "t-share".into(),
-                    kind: "window".into(),
-                    target: Some("0x2".into()),
-                }])),
+                Then::Intent(AgentIntent::SharesChanged(allowances)),
                 action(ThreadAction::Acts(1)),
             ];
             if name == "share-menu" {
                 then.push(action(ThreadAction::ToggleVisualShareMenu));
+            } else if name == "share-both" {
+                then.push(action(ThreadAction::PickClipboardShare(
+                    crate::agent::ClipboardShareMode::Once,
+                )));
             }
+            let mut events = with(thread);
+            for ev in &mut events {
+                if let AgentEvent::Threads { threads: list, .. } = ev {
+                    list.insert(
+                        0,
+                        summary(
+                            "t-share",
+                            "Review Editor spacing and logs",
+                            HOME,
+                            if name == "share-both" { "done" } else { "waiting" },
+                            12,
+                            0,
+                        ),
+                    );
+                }
+            }
+            Scene { events, then }
+        }
+        "share-clipboard-menu" => {
+            let editor = Client {
+                address: "0x2".into(),
+                class: "com.crowbaros.Editor".into(),
+                title: "notes.md".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+            };
+            let terminal = Client {
+                address: "0x3".into(),
+                class: "com.crowbaros.Terminal".into(),
+                title: "~/Code/crowbaros".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+            };
+            let snapshot = Snapshot {
+                workspace: 1,
+                clients: vec![editor.clone(), terminal],
+                active: editor,
+                connected: true,
+                locked: false,
+            };
             Scene {
-                events: with(thread),
-                then,
+                events: vec![connected(None), home(), threads("working"), offer()],
+                then: vec![
+                    action(ThreadAction::New),
+                    Then::Intent(AgentIntent::DesktopSnapshot {
+                        snapshot,
+                        displays: vec!["Virtual-1".into()],
+                    }),
+                    action(ThreadAction::ToggleShareMenu),
+                ],
             }
         }
         "list" => Scene {
@@ -1115,7 +1207,7 @@ mod tests {
             match name {
                 "first-run" => assert!(state.needs_model_choice(), "{name}"),
                 "list" => assert!(state.list_view, "{name}"),
-                "empty" => assert!(state.turns.is_empty() && !state.list_view, "{name}"),
+                "empty" | "share-clipboard-menu" => assert!(state.turns.is_empty() && !state.list_view, "{name}"),
                 "offline" => assert!(!state.connected, "{name}"),
                 "commands" | "models" => assert!(controller.menu().is_some(), "{name}"),
                 "picker" => assert_eq!(state.shown_mode().as_deref(), Some("full-access"), "{name}"),
