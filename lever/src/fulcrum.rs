@@ -389,6 +389,8 @@ pub enum FulcrumError {
     NotShared,
     /// Requested window or display does not exist (or is not capturable).
     NotFound(String),
+    /// Target window is on another workspace or off-screen and cannot be visibly captured.
+    NotVisible(String),
     /// Fulcrum is unavailable, timed out, or returned another error.
     Unavailable(String),
 }
@@ -737,7 +739,8 @@ fn parse_fulcrum_error(reply: &Value) -> Option<FulcrumError> {
     Some(match code {
         "locked" => FulcrumError::Locked,
         "not_shared" => FulcrumError::NotShared,
-        "not_found" | "not_visible" => FulcrumError::NotFound(msg.to_string()),
+        "not_found" => FulcrumError::NotFound(msg.to_string()),
+        "not_visible" => FulcrumError::NotVisible(msg.to_string()),
         _ => FulcrumError::Unavailable(msg.to_string()),
     })
 }

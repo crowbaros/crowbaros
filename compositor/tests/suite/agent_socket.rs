@@ -1306,7 +1306,11 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
 #[test]
 fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_bounded_geometry() {
     use crowbar_compositor::{CAPTURE_OUTLINE_INNER, FRAME_FOCUSED, InputSource};
-    use fulcrum_wire::protocol::{wayland::wl_surface, xdg_shell::xdg_surface};
+    use fulcrum_wire::protocol::{
+        viewporter::{wp_viewport, wp_viewporter},
+        wayland::wl_surface,
+        xdg_shell::xdg_surface,
+    };
     const KEY_ENTER: u32 = 28;
 
     let compositor = Compositor::start();
@@ -1368,7 +1372,8 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         });
     };
 
-    // Token-bound one-shot grant: competing untokened or wrong-token capture cannot steal it.
+    // Token-bound one-shot grant: competing untokened or wrong-token capture cannot steal it,
+    // and revoking one token leaves another in-flight token on the same (thread, target) intact.
     human_key();
     assert_eq!(
         ask_reply(
@@ -1378,6 +1383,30 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
             )
         ),
         r#"{"reply":"ok"}"#
+    );
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-tok","kind":"window","scope":"once","target":"{win_id}","token":"tok-2"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"revoke_share","thread":"t-tok","kind":"window","target":"{win_id}","token":"tok-2"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let revoked_tok = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}","token":"tok-2"}}"#
+    ));
+    assert!(
+        revoked_tok.contains(r#""code":"not_shared""#),
+        "revoked token must no longer authorize: {revoked_tok}"
     );
     let stolen_none = agent.ask(&format!(
         r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}"}}"#
@@ -1439,7 +1468,26 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         r#"{"reply":"ok"}"#
     );
 
-    // Oversized client window geometry (20000x10000) is bounded to 1920x960 BEFORE rendering.
+    // Oversized client window geometry + oversized wp_viewport destination (20000x10000)
+    // is bounded to 1920x960 BEFORE rendering without allocating a 20000x10000 intermediate image.
+    let viewporter = app.bind(wp_viewporter::NAME, 1).unwrap();
+    let viewport = app.new_id(wp_viewport::NAME);
+    app.request(
+        viewporter,
+        wp_viewporter::Request::GetViewport {
+            id: viewport,
+            surface: fulcrum_wire::ObjectId(win.surface),
+        },
+    )
+    .unwrap();
+    app.request(
+        viewport.0,
+        wp_viewport::Request::SetDestination {
+            width: 20_000,
+            height: 10_000,
+        },
+    )
+    .unwrap();
     app.request(
         win.xdg_surface,
         xdg_surface::Request::SetWindowGeometry {
@@ -1455,17 +1503,25 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
     let huge_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
     assert!(
         huge_cap.contains(r#""reply":"capture""#),
-        "oversized window geometry capture must succeed cleanly: {huge_cap}"
+        "oversized window geometry + viewport capture must succeed cleanly: {huge_cap}"
     );
     let huge_png = decode_base64_for_test(extract_json_str(&huge_cap, "data_base64"));
     let (hw, hh, _) = decode_png_rgba(&huge_png);
     assert_eq!(
         (hw, hh),
         (1920, 960),
-        "oversized 20000x10000 window geometry must bound to 1920x960 before rendering"
+        "oversized 20000x10000 window geometry + viewport must bound to 1920x960 before rendering"
     );
 
     // Fractional output scale (1.5x = 180) scales window capture cleanly and reports scale=180.
+    app.request(
+        viewport.0,
+        wp_viewport::Request::SetDestination {
+            width: 300,
+            height: 200,
+        },
+    )
+    .unwrap();
     app.request(
         win.xdg_surface,
         xdg_surface::Request::SetWindowGeometry {
@@ -1492,8 +1548,20 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         "300x200 window at 1.5x scale must capture at 450x300"
     );
 
-    // Removing a pinned display auto-revokes its Display Allowance.
+    // Idle output hotplug pushes `{"event":"outputs",...}` immediately, and unplugging
+    // a pinned display pushes the updated list + auto-revokes its Display Allowance.
     let extra_output = compositor.with(|state| state.add_output("EXT-1", (1280, 720), 60_000));
+    let mut saw_added_event = false;
+    for _ in 0..16 {
+        let Some(msg) = shell_control.frame_within(Duration::from_millis(200)) else {
+            break;
+        };
+        if msg.contains(r#""event":"outputs""#) && msg.contains(r#""EXT-1""#) {
+            saw_added_event = true;
+            break;
+        }
+    }
+    assert!(saw_added_event, "add_output must emit outputs event even when idle");
     human_key();
     assert_eq!(
         ask_reply(
@@ -1505,6 +1573,20 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
     let before_remove = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
     assert!(before_remove.contains(r#""target":"EXT-1""#), "{before_remove}");
     compositor.with(move |state| state.remove_output(extra_output));
+    let mut saw_removed_event = false;
+    for _ in 0..16 {
+        let Some(msg) = shell_control.frame_within(Duration::from_millis(200)) else {
+            break;
+        };
+        if msg.contains(r#""event":"outputs""#) && !msg.contains(r#""EXT-1""#) {
+            saw_removed_event = true;
+            break;
+        }
+    }
+    assert!(
+        saw_removed_event,
+        "remove_output must emit outputs event even when idle"
+    );
     let after_remove = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
     assert!(
         !after_remove.contains(r#""target":"EXT-1""#),

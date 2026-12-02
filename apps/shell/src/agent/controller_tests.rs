@@ -1137,7 +1137,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     let clear_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ClearClipboardShare));
     assert!(clear_effects.iter().any(|e| matches!(
         e,
-        AgentEffect::RevokeShare { thread, kind, target }
+        AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
     )));
 
@@ -1190,7 +1190,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     let off_before_ack = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ClearClipboardShare));
     assert!(off_before_ack.iter().any(|e| matches!(
         e,
-        AgentEffect::RevokeShare { thread, kind, target }
+        AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
     )));
     assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
@@ -1216,7 +1216,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     });
     assert!(err_effects.iter().any(|e| matches!(
         e,
-        AgentEffect::RevokeShare { thread, kind, target }
+        AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
     )));
 
@@ -1247,7 +1247,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     let archive_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Archive));
     assert!(archive_effects.iter().any(|e| matches!(
         e,
-        AgentEffect::RevokeShare { thread, kind, target }
+        AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-real" && kind.is_none() && target.is_none()
     )));
     assert_eq!(
@@ -1375,7 +1375,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     });
     assert!(race_effects.iter().any(|e| matches!(
         e,
-        AgentEffect::RevokeShare { thread, kind, target }
+        AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
     )));
 
@@ -1451,7 +1451,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     assert!(
         exact_err.iter().any(|e| matches!(
             e,
-            AgentEffect::RevokeShare { thread, kind, target }
+            AgentEffect::RevokeShare { thread, kind, target, .. }
                 if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
         )),
         "exact request-id match must still revoke sh-second after unrelated errors"
@@ -1508,8 +1508,25 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         request: Some("sh-a".into()),
     });
     assert!(
-        !sh_a_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
-        "failed earlier card must not revoke a newer active Allowance on the same thread"
+        !sh_a_err
+            .iter()
+            .any(|e| matches!(e, AgentEffect::RevokeShare { token: None, .. })),
+        "failed earlier one-shot card must not emit an untokened revoke that wipes a newer active Allowance"
+    );
+    assert!(
+        sh_a_err.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare {
+                thread,
+                kind,
+                target,
+                token,
+            } if thread == "t-clip"
+                && kind.as_deref() == Some("clipboard")
+                && target.is_none()
+                && token.as_deref() == Some("sh-a")
+        )),
+        "failed earlier one-shot card should clean up only its own token"
     );
     let share_reqs = &ctrl.state().turns[0].share_requests;
     let card_a = share_reqs.iter().find(|r| r.id == "sh-a").unwrap();
@@ -1573,7 +1590,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     assert!(
         own_err.iter().any(|e| matches!(
             e,
-            AgentEffect::RevokeShare { thread, kind, target }
+            AgentEffect::RevokeShare { thread, kind, target, .. }
                 if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
         )),
         "a failed Share card must still revoke its own orphaned Allowance even after SharesChanged arrived"
@@ -1637,7 +1654,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     assert!(
         newer_failed.iter().any(|e| matches!(
             e,
-            AgentEffect::RevokeShare { thread, kind, target }
+            AgentEffect::RevokeShare { thread, kind, target, .. }
                 if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
         )),
         "when a newer provisional Allowance grant is rejected, any deferred orphaned Allowance must be revoked"
@@ -1799,7 +1816,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
     }));
     assert!(switch_effects.iter().any(|e| matches!(
         e,
-        AgentEffect::RevokeShare { thread, kind, target }
+        AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-vis" && kind.as_deref() == Some("window") && target.as_deref() == Some("0x2")
     )));
     assert!(switch_effects.contains(&AgentEffect::GrantShare(ShareGrant {
@@ -1818,7 +1835,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
     let clear_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ClearVisualShare));
     assert!(clear_effects.iter().any(|e| matches!(
         e,
-        AgentEffect::RevokeShare { thread, kind, target }
+        AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-vis" && kind.as_deref() == Some("display") && target.as_deref() == Some("Virtual-1")
     )));
     let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
@@ -2048,7 +2065,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
     let early_revoke = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ClearClipboardShare));
     assert!(early_revoke.iter().any(|e| matches!(
         e,
-        AgentEffect::RevokeShare { thread, kind, target }
+        AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-multi" && kind.as_deref() == Some("clipboard") && target.is_none()
     )));
 
@@ -2088,7 +2105,163 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
     );
     assert!(single_revoke.iter().any(|e| matches!(
         e,
-        AgentEffect::RevokeShare { thread, kind, target }
+        AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-multi" && kind.as_deref() == Some("window") && target.as_deref() == Some("0x3")
     )));
+}
+
+#[test]
+fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal() {
+    use super::controller::{ShareScope, VisualShareTarget};
+    use super::types::{ResumedThread, ShareRequest, Turn, TurnState};
+    use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
+
+    let make_client = |id: &str, class: &str, title: &str, ws: i32| Client {
+        address: id.into(),
+        class: class.into(),
+        title: title.into(),
+        workspace: Workspace { id: ws },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+    };
+    let editor_w1 = make_client("0x2", "com.crowbaros.Editor", "notes.md", 1);
+    let term_w2 = make_client("0x9", "com.crowbaros.Terminal", "other-ws", 2);
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor_w1.clone(), term_w2],
+            active: editor_w1,
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+
+    // 1. Selecting or picking an off-workspace window is refused clearly rather than
+    // failing later when Fulcrum captures it.
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleVisualShareMenu));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SelectVisualTarget(
+        VisualShareTarget::Window("0x9".into()),
+    )));
+    assert!(
+        ctrl.state()
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("workspace W2")),
+        "expected workspace guidance on SelectVisualTarget, got {:?}",
+        ctrl.state().error
+    );
+    let pick_off_ws = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickVisualShare {
+        target: VisualShareTarget::Window("0x9".into()),
+        scope: ShareScope::Once,
+    }));
+    assert!(
+        !pick_off_ws
+            .iter()
+            .any(|e| matches!(e, AgentEffect::GrantShare(_) | AgentEffect::SendWithShare { .. })),
+        "off-workspace window pick must not emit a grant"
+    );
+    assert!(
+        ctrl.state()
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("workspace W2")),
+        "expected workspace guidance on PickVisualShare, got {:?}",
+        ctrl.state().error
+    );
+
+    // 2. Revoking an individual visual Allowance still works while `sending == true`.
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-busy".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-busy".into(),
+        title: "Busy".into(),
+        cwd: "/home/person".into(),
+        model: None,
+        effort: None,
+        mode: Some("ask-first".into()),
+        working: false,
+        turns: vec![Turn {
+            turn: 1,
+            message: "check".into(),
+            context: None,
+            shares: Vec::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            share_requests: vec![ShareRequest {
+                id: "sh-once-a".into(),
+                kind: "window".into(),
+                target: Some("0x2".into()),
+                label: Some("Editor — notes.md".into()),
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+                error: None,
+            }],
+            subagents: Vec::new(),
+            mode: Some("ask-first".into()),
+            answer: String::new(),
+            state: TurnState::Working,
+            started: None,
+            ended: None,
+            from_harness: false,
+            steered: Vec::new(),
+            queued: Vec::new(),
+        }],
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-busy".into(),
+        kind: "window".into(),
+        target: Some("0x2".into()),
+    }]));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("sending now".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.state().sending, "send should be in flight");
+
+    let busy_revoke = ctrl.handle_intent(AgentIntent::Action(ThreadAction::RevokeVisualAllowance(
+        VisualShareTarget::Window("0x2".into()),
+    )));
+    assert!(
+        busy_revoke.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare {
+                thread,
+                kind,
+                target,
+                token: None
+            } if thread == "t-busy" && kind.as_deref() == Some("window") && target.as_deref() == Some("0x2")
+        )),
+        "RevokeVisualAllowance must succeed while sending == true, got {busy_revoke:?}"
+    );
+
+    // 3. A failed one-shot inline Share card revokes ONLY its own token (`Some("sh-once-a")`),
+    // never wiping an unrelated one-shot grant on the same target.
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-once-a".into(),
+        answer: "once".into(),
+    });
+    let fail_effects = ctrl.handle_event(AgentEvent::Error {
+        code: "invalid_request".into(),
+        message: "request expired".into(),
+        request: Some("sh-once-a".into()),
+    });
+    assert!(
+        fail_effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare {
+                thread,
+                kind,
+                target,
+                token,
+            } if thread == "t-busy"
+                && kind.as_deref() == Some("window")
+                && target.as_deref() == Some("0x2")
+                && token.as_deref() == Some("sh-once-a")
+        )),
+        "failed one-shot Share card must revoke with its own request token, got {fail_effects:?}"
+    );
 }

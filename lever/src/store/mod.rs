@@ -110,6 +110,158 @@ pub fn strip_base64_png_payloads(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Stateful chunk-boundary-safe redactor for streamed harness text (answers and
+/// subagent messages) so a base64 PNG payload split across chunks can never
+/// enter SQLite or its WAL, while ordinary prose streams with zero buffering.
+#[derive(Default)]
+pub struct StreamingPngRedactor {
+    pending: String,
+    /// True when the immediately preceding emitted byte was `'i'` and `pending`
+    /// is empty.
+    prev_was_i: bool,
+    /// True when `pending` begins with a synthetic `'i'` that was already
+    /// emitted on a prior chunk (so if `pending` is later released as harmless
+    /// non-PNG text, the leading `'i'` is not emitted twice).
+    pending_synthetic_i: bool,
+    /// True while discarding the tail of an already-redacted base64 PNG run.
+    in_png: bool,
+}
+
+impl StreamingPngRedactor {
+    fn take_prefix_for_emit(&mut self, len: usize) -> String {
+        let mut s: String = self.pending.drain(..len).collect();
+        if self.pending_synthetic_i {
+            self.pending_synthetic_i = false;
+            if s.starts_with('i') {
+                s.remove(0);
+            }
+        }
+        s
+    }
+
+    pub fn push(&mut self, chunk: &str) -> String {
+        let mut out = String::new();
+        let mut rest = chunk;
+
+        if self.in_png {
+            let skip = rest
+                .bytes()
+                .take_while(|&b| is_base64_char(b) || matches!(b, b'\r' | b'\n'))
+                .count();
+            rest = &rest[skip..];
+            if rest.is_empty() {
+                return out;
+            }
+            self.in_png = false;
+        }
+
+        if rest.is_empty() {
+            return out;
+        }
+
+        if self.prev_was_i && self.pending.is_empty() && rest.starts_with('V') {
+            self.pending.push('i');
+            self.pending_synthetic_i = true;
+        }
+        self.pending.push_str(rest);
+        self.prev_was_i = false;
+
+        let mut search_from = 0usize;
+        while let Some(rel) = self.pending[search_from..].find(PNG_BASE64_MAGIC) {
+            let magic_start = search_from + rel;
+            let bytes = self.pending.as_bytes();
+            let mut end = magic_start;
+            let mut b64_count = 0usize;
+            while end < bytes.len() {
+                let b = bytes[end];
+                if is_base64_char(b) {
+                    b64_count += 1;
+                    end += 1;
+                } else if matches!(b, b'\r' | b'\n') {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            let prefix = "data:image/png;base64,";
+            let replace_start = if self.pending[..magic_start].to_ascii_lowercase().ends_with(prefix) {
+                magic_start - prefix.len()
+            } else {
+                magic_start
+            };
+            if b64_count >= MIN_BASE64_PNG_RUN {
+                if replace_start > 0 {
+                    out.push_str(&self.take_prefix_for_emit(replace_start));
+                    let remaining_end = end - replace_start;
+                    if remaining_end == self.pending.len() {
+                        self.pending.clear();
+                        self.pending_synthetic_i = false;
+                        out.push_str("[PNG image omitted]");
+                        self.in_png = true;
+                        return out;
+                    }
+                    self.pending.drain(..remaining_end);
+                } else {
+                    self.pending_synthetic_i = false;
+                    if end == self.pending.len() {
+                        self.pending.clear();
+                        out.push_str("[PNG image omitted]");
+                        self.in_png = true;
+                        return out;
+                    }
+                    self.pending.drain(..end);
+                }
+                out.push_str("[PNG image omitted]");
+                search_from = 0;
+            } else if end == self.pending.len() {
+                if replace_start > 0 {
+                    out.push_str(&self.take_prefix_for_emit(replace_start));
+                }
+                return out;
+            } else {
+                search_from = magic_start + PNG_BASE64_MAGIC.len();
+            }
+        }
+
+        let hold = trailing_magic_prefix_len(&self.pending);
+        let emit_len = self.pending.len() - hold;
+        if emit_len > 0 {
+            out.push_str(&self.take_prefix_for_emit(emit_len));
+        }
+        if self.pending.is_empty() {
+            self.prev_was_i = out.ends_with('i');
+        }
+        out
+    }
+
+    pub fn flush(&mut self) -> String {
+        self.in_png = false;
+        self.prev_was_i = false;
+        let len = self.pending.len();
+        self.take_prefix_for_emit(len)
+    }
+}
+
+/// Returns the length (`>= 2`) of the longest suffix of `s` that is a proper
+/// prefix of [`PNG_BASE64_MAGIC`] (`"iVBORw0KGgo"`), or `0` if none.
+fn trailing_magic_prefix_len(s: &str) -> usize {
+    let max_len = (PNG_BASE64_MAGIC.len() - 1).min(s.len());
+    for len in (2..=max_len).rev() {
+        if s.is_char_boundary(s.len() - len) && s.ends_with(&PNG_BASE64_MAGIC[..len]) {
+            let prefix = "data:image/png;base64,";
+            let before = s.len() - len;
+            if before >= prefix.len()
+                && s.is_char_boundary(before - prefix.len())
+                && s[before - prefix.len()..before].eq_ignore_ascii_case(prefix)
+            {
+                return len + prefix.len();
+            }
+            return len;
+        }
+    }
+    0
+}
+
 pub struct Store {
     pub(super) path: PathBuf,
     pub(super) conn: Connection,

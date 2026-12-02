@@ -125,24 +125,39 @@ impl Image {
     /// Draws `source` scaled into `dest` over this image, clipped to this
     /// image without allocating an intermediate resized buffer.
     pub fn draw_scaled(&mut self, source: &Image, dest: Rect) {
-        if source.width <= 0 || source.height <= 0 || dest.width <= 0 || dest.height <= 0 {
+        self.draw_cropped_scaled(
+            source,
+            (0.0, 0.0, f64::from(source.width), f64::from(source.height)),
+            dest,
+        );
+    }
+
+    /// Draws the rectangle `src_crop = (x, y, width, height)` in `source`
+    /// buffer pixels scaled into `dest` over this image, clipped to this image
+    /// without allocating any intermediate viewport or resized buffer.
+    pub fn draw_cropped_scaled(&mut self, source: &Image, src_crop: (f64, f64, f64, f64), dest: Rect) {
+        let (crop_x, crop_y, crop_w, crop_h) = src_crop;
+        if source.width <= 0
+            || source.height <= 0
+            || dest.width <= 0
+            || dest.height <= 0
+            || crop_w <= 0.0
+            || crop_h <= 0.0
+        {
             return;
         }
         let y0 = dest.y.max(0);
         let y1 = dest.y.saturating_add(dest.height).min(self.height);
         let x0 = dest.x.max(0);
         let x1 = dest.x.saturating_add(dest.width).min(self.width);
-        let sw = i64::from(source.width);
-        let sh = i64::from(source.height);
-        let dw = i64::from(dest.width);
-        let dh = i64::from(dest.height);
+        let dw = f64::from(dest.width);
+        let dh = f64::from(dest.height);
         for y in y0..y1 {
-            let from_y = ((i64::from(y) - i64::from(dest.y)) * sh / dh).clamp(0, sh - 1) as usize;
-            let src_row = from_y * source.width as usize;
+            let from_y = (crop_y + f64::from(y - dest.y) * crop_h / dh) as i32;
             let dst_row = y as usize * self.width as usize;
             for x in x0..x1 {
-                let from_x = ((i64::from(x) - i64::from(dest.x)) * sw / dw).clamp(0, sw - 1) as usize;
-                let s = source.pixels[src_row + from_x];
+                let from_x = (crop_x + f64::from(x - dest.x) * crop_w / dw) as i32;
+                let s = source.pixel(from_x, from_y).unwrap_or(0);
                 let d = &mut self.pixels[dst_row + x as usize];
                 *d = over(s, *d);
             }

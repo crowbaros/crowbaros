@@ -173,8 +173,15 @@ pub trait Adapter: Send + Sync {
     ) -> Result<()> {
         bail!("This compositor does not manage thread shares")
     }
-    /// Revokes one or all Shares/Allowances for a thread in Fulcrum.
-    fn revoke_share(&self, _thread: &str, _kind: Option<&str>, _target: Option<&str>) -> Result<()> {
+    /// Revokes one or all Shares/Allowances for a thread in Fulcrum (or only a
+    /// single one-shot grant when `token` is provided).
+    fn revoke_share(
+        &self,
+        _thread: &str,
+        _kind: Option<&str>,
+        _target: Option<&str>,
+        _token: Option<&str>,
+    ) -> Result<()> {
         Ok(())
     }
     /// Rebinds a new-thread pending share key to the real thread ID in Fulcrum.
@@ -236,6 +243,10 @@ pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
         "share_take" => match serde_json::from_value::<ShareTake>(message.clone()) {
             Ok(take) => Some(Event::ShareTake(take)),
             Err(e) => unread("share_take", &e),
+        },
+        "outputs" => match serde_json::from_value::<Vec<String>>(message["outputs"].clone()) {
+            Ok(outputs) => Some(Event::Displays(outputs)),
+            Err(e) => unread("outputs", &e),
         },
         _ => None,
     }
@@ -731,7 +742,7 @@ impl Adapter for Compositor {
         self.request(req).map(drop)
     }
 
-    fn revoke_share(&self, thread: &str, kind: Option<&str>, target: Option<&str>) -> Result<()> {
+    fn revoke_share(&self, thread: &str, kind: Option<&str>, target: Option<&str>, token: Option<&str>) -> Result<()> {
         let mut req = serde_json::json!({
             "op": "revoke_share",
             "thread": thread,
@@ -741,6 +752,9 @@ impl Adapter for Compositor {
         }
         if let Some(target) = target {
             req["target"] = serde_json::Value::String(target.to_string());
+        }
+        if let Some(token) = token {
+            req["token"] = serde_json::Value::String(token.to_string());
         }
         self.request(req).map(drop)
     }
@@ -962,8 +976,14 @@ impl CompositorClient {
         Some(names)
     }
 
-    pub fn revoke_share(&self, thread: &str, kind: Option<&str>, target: Option<&str>) -> Result<()> {
-        self.adapter()?.revoke_share(thread, kind, target)
+    pub fn revoke_share(
+        &self,
+        thread: &str,
+        kind: Option<&str>,
+        target: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<()> {
+        self.adapter()?.revoke_share(thread, kind, target, token)
     }
 
     pub fn bind_share(&self, from: &str, thread: &str) -> Result<()> {
@@ -1737,5 +1757,19 @@ mod tests {
             recv_within(&mut rx_b, Duration::from_secs(2)),
             Event::Lock(true)
         ));
+    }
+
+    #[test]
+    fn outputs_event_pushes_updated_displays_list() {
+        let msg = serde_json::json!({
+            "event": "outputs",
+            "outputs": ["DP-1", "HDMI-A-1"]
+        });
+        match shell_event(&msg) {
+            Some(Event::Displays(displays)) => {
+                assert_eq!(displays, vec!["DP-1".to_string(), "HDMI-A-1".to_string()]);
+            }
+            other => panic!("expected Event::Displays, got {other:?}"),
+        }
     }
 }

@@ -666,7 +666,7 @@ impl Service {
         self.flush_pending_session_reset(&target.thread_id);
 
         if let Some(alias) = attached.pending_alias {
-            self.turns.pending_share_aliases.insert(target.thread_id.clone(), alias);
+            self.turns.insert_pending_share_alias(target.thread_id.clone(), alias);
         }
 
         let handoff_pending = handoff_prompt.is_some();

@@ -779,9 +779,21 @@ impl Service {
         else {
             return Effects::default();
         };
+        let safe_text = self
+            .turns
+            .text_redactors
+            .entry((thread_id.to_string(), format!("{}:{role}", sub.id)))
+            .or_default()
+            .push(text);
+        if safe_text.is_empty() {
+            return Effects {
+                broadcasts,
+                replies: Vec::new(),
+            };
+        }
         match self
             .store
-            .append_subagent_message(thread_id, &sub.id, role, text, unix_now())
+            .append_subagent_message(thread_id, &sub.id, role, &safe_text, unix_now())
         {
             Ok(true) => {
                 broadcasts.push(Broadcast {
@@ -792,7 +804,7 @@ impl Service {
                         "turn": turn,
                         "subagent": sub.id,
                         "role": role,
-                        "text": text,
+                        "text": safe_text,
                     }),
                 });
             }
@@ -866,9 +878,21 @@ impl Service {
             return Effects::default();
         };
         self.mark_handoff_delivered(thread_id, log);
+        let safe_text = self
+            .turns
+            .text_redactors
+            .entry((thread_id.to_string(), String::new()))
+            .or_default()
+            .push(text);
+        if safe_text.is_empty() {
+            return Effects {
+                broadcasts,
+                replies: Vec::new(),
+            };
+        }
         // The answer still goes to who is watching. The turn's end says that
         // not all of it was saved.
-        if let Err(err) = self.store.append_answer(thread_id, turn, text, unix_now()) {
+        if let Err(err) = self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
             self.could_not_save(thread_id, &err, log);
         }
         broadcasts.push(Broadcast {
@@ -877,7 +901,7 @@ impl Service {
                 "event": "text",
                 "thread": thread_id,
                 "turn": turn,
-                "text": text,
+                "text": safe_text,
             }),
         });
         Effects {

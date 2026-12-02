@@ -669,3 +669,45 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text() {
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    // 1. Ordinary text ending in 'i' or 'iVX' streams cleanly without doubling or dropping.
+    let mut r1 = StreamingPngRedactor::default();
+    assert_eq!(r1.push("hi"), "hi");
+    assert_eq!(r1.push(" there"), " there");
+    assert_eq!(r1.push("i"), "i");
+    assert_eq!(r1.push("V"), "");
+    assert_eq!(r1.push("X!"), "VX!");
+    assert_eq!(r1.flush(), "");
+
+    // 2. Payload split 1 byte at a time across chunks never emits any PNG signature or body.
+    let mut r2 = StreamingPngRedactor::default();
+    let full = format!("before {png_b64} after");
+    let mut combined = String::new();
+    for ch in full.chars() {
+        let piece = r2.push(&ch.to_string());
+        assert!(
+            !piece.contains("iVBORw0KGgo") && !piece.contains("AAAANSUhEUg"),
+            "chunk must never emit PNG bytes: {piece:?}"
+        );
+        combined.push_str(&piece);
+    }
+    combined.push_str(&r2.flush());
+    assert!(!combined.contains("iVBORw0KGgo"));
+    assert!(!combined.contains("AAAANSUhEUg"));
+    assert!(combined.contains("[PNG image omitted]"));
+    assert!(combined.ends_with(" after"));
+
+    // 3. Payload split across a data URI boundary is redacted cleanly.
+    let mut r3 = StreamingPngRedactor::default();
+    let mut out3 = String::new();
+    out3.push_str(&r3.push("see data:image/png;base64,iVB"));
+    out3.push_str(&r3.push(&png_b64[3..30]));
+    out3.push_str(&r3.push(&png_b64[30..]));
+    out3.push_str(&r3.push(" end"));
+    out3.push_str(&r3.flush());
+    assert_eq!(out3, "see [PNG image omitted] end");
+}

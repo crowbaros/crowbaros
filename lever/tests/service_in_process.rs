@@ -5176,13 +5176,97 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         state: Some("done".into()),
         detail: Some(format!("echoed attached={attached_b64}")),
     });
+    // Live answer chunks split mid-PNG, live subagent text split mid-PNG, and
+    // an unknown-update note carrying raw PNG JSON must NEVER enter SQLite.
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: tid.clone(),
+        text: format!("answer part1 {}", &window_b64[..18]),
+    });
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: tid.clone(),
+        text: format!("{} answer part2", &window_b64[18..]),
+    });
+    handle.push_event(HarnessEvent::SubagentMessage {
+        thread_id: tid.clone(),
+        harness_subagent_id: "sub-img-1".into(),
+        title: Some("Helper".into()),
+        role: "answer".into(),
+        text: format!("sub {}", &attached_b64[..14]),
+    });
+    handle.push_event(HarnessEvent::SubagentMessage {
+        thread_id: tid.clone(),
+        harness_subagent_id: "sub-img-1".into(),
+        title: None,
+        role: "answer".into(),
+        text: format!("{} done", &attached_b64[14..]),
+    });
+    handle.push_event(HarnessEvent::UnknownUpdate {
+        thread_id: tid.clone(),
+        raw_json: json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "image", "data": window_b64 } })
+            .to_string(),
+        plain_text: format!("image note {window_b64}"),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Also verify an unrecognized-title act echoing ONLY the raw PNG matches
+    // and consumes the exact pending ShareAudit instead of skipping it!
+    let disp_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    fulcrum.set_display_capture(
+        "Virtual-1",
+        json!({
+            "reply": "capture",
+            "kind": "display",
+            "name": "Virtual-1",
+            "width": 1920,
+            "height": 1080,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 70,
+            "data_base64": disp_b64
+        }),
+    );
+    fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
+    let disp_cap = svc.handle_request(
+        74,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "Virtual-1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(disp_cap.reply.unwrap()["ok"], true);
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "custom-raw-img-act".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("opaque_tool_title".into()),
+        state: Some("done".into()),
+        detail: Some(disp_b64.to_string()),
+    });
     svc.on_harness_readable(&mut log);
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    let resumed = svc.handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log);
+    let acts = resumed.reply.unwrap()["turns"][0]["acts"].as_array().unwrap().clone();
+    let raw_act = acts
+        .iter()
+        .find(|a| a["title"] == "opaque_tool_title")
+        .expect("unrecognized-title image act");
+    let raw_audit: serde_json::Value =
+        serde_json::from_str(raw_act["detail"].as_str().expect("attributed ShareAudit")).unwrap();
+    assert_eq!(raw_audit["kind"], "display");
+    assert_eq!(raw_audit["target"], "Virtual-1");
 
     let db_bytes = std::fs::read(&db_path).unwrap();
     assert!(
         !db_bytes.windows(b"iVBORw0KGgo".len()).any(|w| w == b"iVBORw0KGgo"),
-        "SQLite must never persist echoed base64 PNGs after audit consumption or from attached images"
+        "SQLite must never persist echoed base64 PNGs in acts, answers, subagents, or notes"
     );
     svc.shutdown(&mut log).unwrap();
 

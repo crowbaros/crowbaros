@@ -553,10 +553,14 @@ impl State {
     /// Shell control op `revoke_share`.
     pub(crate) fn control_revoke_share(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
         let thread = parse_thread_id(request.get("thread"))?;
+        let token = parse_optional_token(request.get("token"))?;
         match request.get("kind") {
             None | Some(Value::Null) => {
                 if request.get("target").is_some_and(|v| !matches!(v, Value::Null)) {
                     return Err("target requires kind".into());
+                }
+                if token.is_some() {
+                    return Err("token requires kind".into());
                 }
                 self.shares.once.retain(|(t, _, _), _| t != &thread);
                 self.shares.allowances.retain(|(t, _), _| t != &thread);
@@ -567,6 +571,11 @@ impl State {
                     Value::String(s) => s.as_str(),
                     _ => return Err("kind must be a string".into()),
                 };
+                if let Some(tok) = token {
+                    let target = self.parse_share_target(Some(kind_val), request.get("target"), false)?;
+                    self.shares.once.remove(&(thread, target, Some(tok)));
+                    return Ok(());
+                }
                 match request.get("target") {
                     None | Some(Value::Null) => {
                         let matches_kind = |target: &ShareTarget| target.kind_str() == kind;

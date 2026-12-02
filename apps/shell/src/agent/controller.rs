@@ -261,11 +261,13 @@ pub enum AgentEffect {
     SendLeverCommand(AgentCommand),
     /// Grants a human-verified Share in Fulcrum.
     GrantShare(ShareGrant),
-    /// Revokes one or all Shares/Allowances for a thread in Fulcrum.
+    /// Revokes one or all Shares/Allowances for a thread in Fulcrum (or only a
+    /// single one-shot grant when `token` is provided).
     RevokeShare {
         thread: String,
         kind: Option<String>,
         target: Option<String>,
+        token: Option<String>,
     },
     /// Moves a new-thread pending Share grant in Fulcrum onto the real thread ID.
     BindShare {
@@ -397,6 +399,7 @@ pub struct AgentRenderSnapshot {
     pub shareable_windows: Vec<ShareableWindow>,
     pub shareable_displays: Vec<String>,
     pub active_window_id: Option<String>,
+    pub active_workspace: i32,
 }
 
 /// Identifies one scoped Allowance slot in Fulcrum: `(thread, kind, target)`.
@@ -507,9 +510,10 @@ pub struct AgentController {
     pending_share_seq: u64,
     /// New-thread pending shares waiting for Lever's `Sent { thread }`.
     pending_new_thread_shares: Option<PendingNewThreadShares>,
-    /// Existing-thread one-shot grants awaiting Lever's `Sent` reply so a
-    /// rejected send revokes unused one-shot grants in Fulcrum.
-    pending_once_sends: Vec<AllowanceKey>,
+    /// Existing-thread one-shot grants (paired with their single-use token)
+    /// awaiting Lever's `Sent` reply so a rejected send revokes only those
+    /// exact unused tokens in Fulcrum.
+    pending_once_sends: Vec<(AllowanceKey, Option<String>)>,
     /// Active and provisional Allowance holders per `(thread, kind, target)`.
     allowance_holders: HashMap<AllowanceKey, HashSet<AllowanceHolder>>,
     /// Keys where a failed Share card deferred revoking its Allowance because
@@ -704,14 +708,41 @@ impl AgentController {
         }
     }
 
+    /// Checks whether `target` can be visibly captured right now: displays must
+    /// be connected, and windows must be open AND on `self.active_workspace`
+    /// (Fulcrum refuses off-workspace captures with `not_visible`).
+    fn check_visual_target_capturable(&self, target: &VisualShareTarget) -> Result<(), String> {
+        if !self.desktop_known {
+            return Ok(());
+        }
+        match target {
+            VisualShareTarget::Window(id) => {
+                let Some(win) = self.shareable_windows.iter().find(|w| w.id == *id) else {
+                    return Err("That window or display is no longer available.".to_string());
+                };
+                if win.workspace != self.active_workspace {
+                    return Err(format!("Switch to workspace W{} to share that window.", win.workspace));
+                }
+                Ok(())
+            }
+            VisualShareTarget::Display(name) => {
+                if self.shareable_displays.iter().any(|d| d == name) {
+                    Ok(())
+                } else {
+                    Err("That window or display is no longer available.".to_string())
+                }
+            }
+        }
+    }
+
     fn effective_visual_picker_target(&self) -> Option<VisualShareTarget> {
         if let Some(target) = self.visual_picker_target.as_ref()
-            && self.is_visual_target_live(target)
+            && self.check_visual_target_capturable(target).is_ok()
         {
             return Some(target.clone());
         }
         if let Some(active) = self.current_visual_share().target().cloned()
-            && self.is_visual_target_live(&active)
+            && self.check_visual_target_capturable(&active).is_ok()
         {
             return Some(active);
         }
@@ -745,6 +776,7 @@ impl AgentController {
             shareable_windows: self.shareable_windows.clone(),
             shareable_displays: self.shareable_displays.clone(),
             active_window_id: self.last_active_window.clone(),
+            active_workspace: self.active_workspace,
         }
     }
 
@@ -937,16 +969,19 @@ impl AgentController {
                     thread: pending.pending_key,
                     kind: None,
                     target: None,
+                    token: None,
                 });
             }
-            for key in std::mem::take(&mut self.pending_once_sends) {
-                if !self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
-                    && !self.has_allowance_holder(&key)
+            for (key, token) in std::mem::take(&mut self.pending_once_sends) {
+                if token.is_some()
+                    || (!self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
+                        && !self.has_allowance_holder(&key))
                 {
                     effects.push(AgentEffect::RevokeShare {
                         thread: key.thread,
                         kind: Some(key.kind),
                         target: key.target,
+                        token,
                     });
                 }
             }
@@ -970,17 +1005,20 @@ impl AgentController {
                         thread: pending.pending_key,
                         kind: None,
                         target: None,
+                        token: None,
                     });
                 }
-                for key in std::mem::take(&mut self.pending_once_sends) {
-                    if !self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
-                        && !self.is_composer_allowance_pending(&key)
-                        && !self.has_allowance_holder(&key)
+                for (key, token) in std::mem::take(&mut self.pending_once_sends) {
+                    if token.is_some()
+                        || (!self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
+                            && !self.is_composer_allowance_pending(&key)
+                            && !self.has_allowance_holder(&key))
                     {
                         effects.push(AgentEffect::RevokeShare {
                             thread: key.thread,
                             kind: Some(key.kind),
                             target: key.target,
+                            token,
                         });
                     }
                 }
@@ -1382,6 +1420,7 @@ impl AgentController {
                                 thread: key.thread,
                                 kind: Some(key.kind),
                                 target: key.target,
+                                token: None,
                             });
                         }
                     }
@@ -1391,6 +1430,7 @@ impl AgentController {
                             thread: pending.pending_key,
                             kind: None,
                             target: None,
+                            token: None,
                         });
                     }
                     let failed_tid = thread.as_deref().or(self.state.thread.as_deref()).map(str::to_string);
@@ -1408,6 +1448,7 @@ impl AgentController {
                                         thread: key.thread,
                                         kind: Some(key.kind),
                                         target: key.target,
+                                        token: None,
                                     });
                                 }
                             }
@@ -1426,12 +1467,13 @@ impl AgentController {
                                         thread: key.thread,
                                         kind: Some(key.kind),
                                         target: key.target,
+                                        token: None,
                                     });
                                 }
                             }
                             self.visual_attach_on_next_send.remove(&tid);
                         }
-                        self.pending_once_sends.retain(|k| {
+                        self.pending_once_sends.retain(|(k, _)| {
                             !(k.thread == tid
                                 && kind.as_deref().is_none_or(|kd| kd == k.kind)
                                 && target.as_deref().is_none_or(|t| Some(t) == k.target.as_deref()))
@@ -1843,6 +1885,7 @@ impl AgentController {
                 | ThreadAction::SelectVisualTarget(_)
                 | ThreadAction::PickVisualShare { .. }
                 | ThreadAction::ClearVisualShare
+                | ThreadAction::RevokeVisualAllowance(_)
         );
         if (self.state.sending || self.state.loading) && !allowed_while_busy {
             return false;
@@ -2018,6 +2061,7 @@ impl AgentController {
                         thread: thread.clone(),
                         kind: None,
                         target: None,
+                        token: None,
                     });
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
                         thread,
@@ -2161,18 +2205,21 @@ impl AgentController {
                     self.state.error = None;
                 }
             }
-            ThreadAction::SelectVisualTarget(target) => {
-                if self.is_visual_target_live(&target) {
+            ThreadAction::SelectVisualTarget(target) => match self.check_visual_target_capturable(&target) {
+                Ok(()) => {
                     self.visual_picker_target = Some(target);
                     self.state.error = None;
                 }
-            }
+                Err(msg) => {
+                    self.state.error = Some(msg);
+                }
+            },
             ThreadAction::PickVisualShare { target, scope } => {
                 self.share_menu = None;
                 self.visual_picker_target = None;
                 self.state.error = None;
-                if !self.is_visual_target_live(&target) {
-                    self.state.error = Some("That window or display is no longer available.".to_string());
+                if let Err(msg) = self.check_visual_target_capturable(&target) {
+                    self.state.error = Some(msg);
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 } else {
                     match (self.state.thread.clone(), scope) {
@@ -2245,6 +2292,7 @@ impl AgentController {
                             thread: tid,
                             kind: Some(target.kind().to_string()),
                             target: Some(target.target().to_string()),
+                            token: None,
                         });
                     }
                 }
@@ -2268,6 +2316,7 @@ impl AgentController {
                 thread: tid,
                 kind: Some("clipboard".to_string()),
                 target: None,
+                token: None,
             });
         }
     }
@@ -2310,6 +2359,7 @@ impl AgentController {
                 thread: tid.to_string(),
                 kind: Some(target.kind().to_string()),
                 target: Some(target.target().to_string()),
+                token: None,
             });
         }
     }
@@ -2646,7 +2696,8 @@ impl AgentController {
                         std::process::id(),
                         self.pending_share_seq
                     ));
-                    self.pending_once_sends.push(AllowanceKey::clipboard(tid));
+                    self.pending_once_sends
+                        .push((AllowanceKey::clipboard(tid), token.clone()));
                     shares.push(SendShare {
                         kind: "clipboard".to_string(),
                         scope: "once".to_string(),
@@ -2684,7 +2735,8 @@ impl AgentController {
                     if self.is_visual_target_live(&target) {
                         self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
                         let token = Some(format!("tok:{:x}-{:x}:vis", std::process::id(), self.pending_share_seq));
-                        self.pending_once_sends.push(AllowanceKey::visual(tid, &target));
+                        self.pending_once_sends
+                            .push((AllowanceKey::visual(tid, &target), token.clone()));
                         shares.push(SendShare {
                             kind: target.kind().to_string(),
                             scope: "once".to_string(),
@@ -2821,16 +2873,18 @@ impl AgentController {
                     thread: key.thread.clone(),
                     kind: Some(key.kind.clone()),
                     target: key.target.clone(),
+                    token: None,
                 });
             }
-        } else if !other_holder
-            && !self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
-            && !composer_pending
-        {
+        } else {
+            // One-shot card grants are token-scoped (`token: Some(request)`), so
+            // revoking this token removes only this unused one-shot entry without
+            // disturbing any live Allowance or concurrent one-shot grant.
             effects.push(AgentEffect::RevokeShare {
                 thread: key.thread.clone(),
                 kind: Some(key.kind.clone()),
                 target: key.target.clone(),
+                token: Some(request.to_string()),
             });
         }
     }

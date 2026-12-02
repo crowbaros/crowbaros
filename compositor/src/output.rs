@@ -106,6 +106,7 @@ impl State {
             presenting: Vec::new(),
         });
         self.queue_redraw(number);
+        self.emit_outputs_changed();
         number
     }
 
@@ -116,6 +117,7 @@ impl State {
         };
         let output = self.outputs.remove(index);
         self.shares_display_removed(&output.name);
+        self.emit_outputs_changed();
         self.remove_global(output.global);
         // The frame it was showing never will be.
         let mut by_client: std::collections::HashMap<ClientId, Vec<u32>> = std::collections::HashMap::new();

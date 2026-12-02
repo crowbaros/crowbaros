@@ -369,7 +369,9 @@ impl Service {
                                 "Fulcrum has no active clipboard share for this message.",
                             ));
                         }
-                        Err(FulcrumError::NotFound(msg)) | Err(FulcrumError::Unavailable(msg)) => {
+                        Err(FulcrumError::NotFound(msg))
+                        | Err(FulcrumError::NotVisible(msg))
+                        | Err(FulcrumError::Unavailable(msg)) => {
                             return Err(error_outcome(
                                 "share-failed",
                                 &format!("Could not read the shared clipboard: {msg}"),
@@ -490,6 +492,12 @@ impl Service {
                         Err(FulcrumError::NotFound(_)) => {
                             return Err(error_outcome("share-failed", "The shared window is no longer open."));
                         }
+                        Err(FulcrumError::NotVisible(_)) => {
+                            return Err(error_outcome(
+                                "share-failed",
+                                "That window is on another workspace; switch to its workspace to capture it.",
+                            ));
+                        }
                         Err(FulcrumError::Unavailable(msg)) => {
                             return Err(error_outcome(
                                 "share-failed",
@@ -541,7 +549,7 @@ impl Service {
                                     "Fulcrum has no active share for that display.",
                                 ));
                             }
-                            Err(FulcrumError::NotFound(_)) => {
+                            Err(FulcrumError::NotFound(_)) | Err(FulcrumError::NotVisible(_)) => {
                                 return Err(error_outcome(
                                     "share-failed",
                                     "The shared display is no longer connected.",
@@ -796,10 +804,9 @@ impl Service {
             Ok((text, image, audit)) => {
                 let payload_hint = (audit.mime != "empty" && (image.is_none() || matches!(kind, "window" | "display")))
                     .then_some(text.as_str());
-                self.turns.record_share_audit(thread_id, kind, audit, payload_hint);
-                if let Some(img) = image.as_ref() {
-                    self.turns.record_turn_share_fingerprint(thread_id, kind, &img.data);
-                }
+                let extra_payload = image.as_ref().map(|img| img.data.as_str());
+                self.turns
+                    .record_share_audit(thread_id, kind, audit, payload_hint, extra_payload);
                 RequestOutcome {
                     reply: Some(mcp_result_json(true, text, image)),
                     subscribe: None,
@@ -811,7 +818,7 @@ impl Service {
                 subscribe: None,
                 broadcasts: Vec::new(),
             },
-            Err(FulcrumError::NotFound(msg)) => RequestOutcome {
+            Err(FulcrumError::NotFound(msg)) | Err(FulcrumError::NotVisible(msg)) => RequestOutcome {
                 reply: Some(mcp_result_json(false, msg, None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
@@ -946,10 +953,9 @@ impl Service {
                 let payload_hint = (audit.mime != "empty"
                     && (image.is_none() || matches!(kind.as_str(), "window" | "display")))
                 .then_some(text.as_str());
-                self.turns.record_share_audit(thread_id, &kind, audit, payload_hint);
-                if let Some(img) = image.as_ref() {
-                    self.turns.record_turn_share_fingerprint(thread_id, &kind, &img.data);
-                }
+                let extra_payload = image.as_ref().map(|img| img.data.as_str());
+                self.turns
+                    .record_share_audit(thread_id, &kind, audit, payload_hint, extra_payload);
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result_json(true, text, image),
@@ -973,7 +979,7 @@ impl Service {
                 "Fulcrum has no active share for this thread; approve it in the Agent's surface first.",
                 request_id,
             ),
-            Err(FulcrumError::NotFound(msg)) => {
+            Err(FulcrumError::NotFound(msg)) | Err(FulcrumError::NotVisible(msg)) => {
                 let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
@@ -1359,13 +1365,24 @@ fn is_placeholder_act_title(title: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("mcp")
 }
 
+/// Strips trailing slashes (preserving `"/"`) so `O_NOFOLLOW` on Linux never
+/// follows a symlinked directory when the path ends with `'/'`.
+fn strip_trailing_slashes(path: &Path) -> PathBuf {
+    let bytes = path.as_os_str().as_bytes();
+    let mut end = bytes.len();
+    while end > 1 && bytes[end - 1] == b'/' {
+        end -= 1;
+    }
+    PathBuf::from(OsStr::from_bytes(&bytes[..end]))
+}
+
 /// Resolves the verified volatile runtime root from `XDG_RUNTIME_DIR`.
 /// Returns `None` when unset, empty, or relative so captures are never written
 /// to disk-backed `/tmp`.
 fn volatile_runtime_root(xdg_runtime_dir: Option<&OsStr>) -> Option<PathBuf> {
     let rt = xdg_runtime_dir.filter(|v| !v.is_empty())?;
     let path = PathBuf::from(rt);
-    path.is_absolute().then_some(path)
+    path.is_absolute().then(|| strip_trailing_slashes(&path))
 }
 
 fn cstring_from_os(s: &OsStr) -> Option<CString> {
@@ -1384,7 +1401,8 @@ fn open_verified_root_dir(root: &Path, uid: u32) -> Option<OwnedFd> {
     if !root.is_absolute() {
         return None;
     }
-    let c_root = cstring_from_os(root.as_os_str())?;
+    let clean = strip_trailing_slashes(root);
+    let c_root = cstring_from_os(clean.as_os_str())?;
     let fd = unsafe {
         libc::open(
             c_root.as_ptr(),
@@ -1571,12 +1589,17 @@ mod tests {
         sweep_stale_captures_in(&rt);
         assert!(!orphan.exists(), "startup sweep must remove orphaned PNG captures");
 
-        // Symlinked runtime root must be refused.
+        // Symlinked runtime root (with or without a trailing slash) must be refused.
         let sym_rt = base.join("sym-runtime");
         std::os::unix::fs::symlink(&rt, &sym_rt).unwrap();
         assert!(
             write_volatile_capture_bytes(&sym_rt, "t-sym", b"\x89PNG").is_none(),
             "must refuse writing through a symlinked XDG_RUNTIME_DIR"
+        );
+        let sym_rt_slash = PathBuf::from(format!("{}/", sym_rt.display()));
+        assert!(
+            write_volatile_capture_bytes(&sym_rt_slash, "t-sym-slash", b"\x89PNG").is_none(),
+            "must refuse writing through a trailing-slash symlinked XDG_RUNTIME_DIR"
         );
 
         // Symlinked `crowbar-lever` subdir must also be refused.

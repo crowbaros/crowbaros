@@ -2036,9 +2036,10 @@ impl AgentSurface {
 
             for (idx, w) in controller.shareable_windows.iter().enumerate() {
                 let target = VisualShareTarget::Window(w.id.clone());
-                let is_selected = selected.as_ref() == Some(&target);
+                let on_active_ws = w.workspace == controller.active_workspace;
+                let is_selected = on_active_ws && selected.as_ref() == Some(&target);
                 let is_allowed = controller.visual_allowances.contains(&target);
-                let is_active = controller.active_window_id.as_deref() == Some(w.id.as_str());
+                let is_active = on_active_ws && controller.active_window_id.as_deref() == Some(w.id.as_str());
                 let action_click = ThreadAction::SelectVisualTarget(target.clone());
                 let action_enter = action_click.clone();
                 let control = control_id(&action_click);
@@ -2049,12 +2050,16 @@ impl AgentSurface {
                 let revoke_control = control_id(&revoke_action_click);
                 let short = w.short_label();
                 let detail = w.detail_label();
-                let ws_badge = format!("W{}", w.workspace);
+                let ws_badge = if on_active_ws {
+                    format!("W{}", w.workspace)
+                } else {
+                    format!("On W{}", w.workspace)
+                };
                 scroll_rows = scroll_rows.child(
                     div()
                         .id(row_id)
                         .relative()
-                        .tab_index(0)
+                        .when(on_active_ws, |d| d.tab_index(0))
                         .w_full()
                         .px(px(6.))
                         .py(px(5.))
@@ -2062,13 +2067,16 @@ impl AgentSurface {
                         .border_1()
                         .border_color(transparent_black())
                         .when(is_selected, |d| d.bg(rgb(p.surface)))
+                        .when(!on_active_ws, |d| d.opacity(0.6))
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap(px(8.))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(p.surface)))
-                        .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
+                        .when(on_active_ws, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.bg(rgb(p.surface)))
+                                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -2090,7 +2098,7 @@ impl AgentSurface {
                                         } else {
                                             FontWeight::MEDIUM
                                         })
-                                        .text_color(rgb(p.text))
+                                        .text_color(rgb(if on_active_ws { p.text } else { p.muted }))
                                         .child(short),
                                 )
                                 .when_some(detail, |row, title| {
@@ -2159,14 +2167,16 @@ impl AgentSurface {
                                 )
                                 .when(is_selected, |row| row.child(icon("check", p.accent, 13.))),
                         )
-                        .child(tracked(&self.frame, control, false))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.action(action_click.clone(), w, cx);
-                        }))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            this.action(action_enter.clone(), w, cx);
-                        })),
+                        .when(on_active_ws, |d| {
+                            d.child(tracked(&self.frame, control, false))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.action(action_click.clone(), w, cx);
+                                }))
+                                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                    cx.stop_propagation();
+                                    this.action(action_enter.clone(), w, cx);
+                                }))
+                        }),
                 );
             }
 

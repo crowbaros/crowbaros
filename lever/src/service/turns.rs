@@ -9,7 +9,7 @@ use super::wire::{
 };
 use crate::fulcrum::DesktopContext;
 use crate::log::Log;
-use crate::store::{QueuedRecord, RequestRecord, ThreadMeta};
+use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
 use crowbar_ipc::protocol::ShareAudit;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -197,6 +197,10 @@ pub(super) struct ShareActState {
 pub(super) struct PendingShareAudit {
     pub(super) audit: ShareAudit,
     pub(super) fingerprint: Option<String>,
+    /// Secondary fingerprint (for example the base64 PNG prefix of an image
+    /// capture) so an unrecognized-title act echoing only the image still
+    /// matches and consumes this exact audit instead of falling back to FIFO.
+    pub(super) extra_fingerprint: Option<String>,
 }
 
 fn static_share_kind(kind: &str) -> &'static str {
@@ -243,6 +247,11 @@ pub(super) struct TurnTracker {
     /// so even after queued audits are consumed, raw clipboard/selection text
     /// from the same turn cannot leak into SQLite under an arbitrary title.
     pub(super) turn_share_fingerprints: HashMap<String, Vec<(&'static str, String)>>,
+    /// Per-stream chunk-boundary-safe PNG redactors for live harness text
+    /// (`(thread_id, "")` for main answers; `(thread_id, "{sub_id}:{role}")`
+    /// for subagent messages) so a base64 PNG split across streamed chunks
+    /// never reaches SQLite or its WAL.
+    pub(super) text_redactors: HashMap<(String, String), StreamingPngRedactor>,
     pub(super) pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
     /// mapped to the last turn number that ran on the pre-move session. The
@@ -320,18 +329,46 @@ impl TurnTracker {
             || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
     }
 
+    pub(super) fn insert_pending_share_alias(&mut self, thread_id: String, alias: String) {
+        if self.pending_share_aliases.len() >= 32
+            && !self.pending_share_aliases.contains_key(&thread_id)
+            && let Some(evict_key) = self
+                .pending_share_aliases
+                .keys()
+                .find(|k| !self.working_turns.contains_key(*k))
+                .cloned()
+                .or_else(|| self.pending_share_aliases.keys().next().cloned())
+        {
+            self.pending_share_aliases.remove(&evict_key);
+        }
+        self.pending_share_aliases.insert(thread_id, alias);
+    }
+
     pub(super) fn record_share_audit(
         &mut self,
         thread_id: &str,
         kind: &str,
         audit: ShareAudit,
         payload_text: Option<&str>,
+        extra_payload: Option<&str>,
     ) {
         let fingerprint = payload_text
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(bounded_share_fingerprint);
+        let extra_fingerprint = extra_payload
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(bounded_share_fingerprint);
         if let Some(fp) = fingerprint.as_ref() {
+            let static_kind = static_share_kind(kind);
+            let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
+            if fps.len() >= 16 {
+                fps.remove(0);
+            }
+            fps.push((static_kind, fp.clone()));
+        }
+        if let Some(fp) = extra_fingerprint.as_ref() {
             let static_kind = static_share_kind(kind);
             let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
             if fps.len() >= 16 {
@@ -346,7 +383,11 @@ impl TurnTracker {
         if queue.len() >= 16 {
             queue.pop_front();
         }
-        queue.push_back(PendingShareAudit { audit, fingerprint });
+        queue.push_back(PendingShareAudit {
+            audit,
+            fingerprint,
+            extra_fingerprint,
+        });
     }
 
     pub(super) fn has_pending_share_audit(&self, thread_id: &str) -> bool {
@@ -381,15 +422,17 @@ impl TurnTracker {
                 continue;
             }
             for (idx, item) in queue.iter().enumerate() {
-                let Some(fp) = item.fingerprint.as_deref() else {
-                    continue;
-                };
-                if let Some(rank) = fingerprint_match_rank(haystack, fp, allow_short)
-                    && best.as_ref().is_none_or(|(best_rank, _, _)| rank < *best_rank)
+                for fp in [item.fingerprint.as_deref(), item.extra_fingerprint.as_deref()]
+                    .into_iter()
+                    .flatten()
                 {
-                    best = Some((rank, kind.clone(), idx));
-                    if rank == 0 {
-                        break 'outer;
+                    if let Some(rank) = fingerprint_match_rank(haystack, fp, allow_short)
+                        && best.as_ref().is_none_or(|(best_rank, _, _)| rank < *best_rank)
+                    {
+                        best = Some((rank, kind.clone(), idx));
+                        if rank == 0 {
+                            break 'outer;
+                        }
                     }
                 }
             }
@@ -483,6 +526,7 @@ impl TurnTracker {
         self.share_act_calls.retain(|(tid, _, _), _| tid != thread_id);
         self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
         self.turn_share_fingerprints.remove(thread_id);
+        self.text_redactors.retain(|(tid, _), _| tid != thread_id);
     }
 
     pub(super) fn has_pending_steer(&self, thread_id: &str) -> bool {
@@ -1234,6 +1278,18 @@ impl Service {
         error: Option<&str>,
         log: &mut Log,
     ) {
+        if let Some(mut redactor) = self
+            .turns
+            .text_redactors
+            .remove(&(thread_id.to_string(), String::new()))
+        {
+            let tail = redactor.flush();
+            if !tail.is_empty()
+                && let Err(err) = self.store.append_answer(thread_id, turn, &tail, unix_now())
+            {
+                store_failed(log, &err);
+            }
+        }
         // Drop any unconsumed MCP share audits when the turn finishes so a
         // failed or unreported share call cannot hold detail withholding open
         // into later turns, while keeping `share_act_calls` intact for late

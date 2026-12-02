@@ -326,7 +326,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"configure_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":120}` | Sets what it names of a display's mode, place, and scale, and keeps the display's placement for its monitor (`src/layout.rs`). A field it leaves out stays as it is |
 | `{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once","token":"..."}` | Grants a thread Share (`"once"`, optionally bound to `"token"`) or Allowance (`"allowance"`) for `"clipboard"`, `"window"` (with `"target":"0x..."`), or `"display"` (with `"target":"HDMI-A-1"`). Accepted only while unlocked, with the Agent's surface mapped, and within 5 seconds of real human pointer or keyboard input on the Agent's surface (`src/shares.rs`, ADR 0044) |
 | `{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"...","visual_kind":"window","visual_target":"0x2","visual_scope":"allowance","visual_token":"..."}` | Atomically grants a clipboard Share and/or one visual (`"window"` or `"display"`) Share for one `thread` from a single real human press on the Agent's surface (`src/shares.rs`, ADR 0044) |
-| `{"op":"revoke_share","thread":"t-1","kind":"clipboard"}` | Revokes a matching Share/Allowance for a thread (or all Shares/Allowances for that thread when `"kind"` is omitted) |
+| `{"op":"revoke_share","thread":"t-1","kind":"clipboard","token":"..."}` | Revokes a matching Share/Allowance for a thread (all Shares/Allowances for that thread when `"kind"` is omitted, or only the single matching one-shot `"token"` when `"token"` is given) |
 | `{"op":"bind_share","from":"pending:1","thread":"t-1"}` | Moves a human-verified new-thread pending Share/Allowance onto the thread's real ID once Lever creates it |
 | `{"op":"list_shares"}` | Lists all live thread Allowances held in memory (`{"reply":"shares","allowances":[{"thread":"t-1","kind":"clipboard","target":null}]}`) |
 
@@ -339,6 +339,7 @@ Fulcrum also sends the shell events, at any time, which get no reply:
 | `{"event":"summon","output":"HDMI-A-1","width":2560,"keyboard":false}` | The person pressed Super+Space, the summon gesture. It names the display the pointer is on, with its width on the desktop, in logical units, and says whether the Agent's surface has the keyboard. The shell decides what the gesture does: show the surface, bring the keyboard back to it, or put it away. Not sent while the desktop is locked |
 | `{"event":"locked"}`, `{"event":"unlocked"}` | The desktop locked or unlocked, whoever asked: Super+L and the idle timer lock it too. A connection that asks is sent the event before its reply |
 | `{"event":"shares_changed","allowances":[...]}` | The set of live thread Allowances changed (grant, revoke, bind, pinned window close, display removal, or Agent disconnect) |
+| `{"event":"outputs","outputs":["HDMI-A-1"]}` | The connected display list changed (output added or removed) |
 | `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `read_clipboard`, `read_selection`, `capture_window`, or `capture_display` take for a thread, so the shell can highlight the bar mark |
 
 ADR 0032 accepts these messages but the summon gesture's: `summon`,

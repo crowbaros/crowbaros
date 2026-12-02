@@ -315,6 +315,25 @@ impl Service {
         error: Option<&str>,
         log: &mut Log,
     ) {
+        let prefix = format!("{}:", subagent_id);
+        let keys: Vec<(String, String)> = self
+            .turns
+            .text_redactors
+            .keys()
+            .filter(|(tid, stream)| tid == thread_id && stream.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(mut redactor) = self.turns.text_redactors.remove(&key) {
+                let tail = redactor.flush();
+                let role = key.1.strip_prefix(&prefix).unwrap_or("answer");
+                if !tail.is_empty() {
+                    let _ = self
+                        .store
+                        .append_subagent_message(thread_id, subagent_id, role, &tail, unix_now());
+                }
+            }
+        }
         if let Err(err) = self
             .store
             .finish_subagent(thread_id, subagent_id, state, error, unix_now())

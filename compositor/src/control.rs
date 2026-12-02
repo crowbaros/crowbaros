@@ -524,6 +524,14 @@ impl State {
         self.send_control_event(format!("{{\"event\":{},{fields}}}", quote(name)));
     }
 
+    /// Broadcasts the current connected output names to every shell control
+    /// connection when a display is plugged in or removed.
+    pub(crate) fn emit_outputs_changed(&mut self) {
+        let names: Vec<String> = self.outputs.iter().map(|o| quote(&o.name)).collect();
+        let fields = format!(r#""outputs":[{}]"#, names.join(","));
+        self.control_event_with("outputs", &fields);
+    }
+
     fn send_control_event(&mut self, event: String) {
         let ids: Vec<u64> = self
             .controls
@@ -790,7 +798,7 @@ impl State {
             )
             .and_then(|()| self.control_grant_shares(&request))
             .map(|()| ok_reply()),
-            "revoke_share" => only(&["thread", "kind", "target"], &request)
+            "revoke_share" => only(&["thread", "kind", "target", "token"], &request)
                 .and_then(|()| self.control_revoke_share(&request))
                 .map(|()| ok_reply()),
             "bind_share" => only(&["from", "thread"], &request)

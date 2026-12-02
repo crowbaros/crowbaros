@@ -142,10 +142,11 @@ impl Store {
     }
 
     pub fn append_answer(&self, thread_id: &str, turn_number: u64, chunk: &str, now: i64) -> Result<(), String> {
+        let safe_chunk = super::strip_base64_png_payloads(chunk);
         self.conn
             .execute(
                 "UPDATE turns SET answer = answer || ?1 WHERE thread_id = ?2 AND turn_number = ?3",
-                params![chunk, thread_id, turn_number as i64],
+                params![safe_chunk.as_ref(), thread_id, turn_number as i64],
             )
             .map_err(|e| format!("could not append answer: {e}"))?;
         self.touch_thread(thread_id, now)?;
@@ -540,6 +541,8 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|e| format!("could not compute note sequence: {e}"))?;
+        let safe_raw = super::strip_base64_png_payloads(raw_json);
+        let safe_plain = super::strip_base64_png_payloads(plain_text);
         let id = format!("note-{}", sys::random_hex(6));
         self.conn
             .execute(
@@ -549,8 +552,8 @@ impl Store {
                     id,
                     thread_id,
                     turn_number as i64,
-                    raw_json,
-                    plain_text,
+                    safe_raw.as_ref(),
+                    safe_plain.as_ref(),
                     i64::from(after_turn),
                     seq
                 ],
@@ -559,7 +562,7 @@ impl Store {
         self.touch_thread(thread_id, now)?;
         Ok(NoteRecord {
             id,
-            text: plain_text.to_string(),
+            text: safe_plain.into_owned(),
         })
     }
 

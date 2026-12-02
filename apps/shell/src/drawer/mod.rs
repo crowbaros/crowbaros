@@ -234,6 +234,7 @@ enum ShellEffect {
         thread: String,
         kind: Option<String>,
         target: Option<String>,
+        token: Option<String>,
     },
     BindShare {
         from: String,
@@ -292,9 +293,17 @@ fn classify_effect(effect: AgentEffect) -> RoutedEffect {
     match effect {
         AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(Box::new(ShellEffect::SendLeverCommand(cmd))),
         AgentEffect::GrantShare(grant) => RoutedEffect::Shell(Box::new(ShellEffect::GrantShare(grant))),
-        AgentEffect::RevokeShare { thread, kind, target } => {
-            RoutedEffect::Shell(Box::new(ShellEffect::RevokeShare { thread, kind, target }))
-        }
+        AgentEffect::RevokeShare {
+            thread,
+            kind,
+            target,
+            token,
+        } => RoutedEffect::Shell(Box::new(ShellEffect::RevokeShare {
+            thread,
+            kind,
+            target,
+            token,
+        })),
         AgentEffect::BindShare { from, thread } => {
             RoutedEffect::Shell(Box::new(ShellEffect::BindShare { from, thread }))
         }
@@ -406,10 +415,16 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             });
             false
         }
-        ShellEffect::RevokeShare { thread, kind, target } => {
+        ShellEffect::RevokeShare {
+            thread,
+            kind,
+            target,
+            token,
+        } => {
             let compositor = model.read(cx).compositor.clone();
             enqueue_share_work(move || {
-                if let Err(err) = compositor.revoke_share(&thread, kind.as_deref(), target.as_deref()) {
+                if let Err(err) = compositor.revoke_share(&thread, kind.as_deref(), target.as_deref(), token.as_deref())
+                {
                     log::warn!("Revoke share failed: {err}");
                 }
             });

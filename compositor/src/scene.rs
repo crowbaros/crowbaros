@@ -484,8 +484,8 @@ impl State {
         for element in &scene.elements {
             match element {
                 Element::Surface { surface, rect } => {
-                    if let Some(shown) = self.surfaces.get(surface).and_then(|surface| surface.current.shown()) {
-                        image.draw_scaled(&shown, *rect);
+                    if let Some(surface) = self.surfaces.get(surface) {
+                        surface.current.draw_into(&mut image, *rect);
                     }
                 }
                 Element::Solid { rect, colour } => image.fill(*rect, *colour),

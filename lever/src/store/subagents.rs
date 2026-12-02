@@ -278,6 +278,8 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not query last subagent message: {e}"))?;
 
+        let safe_text = super::strip_base64_png_payloads(text);
+        let text = safe_text.as_ref();
         if let Some((row_id, last_role, last_text)) = &last
             && last_role == role
         {
