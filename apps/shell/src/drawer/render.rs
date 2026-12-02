@@ -677,12 +677,12 @@ impl AgentSurface {
             .flex_col()
             .gap(px(8.));
 
-        let (card_icon, heading) = match req.kind.as_str() {
-            "window" => ("application", "Share window?"),
-            "display" => ("display", "Share display?"),
-            "selection" => ("clipboard", "Share selection?"),
-            _ => ("clipboard", "Share clipboard?"),
+        let card_icon = match req.kind.as_str() {
+            "window" => "application",
+            "display" => "display",
+            _ => "clipboard",
         };
+        let heading = format!("Share {}?", req.kind_label().to_lowercase());
         let mut header = div()
             .w_full()
             .flex()
@@ -1898,7 +1898,7 @@ impl AgentSurface {
             } else if allowed {
                 Some(style::mix(field_fill(p), ink, if p.is_dark() { 0.14 } else { 0.09 }))
             } else if active {
-                Some(style::hover_fill(p))
+                Some(style::mix(field_fill(p), p.text, if p.is_dark() { 0.11 } else { 0.08 }))
             } else {
                 None
             };
@@ -1906,6 +1906,8 @@ impl AgentSurface {
                 rgb(ink).into()
             } else if allowed {
                 rgb(style::mix(field_fill(p), ink, if p.is_dark() { 0.35 } else { 0.28 })).into()
+            } else if active {
+                rgb(p.line).into()
             } else {
                 transparent_black()
             };
@@ -1974,15 +1976,7 @@ impl AgentSurface {
                     win_allowed,
                     ThreadAction::ToggleVisualShareMenu,
                     cx,
-                ))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(1.))
-                        .h(px(14.))
-                        .mx(px(3.))
-                        .bg(rgb(style::hairline(p))),
-                ),
+                )),
         )
     }
 
@@ -5121,7 +5115,7 @@ impl AgentSurface {
         let shares = turn_shares(turn);
         let has_context_or_shares = !contexts.is_empty() || !shares.is_empty();
         let context_open = has_context_or_shares && controller.expanded_context.contains(&turn.turn);
-        let context_label = if compact {
+        let context_label = if compact || acts_open {
             turn_header_context_compact(&contexts, &shares)
         } else {
             turn_header_context_label(&contexts, &shares)
@@ -5471,29 +5465,22 @@ impl AgentSurface {
         let show_stop = state.can_stop();
         // Enter takes a row of an open list, so the send control is quiet then.
         let can_send = state.can_send() && !controller.draft.trim().is_empty() && controller.menu.is_none();
-        let compact_stop = column < 520.;
         let send = if show_stop {
             div()
                 .id("stop-agent-turn")
                 .relative()
                 .flex_none()
-                .when(compact_stop, |b| b.size(px(style::CONTROL)).justify_center())
-                .when(!compact_stop, |b| {
-                    b.h(px(style::CONTROL)).pl(px(8.)).pr(px(12.)).gap(px(4.))
-                })
+                .size(px(style::CONTROL))
                 .rounded_full()
                 .bg(rgb(p.elevated()))
                 .border_1()
                 .border_color(rgb(p.line))
                 .flex()
                 .items_center()
+                .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.border_color(rgb(p.text)))
-                .text_size(px(style::UI))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.text))
-                .child(icon("stop", p.text, 14.))
-                .when(!compact_stop, |b| b.child("Stop"))
+                .child(div().size(px(10.)).rounded(px(2.)).bg(rgb(p.text)))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Stop", p)).into())
                 .child(tracked(&self.frame, "stop".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| {
@@ -5518,7 +5505,7 @@ impl AgentSurface {
                 })
                 .when(!can_send, |btn| {
                     btn.bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
-                        .child(icon("arrow-up", p.muted, 16.))
+                        .child(div().opacity(0.45).child(icon("arrow-up", p.muted, 16.)))
                 })
                 .child(tracked(&self.frame, "send".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| {
@@ -5598,7 +5585,14 @@ impl AgentSurface {
                                 .gap(px(4.))
                                 .child(self.settings(state, p, cx))
                                 .when_some(self.share_trigger_buttons(controller, p, cx), |row, btns| {
-                                    row.child(btns)
+                                    row.child(btns).child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(1.))
+                                            .h(px(14.))
+                                            .mx(px(4.))
+                                            .bg(rgb(style::hairline(p))),
+                                    )
                                 })
                                 .child(send),
                         ),
@@ -5778,11 +5772,7 @@ impl Render for AgentSurface {
                     targets
                         .iter()
                         .position(|t| matches_requested(t) && !controller.visual_allowances.contains(t))
-                        .or_else(|| {
-                            targets
-                                .iter()
-                                .position(|t| !controller.visual_allowances.contains(t))
-                        })
+                        .or_else(|| targets.iter().position(|t| !controller.visual_allowances.contains(t)))
                         .or_else(|| {
                             controller
                                 .visual_picker_target
@@ -6223,10 +6213,10 @@ impl Render for AgentSurface {
                                 .top_0()
                                 .left_0()
                                 .w_full()
-                                .h(px(40.))
+                                .h(px(48.))
                                 .bg(linear_gradient(
                                     180.,
-                                    linear_color_stop(rgb(p.canvas), 0.2),
+                                    linear_color_stop(rgb(p.canvas), 0.35),
                                     linear_color_stop(rgba(p.canvas << 8), 1.),
                                 )),
                         )
@@ -6460,19 +6450,13 @@ impl Render for AgentSurface {
                     {
                         this.dispatch_intent(AgentIntent::Enter, w, cx);
                     }
-                } else if matches!(key, "delete" | "backspace")
-                    && !event.keystroke.modifiers.control
+                } else if !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt
                     && !event.keystroke.modifiers.platform
-                    && !this.input.focus_handle(cx).is_focused(w)
-                    && this.revoke_share_menu_row(w, cx)
-                {
-                    cx.stop_propagation();
-                } else if matches!(key, "up" | "down")
-                    && !event.keystroke.modifiers.control
-                    && !event.keystroke.modifiers.alt
-                    && !event.keystroke.modifiers.platform
-                    && this.step_share_menu(key == "up", cx)
+                    && ((matches!(key, "delete" | "backspace")
+                        && !this.input.focus_handle(cx).is_focused(w)
+                        && this.revoke_share_menu_row(w, cx))
+                        || (matches!(key, "up" | "down") && this.step_share_menu(key == "up", cx)))
                 {
                     cx.stop_propagation();
                 } else if event.keystroke.modifiers.control {
