@@ -106,7 +106,11 @@ Nothing else is installed.
    The person can go there at any time, watch, and work in it beside the
    Agent: to sign in where the Agent is stuck, or to show it the way.
    The Agent sees and uses the person's own windows only when the person
-   asks, under a share.
+   asks, under a share. To be seen and to be used are two shares, and the
+   person's own hand in a window comes before the Agent's. Where an app can
+   say what it shows, as a terminal's text or the tree of its controls, the
+   Agent reads that and not a picture
+   ([ADR 0046](adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)).
 8. **One home.** What the person has given the Agent is kept once, in the
    Agent's home: their instructions, its skills, and its tool servers, sorted
    by where they apply, which is everywhere, one machine, one harness, or one
@@ -137,7 +141,7 @@ Each milestone ends in something a person can use.
 | **3. The Agent at hand** | The person summons the Agent from anywhere, starts a thread, and it answers and acts as the person. Lever, the drawer with its list of threads, and OpenCode, driven through the Agent Client Protocol. A session started in a terminal shows up as a thread |
 | **4. The Agent acts on the OS** | Every harness gets CrowbarOS's tools: windows and workspaces, apps, settings, and acts as root behind an ask. Codex and Claude Code are driven through their own protocols. The Agent's home. A thread starts from a schedule, or from a window, a file, or a selection |
 | **5. Installable** | An image a person installs on their own machine, with the default apps. The release process gets an ADR before it is published |
-| **6. Hands of its own** | Captures, the Agent's pointer and keyboard, and a workspace for each thread that needs one |
+| **6. Hands of its own** | The use share, the Agent's pointer and keyboard, a terminal's text and the tree of an app's controls, and a workspace for each thread that needs one. Built ahead of its number, beside Milestone 3 ([ADR 0046](adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)) |
 | **7. The fleet** | Pairing, every machine's threads in one list, handing work to another machine, and moving a thread |
 
 The substrate vision's security architecture, with its broker, gate, labels,
@@ -157,9 +161,11 @@ Agent's reach makes a real risk, a new record decides what to do about it.
   editor? Which, and whose?
 - **What the Agent remembers.** Whether one memory serves every harness,
   where it lives, and who may read it.
-- **The accessibility interface.** The Agent first sees an app as a picture.
-  When do Fulcrum and our apps offer the tree of an app's controls, which a
-  screen reader needs as well?
+- **The accessibility interface.** Base runs the accessibility bus, and the
+  Agent reads the tree of a window it may see
+  ([ADR 0046](adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)).
+  When do our own apps offer a tree, when may the Agent act through one, and
+  when does CrowbarOS have a screen reader?
 - **Taking it back.** By what means does a person take a thread back, and
   what can never be taken back? Base's root is Btrfs, so snapshots are one
   answer, and git is another inside a project.

@@ -112,19 +112,23 @@ _Avoid_: Notification, indicator, badge
 What the Agent is given of the desktop without a share, with a message sent from the Agent's surface and whenever it asks: the title and app ID of the window with the keyboard, every window by workspace, and the displays. Never what a window or the clipboard holds.
 
 **Share**:
-The person's act, in the Agent's surface, that gives the Agent the clipboard or primary selection, a capture of one of the person's windows or displays, or the use of one of their windows. A share is for once, or it is an allowance.
+The person's act, in the Agent's surface, that gives the Agent the clipboard or primary selection, a capture of one of the person's windows or displays, or the use of one. A share is for once, or it is an allowance.
 _Avoid_: Attach, grant
 
+**Use share**:
+A share that gives the Agent the use of one of the person's windows, or of every app's window on a display: the Agent's pointer may work there, and the Agent may see what it works in. It is apart from a share to be seen, and for once it lasts one turn.
+_Avoid_: Control, remote control, takeover
+
 **Allowance**:
-A share that lasts for one thread: the Agent may take the clipboard, primary selection, or captures of the pinned window or display again without asking. It ends with the thread, when the person switches it off, when a pinned window closes, or when Fulcrum, Lever, or the machine restarts, and nothing is taken while the desktop is locked. Each take shows in the mark, in an outline the compositor draws around what was captured, and in the thread.
+A share that lasts for one thread: the Agent may take the clipboard, primary selection, or captures of the pinned window or display again without asking, or go on using it. It ends with the thread, when the person switches it off, when a pinned window closes, or when Fulcrum, Lever, or the machine restarts, and nothing of the person's is taken or used while the desktop is locked. Each take shows in the mark, in an outline the compositor draws around what was captured, and in the thread. A window in use keeps its outline for as long as the Agent's pointer is at work in it.
 _Avoid_: Permission, consent
 
 **Agent's workspace**:
-A workspace that belongs to one thread, where the windows that thread opens live. The Agent sees and works in it without a share, and the person can go there, watch, and work in it too.
+A workspace that belongs to one thread, where the windows that thread opens live. The Agent sees and works in it without a share, and the person can go there, watch, and work in it too. A window the thread opened stays the thread's to use wherever the person moves it.
 _Avoid_: Sandbox, virtual desktop
 
 **Agent's pointer**:
-The pointer and keyboard the compositor gives a thread to work in apps with, apart from the person's. Its input is never the person's, so it can answer no ask.
+The pointer, keyboard, and clipboard the compositor gives a thread to work in apps with, apart from the person's. It reaches the thread's own windows and the windows under a use share and no others, the compositor draws it, and the person's own input in a window comes before it. Its input is never the person's, so it can answer no ask.
 _Avoid_: Synthetic input, fake input
 
 **Mode**:
@@ -166,7 +170,7 @@ _Avoid_: Approval, consent
 Ctrl+Alt+Enter. The compositor takes it before any app hears it. It answers the ask that is showing, and with none showing it does nothing.
 
 **YOLO mode**:
-A switch for the whole machine, apart from any thread's mode. While it is on nothing raises an ask: the Agent may act as root, and may take the clipboard and captures without a share. Each take still shows as it does under an allowance, and nothing is taken while the desktop is locked. Only a yes turns it on. It ends when the person switches it off, or when the compositor or the machine restarts.
+A switch for the whole machine, apart from any thread's mode. While it is on nothing raises an ask: the Agent may act as root, and may take the clipboard and captures and use any app's window without a share. Each take and each use still shows as it does under an allowance, and nothing of the person's is taken or used while the desktop is locked. Only a yes turns it on. It ends when the person switches it off, or when the compositor or the machine restarts.
 
 **Root helper**:
 The Base service that carries out the Agent's acts as root: a command, or installing and removing packages. It acts only on the compositor's word, which is the person's yes to that exact act or YOLO mode being on. Lever's word is not enough.
