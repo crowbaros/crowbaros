@@ -30,7 +30,7 @@ use crate::{
     },
     appearance::{Preferences, Theme},
     composer,
-    compositor::{CompositorClient, ShareAllowance, Summon},
+    compositor::{CompositorClient, Summon},
     events,
     launcher_client::LauncherClient,
     ui::{self, Assets, Model, layer},
