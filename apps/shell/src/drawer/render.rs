@@ -668,6 +668,7 @@ impl AgentSurface {
         ];
         let mut card = div()
             .w_full()
+            .max_w(px(480.))
             .p(px(12.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(style::block_fill(p)))
@@ -737,11 +738,10 @@ impl AgentSurface {
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
                         .text_size(px(style::UI))
                         .line_height(px(20.))
                         .text_color(rgb(p.muted))
-                        .child("The Agent wants to capture")
+                        .child("The Agent wants to capture ")
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -755,7 +755,6 @@ impl AgentSurface {
                             .w_full()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .font_family("IBM Plex Mono")
                             .text_size(px(style::SMALL))
                             .text_color(rgb(p.muted))
                             .child(path.to_string()),
@@ -781,9 +780,25 @@ impl AgentSurface {
             );
         }
         if waiting {
-            let primary_bg = if p.is_dark() { p.accent } else { p.focus };
-            let primary_fg = if p.is_dark() { p.on_accent } else { 0xffffff };
-            let primary_cap_bg = if p.is_dark() {
+            let dimmed_by_popover = controller.share_menu.is_some() && !self.picker_open;
+            let primary_bg = if dimmed_by_popover {
+                p.surface
+            } else if p.is_dark() {
+                p.accent
+            } else {
+                p.focus
+            };
+            let primary_fg = if dimmed_by_popover {
+                p.text
+            } else if p.is_dark() {
+                p.on_accent
+            } else {
+                0xffffff
+            };
+            let primary_border = if dimmed_by_popover { p.line } else { primary_bg };
+            let primary_cap_bg = if dimmed_by_popover {
+                rgb(style::mix(p.canvas, p.line, 0.35)).into()
+            } else if p.is_dark() {
                 hsla(0., 0., 0., 0.14)
             } else {
                 hsla(0., 0., 1., 0.20)
@@ -822,7 +837,7 @@ impl AgentSurface {
                         .when(primary && answerable, |b| {
                             b.bg(rgb(primary_bg))
                                 .border_1()
-                                .border_color(rgb(primary_bg))
+                                .border_color(rgb(primary_border))
                                 .text_color(rgb(primary_fg))
                                 .focus(move |s| s.border_color(rgb(p.text)))
                                 .hover(|s| s.opacity(0.9))
@@ -1451,7 +1466,7 @@ impl AgentSurface {
     /// What the thread runs on, in the message box: its Model and effort,
     /// and its mode, each a control that brings up the picker. Where the
     /// Agent cannot be reached there is nothing to pick, and it says so.
-    fn settings(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn settings(&self, state: &agent::AgentState, compact: bool, p: Palette, cx: &mut Context<Self>) -> Div {
         let live = match settings_line(state.configured, state.no_harness, state.connected) {
             SettingsLine::Nothing => return div().flex_1(),
             SettingsLine::Status => return self.status_line(state, p),
@@ -1462,7 +1477,8 @@ impl AgentSurface {
             Some(model) => state.model_label(model),
             None => state.harnesses.first().cloned().unwrap_or_else(|| "Model".into()),
         };
-        if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
+        let show_effort = !compact || runs_on.chars().count() <= 14;
+        if show_effort && let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
             runs_on.push_str("  ·  ");
             runs_on.push_str(&state.effort_label(model.as_deref(), &effort));
         }
@@ -2354,7 +2370,7 @@ impl AgentSurface {
             let row_bg = if is_highlighted {
                 Some(focus_fill)
             } else if is_allowed {
-                Some(style::mix(p.elevated(), ink, if p.is_dark() { 0.08 } else { 0.08 }))
+                Some(style::mix(p.elevated(), ink, 0.08))
             } else {
                 None
             };
@@ -5609,7 +5625,7 @@ impl AgentSurface {
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
-                                .child(self.settings(state, p, cx))
+                                .child(self.settings(state, column < 520., p, cx))
                                 .when_some(self.share_trigger_buttons(controller, p, cx), |row, btns| {
                                     row.child(btns).child(
                                         div()
@@ -6091,7 +6107,7 @@ impl Render for AgentSurface {
             } else {
                 (
                     "Start a thread",
-                    "The Agent sees which windows are open when a thread starts or your desktop changes, and can inspect full desktop state on demand. It only reads your clipboard or captures a window or display when you share them with the clipboard or screen buttons below.".into(),
+                    "The Agent sees which windows are open when a thread starts or your desktop changes. It only reads your clipboard or captures a window or display when you share them.".into(),
                 )
             };
             let hints = state.connected && !state.no_harness && state.missing_model.is_none();
@@ -6111,6 +6127,28 @@ impl Render for AgentSurface {
                             .text_size(px(style::SMALL))
                             .text_color(rgb(p.text))
                             .child(key),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(style::UI))
+                            .text_color(rgb(p.muted))
+                            .child(says),
+                    )
+            };
+            let icon_hint = |glyph: &'static str, says: &'static str| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(64.))
+                            .flex()
+                            .items_center()
+                            .child(icon(glyph, p.text, 14.)),
                     )
                     .child(
                         div()
@@ -6149,7 +6187,9 @@ impl Render for AgentSurface {
                                 .gap(px(6.))
                                 .child(hint("/", "Every command"))
                                 .child(hint("/model", "Pick the Model"))
-                                .child(hint("/mode", "How much the Agent asks before it acts")),
+                                .child(hint("/mode", "How much the Agent asks before it acts"))
+                                .child(icon_hint("clipboard", "Share clipboard"))
+                                .child(icon_hint("display", "Share a window or display")),
                         )
                     })
                     .when(show_model_actions, |d| {
@@ -6239,10 +6279,10 @@ impl Render for AgentSurface {
                                 .top_0()
                                 .left_0()
                                 .w_full()
-                                .h(px(48.))
+                                .h(px(60.))
                                 .bg(linear_gradient(
                                     180.,
-                                    linear_color_stop(rgb(p.canvas), 0.35),
+                                    linear_color_stop(rgb(p.canvas), 0.50),
                                     linear_color_stop(rgba(p.canvas << 8), 1.),
                                 )),
                         )
