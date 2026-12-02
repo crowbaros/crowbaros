@@ -20,14 +20,23 @@ use crate::{
 /// The width of the frame the compositor draws around every window, in
 /// pixels (ADR 0020).
 pub const FRAME_WIDTH: i32 = 2;
+/// The width of the brief accent outline drawn around a captured window or
+/// display on every take (ADR 0044), in logical pixels.
+pub const CAPTURE_OUTLINE_WIDTH: i32 = 4;
+/// Inner highlight width drawn inside [`CAPTURE_OUTLINE_WIDTH`] so a capture
+/// outline is unmistakable even on a window that already holds focus.
+pub const CAPTURE_OUTLINE_INNER_WIDTH: i32 = 2;
+/// High-contrast inner highlight colour for the capture outline ring.
+pub const CAPTURE_OUTLINE_INNER: u32 = 0xfff5_fafc;
 /// The frame of the window that holds the keyboard: CrowbarOS Nullkeel Ice (`#49D7E8`).
 pub const FRAME_FOCUSED: u32 = 0xff49_d7e8;
 /// The frame of every other window: CrowbarOS Nullkeel Dark Line (`#364957`).
 pub const FRAME_UNFOCUSED: u32 = 0xff36_4957;
 
 /// One thing an output shows.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Element {
+pub enum Element {
     /// A surface, drawn into `rect` at the size it is shown, in the output's
     /// pixels.
     Surface { surface: SurfaceId, rect: Rect },
@@ -38,8 +47,9 @@ pub(crate) enum Element {
     Cursor { shape: u32, rect: Rect },
 }
 
+#[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Scene {
+pub struct Scene {
     pub size: (i32, i32),
     pub background: u32,
     pub elements: Vec<Element>,
@@ -117,6 +127,8 @@ impl State {
         windows(&showing[..split], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::TOP], &mut elements);
         windows(&showing[split..], &mut elements);
+        let output_logical = output.logical_size();
+        let output_bounds = Rect::new(0, 0, output_logical.0, output_logical.1);
         layers(&[zwlr_layer_shell_v1::layer::OVERLAY], &mut elements);
         for popup in self.layer_popups(number) {
             if let Some(corner) = self.xdg_location(popup, 0) {
@@ -129,11 +141,219 @@ impl State {
                 );
             }
         }
+        // Draw every active capture outline above OVERLAY layers and popups so
+        // an open Agent drawer can never conceal a take's visual indicator.
+        for outline in &self.shares.capture_outlines {
+            match &outline.target {
+                crate::shares::CaptureOutlineTarget::Window(surface) => {
+                    if let Some(window) = showing.iter().find(|w| w.surface == *surface) {
+                        let rect = self.window_rect(window);
+                        let (x, y) = to_output((rect.x, rect.y));
+                        let local = Rect::new(x, y, rect.width, rect.height);
+                        let expanded = if window.mode == Mode::Fullscreen {
+                            local
+                        } else {
+                            Rect::new(
+                                local.x.saturating_sub(FRAME_WIDTH),
+                                local.y.saturating_sub(FRAME_WIDTH),
+                                local.width.saturating_add(2 * FRAME_WIDTH),
+                                local.height.saturating_add(2 * FRAME_WIDTH),
+                            )
+                        };
+                        let clamped = expanded.intersection(&output_bounds);
+                        if !clamped.is_empty() {
+                            push_capture_outline(clamped, self.theme_colors[0], &mut elements);
+                        }
+                    }
+                }
+                crate::shares::CaptureOutlineTarget::Display(name) if name == &output.name => {
+                    push_capture_outline(output_bounds, self.theme_colors[0], &mut elements);
+                }
+                crate::shares::CaptureOutlineTarget::Display(_) => {}
+            }
+        }
         Some(Scene {
-            size: output.logical_size(),
+            size: output_logical,
             background: self.theme_colors[2],
             elements,
         })
+    }
+
+    /// Whether a layer surface must be omitted from visual captures: the
+    /// Agent's surface, floating mark overlay, lock screen, and any ask cards.
+    fn is_capture_excluded_layer(&self, layer: &crate::layer::LayerSurface) -> bool {
+        layer.namespace == crate::agent::AGENT_NAMESPACE
+            || layer.namespace == crate::agent::MARK_NAMESPACE
+            || layer.namespace == crate::lock::LOCK_NAMESPACE
+            || layer.namespace == crate::agent::ASK_NAMESPACE
+            || layer.namespace.starts_with(crate::agent::ASK_NAMESPACE_PREFIX)
+    }
+
+    /// Whether `surface` is on the active workspace and intersects at least one
+    /// connected output, so Fulcrum can visibly outline any capture of it.
+    pub(crate) fn is_window_visibly_on_screen(&self, surface: SurfaceId) -> bool {
+        let Some(window) = self
+            .windows
+            .iter()
+            .find(|w| w.surface == surface && w.workspace == self.workspace)
+        else {
+            return false;
+        };
+        let rect = self.window_rect(window);
+        if rect.width <= 0 || rect.height <= 0 {
+            return false;
+        }
+        self.outputs.iter().any(|output| {
+            let (ow, oh) = output.logical_size();
+            let output_bounds = Rect::new(output.position.0, output.position.1, ow, oh);
+            !rect.intersection(&output_bounds).is_empty()
+        })
+    }
+
+    /// Whether any surface element in `scene` is backed by a GPU dma-buf
+    /// texture that the CPU fallback renderer cannot draw.
+    pub(crate) fn scene_has_gpu_content(&self, scene: &Scene) -> bool {
+        scene.elements.iter().any(|element| match element {
+            Element::Surface { surface, .. } => self
+                .surfaces
+                .get(surface)
+                .is_some_and(|s| matches!(s.current.content, Some(crate::surface::Content::Gpu(_)))),
+            Element::Solid { .. } | Element::Cursor { .. } => false,
+        })
+    }
+
+    /// Offscreen scene for capturing a display, excluding the Agent's surface
+    /// (drawer or popped-out window), the floating mark overlay, any ask cards,
+    /// and any active capture outline overlays.
+    pub(crate) fn display_capture_scene(&self, number: u64) -> Option<Scene> {
+        if self.locked() {
+            return None;
+        }
+        let output = self.outputs.iter().find(|output| output.number == number)?;
+        let origin = output.position;
+        let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
+        let mut elements = Vec::new();
+        let layers = |kinds: &[u32], elements: &mut Vec<Element>| {
+            for kind in kinds {
+                for layer in self.layers.iter().filter(|layer| {
+                    layer.output == number
+                        && layer.mapped
+                        && layer.layer() == *kind
+                        && !self.is_capture_excluded_layer(layer)
+                }) {
+                    self.push_tree(layer.surface, to_output((layer.rect.x, layer.rect.y)), elements, 0);
+                }
+            }
+        };
+        let showing: Vec<&Window> = self
+            .windows
+            .iter()
+            .filter(|window| window.workspace == self.workspace && !self.is_agent_window(window.surface))
+            .collect();
+        let split = showing
+            .iter()
+            .rposition(|window| window.mode == Mode::Fullscreen)
+            .unwrap_or(showing.len());
+        let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus));
+        let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
+            for window in windows {
+                self.push_window(window, focused, origin, elements);
+            }
+        };
+        layers(
+            &[
+                zwlr_layer_shell_v1::layer::BACKGROUND,
+                zwlr_layer_shell_v1::layer::BOTTOM,
+            ],
+            &mut elements,
+        );
+        windows(&showing[..split], &mut elements);
+        layers(&[zwlr_layer_shell_v1::layer::TOP], &mut elements);
+        windows(&showing[split..], &mut elements);
+        layers(&[zwlr_layer_shell_v1::layer::OVERLAY], &mut elements);
+        for popup in self.layer_popups(number) {
+            if let Some(layer_surface) = self.layer_of_popup(popup)
+                && self
+                    .layer_of(layer_surface)
+                    .is_some_and(|layer| self.is_capture_excluded_layer(layer))
+            {
+                continue;
+            }
+            if let Some(corner) = self.xdg_location(popup, 0) {
+                let geometry = self.window_geometry(popup);
+                self.push_tree(
+                    popup,
+                    to_output((corner.0 - geometry.x, corner.1 - geometry.y)),
+                    &mut elements,
+                    0,
+                );
+            }
+        }
+        let scene = Scene {
+            size: output.logical_size(),
+            background: self.theme_colors[2],
+            elements,
+        };
+        let pixel_scene = self.in_pixels(number, scene);
+        downscale_capture_scene(pixel_scene, crate::shares::MAX_IMAGE_EDGE)
+    }
+
+    /// Offscreen scene for capturing a single non-Agent window (its surface tree
+    /// and mapped popups), scaled to the output scale it sits on and bounded to
+    /// at most [`MAX_IMAGE_EDGE`](crate::shares::MAX_IMAGE_EDGE) on its longest
+    /// edge BEFORE rendering so oversized client geometry cannot exhaust memory.
+    /// Returns the bounded pixel scene and its `scale_120`.
+    pub(crate) fn window_capture_scene(&self, surface: SurfaceId) -> Option<(Scene, u32)> {
+        if self.locked() || self.is_agent_window(surface) {
+            return None;
+        }
+        let window = self.windows.iter().find(|w| w.surface == surface)?;
+        let rect = self.window_rect(window);
+        if rect.width <= 0 || rect.height <= 0 {
+            return None;
+        }
+        let origin = (rect.x, rect.y);
+        let to_window = |(x, y): (i32, i32)| (x.saturating_sub(origin.0), y.saturating_sub(origin.1));
+        let mut elements = Vec::new();
+        self.push_tree(window.surface, to_window(self.window_origin(window)), &mut elements, 0);
+        for popup in &self.popups {
+            if self.toplevel_of(*popup) != Some(window.surface) || !self.xdg[popup].mapped {
+                continue;
+            }
+            if let Some(corner) = self.xdg_location(*popup, 0) {
+                let geometry = self.window_geometry(*popup);
+                self.push_tree(
+                    *popup,
+                    to_window((corner.0.saturating_sub(geometry.x), corner.1.saturating_sub(geometry.y))),
+                    &mut elements,
+                    0,
+                );
+            }
+        }
+        let scale_120 = self
+            .output_of_window(surface)
+            .and_then(|number| self.outputs.iter().find(|o| o.number == number))
+            .map_or(crate::output::SCALE_ONE, |o| o.scale_120);
+        // Compute scaled pixel size in i64 and clamp to MAX_IMAGE_EDGE BEFORE
+        // allocating any render target or scaling element rects.
+        let src_w = i64::from(rect.width);
+        let src_h = i64::from(rect.height);
+        let pix_w = ((src_w * i64::from(scale_120) + 60) / 120).max(1) as u64;
+        let pix_h = ((src_h * i64::from(scale_120) + 60) / 120).max(1) as u64;
+        let (dst_w, dst_h) = scaled_dimensions_u64(pix_w, pix_h, u64::from(crate::shares::MAX_IMAGE_EDGE));
+        for element in &mut elements {
+            match element {
+                Element::Surface { rect: r, .. } | Element::Solid { rect: r, .. } | Element::Cursor { rect: r, .. } => {
+                    *r = rescale_rect_i64(*r, src_w, src_h, i64::from(dst_w), i64::from(dst_h));
+                }
+            }
+        }
+        let scene = Scene {
+            size: (dst_w as i32, dst_h as i32),
+            background: self.theme_colors[2],
+            elements,
+        };
+        Some((scene, scale_120))
     }
 
     /// A scene in an output's logical units, scaled to its pixels. Each
@@ -264,20 +484,99 @@ impl State {
         for element in &scene.elements {
             match element {
                 Element::Surface { surface, rect } => {
-                    if let Some(shown) = self.surfaces.get(surface).and_then(|surface| surface.current.shown()) {
-                        image.draw(&shown.resized(rect.width, rect.height), (rect.x, rect.y));
+                    if let Some(surface) = self.surfaces.get(surface) {
+                        surface.current.draw_into(&mut image, *rect);
                     }
                 }
                 Element::Solid { rect, colour } => image.fill(*rect, *colour),
                 Element::Cursor { shape, rect } => {
                     if let Some(cursor) = self.cursor_theme.image(*shape) {
-                        image.draw(&cursor.image.resized(rect.width, rect.height), (rect.x, rect.y));
+                        image.draw_scaled(&cursor.image, *rect);
                     }
                 }
             }
         }
         image
     }
+}
+
+/// Pushes a two-ring capture outline (outer accent border + crisp inner light
+/// ring) inside `bounds` so a take indicator is distinct from the normal focus
+/// frame.
+fn push_capture_outline(bounds: Rect, accent: u32, elements: &mut Vec<Element>) {
+    for side in frame_inside_width(bounds, CAPTURE_OUTLINE_WIDTH) {
+        if !side.is_empty() {
+            elements.push(Element::Solid {
+                rect: side,
+                colour: accent,
+            });
+        }
+    }
+    let inset = Rect::new(
+        bounds.x + CAPTURE_OUTLINE_WIDTH,
+        bounds.y + CAPTURE_OUTLINE_WIDTH,
+        bounds.width - 2 * CAPTURE_OUTLINE_WIDTH,
+        bounds.height - 2 * CAPTURE_OUTLINE_WIDTH,
+    );
+    if inset.width > 2 * CAPTURE_OUTLINE_INNER_WIDTH && inset.height > 2 * CAPTURE_OUTLINE_INNER_WIDTH {
+        for side in frame_inside_width(inset, CAPTURE_OUTLINE_INNER_WIDTH) {
+            if !side.is_empty() {
+                elements.push(Element::Solid {
+                    rect: side,
+                    colour: CAPTURE_OUTLINE_INNER,
+                });
+            }
+        }
+    }
+}
+
+/// Proportional dimensions bounded to `max_edge` on the longest edge using
+/// overflow-safe `u64` arithmetic.
+pub(crate) fn scaled_dimensions_u64(w: u64, h: u64, max_edge: u64) -> (u32, u32) {
+    let longest = w.max(h);
+    if longest <= max_edge {
+        return (w.max(1) as u32, h.max(1) as u32);
+    }
+    let (nw, nh) = if w >= h {
+        let nh = ((u128::from(h) * u128::from(max_edge) + u128::from(w) / 2) / u128::from(w)) as u64;
+        (max_edge, nh.max(1))
+    } else {
+        let nw = ((u128::from(w) * u128::from(max_edge) + u128::from(h) / 2) / u128::from(h)) as u64;
+        (nw.max(1), max_edge)
+    };
+    (nw.max(1) as u32, nh.max(1) as u32)
+}
+
+fn rescale_rect_i64(rect: Rect, src_w: i64, src_h: i64, dst_w: i64, dst_h: i64) -> Rect {
+    let map = |v: i64, src: i64, dst: i64| -> i32 {
+        let scaled = (i128::from(v) * i128::from(dst) + i128::from(src) / 2).div_euclid(i128::from(src));
+        scaled.clamp(i128::from(i32::MIN / 2), i128::from(i32::MAX / 2)) as i32
+    };
+    let left = map(i64::from(rect.x), src_w, dst_w);
+    let top = map(i64::from(rect.y), src_h, dst_h);
+    let right = map(i64::from(rect.x) + i64::from(rect.width), src_w, dst_w);
+    let bottom = map(i64::from(rect.y) + i64::from(rect.height), src_h, dst_h);
+    Rect::new(left, top, right.saturating_sub(left), bottom.saturating_sub(top))
+}
+
+fn downscale_capture_scene(mut scene: Scene, max_edge: u32) -> Option<Scene> {
+    if scene.size.0 <= 0 || scene.size.1 <= 0 {
+        return None;
+    }
+    let src_w = scene.size.0 as u64;
+    let src_h = scene.size.1 as u64;
+    let (dst_w, dst_h) = scaled_dimensions_u64(src_w, src_h, u64::from(max_edge));
+    if (dst_w as i32, dst_h as i32) != scene.size {
+        for element in &mut scene.elements {
+            match element {
+                Element::Surface { rect, .. } | Element::Solid { rect, .. } | Element::Cursor { rect, .. } => {
+                    *rect = rescale_rect_i64(*rect, src_w as i64, src_h as i64, i64::from(dst_w), i64::from(dst_h));
+                }
+            }
+        }
+        scene.size = (dst_w as i32, dst_h as i32);
+    }
+    Some(scene)
 }
 
 /// A rectangle in logical units, in the pixels of an output at a scale in
@@ -304,17 +603,19 @@ fn frame_outside(rect: Rect) -> [Rect; 4] {
 
 /// A frame's four sides just inside a rectangle.
 fn frame_inside(rect: Rect) -> [Rect; 4] {
-    let width = FRAME_WIDTH;
+    frame_inside_width(rect, FRAME_WIDTH)
+}
+
+/// Four sides of thickness `width` just inside a rectangle, clamped safely for
+/// small rectangles.
+fn frame_inside_width(rect: Rect, width: i32) -> [Rect; 4] {
+    let w = width.max(0).min(rect.width).min(rect.height);
+    let inner_h = (rect.height - 2 * w).max(0);
     [
-        Rect::new(rect.x, rect.y, rect.width, width),
-        Rect::new(rect.x, rect.y + rect.height - width, rect.width, width),
-        Rect::new(rect.x, rect.y + width, width, rect.height - 2 * width),
-        Rect::new(
-            rect.x + rect.width - width,
-            rect.y + width,
-            width,
-            rect.height - 2 * width,
-        ),
+        Rect::new(rect.x, rect.y, rect.width, w),
+        Rect::new(rect.x, rect.y + rect.height - w, rect.width, w),
+        Rect::new(rect.x, rect.y + w, w, inner_h),
+        Rect::new(rect.x + rect.width - w, rect.y + w, w, inner_h),
     ]
 }
 

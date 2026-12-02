@@ -14,9 +14,10 @@ use std::collections::{HashMap, HashSet};
 use super::state::{AgentState, ModePick, SettingPick};
 use super::types::{
     AgentCommand, AgentEvent, DirEntry, DirListing, ListSnapshot, Mark, RequestView, SendShare, draft_after_send,
-    request_view, share_request_view,
+    human_app_name, request_view, share_request_view,
 };
-use crate::compositor::ShareAllowance;
+use crate::compositor::{ShareAllowance, Snapshot};
+use crate::drawer::WINDOW_APP_ID;
 use crate::slash::{self, Menu, MenuKind, Resolve, Run, Take, Wants};
 
 /// Active clipboard Share mode shown in the composer for the current thread (or new thread).
@@ -28,6 +29,102 @@ pub enum ClipboardShareMode {
     Allowance,
 }
 
+/// Which composer Share popover is currently open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareMenuKind {
+    Clipboard,
+    Visual,
+}
+
+/// Share scope chosen in a composer Share popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareScope {
+    Once,
+    Allowance,
+}
+
+/// A pinned visual Share target: either a specific Fulcrum window ID or a display name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum VisualShareTarget {
+    Window(String),
+    Display(String),
+}
+
+impl VisualShareTarget {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            VisualShareTarget::Window(_) => "window",
+            VisualShareTarget::Display(_) => "display",
+        }
+    }
+
+    pub fn target(&self) -> &str {
+        match self {
+            VisualShareTarget::Window(id) => id,
+            VisualShareTarget::Display(name) => name,
+        }
+    }
+
+    pub fn from_kind_target(kind: &str, target: String) -> Option<Self> {
+        match kind {
+            "window" if !target.is_empty() => Some(VisualShareTarget::Window(target)),
+            "display" if !target.is_empty() => Some(VisualShareTarget::Display(target)),
+            _ => None,
+        }
+    }
+}
+
+/// Active visual (Window or Display) Share mode shown in the composer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum VisualShareMode {
+    #[default]
+    Off,
+    Once(VisualShareTarget),
+    Allowance(VisualShareTarget),
+}
+
+impl VisualShareMode {
+    pub fn target(&self) -> Option<&VisualShareTarget> {
+        match self {
+            VisualShareMode::Off => None,
+            VisualShareMode::Once(t) | VisualShareMode::Allowance(t) => Some(t),
+        }
+    }
+
+    pub fn is_allowance(&self) -> bool {
+        matches!(self, VisualShareMode::Allowance(_))
+    }
+}
+
+/// One live non-Agent window available for visual sharing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareableWindow {
+    pub id: String,
+    pub app_id: String,
+    pub title: String,
+    pub workspace: i32,
+    pub output: String,
+}
+
+impl ShareableWindow {
+    pub fn short_label(&self) -> String {
+        let app = human_app_name(&self.app_id);
+        if !app.is_empty() {
+            app
+        } else if !self.title.trim().is_empty() {
+            self.title.trim().to_string()
+        } else {
+            self.id.clone()
+        }
+    }
+
+    pub fn detail_label(&self) -> Option<String> {
+        let title = self.title.trim();
+        let short = self.short_label();
+        (!title.is_empty() && title != short).then(|| title.to_string())
+    }
+}
+
 /// Parameters for granting a human-verified Share to Fulcrum over the shell control channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShareGrant {
@@ -35,6 +132,9 @@ pub struct ShareGrant {
     pub kind: String,
     pub target: Option<String>,
     pub scope: String,
+    /// Optional single-use token binding a `"once"` grant to one exact send or
+    /// inline Share card request.
+    pub token: Option<String>,
 }
 
 /// Actions triggered by the person from the Agent drawer's controls and shortcuts.
@@ -67,12 +167,25 @@ pub enum ThreadAction {
     Subagent(String),
     /// Take back a message that waits behind a turn.
     Unqueue(String),
-    /// Toggle the composer's Share popover.
+    /// Toggle the composer's Clipboard Share popover.
     ToggleShareMenu,
     /// Pick one-shot or thread Allowance clipboard sharing from the composer.
     PickClipboardShare(ClipboardShareMode),
     /// Switch off the active clipboard Share or Allowance in one click.
     ClearClipboardShare,
+    /// Toggle the composer's Window/Display Share popover.
+    ToggleVisualShareMenu,
+    /// Highlight a specific window or display inside the open Visual Share popover.
+    SelectVisualTarget(VisualShareTarget),
+    /// Pick one-shot or thread Allowance sharing for a specific window or display.
+    PickVisualShare {
+        target: VisualShareTarget,
+        scope: ShareScope,
+    },
+    /// Switch off the active visual Share or Allowance(s) in one click.
+    ClearVisualShare,
+    /// Revoke one specific visual Allowance target on the current thread.
+    RevokeVisualAllowance(VisualShareTarget),
 }
 
 /// Which focusable element inside the Agent drawer should hold keyboard focus.
@@ -126,10 +239,19 @@ pub enum AgentIntent {
     SharesChanged(Vec<ShareAllowance>),
     /// Live `share_take` highlight turned on or off for the bar mark.
     ShareTakeHighlight(bool),
-    /// A Fulcrum `grant_share` call failed while answering a card or sending.
+    /// Fulcrum desktop snapshot / display list changed (for Window/Display Share picker & auto-clear).
+    DesktopSnapshot {
+        snapshot: Snapshot,
+        displays: Vec<String>,
+    },
+    /// Authoritative display list pushed by Fulcrum on output hotplug/unplug.
+    DisplaysChanged(Vec<String>),
+    /// A Fulcrum `grant_share` / `grant_shares` call failed while answering a card or sending.
     ShareGrantFailed {
         thread: Option<String>,
         request: Option<String>,
+        kind: Option<String>,
+        target: Option<String>,
         message: String,
     },
 }
@@ -141,22 +263,25 @@ pub enum AgentEffect {
     SendLeverCommand(AgentCommand),
     /// Grants a human-verified Share in Fulcrum.
     GrantShare(ShareGrant),
-    /// Revokes one or all Shares/Allowances for a thread in Fulcrum.
+    /// Revokes one or all Shares/Allowances for a thread in Fulcrum (or only a
+    /// single one-shot grant when `token` is provided).
     RevokeShare {
         thread: String,
         kind: Option<String>,
         target: Option<String>,
+        token: Option<String>,
     },
     /// Moves a new-thread pending Share grant in Fulcrum onto the real thread ID.
     BindShare {
         from: String,
         thread: String,
     },
-    /// Grants a Share in Fulcrum FIRST (when `grant` is `Some`) and then
-    /// dispatches `command` to Lever on the serialized share worker so it never
-    /// overtakes an in-flight `GrantShare`.
+    /// Grants one or more Shares in Fulcrum FIRST (when `grants` is non-empty;
+    /// multiple grants use Fulcrum's atomic `grant_shares`) and then dispatches
+    /// `command` to Lever on the serialized share worker so it never overtakes
+    /// an in-flight `GrantShare`.
     SendWithShare {
-        grant: Option<ShareGrant>,
+        grants: Vec<ShareGrant>,
         command: AgentCommand,
     },
     /// Optionally grants a Share in Fulcrum FIRST and then answers Lever's paused Share card.
@@ -267,16 +392,60 @@ pub struct AgentRenderSnapshot {
     pub opened_turns: HashSet<u64>,
     pub expanded_subagents: HashSet<String>,
     pub clipboard_share: ClipboardShareMode,
-    pub share_menu_open: bool,
+    pub visual_share: VisualShareMode,
+    /// All active visual (`window` or `display`) Allowances held by the current
+    /// thread (including any in-flight composer grant before `SharesChanged`).
+    pub visual_allowances: Vec<VisualShareTarget>,
+    pub share_menu: Option<ShareMenuKind>,
+    pub visual_picker_target: Option<VisualShareTarget>,
+    pub shareable_windows: Vec<ShareableWindow>,
+    pub shareable_displays: Vec<String>,
+    pub active_window_id: Option<String>,
+    pub active_workspace: i32,
 }
 
-/// Tracks which UI action(s) currently hold or provisionally requested a
-/// clipboard Allowance on a thread so failed/rejected grants revoke orphaned
-/// Allowances accurately without disturbing any other active or pending holder.
+/// Identifies one scoped Allowance slot in Fulcrum: `(thread, kind, target)`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct AllowanceKey {
+    thread: String,
+    kind: String,
+    target: Option<String>,
+}
+
+impl AllowanceKey {
+    fn clipboard(thread: impl Into<String>) -> Self {
+        Self {
+            thread: thread.into(),
+            kind: "clipboard".to_string(),
+            target: None,
+        }
+    }
+
+    fn visual(thread: impl Into<String>, target: &VisualShareTarget) -> Self {
+        Self {
+            thread: thread.into(),
+            kind: target.kind().to_string(),
+            target: Some(target.target().to_string()),
+        }
+    }
+}
+
+/// Tracks which UI action(s) currently hold or provisionally requested an
+/// Allowance for a specific `(thread, kind, target)` so failed/rejected grants
+/// revoke orphaned Allowances accurately without disturbing any other active
+/// or pending holder.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum AllowanceHolder {
     Composer,
     Card(String),
+}
+
+/// New-thread pending shares waiting for Lever's `Sent { thread }`.
+#[derive(Clone, Debug)]
+struct PendingNewThreadShares {
+    pending_key: String,
+    /// `(kind, target, is_allowance)` entries granted under `pending_key`.
+    grants: Vec<(String, Option<String>, bool)>,
 }
 
 /// Deep in-process MVU controller owning all Agent domain and drawer UI state.
@@ -305,34 +474,60 @@ pub struct AgentController {
     asked_offer: bool,
     /// The picker of Model, effort, and mode is up.
     picker_open: bool,
-    /// The composer's Share popover is up.
-    share_menu_open: bool,
+    /// Which composer Share popover is up, if any.
+    share_menu: Option<ShareMenuKind>,
+    /// Selected target inside the open Visual Share popover.
+    visual_picker_target: Option<VisualShareTarget>,
+    /// Whether at least one `DesktopSnapshot` has been observed.
+    desktop_known: bool,
+    /// Active workspace reported by Fulcrum's latest snapshot.
+    active_workspace: i32,
+    /// Last non-Agent active window ID behind the Agent's surface (default when
+    /// opening the Window picker; never moves an already-pinned target).
+    last_active_window: Option<String>,
+    /// Open non-Agent windows from Fulcrum's latest snapshot.
+    shareable_windows: Vec<ShareableWindow>,
+    /// Connected display names from Fulcrum.
+    shareable_displays: Vec<String>,
+    /// True once Fulcrum has supplied an authoritative display list so cached
+    /// window `output` names never reintroduce a disconnected display.
+    displays_authoritative: bool,
     /// Clipboard share mode staged on a new thread before its first message is sent.
     new_thread_clipboard: ClipboardShareMode,
+    /// Visual share mode staged on a new thread before its first message is sent.
+    new_thread_visual: VisualShareMode,
     /// Existing threads with a one-shot clipboard share staged for their next send.
     pending_once_clipboard: HashSet<String>,
-    /// Existing threads with an in-flight `GrantShare(allowance)` before
+    /// Existing threads with a one-shot visual share staged for their next send.
+    pending_once_visual: HashMap<String, VisualShareTarget>,
+    /// Existing threads with an in-flight `GrantShare(clipboard, allowance)` before
     /// Fulcrum's `SharesChanged` event returns, so a quick `Enter` or off-click
     /// stays synchronized with the pending grant.
     pending_clipboard_allowance: HashSet<String>,
+    /// Existing threads with an in-flight `GrantShare(window|display, allowance)` before
+    /// Fulcrum's `SharesChanged` event returns.
+    pending_visual_allowance: HashMap<String, VisualShareTarget>,
     /// Existing threads whose newly enabled clipboard Allowance should attach once on the next send.
     clipboard_attach_on_next_send: HashSet<String>,
+    /// Existing threads whose newly enabled visual Allowance should attach once on the next send.
+    visual_attach_on_next_send: HashMap<String, VisualShareTarget>,
     /// Monotonic counter for new-thread `pending:<hex>` share keys.
     pending_share_seq: u64,
-    /// New-thread pending share key waiting for Lever's `Sent { thread }`: `(pending_key, is_allowance)`.
-    pending_new_thread_share: Option<(String, bool)>,
-    /// Existing thread whose `SendWithShare(once)` is awaiting Lever's reply
-    /// so a rejected send revokes the unused one-shot grant in Fulcrum.
-    pending_once_send: Option<String>,
-    /// Active and provisional clipboard Allowance holders per thread.
-    allowance_holders: HashMap<String, HashSet<AllowanceHolder>>,
-    /// Threads where a failed Share card deferred revoking its Allowance
-    /// because another provisional holder was still in flight; if that holder
-    /// later fails and leaves zero holders, the orphaned Allowance is revoked.
-    orphaned_allowance_threads: HashSet<String>,
+    /// New-thread pending shares waiting for Lever's `Sent { thread }`.
+    pending_new_thread_shares: Option<PendingNewThreadShares>,
+    /// Existing-thread one-shot grants (paired with their single-use token)
+    /// awaiting Lever's `Sent` reply so a rejected send revokes only those
+    /// exact unused tokens in Fulcrum.
+    pending_once_sends: Vec<(AllowanceKey, Option<String>)>,
+    /// Active and provisional Allowance holders per `(thread, kind, target)`.
+    allowance_holders: HashMap<AllowanceKey, HashSet<AllowanceHolder>>,
+    /// Keys where a failed Share card deferred revoking its Allowance because
+    /// another provisional holder was still in flight; if that holder later
+    /// fails and leaves zero holders, the orphaned Allowance is revoked.
+    orphaned_allowances: HashSet<AllowanceKey>,
     /// In-flight Share card answers keyed by exact `request_id`:
-    /// `(thread, is_allowance)`.
-    pending_share_answers: HashMap<String, (String, bool)>,
+    /// `(key, is_allowance)`.
+    pending_share_answers: HashMap<String, (AllowanceKey, bool)>,
     asked_efforts: HashSet<String>,
     asked_commands: Option<Option<String>>,
     /// Lever was asked where the person's home is, on this connection.
@@ -370,16 +565,27 @@ impl AgentController {
             last_menu_kind: None,
             asked_offer: false,
             picker_open: false,
-            share_menu_open: false,
+            share_menu: None,
+            visual_picker_target: None,
+            desktop_known: false,
+            active_workspace: 1,
+            last_active_window: None,
+            shareable_windows: Vec::new(),
+            shareable_displays: Vec::new(),
+            displays_authoritative: false,
             new_thread_clipboard: ClipboardShareMode::Off,
+            new_thread_visual: VisualShareMode::Off,
             pending_once_clipboard: HashSet::new(),
+            pending_once_visual: HashMap::new(),
             pending_clipboard_allowance: HashSet::new(),
+            pending_visual_allowance: HashMap::new(),
             clipboard_attach_on_next_send: HashSet::new(),
+            visual_attach_on_next_send: HashMap::new(),
             pending_share_seq: 0,
-            pending_new_thread_share: None,
-            pending_once_send: None,
+            pending_new_thread_shares: None,
+            pending_once_sends: Vec::new(),
             allowance_holders: HashMap::new(),
-            orphaned_allowance_threads: HashSet::new(),
+            orphaned_allowances: HashSet::new(),
             pending_share_answers: HashMap::new(),
             asked_efforts: HashSet::new(),
             asked_commands: None,
@@ -435,6 +641,120 @@ impl AgentController {
         }
     }
 
+    /// Active visual (Window or Display) share mode for the currently open thread (or new thread).
+    pub fn current_visual_share(&self) -> VisualShareMode {
+        match self.state.thread.as_deref() {
+            Some(tid) => {
+                if let Some(target) = self.pending_visual_allowance.get(tid) {
+                    VisualShareMode::Allowance(target.clone())
+                } else if let Some((kind, target)) = self.state.visual_allowance(tid)
+                    && let Some(parsed) = VisualShareTarget::from_kind_target(&kind, target)
+                {
+                    VisualShareMode::Allowance(parsed)
+                } else if let Some(target) = self.pending_once_visual.get(tid) {
+                    VisualShareMode::Once(target.clone())
+                } else {
+                    VisualShareMode::Off
+                }
+            }
+            None => self.new_thread_visual.clone(),
+        }
+    }
+
+    /// All live (or in-flight) visual Allowances on the currently open thread.
+    pub fn active_visual_allowances(&self) -> Vec<VisualShareTarget> {
+        match self.state.thread.as_deref() {
+            Some(tid) => {
+                let mut out: Vec<VisualShareTarget> = self
+                    .state
+                    .visual_allowances(tid)
+                    .into_iter()
+                    .filter_map(|(k, t)| VisualShareTarget::from_kind_target(&k, t))
+                    .collect();
+                if let Some(pending) = self.pending_visual_allowance.get(tid)
+                    && !out.contains(pending)
+                {
+                    out.insert(0, pending.clone());
+                }
+                out
+            }
+            None => match &self.new_thread_visual {
+                VisualShareMode::Allowance(target) => vec![target.clone()],
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    /// Default visual Share target: the active window behind the Agent's surface
+    /// on the current workspace, falling back to the topmost shareable window on
+    /// the current workspace. Never silently defaults to a window on another
+    /// workspace or to a whole display — those require explicit selection.
+    pub fn default_visual_target(&self) -> Option<VisualShareTarget> {
+        if let Some(id) = self.last_active_window.as_deref()
+            && self
+                .shareable_windows
+                .iter()
+                .any(|w| w.id == id && w.workspace == self.active_workspace)
+        {
+            return Some(VisualShareTarget::Window(id.to_string()));
+        }
+        self.shareable_windows
+            .iter()
+            .find(|w| w.workspace == self.active_workspace)
+            .map(|w| VisualShareTarget::Window(w.id.clone()))
+    }
+
+    fn is_visual_target_live(&self, target: &VisualShareTarget) -> bool {
+        if !self.desktop_known {
+            return true;
+        }
+        match target {
+            VisualShareTarget::Window(id) => self.shareable_windows.iter().any(|w| w.id == *id),
+            VisualShareTarget::Display(name) => self.shareable_displays.iter().any(|d| d == name),
+        }
+    }
+
+    /// Checks whether `target` can be visibly captured right now: displays must
+    /// be connected, and windows must be open AND on `self.active_workspace`
+    /// (Fulcrum refuses off-workspace captures with `not_visible`).
+    fn check_visual_target_capturable(&self, target: &VisualShareTarget) -> Result<(), String> {
+        if !self.desktop_known {
+            return Ok(());
+        }
+        match target {
+            VisualShareTarget::Window(id) => {
+                let Some(win) = self.shareable_windows.iter().find(|w| w.id == *id) else {
+                    return Err("That window or display is no longer available.".to_string());
+                };
+                if win.workspace != self.active_workspace {
+                    return Err(format!("Switch to workspace W{} to share that window.", win.workspace));
+                }
+                Ok(())
+            }
+            VisualShareTarget::Display(name) => {
+                if self.shareable_displays.iter().any(|d| d == name) {
+                    Ok(())
+                } else {
+                    Err("That window or display is no longer available.".to_string())
+                }
+            }
+        }
+    }
+
+    fn effective_visual_picker_target(&self) -> Option<VisualShareTarget> {
+        if let Some(target) = self.visual_picker_target.as_ref()
+            && self.check_visual_target_capturable(target).is_ok()
+        {
+            return Some(target.clone());
+        }
+        if let Some(active) = self.current_visual_share().target().cloned()
+            && self.check_visual_target_capturable(&active).is_ok()
+        {
+            return Some(active);
+        }
+        self.default_visual_target()
+    }
+
     /// Builds a narrow read-only snapshot for a single `AgentSurface::render`
     /// frame without cloning saved drafts, submission tracking, or fetch guards.
     pub fn render_snapshot(&self) -> AgentRenderSnapshot {
@@ -455,7 +775,14 @@ impl AgentController {
             opened_turns: self.opened_turns.clone(),
             expanded_subagents: self.expanded_subagents.clone(),
             clipboard_share: self.current_clipboard_share(),
-            share_menu_open: self.share_menu_open,
+            visual_share: self.current_visual_share(),
+            visual_allowances: self.active_visual_allowances(),
+            share_menu: self.share_menu,
+            visual_picker_target: self.effective_visual_picker_target(),
+            shareable_windows: self.shareable_windows.clone(),
+            shareable_displays: self.shareable_displays.clone(),
+            active_window_id: self.last_active_window.clone(),
+            active_workspace: self.active_workspace,
         }
     }
 
@@ -511,7 +838,8 @@ impl AgentController {
         self.asked_efforts.clear();
         self.asked_commands = None;
         self.picker_open = false;
-        self.share_menu_open = false;
+        self.share_menu = None;
+        self.visual_picker_target = None;
         self.was_choosing = self.state.needs_model_choice();
     }
 
@@ -627,40 +955,45 @@ impl AgentController {
         }
 
         if let Some((req_id, withdrawn)) = resolved_share_request
-            && let Some((thread, is_allowance)) = self.pending_share_answers.remove(&req_id)
+            && let Some((key, is_allowance)) = self.pending_share_answers.remove(&req_id)
         {
             if withdrawn {
-                self.release_failed_share_card(&thread, &req_id, is_allowance, true, &mut effects);
+                self.release_failed_share_card(&key, &req_id, is_allowance, true, &mut effects);
             } else if is_allowance {
                 // Card succeeded with an Allowance: any prior deferred orphan is now owned by this card.
-                self.orphaned_allowance_threads.remove(&thread);
+                self.orphaned_allowances.remove(&key);
             }
         }
 
         if is_disconnected {
             self.submitted = None;
             self.pending_clipboard_allowance.clear();
-            self.orphaned_allowance_threads.clear();
-            if let Some((from, _)) = self.pending_new_thread_share.take() {
+            self.pending_visual_allowance.clear();
+            self.orphaned_allowances.clear();
+            if let Some(pending) = self.pending_new_thread_shares.take() {
                 effects.push(AgentEffect::RevokeShare {
-                    thread: from,
-                    kind: Some("clipboard".to_string()),
+                    thread: pending.pending_key,
+                    kind: None,
                     target: None,
+                    token: None,
                 });
             }
-            if let Some(tid) = self.pending_once_send.take()
-                && !self.state.has_clipboard_allowance(&tid)
-                && !self.has_allowance_holder(&tid)
-            {
-                effects.push(AgentEffect::RevokeShare {
-                    thread: tid,
-                    kind: Some("clipboard".to_string()),
-                    target: None,
-                });
+            for (key, token) in std::mem::take(&mut self.pending_once_sends) {
+                if token.is_some()
+                    || (!self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
+                        && !self.has_allowance_holder(&key))
+                {
+                    effects.push(AgentEffect::RevokeShare {
+                        thread: key.thread,
+                        kind: Some(key.kind),
+                        target: key.target,
+                        token,
+                    });
+                }
             }
             let pending: Vec<_> = self.pending_share_answers.drain().collect();
-            for (req_id, (thread, is_allowance)) in pending {
-                self.release_failed_share_card(&thread, &req_id, is_allowance, true, &mut effects);
+            for (req_id, (key, is_allowance)) in pending {
+                self.release_failed_share_card(&key, &req_id, is_allowance, true, &mut effects);
             }
         }
         if is_error {
@@ -668,40 +1001,69 @@ impl AgentController {
                 // Error belongs to a specific `answer-share` request: correlate
                 // by exact request ID and release this card's holder so an
                 // orphaned grant is revoked iff no other holder owns an Allowance.
-                if let Some((thread, is_allowance)) = self.pending_share_answers.remove(req_id) {
+                if let Some((key, is_allowance)) = self.pending_share_answers.remove(req_id) {
                     let should_cleanup = error_code.as_deref() != Some("not-shared");
-                    self.release_failed_share_card(&thread, req_id, is_allowance, should_cleanup, &mut effects);
+                    self.release_failed_share_card(&key, req_id, is_allowance, should_cleanup, &mut effects);
                 }
             } else {
-                if let Some((from, _)) = self.pending_new_thread_share.take() {
+                if let Some(pending) = self.pending_new_thread_shares.take() {
                     effects.push(AgentEffect::RevokeShare {
-                        thread: from,
-                        kind: Some("clipboard".to_string()),
+                        thread: pending.pending_key,
+                        kind: None,
                         target: None,
+                        token: None,
                     });
                 }
-                if let Some(tid) = self.pending_once_send.take()
-                    && !self.state.has_clipboard_allowance(&tid)
-                    && !self.pending_clipboard_allowance.contains(&tid)
-                    && !self.has_allowance_holder(&tid)
-                {
-                    effects.push(AgentEffect::RevokeShare {
-                        thread: tid,
-                        kind: Some("clipboard".to_string()),
-                        target: None,
-                    });
+                for (key, token) in std::mem::take(&mut self.pending_once_sends) {
+                    if token.is_some()
+                        || (!self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
+                            && !self.is_composer_allowance_pending(&key)
+                            && !self.has_allowance_holder(&key))
+                    {
+                        effects.push(AgentEffect::RevokeShare {
+                            thread: key.thread,
+                            kind: Some(key.kind),
+                            target: key.target,
+                            token,
+                        });
+                    }
                 }
             }
         }
 
         if is_sent {
-            self.pending_once_send = None;
-            if let Some((from, is_allowance)) = self.pending_new_thread_share.take()
-                && is_allowance
+            self.pending_once_sends.clear();
+            if let Some(pending) = self.pending_new_thread_shares.take()
                 && let Some(thread) = self.state.thread.clone()
             {
-                self.add_allowance_holder(&thread, AllowanceHolder::Composer);
-                effects.push(AgentEffect::BindShare { from, thread });
+                let mut any_allowance = false;
+                for (kind, target, is_allowance) in pending.grants {
+                    if is_allowance {
+                        any_allowance = true;
+                        let key = AllowanceKey {
+                            thread: thread.clone(),
+                            kind: kind.clone(),
+                            target: target.clone(),
+                        };
+                        self.add_allowance_holder(key, AllowanceHolder::Composer);
+                        if kind == "clipboard" {
+                            if !self.state.has_clipboard_allowance(&thread) {
+                                self.pending_clipboard_allowance.insert(thread.clone());
+                            }
+                        } else if let Some(t) = target
+                            && let Some(parsed) = VisualShareTarget::from_kind_target(&kind, t)
+                            && !self.state.has_allowance(&thread, parsed.kind(), Some(parsed.target()))
+                        {
+                            self.pending_visual_allowance.insert(thread.clone(), parsed);
+                        }
+                    }
+                }
+                if any_allowance {
+                    effects.push(AgentEffect::BindShare {
+                        from: pending.pending_key,
+                        thread,
+                    });
+                }
             }
             if let Some((key, submitted_text)) = self.submitted.take() {
                 let new_key = draft_key(&self.state);
@@ -909,8 +1271,9 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::Dismiss => {
-                if self.share_menu_open {
-                    self.share_menu_open = false;
+                if self.share_menu.is_some() {
+                    self.share_menu = None;
+                    self.visual_picker_target = None;
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.confirm_delete {
@@ -942,40 +1305,66 @@ impl AgentController {
                 // Only clear pending allowances that Fulcrum has actually confirmed
                 // in this snapshot so a stale earlier `SharesChanged` (e.g. from a
                 // prior revoke or another thread) cannot defeat a queued grant.
-                let before_len = self.pending_clipboard_allowance.len();
-                let mut confirmed_composer_threads = Vec::new();
+                let before_clip_len = self.pending_clipboard_allowance.len();
+                let mut confirmed_keys = Vec::new();
                 self.pending_clipboard_allowance.retain(|tid| {
-                    let confirmed = allowances.iter().any(|a| a.thread == *tid && a.kind == "clipboard");
+                    let confirmed = allowances
+                        .iter()
+                        .any(|a| a.thread == *tid && a.kind == "clipboard" && a.target.is_none());
                     if confirmed {
-                        confirmed_composer_threads.push(tid.clone());
+                        confirmed_keys.push(AllowanceKey::clipboard(tid.clone()));
                     }
                     !confirmed
                 });
-                let confirmed_pending = self.pending_clipboard_allowance.len() != before_len;
-                for tid in &confirmed_composer_threads {
+                let before_vis_len = self.pending_visual_allowance.len();
+                self.pending_visual_allowance.retain(|tid, target| {
+                    let confirmed = allowances.iter().any(|a| {
+                        a.thread == *tid && a.kind == target.kind() && a.target.as_deref() == Some(target.target())
+                    });
+                    if confirmed {
+                        confirmed_keys.push(AllowanceKey::visual(tid.clone(), target));
+                    }
+                    !confirmed
+                });
+                let confirmed_pending = self.pending_clipboard_allowance.len() != before_clip_len
+                    || self.pending_visual_allowance.len() != before_vis_len;
+                for key in &confirmed_keys {
                     // Composer Allowance confirmed: any deferred orphan is now owned by Composer.
-                    self.orphaned_allowance_threads.remove(tid);
+                    self.orphaned_allowances.remove(key);
                 }
                 // Keep `allowance_holders` synchronized with Fulcrum's snapshot:
                 // adopt externally/pre-existing allowances as `Composer` when no
                 // card holds them, and drop confirmed holders no longer present
-                // unless they are still provisional/in-flight. Note: a succeeded
-                // card's `Card(req)` holder intentionally remains until Fulcrum
-                // stops listing the Allowance. Do NOT clear
-                // `orphaned_allowance_threads` on an empty/stale snapshot so a
-                // snapshot predating the failed grant cannot suppress cleanup.
+                // unless they are still provisional/in-flight.
                 for a in &allowances {
-                    if a.kind == "clipboard" && !self.has_allowance_holder(&a.thread) {
-                        self.add_allowance_holder(&a.thread, AllowanceHolder::Composer);
+                    if matches!(a.kind.as_str(), "clipboard" | "window" | "display") {
+                        let key = AllowanceKey {
+                            thread: a.thread.clone(),
+                            kind: a.kind.clone(),
+                            target: a.target.clone(),
+                        };
+                        if !self.has_allowance_holder(&key) {
+                            self.add_allowance_holder(key, AllowanceHolder::Composer);
+                        }
                     }
                 }
                 let pending_cards: HashSet<&str> = self.pending_share_answers.keys().map(String::as_str).collect();
-                let pending_composer = &self.pending_clipboard_allowance;
-                self.allowance_holders.retain(|tid, holders| {
-                    let live_in_fulcrum = allowances.iter().any(|a| a.thread == *tid && a.kind == "clipboard");
+                let pending_clip = &self.pending_clipboard_allowance;
+                let pending_vis = &self.pending_visual_allowance;
+                self.allowance_holders.retain(|key, holders| {
+                    let live_in_fulcrum = allowances
+                        .iter()
+                        .any(|a| a.thread == key.thread && a.kind == key.kind && a.target == key.target);
                     if !live_in_fulcrum {
+                        let composer_pending = match key.kind.as_str() {
+                            "clipboard" => key.target.is_none() && pending_clip.contains(&key.thread),
+                            "window" | "display" => pending_vis
+                                .get(&key.thread)
+                                .is_some_and(|t| t.kind() == key.kind && Some(t.target()) == key.target.as_deref()),
+                            _ => false,
+                        };
                         holders.retain(|h| match h {
-                            AllowanceHolder::Composer => pending_composer.contains(tid),
+                            AllowanceHolder::Composer => composer_pending,
                             AllowanceHolder::Card(req) => pending_cards.contains(req.as_str()),
                         });
                     }
@@ -1007,55 +1396,103 @@ impl AgentController {
                     effects.push(AgentEffect::RefreshWindows);
                 }
             }
+            AgentIntent::DesktopSnapshot { snapshot, displays } => {
+                let changed = self.apply_desktop_snapshot(snapshot, displays);
+                if changed && self.drawer_up {
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::DisplaysChanged(displays) => {
+                let changed = self.apply_authoritative_displays(displays);
+                if changed && self.drawer_up {
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
             AgentIntent::ShareGrantFailed {
                 thread,
                 request,
+                kind,
+                target,
                 message,
             } => {
                 if let Some(req_id) = request.as_deref() {
                     let removed = self.pending_share_answers.remove(req_id);
-                    let card_thread = removed.as_ref().map(|(t, _)| t.as_str()).or(thread.as_deref());
-                    if let Some(tid) = card_thread.map(str::to_string) {
-                        self.remove_allowance_holder(&tid, &AllowanceHolder::Card(req_id.to_string()));
-                        if !self.has_allowance_holder(&tid) && self.orphaned_allowance_threads.remove(&tid) {
+                    let card_key = removed.map(|(k, _)| k).or_else(|| {
+                        thread.as_ref().map(|tid| AllowanceKey {
+                            thread: tid.clone(),
+                            kind: kind.clone().unwrap_or_else(|| "clipboard".to_string()),
+                            target: target.clone(),
+                        })
+                    });
+                    if let Some(key) = card_key {
+                        self.remove_allowance_holder(&key, &AllowanceHolder::Card(req_id.to_string()));
+                        if !self.has_allowance_holder(&key) && self.orphaned_allowances.remove(&key) {
                             effects.push(AgentEffect::RevokeShare {
-                                thread: tid,
-                                kind: Some("clipboard".to_string()),
-                                target: None,
+                                thread: key.thread,
+                                kind: Some(key.kind),
+                                target: key.target,
+                                token: None,
                             });
                         }
                     }
                 } else {
-                    if let Some((from, _)) = self.pending_new_thread_share.take() {
+                    if let Some(pending) = self.pending_new_thread_shares.take() {
                         effects.push(AgentEffect::RevokeShare {
-                            thread: from,
-                            kind: Some("clipboard".to_string()),
+                            thread: pending.pending_key,
+                            kind: None,
                             target: None,
+                            token: None,
                         });
                     }
                     let failed_tid = thread.as_deref().or(self.state.thread.as_deref()).map(str::to_string);
                     if let Some(tid) = failed_tid {
-                        let was_pending_composer = self.pending_clipboard_allowance.remove(&tid);
-                        self.clipboard_attach_on_next_send.remove(&tid);
-                        // Only remove the `Composer` holder when it was actually
-                        // provisional (`pending_clipboard_allowance`), so a
-                        // failed `once` send or locked re-grant never revokes an
-                        // already-confirmed Composer Allowance.
-                        if was_pending_composer {
-                            self.remove_allowance_holder(&tid, &AllowanceHolder::Composer);
-                            if !self.has_allowance_holder(&tid) && self.orphaned_allowance_threads.remove(&tid) {
-                                effects.push(AgentEffect::RevokeShare {
-                                    thread: tid.clone(),
-                                    kind: Some("clipboard".to_string()),
-                                    target: None,
-                                });
+                        let affects_clip = kind.is_none() || kind.as_deref() == Some("clipboard");
+                        let affects_vis = kind.is_none() || matches!(kind.as_deref(), Some("window" | "display"));
+                        if affects_clip {
+                            let was_pending = self.pending_clipboard_allowance.remove(&tid);
+                            self.clipboard_attach_on_next_send.remove(&tid);
+                            if was_pending {
+                                let key = AllowanceKey::clipboard(tid.clone());
+                                self.remove_allowance_holder(&key, &AllowanceHolder::Composer);
+                                if !self.has_allowance_holder(&key) && self.orphaned_allowances.remove(&key) {
+                                    effects.push(AgentEffect::RevokeShare {
+                                        thread: key.thread,
+                                        kind: Some(key.kind),
+                                        target: key.target,
+                                        token: None,
+                                    });
+                                }
                             }
                         }
-                        if self.pending_once_send.as_deref() == Some(tid.as_str()) {
-                            self.pending_once_send = None;
+                        if affects_vis {
+                            let matches_pending = self.pending_visual_allowance.get(&tid).is_some_and(|pending| {
+                                kind.as_deref().is_none_or(|k| k == pending.kind())
+                                    && target.as_deref().is_none_or(|t| t == pending.target())
+                            });
+                            if matches_pending && let Some(pending_target) = self.pending_visual_allowance.remove(&tid)
+                            {
+                                let key = AllowanceKey::visual(tid.clone(), &pending_target);
+                                self.remove_allowance_holder(&key, &AllowanceHolder::Composer);
+                                if !self.has_allowance_holder(&key) && self.orphaned_allowances.remove(&key) {
+                                    effects.push(AgentEffect::RevokeShare {
+                                        thread: key.thread,
+                                        kind: Some(key.kind),
+                                        target: key.target,
+                                        token: None,
+                                    });
+                                }
+                            }
+                            self.visual_attach_on_next_send.remove(&tid);
                         }
+                        self.pending_once_sends.retain(|(k, _)| {
+                            !(k.thread == tid
+                                && kind.as_deref().is_none_or(|kd| kd == k.kind)
+                                && target.as_deref().is_none_or(|t| Some(t) == k.target.as_deref()))
+                        });
                     } else {
-                        self.pending_once_send = None;
+                        self.pending_once_sends.clear();
                     }
                 }
                 self.state.share_grant_failed(request.as_deref(), message);
@@ -1085,7 +1522,8 @@ impl AgentController {
             }
             AgentIntent::PickerOpened => {
                 self.picker_open = true;
-                self.share_menu_open = false;
+                self.share_menu = None;
+                self.visual_picker_target = None;
                 self.ask_for_picker(&mut effects);
                 effects.push(AgentEffect::NotifyDrawer);
             }
@@ -1331,6 +1769,145 @@ impl AgentController {
         effects.push(AgentEffect::SyncComposerMenu { list_open, rail_open });
     }
 
+    fn apply_desktop_snapshot(&mut self, snapshot: Snapshot, displays: Vec<String>) -> bool {
+        let mut changed = !self.desktop_known;
+        self.desktop_known = true;
+        if self.active_workspace != snapshot.workspace {
+            self.active_workspace = snapshot.workspace;
+            changed = true;
+        }
+        let next_windows: Vec<ShareableWindow> = snapshot
+            .clients
+            .iter()
+            .filter(|c| !c.address.is_empty() && c.class != WINDOW_APP_ID)
+            .map(|c| ShareableWindow {
+                id: c.address.clone(),
+                app_id: c.class.clone(),
+                title: c.title.clone(),
+                workspace: c.workspace.id,
+                output: c.output.clone(),
+            })
+            .collect();
+        let mut next_displays = Vec::new();
+        for d in displays {
+            if !d.trim().is_empty() && !next_displays.contains(&d) {
+                next_displays.push(d);
+            }
+        }
+        if !next_displays.is_empty() {
+            self.displays_authoritative = true;
+        } else if !self.displays_authoritative {
+            for w in &next_windows {
+                if !w.output.trim().is_empty() && !next_displays.contains(&w.output) {
+                    next_displays.push(w.output.clone());
+                }
+            }
+        }
+        if self.shareable_windows != next_windows {
+            self.shareable_windows = next_windows;
+            changed = true;
+        }
+        if self.shareable_displays != next_displays {
+            self.shareable_displays = next_displays;
+            changed = true;
+        }
+        // Update the default active window behind the Agent's surface without
+        // ever moving an already-pinned visual Share target.
+        if !snapshot.active.address.is_empty() && snapshot.active.class != WINDOW_APP_ID {
+            let next_active = Some(snapshot.active.address);
+            if self.last_active_window != next_active {
+                self.last_active_window = next_active;
+                changed = true;
+            }
+        } else if let Some(id) = self.last_active_window.as_deref()
+            && !self
+                .shareable_windows
+                .iter()
+                .any(|w| w.id == id && w.workspace == self.active_workspace)
+        {
+            self.last_active_window = None;
+            changed = true;
+        }
+        if self.prune_stale_visual_targets() {
+            changed = true;
+        }
+        changed
+    }
+
+    fn apply_authoritative_displays(&mut self, displays: Vec<String>) -> bool {
+        let mut changed = !self.desktop_known;
+        self.desktop_known = true;
+        self.displays_authoritative = true;
+        let mut next_displays = Vec::new();
+        for d in displays {
+            if !d.trim().is_empty() && !next_displays.contains(&d) {
+                next_displays.push(d);
+            }
+        }
+        if self.shareable_displays != next_displays {
+            self.shareable_displays = next_displays;
+            changed = true;
+        }
+        if self.prune_stale_visual_targets() {
+            changed = true;
+        }
+        changed
+    }
+
+    fn prune_stale_visual_targets(&mut self) -> bool {
+        let mut changed = false;
+        // Automatically clear any staged/pending visual share whose pinned
+        // window closed or display disconnected.
+        let live_windows: HashSet<&str> = self.shareable_windows.iter().map(|w| w.id.as_str()).collect();
+        let live_displays: HashSet<&str> = self.shareable_displays.iter().map(String::as_str).collect();
+        let is_live = |target: &VisualShareTarget| match target {
+            VisualShareTarget::Window(id) => live_windows.contains(id.as_str()),
+            VisualShareTarget::Display(name) => live_displays.contains(name.as_str()),
+        };
+        if let Some(target) = self.new_thread_visual.target()
+            && !is_live(target)
+        {
+            self.new_thread_visual = VisualShareMode::Off;
+            changed = true;
+        }
+        if let Some(target) = self.visual_picker_target.as_ref()
+            && !is_live(target)
+        {
+            self.visual_picker_target = None;
+            changed = true;
+        }
+        let before_once = self.pending_once_visual.len();
+        self.pending_once_visual.retain(|_, target| is_live(target));
+        if self.pending_once_visual.len() != before_once {
+            changed = true;
+        }
+        let mut stale_pending_visual = Vec::new();
+        self.pending_visual_allowance.retain(|tid, target| {
+            let keep = is_live(target);
+            if !keep {
+                stale_pending_visual.push((tid.clone(), target.clone()));
+            }
+            keep
+        });
+        let before_attach = self.visual_attach_on_next_send.len();
+        self.visual_attach_on_next_send.retain(|_, target| is_live(target));
+        if self.visual_attach_on_next_send.len() != before_attach {
+            changed = true;
+        }
+        if !stale_pending_visual.is_empty() {
+            changed = true;
+            for (tid, target) in stale_pending_visual {
+                let key = AllowanceKey::visual(tid.clone(), &target);
+                self.remove_allowance_holder(&key, &AllowanceHolder::Composer);
+                self.orphaned_allowances.remove(&key);
+                if self.visual_attach_on_next_send.get(&tid) == Some(&target) {
+                    self.visual_attach_on_next_send.remove(&tid);
+                }
+            }
+        }
+        changed
+    }
+
     /// Applies a `ThreadAction`. Returns `true` when it ran reconciliation and
     /// drawer notification, or `false` if it returned early without doing so.
     fn apply_action(&mut self, action: ThreadAction, effects: &mut Vec<AgentEffect>) -> bool {
@@ -1349,6 +1926,11 @@ impl AgentController {
                 | ThreadAction::ToggleShareMenu
                 | ThreadAction::PickClipboardShare(_)
                 | ThreadAction::ClearClipboardShare
+                | ThreadAction::ToggleVisualShareMenu
+                | ThreadAction::SelectVisualTarget(_)
+                | ThreadAction::PickVisualShare { .. }
+                | ThreadAction::ClearVisualShare
+                | ThreadAction::RevokeVisualAllowance(_)
         );
         if (self.state.sending || self.state.loading) && !allowed_while_busy {
             return false;
@@ -1357,7 +1939,8 @@ impl AgentController {
             ThreadAction::List => {
                 self.state.list_view = true;
                 self.confirm_delete = false;
-                self.share_menu_open = false;
+                self.share_menu = None;
+                self.visual_picker_target = None;
                 self.project.close();
                 effects.push(AgentEffect::ResetScroll);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
@@ -1367,12 +1950,14 @@ impl AgentController {
                     return false;
                 }
                 self.confirm_delete = false;
-                self.share_menu_open = false;
+                self.share_menu = None;
+                self.visual_picker_target = None;
                 self.project.close();
                 let thread = match action {
                     ThreadAction::Open(t) => Some(t),
                     _ => {
                         self.new_thread_clipboard = ClipboardShareMode::Off;
+                        self.new_thread_visual = VisualShareMode::Off;
                         None
                     }
                 };
@@ -1509,15 +2094,19 @@ impl AgentController {
                 {
                     self.drafts.remove(&thread);
                     self.pending_once_clipboard.remove(&thread);
+                    self.pending_once_visual.remove(&thread);
                     self.pending_clipboard_allowance.remove(&thread);
+                    self.pending_visual_allowance.remove(&thread);
                     self.clipboard_attach_on_next_send.remove(&thread);
-                    self.allowance_holders.remove(&thread);
-                    self.orphaned_allowance_threads.remove(&thread);
+                    self.visual_attach_on_next_send.remove(&thread);
+                    self.allowance_holders.retain(|key, _| key.thread != thread);
+                    self.orphaned_allowances.retain(|key| key.thread != thread);
                     self.state.loading = true;
                     effects.push(AgentEffect::RevokeShare {
                         thread: thread.clone(),
                         kind: None,
                         target: None,
+                        token: None,
                     });
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
                         thread,
@@ -1590,12 +2179,17 @@ impl AgentController {
             }
             ThreadAction::ToggleShareMenu => {
                 if self.state.connected && !self.state.no_harness && !self.state.needs_model_choice() {
-                    self.share_menu_open = !self.share_menu_open;
+                    self.share_menu = if self.share_menu == Some(ShareMenuKind::Clipboard) {
+                        None
+                    } else {
+                        Some(ShareMenuKind::Clipboard)
+                    };
+                    self.visual_picker_target = None;
                     self.state.error = None;
                 }
             }
             ThreadAction::PickClipboardShare(mode) => {
-                self.share_menu_open = false;
+                self.share_menu = None;
                 self.state.error = None;
                 match (self.state.thread.clone(), mode) {
                     (None, ClipboardShareMode::Off) => {
@@ -1608,25 +2202,14 @@ impl AgentController {
                         self.new_thread_clipboard = ClipboardShareMode::Allowance;
                     }
                     (Some(tid), ClipboardShareMode::Off) => {
-                        self.pending_once_clipboard.remove(&tid);
-                        self.clipboard_attach_on_next_send.remove(&tid);
-                        self.allowance_holders.remove(&tid);
-                        self.orphaned_allowance_threads.remove(&tid);
-                        let was_pending = self.pending_clipboard_allowance.remove(&tid);
-                        if was_pending || self.state.has_clipboard_allowance(&tid) {
-                            effects.push(AgentEffect::RevokeShare {
-                                thread: tid,
-                                kind: Some("clipboard".to_string()),
-                                target: None,
-                            });
-                        }
+                        self.clear_clipboard_share_for_thread(tid, effects);
                     }
                     (Some(tid), ClipboardShareMode::Once) => {
                         self.pending_once_clipboard.insert(tid);
                     }
                     (Some(tid), ClipboardShareMode::Allowance) => {
                         self.pending_once_clipboard.remove(&tid);
-                        self.add_allowance_holder(&tid, AllowanceHolder::Composer);
+                        self.add_allowance_holder(AllowanceKey::clipboard(tid.clone()), AllowanceHolder::Composer);
                         if !self.state.has_clipboard_allowance(&tid) {
                             self.pending_clipboard_allowance.insert(tid.clone());
                         }
@@ -1636,40 +2219,194 @@ impl AgentController {
                             kind: "clipboard".to_string(),
                             target: None,
                             scope: "allowance".to_string(),
+                            token: None,
                         }));
                     }
                 }
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::ClearClipboardShare => {
-                self.share_menu_open = false;
+                self.share_menu = None;
                 self.state.error = None;
                 match self.state.thread.clone() {
                     None => {
                         self.new_thread_clipboard = ClipboardShareMode::Off;
                     }
                     Some(tid) => {
-                        self.pending_once_clipboard.remove(&tid);
-                        self.clipboard_attach_on_next_send.remove(&tid);
-                        self.allowance_holders.remove(&tid);
-                        self.orphaned_allowance_threads.remove(&tid);
-                        let was_pending = self.pending_clipboard_allowance.remove(&tid);
-                        if was_pending || self.state.has_clipboard_allowance(&tid) {
-                            effects.push(AgentEffect::RevokeShare {
-                                thread: tid,
-                                kind: Some("clipboard".to_string()),
-                                target: None,
-                            });
-                        }
+                        self.clear_clipboard_share_for_thread(tid, effects);
                     }
                 }
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::ToggleVisualShareMenu => {
+                if self.state.connected && !self.state.no_harness && !self.state.needs_model_choice() {
+                    if self.share_menu == Some(ShareMenuKind::Visual) {
+                        self.share_menu = None;
+                        self.visual_picker_target = None;
+                    } else {
+                        self.share_menu = Some(ShareMenuKind::Visual);
+                        self.visual_picker_target = self.effective_visual_picker_target();
+                    }
+                    self.state.error = None;
+                }
+            }
+            ThreadAction::SelectVisualTarget(target) => match self.check_visual_target_capturable(&target) {
+                Ok(()) => {
+                    self.visual_picker_target = Some(target);
+                    self.state.error = None;
+                }
+                Err(msg) => {
+                    self.state.error = Some(msg);
+                }
+            },
+            ThreadAction::PickVisualShare { target, scope } => {
+                self.share_menu = None;
+                self.visual_picker_target = None;
+                self.state.error = None;
+                if let Err(msg) = self.check_visual_target_capturable(&target) {
+                    self.state.error = Some(msg);
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                } else {
+                    match (self.state.thread.clone(), scope) {
+                        (None, ShareScope::Once) => {
+                            self.new_thread_visual = VisualShareMode::Once(target);
+                        }
+                        (None, ShareScope::Allowance) => {
+                            self.new_thread_visual = VisualShareMode::Allowance(target);
+                        }
+                        (Some(tid), ShareScope::Once) => {
+                            self.revoke_visual_allowance_for_thread(&tid, None, effects);
+                            self.pending_once_visual.insert(tid, target);
+                        }
+                        (Some(tid), ShareScope::Allowance) => {
+                            self.pending_once_visual.remove(&tid);
+                            // Revoke any previous visual Allowance on a different target before pinning the new one.
+                            self.revoke_visual_allowance_for_thread(&tid, Some(&target), effects);
+                            let key = AllowanceKey::visual(tid.clone(), &target);
+                            self.add_allowance_holder(key, AllowanceHolder::Composer);
+                            if !self.state.has_allowance(&tid, target.kind(), Some(target.target())) {
+                                self.pending_visual_allowance.insert(tid.clone(), target.clone());
+                            }
+                            self.visual_attach_on_next_send.insert(tid.clone(), target.clone());
+                            effects.push(AgentEffect::GrantShare(ShareGrant {
+                                thread: tid,
+                                kind: target.kind().to_string(),
+                                target: Some(target.target().to_string()),
+                                scope: "allowance".to_string(),
+                                token: None,
+                            }));
+                        }
+                    }
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                }
+            }
+            ThreadAction::ClearVisualShare => {
+                self.share_menu = None;
+                self.visual_picker_target = None;
+                self.state.error = None;
+                match self.state.thread.clone() {
+                    None => {
+                        self.new_thread_visual = VisualShareMode::Off;
+                    }
+                    Some(tid) => {
+                        self.pending_once_visual.remove(&tid);
+                        self.revoke_visual_allowance_for_thread(&tid, None, effects);
+                    }
+                }
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::RevokeVisualAllowance(target) => {
+                self.state.error = None;
+                match self.state.thread.clone() {
+                    None => {
+                        if self.new_thread_visual.target() == Some(&target) {
+                            self.new_thread_visual = VisualShareMode::Off;
+                        }
+                    }
+                    Some(tid) => {
+                        let key = AllowanceKey::visual(tid.clone(), &target);
+                        self.allowance_holders.remove(&key);
+                        self.orphaned_allowances.remove(&key);
+                        if self.pending_visual_allowance.get(&tid) == Some(&target) {
+                            self.pending_visual_allowance.remove(&tid);
+                        }
+                        if self.visual_attach_on_next_send.get(&tid) == Some(&target) {
+                            self.visual_attach_on_next_send.remove(&tid);
+                        }
+                        effects.push(AgentEffect::RevokeShare {
+                            thread: tid,
+                            kind: Some(target.kind().to_string()),
+                            target: Some(target.target().to_string()),
+                            token: None,
+                        });
+                    }
+                }
             }
         }
         self.reconcile_ui(effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
         true
+    }
+
+    fn clear_clipboard_share_for_thread(&mut self, tid: String, effects: &mut Vec<AgentEffect>) {
+        let key = AllowanceKey::clipboard(tid.clone());
+        self.pending_once_clipboard.remove(&tid);
+        self.clipboard_attach_on_next_send.remove(&tid);
+        self.allowance_holders.remove(&key);
+        self.orphaned_allowances.remove(&key);
+        let was_pending = self.pending_clipboard_allowance.remove(&tid);
+        if was_pending || self.state.has_clipboard_allowance(&tid) {
+            effects.push(AgentEffect::RevokeShare {
+                thread: tid,
+                kind: Some("clipboard".to_string()),
+                target: None,
+                token: None,
+            });
+        }
+    }
+
+    /// Revokes any pending or active visual (`window` / `display`) Allowance on
+    /// `tid`, optionally keeping `keep_target` intact when re-pinning.
+    fn revoke_visual_allowance_for_thread(
+        &mut self,
+        tid: &str,
+        keep_target: Option<&VisualShareTarget>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let mut to_revoke: Vec<VisualShareTarget> = Vec::new();
+        if let Some(pending) = self.pending_visual_allowance.get(tid)
+            && keep_target != Some(pending)
+            && let Some(removed) = self.pending_visual_allowance.remove(tid)
+        {
+            to_revoke.push(removed);
+        }
+        for a in &self.state.active_allowances {
+            if a.thread == tid
+                && let Some(target_str) = a.target.as_ref()
+                && let Some(parsed) = VisualShareTarget::from_kind_target(&a.kind, target_str.clone())
+                && keep_target != Some(&parsed)
+                && !to_revoke.contains(&parsed)
+            {
+                to_revoke.push(parsed);
+            }
+        }
+        if let Some(attach) = self.visual_attach_on_next_send.get(tid)
+            && keep_target != Some(attach)
+        {
+            self.visual_attach_on_next_send.remove(tid);
+        }
+        for target in to_revoke {
+            let key = AllowanceKey::visual(tid.to_string(), &target);
+            self.allowance_holders.remove(&key);
+            self.orphaned_allowances.remove(&key);
+            effects.push(AgentEffect::RevokeShare {
+                thread: tid.to_string(),
+                kind: Some(target.kind().to_string()),
+                target: Some(target.target().to_string()),
+                token: None,
+            });
+        }
     }
 
     fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {
@@ -1906,9 +2643,39 @@ impl AgentController {
         if !self.state.can_send() || !self.state.configured {
             return;
         }
+        let thread = self.state.thread.clone();
+        // Validate any staged visual attachment before consuming it or starting
+        // a send so switching workspaces keeps the attachment intact to retry.
+        let staged_visual_to_attach: Option<VisualShareTarget> = match thread.as_deref() {
+            None => self
+                .new_thread_visual
+                .target()
+                .filter(|t| self.is_visual_target_live(t))
+                .cloned(),
+            Some(tid) => self
+                .pending_once_visual
+                .get(tid)
+                .filter(|t| self.is_visual_target_live(t))
+                .cloned()
+                .or_else(|| {
+                    self.visual_attach_on_next_send
+                        .get(tid)
+                        .filter(|t| {
+                            let pending_allow = self.pending_visual_allowance.get(tid) == Some(*t);
+                            let confirmed_allow = self.state.has_allowance(tid, t.kind(), Some(t.target()));
+                            (confirmed_allow || pending_allow) && self.is_visual_target_live(t)
+                        })
+                        .cloned()
+                }),
+        };
+        if let Some(target) = staged_visual_to_attach.as_ref()
+            && let Err(msg) = self.check_visual_target_capturable(target)
+        {
+            self.refuse(msg, effects);
+            return;
+        }
         self.state.sending = true;
         self.state.error = None;
-        let thread = self.state.thread.clone();
         let (mode, model, effort) = if thread.is_none() {
             (
                 self.state.pending_mode.clone(),
@@ -1920,52 +2687,105 @@ impl AgentController {
         };
         let text = trimmed.to_string();
         let key = thread.clone().unwrap_or_default();
-        self.share_menu_open = false;
+        self.share_menu = None;
+        self.visual_picker_target = None;
 
-        // Determine whether this send carries an explicit Clipboard share and
-        // whether Fulcrum must receive a human-verified grant first.
+        // Determine whether this send carries explicit Clipboard and/or Visual
+        // shares and whether Fulcrum must receive human-verified grant(s) first.
         let mut shares = Vec::new();
-        let mut grant_before_send: Option<ShareGrant> = None;
+        let mut grants_before_send: Vec<ShareGrant> = Vec::new();
         let mut route_via_share_worker = false;
         match thread.as_deref() {
-            None => match self.new_thread_clipboard {
-                ClipboardShareMode::Off => {}
-                ClipboardShareMode::Once | ClipboardShareMode::Allowance => {
-                    let is_allowance = self.new_thread_clipboard == ClipboardShareMode::Allowance;
-                    let scope = if is_allowance { "allowance" } else { "once" };
+            None => {
+                let clip_mode = self.new_thread_clipboard;
+                let vis_mode = self.new_thread_visual.clone();
+                let vis_active = match &vis_mode {
+                    VisualShareMode::Off => None,
+                    VisualShareMode::Once(t) if self.is_visual_target_live(t) => Some((t.clone(), false)),
+                    VisualShareMode::Allowance(t) if self.is_visual_target_live(t) => Some((t.clone(), true)),
+                    _ => None,
+                };
+                self.new_thread_clipboard = ClipboardShareMode::Off;
+                self.new_thread_visual = VisualShareMode::Off;
+
+                if clip_mode != ClipboardShareMode::Off || vis_active.is_some() {
                     self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
                     let pending_key = format!("pending:{:x}-{:x}", std::process::id(), self.pending_share_seq);
-                    self.new_thread_clipboard = ClipboardShareMode::Off;
-                    self.pending_new_thread_share = Some((pending_key.clone(), is_allowance));
-                    shares.push(SendShare {
-                        kind: "clipboard".to_string(),
-                        scope: scope.to_string(),
-                        target: None,
-                        share_thread: Some(pending_key.clone()),
-                    });
-                    grant_before_send = Some(ShareGrant {
-                        thread: pending_key,
-                        kind: "clipboard".to_string(),
-                        target: None,
-                        scope: scope.to_string(),
+                    let mut pending_grants = Vec::new();
+
+                    if clip_mode != ClipboardShareMode::Off {
+                        let is_allowance = clip_mode == ClipboardShareMode::Allowance;
+                        let scope = if is_allowance { "allowance" } else { "once" };
+                        let token = (!is_allowance).then(|| format!("tok:{pending_key}:clip"));
+                        pending_grants.push(("clipboard".to_string(), None, is_allowance));
+                        shares.push(SendShare {
+                            kind: "clipboard".to_string(),
+                            scope: scope.to_string(),
+                            target: None,
+                            share_thread: Some(pending_key.clone()),
+                            token: token.clone(),
+                        });
+                        grants_before_send.push(ShareGrant {
+                            thread: pending_key.clone(),
+                            kind: "clipboard".to_string(),
+                            target: None,
+                            scope: scope.to_string(),
+                            token,
+                        });
+                    }
+                    if let Some((target, is_allowance)) = vis_active {
+                        let scope = if is_allowance { "allowance" } else { "once" };
+                        let token = (!is_allowance).then(|| format!("tok:{pending_key}:vis"));
+                        pending_grants.push((
+                            target.kind().to_string(),
+                            Some(target.target().to_string()),
+                            is_allowance,
+                        ));
+                        shares.push(SendShare {
+                            kind: target.kind().to_string(),
+                            scope: scope.to_string(),
+                            target: Some(target.target().to_string()),
+                            share_thread: Some(pending_key.clone()),
+                            token: token.clone(),
+                        });
+                        grants_before_send.push(ShareGrant {
+                            thread: pending_key.clone(),
+                            kind: target.kind().to_string(),
+                            target: Some(target.target().to_string()),
+                            scope: scope.to_string(),
+                            token,
+                        });
+                    }
+                    self.pending_new_thread_shares = Some(PendingNewThreadShares {
+                        pending_key,
+                        grants: pending_grants,
                     });
                     route_via_share_worker = true;
                 }
-            },
+            }
             Some(tid) => {
                 if self.pending_once_clipboard.remove(tid) {
-                    self.pending_once_send = Some(tid.to_string());
+                    self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
+                    let token = Some(format!(
+                        "tok:{:x}-{:x}:clip",
+                        std::process::id(),
+                        self.pending_share_seq
+                    ));
+                    self.pending_once_sends
+                        .push((AllowanceKey::clipboard(tid), token.clone()));
                     shares.push(SendShare {
                         kind: "clipboard".to_string(),
                         scope: "once".to_string(),
                         target: None,
                         share_thread: None,
+                        token: token.clone(),
                     });
-                    grant_before_send = Some(ShareGrant {
+                    grants_before_send.push(ShareGrant {
                         thread: tid.to_string(),
                         kind: "clipboard".to_string(),
                         target: None,
                         scope: "once".to_string(),
+                        token,
                     });
                     route_via_share_worker = true;
                 } else {
@@ -1978,10 +2798,50 @@ impl AgentController {
                             scope: "allowance".to_string(),
                             target: None,
                             share_thread: None,
+                            token: None,
                         });
                         // Ensure the queued `GrantShare(allowance)` finishes in
                         // Fulcrum before Lever receives this `Send`.
-                        route_via_share_worker = pending_allow;
+                        route_via_share_worker |= pending_allow;
+                    }
+                }
+
+                if let Some(target) = self.pending_once_visual.remove(tid) {
+                    if self.is_visual_target_live(&target) {
+                        self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
+                        let token = Some(format!("tok:{:x}-{:x}:vis", std::process::id(), self.pending_share_seq));
+                        self.pending_once_sends
+                            .push((AllowanceKey::visual(tid, &target), token.clone()));
+                        shares.push(SendShare {
+                            kind: target.kind().to_string(),
+                            scope: "once".to_string(),
+                            target: Some(target.target().to_string()),
+                            share_thread: None,
+                            token: token.clone(),
+                        });
+                        grants_before_send.push(ShareGrant {
+                            thread: tid.to_string(),
+                            kind: target.kind().to_string(),
+                            target: Some(target.target().to_string()),
+                            scope: "once".to_string(),
+                            token,
+                        });
+                        route_via_share_worker = true;
+                    }
+                } else if let Some(attach_target) = self.visual_attach_on_next_send.remove(tid) {
+                    let pending_allow = self.pending_visual_allowance.get(tid) == Some(&attach_target);
+                    let confirmed_allow =
+                        self.state
+                            .has_allowance(tid, attach_target.kind(), Some(attach_target.target()));
+                    if (confirmed_allow || pending_allow) && self.is_visual_target_live(&attach_target) {
+                        shares.push(SendShare {
+                            kind: attach_target.kind().to_string(),
+                            scope: "allowance".to_string(),
+                            target: Some(attach_target.target().to_string()),
+                            share_thread: None,
+                            token: None,
+                        });
+                        route_via_share_worker |= pending_allow;
                     }
                 }
             }
@@ -2000,7 +2860,7 @@ impl AgentController {
         };
         if route_via_share_worker {
             effects.push(AgentEffect::SendWithShare {
-                grant: grant_before_send,
+                grants: grants_before_send,
                 command: cmd,
             });
         } else {
@@ -2024,95 +2884,116 @@ impl AgentController {
         effects.push(AgentEffect::NotifyDrawer);
     }
 
-    fn add_allowance_holder(&mut self, thread: &str, holder: AllowanceHolder) {
-        self.allowance_holders
-            .entry(thread.to_string())
-            .or_default()
-            .insert(holder);
+    fn add_allowance_holder(&mut self, key: AllowanceKey, holder: AllowanceHolder) {
+        self.allowance_holders.entry(key).or_default().insert(holder);
     }
 
-    fn remove_allowance_holder(&mut self, thread: &str, holder: &AllowanceHolder) {
-        if let Some(holders) = self.allowance_holders.get_mut(thread) {
+    fn remove_allowance_holder(&mut self, key: &AllowanceKey, holder: &AllowanceHolder) {
+        if let Some(holders) = self.allowance_holders.get_mut(key) {
             holders.remove(holder);
             if holders.is_empty() {
-                self.allowance_holders.remove(thread);
+                self.allowance_holders.remove(key);
             }
         }
     }
 
-    fn has_allowance_holder(&self, thread: &str) -> bool {
-        self.allowance_holders.get(thread).is_some_and(|h| !h.is_empty())
+    fn has_allowance_holder(&self, key: &AllowanceKey) -> bool {
+        self.allowance_holders.get(key).is_some_and(|h| !h.is_empty())
+    }
+
+    fn is_composer_allowance_pending(&self, key: &AllowanceKey) -> bool {
+        match key.kind.as_str() {
+            "clipboard" => key.target.is_none() && self.pending_clipboard_allowance.contains(&key.thread),
+            "window" | "display" => self
+                .pending_visual_allowance
+                .get(&key.thread)
+                .is_some_and(|t| t.kind() == key.kind && Some(t.target()) == key.target.as_deref()),
+            _ => false,
+        }
     }
 
     fn release_failed_share_card(
         &mut self,
-        thread: &str,
+        key: &AllowanceKey,
         request: &str,
         is_allowance: bool,
         should_cleanup: bool,
         effects: &mut Vec<AgentEffect>,
     ) {
         if is_allowance {
-            self.remove_allowance_holder(thread, &AllowanceHolder::Card(request.to_string()));
+            self.remove_allowance_holder(key, &AllowanceHolder::Card(request.to_string()));
         }
         if !should_cleanup {
             return;
         }
-        let other_holder = self.has_allowance_holder(thread);
+        let other_holder = self.has_allowance_holder(key);
+        let composer_pending = self.is_composer_allowance_pending(key);
         let confirmed_composer_holder = self
             .allowance_holders
-            .get(thread)
+            .get(key)
             .is_some_and(|h| h.contains(&AllowanceHolder::Composer))
-            && !self.pending_clipboard_allowance.contains(thread);
+            && !composer_pending;
         if is_allowance {
             if confirmed_composer_holder {
                 // Thread already had a confirmed Composer Allowance; keep it and do not mark orphaned.
-                self.orphaned_allowance_threads.remove(thread);
+                self.orphaned_allowances.remove(key);
             } else if other_holder {
                 // Another provisional holder is still active; remember that an
                 // Allowance was granted so if that holder is later rejected we
                 // still revoke the orphaned Allowance.
-                self.orphaned_allowance_threads.insert(thread.to_string());
+                self.orphaned_allowances.insert(key.clone());
             } else {
-                self.orphaned_allowance_threads.remove(thread);
+                self.orphaned_allowances.remove(key);
                 effects.push(AgentEffect::RevokeShare {
-                    thread: thread.to_string(),
-                    kind: Some("clipboard".to_string()),
-                    target: None,
+                    thread: key.thread.clone(),
+                    kind: Some(key.kind.clone()),
+                    target: key.target.clone(),
+                    token: None,
                 });
             }
-        } else if !other_holder
-            && !self.state.has_clipboard_allowance(thread)
-            && !self.pending_clipboard_allowance.contains(thread)
-        {
+        } else {
+            // One-shot card grants are token-scoped (`token: Some(request)`), so
+            // revoking this token removes only this unused one-shot entry without
+            // disturbing any live Allowance or concurrent one-shot grant.
             effects.push(AgentEffect::RevokeShare {
-                thread: thread.to_string(),
-                kind: Some("clipboard".to_string()),
-                target: None,
+                thread: key.thread.clone(),
+                kind: Some(key.kind.clone()),
+                target: key.target.clone(),
+                token: Some(request.to_string()),
             });
         }
     }
 
     fn answer_share(&mut self, request: String, answer: String, effects: &mut Vec<AgentEffect>) {
-        if let Some((thread, _kind)) = self.state.begin_answer_share(&request, &answer)
+        if let Some((thread, req_kind, req_target)) = self.state.begin_answer_share(&request, &answer)
             && self.state.configured
         {
             effects.push(AgentEffect::LogRequestAnswer(format!("share:{answer}")));
             // Both `clipboard` and `selection` MCP reads are unlocked by a Fulcrum
-            // `clipboard` share grant (ADR 0044).
+            // `clipboard` share grant; `window` and `display` use their own kind and target (ADR 0044).
+            let (fulcrum_kind, fulcrum_target) = match req_kind.as_str() {
+                "window" => ("window".to_string(), req_target),
+                "display" => ("display".to_string(), req_target),
+                _ => ("clipboard".to_string(), None),
+            };
             let grant = match answer.as_str() {
                 "once" | "allowance" => {
                     let is_allowance = answer == "allowance";
+                    let key = AllowanceKey {
+                        thread: thread.clone(),
+                        kind: fulcrum_kind.clone(),
+                        target: fulcrum_target.clone(),
+                    };
                     if is_allowance {
-                        self.add_allowance_holder(&thread, AllowanceHolder::Card(request.clone()));
+                        self.add_allowance_holder(key.clone(), AllowanceHolder::Card(request.clone()));
                     }
-                    self.pending_share_answers
-                        .insert(request.clone(), (thread.clone(), is_allowance));
+                    self.pending_share_answers.insert(request.clone(), (key, is_allowance));
                     Some(ShareGrant {
                         thread: thread.clone(),
-                        kind: "clipboard".to_string(),
-                        target: None,
+                        kind: fulcrum_kind,
+                        target: fulcrum_target,
                         scope: answer.clone(),
+                        token: (!is_allowance).then(|| request.clone()),
                     })
                 }
                 _ => None,

@@ -45,4 +45,12 @@ pub trait Backend {
     fn set_mode(&mut self, _state: &mut State, _output: u64, _mode: (i32, i32, i32)) -> Result<(), String> {
         Err("this backend shows each output in one mode".into())
     }
+
+    /// Renders an offscreen capture scene using this backend's GPU renderer
+    /// when available, so dma-buf surfaces capture cleanly. Returns `None` if
+    /// no GPU renderer is active or rendering fails.
+    #[doc(hidden)]
+    fn capture_scene_gpu(&mut self, _state: &State, _scene: &crate::scene::Scene) -> Option<crate::image::Image> {
+        None
+    }
 }

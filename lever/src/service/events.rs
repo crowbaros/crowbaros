@@ -779,9 +779,24 @@ impl Service {
         else {
             return Effects::default();
         };
+        // Flush any buffered tail from a prior role on this subagent before
+        // appending the new role so message ordering stays exact.
+        broadcasts.extend(self.flush_subagent_redactors(thread_id, turn, &sub.id, Some(role), log));
+        let safe_text = self
+            .turns
+            .text_redactors
+            .entry((thread_id.to_string(), format!("{}:{role}", sub.id)))
+            .or_default()
+            .push(text);
+        if safe_text.is_empty() {
+            return Effects {
+                broadcasts,
+                replies: Vec::new(),
+            };
+        }
         match self
             .store
-            .append_subagent_message(thread_id, &sub.id, role, text, unix_now())
+            .append_subagent_message(thread_id, &sub.id, role, &safe_text, unix_now())
         {
             Ok(true) => {
                 broadcasts.push(Broadcast {
@@ -792,7 +807,7 @@ impl Service {
                         "turn": turn,
                         "subagent": sub.id,
                         "role": role,
-                        "text": text,
+                        "text": safe_text,
                     }),
                 });
             }
@@ -866,9 +881,21 @@ impl Service {
             return Effects::default();
         };
         self.mark_handoff_delivered(thread_id, log);
+        let safe_text = self
+            .turns
+            .text_redactors
+            .entry((thread_id.to_string(), String::new()))
+            .or_default()
+            .push(text);
+        if safe_text.is_empty() {
+            return Effects {
+                broadcasts,
+                replies: Vec::new(),
+            };
+        }
         // The answer still goes to who is watching. The turn's end says that
         // not all of it was saved.
-        if let Err(err) = self.store.append_answer(thread_id, turn, text, unix_now()) {
+        if let Err(err) = self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
             self.could_not_save(thread_id, &err, log);
         }
         broadcasts.push(Broadcast {
@@ -877,7 +904,7 @@ impl Service {
                 "event": "text",
                 "thread": thread_id,
                 "turn": turn,
-                "text": text,
+                "text": safe_text,
             }),
         });
         Effects {
@@ -986,7 +1013,7 @@ impl Service {
         );
         match outcome {
             TurnOutcome::Done => {
-                self.end_turn(thread_id, turn, "done", None, log);
+                broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({
@@ -1001,7 +1028,7 @@ impl Service {
                 // the prompt into its session history; drop the cached ambient
                 // snapshot so the next turn re-baselines cleanly.
                 self.turns.forget_desktop_context(thread_id);
-                self.end_turn(thread_id, turn, "stopped", None, log);
+                broadcasts.extend(self.end_turn(thread_id, turn, "stopped", None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({
@@ -1015,7 +1042,7 @@ impl Service {
                 // If the turn failed, drop the cached ambient snapshot for this
                 // thread so the next retry sends a fresh lean baseline.
                 self.turns.forget_desktop_context(thread_id);
-                self.end_turn(thread_id, turn, "failed", Some(&msg), log);
+                broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(&msg), log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({

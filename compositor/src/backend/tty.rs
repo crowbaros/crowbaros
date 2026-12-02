@@ -1083,6 +1083,11 @@ impl Backend for Tty {
         Ok(())
     }
 
+    fn capture_scene_gpu(&mut self, state: &State, scene: &crate::scene::Scene) -> Option<crate::image::Image> {
+        let gpu = self.gpu.as_mut()?;
+        gpu.renderer.draw_to_image(state, scene).ok()
+    }
+
     fn ready(&mut self, state: &mut State, source: u64) {
         match source {
             SOURCE_SESSION => self.session_events(state),

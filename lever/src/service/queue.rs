@@ -252,7 +252,11 @@ impl Service {
                     .collect(),
             };
         }
-        if !stopped && (share_prompt.is_some() || !share_images.is_empty() || !pre_strip_shares.is_empty()) {
+        let is_archived = self.store.is_thread_archived(&thread_id).unwrap_or(true);
+        if !stopped
+            && !is_archived
+            && (share_prompt.is_some() || !share_images.is_empty() || !pre_strip_shares.is_empty())
+        {
             self.turns.queued_shares.insert(
                 queued.id.clone(),
                 AttachedSharePayload {

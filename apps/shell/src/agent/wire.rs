@@ -356,6 +356,7 @@ fn share_request_from_wire(r: ShareRequestWire) -> ShareRequest {
         id: r.id,
         kind: r.kind,
         target: r.target,
+        label: r.label,
         state,
         answer: r.answer,
         sending: None,

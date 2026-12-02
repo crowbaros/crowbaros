@@ -298,12 +298,22 @@ impl Store {
         created: i64,
         updated: i64,
     ) -> Result<(), String> {
+        let safe_title = super::strip_base64_png_payloads(title);
         self.all_or_none("create discovered thread", || {
             self.conn
                 .execute(
                     "INSERT INTO threads (id, title, cwd, harness_name, harness_session_id, mode, needs_history, created_at, updated_at) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
-                    params![id, title, cwd, harness_name, harness_session_id, mode, created, updated],
+                    params![
+                        id,
+                        safe_title.as_ref(),
+                        cwd,
+                        harness_name,
+                        harness_session_id,
+                        mode,
+                        created,
+                        updated
+                    ],
                 )
                 .map_err(|e| format!("could not create discovered thread: {e}"))?;
             self.forget_quiet_session(harness_session_id)
@@ -314,6 +324,7 @@ impl Store {
     /// newer metadata arrives from the harness store. Returns `true` if the row
     /// changed.
     pub fn update_discovered_thread(&self, thread_id: &str, title: Option<&str>, updated: i64) -> Result<bool, String> {
+        let safe_title = title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let changed = self
             .conn
             .execute(
@@ -321,7 +332,7 @@ impl Store {
                  SET title = COALESCE(?1, title), updated_at = MAX(updated_at, ?2) \
                  WHERE id = ?3 AND needs_history = 1 \
                    AND ((?1 IS NOT NULL AND title <> ?1) OR updated_at < ?2)",
-                params![title, updated, thread_id],
+                params![safe_title.as_deref(), updated, thread_id],
             )
             .map_err(|e| format!("could not update discovered thread: {e}"))?;
         Ok(changed > 0)
@@ -365,6 +376,8 @@ impl Store {
 
             for (idx, turn) in history.turns.iter().enumerate() {
                 let turn_number = (idx + 1) as i64;
+                let safe_message = super::strip_base64_png_payloads(&turn.message);
+                let safe_answer = super::strip_base64_png_payloads(&turn.answer);
                 self.conn
                     .execute(
                         "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, origin, created_at, ended_at) \
@@ -372,8 +385,8 @@ impl Store {
                         params![
                             thread_id,
                             turn_number,
-                            turn.message,
-                            turn.answer,
+                            safe_message.as_ref(),
+                            safe_answer.as_ref(),
                             turn.origin.as_deref(),
                             created_at,
                             turn_time,
@@ -384,6 +397,8 @@ impl Store {
                 for act in &turn.acts {
                     act_seq += 1;
                     let act_id = format!("act-{}", sys::random_hex(6));
+                    let safe_title = super::strip_base64_png_payloads(&act.title);
+                    let safe_detail = super::sanitize_act_detail_for_storage(act.detail.as_deref());
                     self.conn
                         .execute(
                             "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq) \
@@ -394,9 +409,9 @@ impl Store {
                                 turn_number,
                                 act.harness_call_id,
                                 act.kind,
-                                act.title,
+                                safe_title.as_ref(),
                                 act.state,
-                                act.detail.as_deref(),
+                                safe_detail.as_deref(),
                                 act_seq,
                             ],
                         )
@@ -406,11 +421,20 @@ impl Store {
                 for (raw_json, plain_text) in &turn.notes {
                     note_seq += 1;
                     let note_id = format!("note-{}", sys::random_hex(6));
+                    let safe_raw = super::sanitize_json_str_for_storage(raw_json);
+                    let safe_plain = super::strip_base64_png_payloads(plain_text);
                     self.conn
                         .execute(
                             "INSERT INTO notes (id, thread_id, turn_number, raw_json, plain_text, after_turn, seq) \
                              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
-                            params![note_id, thread_id, turn_number, raw_json, plain_text, note_seq],
+                            params![
+                                note_id,
+                                thread_id,
+                                turn_number,
+                                safe_raw.as_ref(),
+                                safe_plain.as_ref(),
+                                note_seq
+                            ],
                         )
                         .map_err(|e| format!("could not insert imported note: {e}"))?;
                 }
@@ -418,6 +442,11 @@ impl Store {
                 for sub in &turn.subagents {
                     sub_seq += 1;
                     let sub_id = format!("sub-{}", sys::random_hex(6));
+                    let safe_sub_title = super::strip_base64_png_payloads(&sub.title);
+                    let safe_sub_error = sub
+                        .error
+                        .as_deref()
+                        .map(|e| super::strip_base64_png_payloads(e).into_owned());
                     let inserted = self
                         .conn
                         .execute(
@@ -428,9 +457,9 @@ impl Store {
                                 thread_id,
                                 turn_number,
                                 sub.harness_session_id,
-                                sub.title,
+                                safe_sub_title.as_ref(),
                                 sub.state,
-                                sub.error.as_deref(),
+                                safe_sub_error.as_deref(),
                                 created_at,
                                 turn_time,
                                 sub_seq,
@@ -440,10 +469,11 @@ impl Store {
                     if inserted > 0
                         && let Some(prompt) = sub.prompt.as_deref().filter(|p| !p.is_empty())
                     {
+                        let safe_prompt = super::strip_base64_png_payloads(prompt);
                         self.conn
                             .execute(
                                 "INSERT INTO subagent_messages (subagent_id, role, text, seq) VALUES (?1, 'prompt', ?2, 1)",
-                                params![sub_id, prompt],
+                                params![sub_id, safe_prompt.as_ref()],
                             )
                             .map_err(|e| format!("could not insert imported subagent prompt: {e}"))?;
                     }
@@ -459,7 +489,8 @@ impl Store {
                     (cur_title.trim().is_empty() || cur_title == "Thread")
                         .then_some(fallback_title)
                         .flatten()
-                });
+                })
+                .map(|t| super::strip_base64_png_payloads(t).into_owned());
             self.conn
                 .execute(
                     "UPDATE threads \
@@ -470,7 +501,7 @@ impl Store {
                          updated_at = MAX(updated_at, ?4) \
                      WHERE id = ?5",
                     params![
-                        new_title,
+                        new_title.as_deref(),
                         history.model.as_deref(),
                         history.effort.as_deref(),
                         now.min(turn_time.max(created_at)),
@@ -559,10 +590,11 @@ impl Store {
     }
 
     pub fn update_thread_title(&self, thread_id: &str, title: &str, now: i64) -> Result<(), String> {
+        let safe_title = super::strip_base64_png_payloads(title);
         self.conn
             .execute(
                 "UPDATE threads SET title = ?1, updated_at = ?2 WHERE id = ?3",
-                params![title, now, thread_id],
+                params![safe_title.as_ref(), now, thread_id],
             )
             .map_err(|e| format!("could not update thread title: {e}"))?;
         Ok(())
@@ -624,6 +656,18 @@ impl Store {
             )
             .map_err(|e| format!("could not archive thread: {e}"))?;
         Ok(())
+    }
+
+    /// Returns `true` if `thread` is archived or no longer exists.
+    pub fn is_thread_archived(&self, thread: &str) -> Result<bool, String> {
+        let archived: Option<bool> = self
+            .conn
+            .query_row("SELECT archived FROM threads WHERE id = ?1", params![thread], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| format!("could not read archived state: {e}"))?;
+        Ok(archived.unwrap_or(true))
     }
 
     /// Deletes a thread, and remembers its harness session and its

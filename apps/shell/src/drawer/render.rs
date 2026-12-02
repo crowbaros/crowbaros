@@ -14,8 +14,8 @@ use super::{
 };
 use crate::{
     agent::{
-        self, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, ThreadAction, display_folder_path,
-        join_project_place, validate_project_form,
+        self, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, ShareMenuKind, ShareScope, ThreadAction,
+        VisualShareMode, VisualShareTarget, display_folder_path, join_project_place, validate_project_form,
     },
     appearance::Palette,
     chrome, composer, markdown,
@@ -99,6 +99,65 @@ fn control_id(action: &ThreadAction) -> String {
         ThreadAction::PickClipboardShare(ClipboardShareMode::Off) | ThreadAction::ClearClipboardShare => {
             "share-clipboard-off".into()
         }
+        ThreadAction::ToggleVisualShareMenu => "share-window".into(),
+        ThreadAction::SelectVisualTarget(VisualShareTarget::Window(id)) => format!("share-target:window:{id}"),
+        ThreadAction::SelectVisualTarget(VisualShareTarget::Display(name)) => format!("share-target:display:{name}"),
+        ThreadAction::PickVisualShare {
+            scope: ShareScope::Once,
+            ..
+        } => "share-window-once".into(),
+        ThreadAction::PickVisualShare {
+            scope: ShareScope::Allowance,
+            ..
+        } => "share-window-allowance".into(),
+        ThreadAction::ClearVisualShare => "share-window-off".into(),
+        ThreadAction::RevokeVisualAllowance(VisualShareTarget::Window(id)) => {
+            format!("share-revoke:window:{id}")
+        }
+        ThreadAction::RevokeVisualAllowance(VisualShareTarget::Display(name)) => {
+            format!("share-revoke:display:{name}")
+        }
+    }
+}
+
+fn normalize_window_id(id: &str) -> String {
+    let trimmed = id.trim();
+    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
+        && let Ok(num) = u64::from_str_radix(hex, 16)
+    {
+        return format!("0x{num:x}");
+    }
+    trimmed.to_string()
+}
+
+/// Resolves a trusted target label for an inline visual Share card from the
+/// shell's own Fulcrum control snapshot, falling back to `None` (which lets
+/// `ShareRequest::prompt_copy_with_label` fall back to Lever's label).
+fn trusted_share_request_label(controller: &AgentRenderSnapshot, req: &agent::ShareRequest) -> Option<String> {
+    let target = req.target.as_deref()?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    match req.kind.as_str() {
+        "window" => {
+            let norm = normalize_window_id(target);
+            let w = controller
+                .shareable_windows
+                .iter()
+                .find(|w| normalize_window_id(&w.id) == norm)?;
+            let short = w.short_label();
+            if let Some(detail) = w.detail_label() {
+                Some(format!("{short} — {detail}"))
+            } else {
+                Some(short)
+            }
+        }
+        "display" => controller
+            .shareable_displays
+            .iter()
+            .find(|d| d.as_str() == target)
+            .cloned(),
+        _ => None,
     }
 }
 
@@ -566,6 +625,7 @@ impl AgentSurface {
 
     fn share_request_card(
         &self,
+        controller: &AgentRenderSnapshot,
         turn_state: &agent::TurnState,
         req: &agent::ShareRequest,
         hinted: bool,
@@ -591,6 +651,11 @@ impl AgentSurface {
             .flex_col()
             .gap(px(8.));
 
+        let card_icon = match req.kind.as_str() {
+            "window" => "application",
+            "display" => "display",
+            _ => "clipboard",
+        };
         let mut header = div()
             .w_full()
             .flex()
@@ -602,7 +667,7 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(icon("clipboard", if waiting { p.accent } else { p.muted }, 14.))
+                    .child(icon(card_icon, if waiting { p.accent } else { p.muted }, 14.))
                     .child(
                         div()
                             .text_size(px(style::META))
@@ -626,13 +691,14 @@ impl AgentSurface {
                     .child(status),
             );
         }
+        let trusted_label = trusted_share_request_label(controller, req);
         card = card.child(header).child(
             div()
                 .w_full()
                 .text_size(px(style::UI))
                 .line_height(px(20.))
                 .text_color(rgb(p.text))
-                .child(req.prompt_copy()),
+                .child(req.prompt_copy_with_label(trusted_label.as_deref())),
         );
         if let Some(err) = req.error.as_deref() {
             card = card.child(
@@ -1377,6 +1443,26 @@ impl AgentSurface {
             })
     }
 
+    /// Composer Share strip carrying the Clipboard and Window/Display Share chips
+    /// right alongside each other at thread start and mid-thread.
+    fn share_controls_row(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let clip = self.share_control(controller, p, cx)?;
+        let visual = self.visual_share_control(controller, p, cx)?;
+        Some(
+            div()
+                .w_full()
+                .px(px(12.))
+                .pt(px(2.))
+                .pb(px(6.))
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(clip)
+                .child(visual),
+        )
+    }
+
     /// Composer clipboard Share chip: opens the compact 2-choice Share popover
     /// when inactive, or switches off an active one-shot / thread Allowance in
     /// one click (or Enter).
@@ -1394,7 +1480,7 @@ impl AgentSurface {
         let fill = style::mix(field_fill(p), p.text, 0.08);
         match controller.clipboard_share {
             ClipboardShareMode::Off => {
-                let open = controller.share_menu_open;
+                let open = controller.share_menu == Some(ShareMenuKind::Clipboard);
                 Some(
                     div()
                         .id("agent-share-clipboard")
@@ -1479,6 +1565,193 @@ impl AgentSurface {
                             cx.stop_propagation();
                             this.action(ThreadAction::ClearClipboardShare, w, cx);
                         })),
+                )
+            }
+        }
+    }
+
+    /// Resolves a pinned [`VisualShareTarget`] into a concise chip label
+    /// (`Window: Editor` or `Display: Virtual-1`).
+    fn visual_target_chip_label(controller: &AgentRenderSnapshot, target: &VisualShareTarget) -> String {
+        match target {
+            VisualShareTarget::Window(id) => {
+                let name = controller
+                    .shareable_windows
+                    .iter()
+                    .find(|w| w.id == *id)
+                    .map(|w| w.short_label())
+                    .unwrap_or_else(|| id.clone());
+                format!("Window: {name}")
+            }
+            VisualShareTarget::Display(name) => format!("Display: {name}"),
+        }
+    }
+
+    /// Composer Window/Display Share chip: opens the Window/Display switcher
+    /// popover when inactive (defaulting to the active window behind the
+    /// Agent's surface), or displays the pinned target (`Window: Editor`) with
+    /// quick switching and one-click toggle off.
+    fn visual_share_control(
+        &self,
+        controller: &AgentRenderSnapshot,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let state = &controller.state;
+        let live = match settings_line(state.configured, state.no_harness, state.connected) {
+            SettingsLine::Controls { live } => live,
+            SettingsLine::Nothing | SettingsLine::Status => return None,
+        };
+        let fill = style::mix(field_fill(p), p.text, 0.08);
+        let open = controller.share_menu == Some(ShareMenuKind::Visual);
+        match &controller.visual_share {
+            VisualShareMode::Off => Some(
+                div().flex_none().child(
+                    div()
+                        .id("agent-share-window")
+                        .relative()
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(7.))
+                        .rounded(px(style::RADIUS_S))
+                        .border_1()
+                        .border_color(if open { rgb(p.focus).into() } else { transparent_black() })
+                        .bg(rgb(fill))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .tab_index(0)
+                        .when(live, |d| d.cursor_pointer())
+                        .when(!live, |d| d.opacity(0.6))
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(if open { p.text } else { p.muted }))
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .child(icon("application", if open { p.text } else { p.muted }, 12.))
+                        .child("Window")
+                        .child(tracked(&self.frame, "share-window".into(), false))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if live {
+                                this.close_picker(true, w, cx);
+                                this.action(ThreadAction::ToggleVisualShareMenu, w, cx);
+                            }
+                        }))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            if live {
+                                this.close_picker(true, w, cx);
+                                this.action(ThreadAction::ToggleVisualShareMenu, w, cx);
+                            }
+                        })),
+                ),
+            ),
+            VisualShareMode::Once(target) | VisualShareMode::Allowance(target) => {
+                let allowance = controller.visual_share.is_allowance();
+                let bg = style::mix(field_fill(p), if allowance { p.accent } else { p.focus }, 0.16);
+                let border = if open {
+                    p.text
+                } else if allowance {
+                    p.accent
+                } else {
+                    p.focus
+                };
+                let target_icon = match target {
+                    VisualShareTarget::Window(_) => "application",
+                    VisualShareTarget::Display(_) => "display",
+                };
+                let target_label = Self::visual_target_chip_label(controller, target);
+                let extra_allowances = if allowance {
+                    controller.visual_allowances.len().saturating_sub(1)
+                } else {
+                    0
+                };
+                let suffix = if allowance { "Allowed" } else { "Once" };
+                let chip_label = if extra_allowances > 0 {
+                    format!("{target_label} +{extra_allowances}  ·  {suffix}")
+                } else {
+                    format!("{target_label}  ·  {suffix}")
+                };
+                Some(
+                    div()
+                        .flex_none()
+                        .h(px(24.))
+                        .rounded(px(style::RADIUS_S))
+                        .border_1()
+                        .border_color(rgb(border))
+                        .bg(rgb(bg))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .id("agent-share-window-active")
+                                .relative()
+                                .h_full()
+                                .pl(px(7.))
+                                .pr(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .tab_index(0)
+                                .when(live, |d| d.cursor_pointer())
+                                .text_size(px(style::SMALL))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .hover(|s| s.opacity(0.9))
+                                .when(allowance, |d| {
+                                    d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(p.accent)))
+                                })
+                                .when(!allowance, |d| {
+                                    d.child(div().flex_none().child(icon(target_icon, p.focus, 12.)))
+                                })
+                                .child(
+                                    div()
+                                        .max_w(px(190.))
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(chip_label),
+                                )
+                                .child(div().flex_none().child(icon("chevron-down", p.muted, 11.)))
+                                .child(tracked(&self.frame, "share-window".into(), false))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    if live {
+                                        this.close_picker(true, w, cx);
+                                        this.action(ThreadAction::ToggleVisualShareMenu, w, cx);
+                                    }
+                                }))
+                                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                    cx.stop_propagation();
+                                    if live {
+                                        this.close_picker(true, w, cx);
+                                        this.action(ThreadAction::ToggleVisualShareMenu, w, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("agent-share-window-clear")
+                                .relative()
+                                .flex_none()
+                                .h_full()
+                                .px(px(6.))
+                                .border_l_1()
+                                .border_color(rgb(style::mix(bg, border, 0.35)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tab_index(0)
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.75))
+                                .child(icon("close", p.muted, 11.))
+                                .child(tracked(&self.frame, "share-window-off".into(), false))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.action(ThreadAction::ClearVisualShare, w, cx);
+                                }))
+                                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                    cx.stop_propagation();
+                                    this.action(ThreadAction::ClearVisualShare, w, cx);
+                                })),
+                        ),
                 )
             }
         }
@@ -1583,6 +1856,458 @@ impl AgentSurface {
                     .text_color(rgb(p.muted))
                     .child("Tab move   Enter pick   Esc close"),
             )
+    }
+
+    /// Popover opened by the composer's Window Share control: defaults to the
+    /// active window behind the Agent's surface, pins to a specific window ID
+    /// (or whole display), and lets the person switch targets or choose Once
+    /// vs. Allow for this thread.
+    fn visual_share_menu_panel(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Div {
+        let selected = controller.visual_picker_target.clone();
+        let (header_title, target_icon, target_heading) = match selected.as_ref() {
+            Some(VisualShareTarget::Window(id)) => {
+                let heading = controller
+                    .shareable_windows
+                    .iter()
+                    .find(|w| w.id == *id)
+                    .map(|w| match w.detail_label() {
+                        Some(detail) => format!("{} — {detail}", w.short_label()),
+                        None => w.short_label(),
+                    })
+                    .unwrap_or_else(|| id.clone());
+                ("Share window with this thread", "application", Some(heading))
+            }
+            Some(VisualShareTarget::Display(name)) => ("Share display with this thread", "display", Some(name.clone())),
+            None => ("Share a window or display", "application", None),
+        };
+
+        let mut panel = div()
+            .w_full()
+            .p(px(6.))
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(2.))
+                    .pb(px(2.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(style::META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.muted))
+                            .child(header_title),
+                    )
+                    .when_some(target_heading, |row, heading| {
+                        row.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .child(heading),
+                        )
+                    }),
+            );
+
+        if let Some(target) = selected.clone() {
+            let scope_row = |id: &'static str,
+                             label: &'static str,
+                             detail: &'static str,
+                             scope: ShareScope,
+                             cx: &mut Context<Self>| {
+                let action_click = ThreadAction::PickVisualShare {
+                    target: target.clone(),
+                    scope,
+                };
+                let action_enter = action_click.clone();
+                let control = control_id(&action_click);
+                div()
+                    .id(id)
+                    .relative()
+                    .tab_index(0)
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(7.))
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(p.surface)))
+                    .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(icon(target_icon, p.muted, 14.))
+                            .child(
+                                div()
+                                    .text_size(px(style::UI))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.text))
+                                    .child(label),
+                            ),
+                    )
+                    .child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(detail))
+                    .child(tracked(&self.frame, control, false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.action(action_click.clone(), w, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.action(action_enter.clone(), w, cx);
+                    }))
+            };
+            panel = panel
+                .child(scope_row(
+                    "share-window-menu-once",
+                    "Share once",
+                    "Included with your next message",
+                    ShareScope::Once,
+                    cx,
+                ))
+                .child(scope_row(
+                    "share-window-menu-allowance",
+                    "Allow for this thread",
+                    "Pinned until switched off or closed",
+                    ShareScope::Allowance,
+                    cx,
+                ));
+        } else {
+            let empty_msg = if controller.shareable_windows.is_empty() && controller.shareable_displays.is_empty() {
+                "No windows or displays available to capture."
+            } else {
+                "Pick a window or display below to share."
+            };
+            panel = panel.child(
+                div()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child(empty_msg),
+            );
+        }
+
+        if !controller.shareable_windows.is_empty() || !controller.shareable_displays.is_empty() {
+            let list_section = div()
+                .mx(px(2.))
+                .mt(px(3.))
+                .pt(px(5.))
+                .border_t_1()
+                .border_color(rgb(style::hairline(p)))
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .child(
+                    div()
+                        .px(px(6.))
+                        .pb(px(2.))
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted))
+                        .child("Switch target"),
+                );
+
+            let mut scroll_rows = div()
+                .id("share-target-list")
+                .max_h(px(220.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(1.));
+
+            for (idx, w) in controller.shareable_windows.iter().enumerate() {
+                let target = VisualShareTarget::Window(w.id.clone());
+                let on_active_ws = w.workspace == controller.active_workspace;
+                let is_selected = on_active_ws && selected.as_ref() == Some(&target);
+                let is_allowed = controller.visual_allowances.contains(&target);
+                let is_active = on_active_ws && controller.active_window_id.as_deref() == Some(w.id.as_str());
+                let action_click = ThreadAction::SelectVisualTarget(target.clone());
+                let action_enter = action_click.clone();
+                let control = control_id(&action_click);
+                let row_id = SharedString::from(format!("share-target-win-{idx}"));
+                let revoke_id = SharedString::from(format!("share-target-win-revoke-{idx}"));
+                let revoke_action_click = ThreadAction::RevokeVisualAllowance(target.clone());
+                let revoke_action_enter = revoke_action_click.clone();
+                let revoke_control = control_id(&revoke_action_click);
+                let short = w.short_label();
+                let detail = w.detail_label();
+                let ws_badge = if on_active_ws {
+                    format!("W{}", w.workspace)
+                } else {
+                    format!("On W{}", w.workspace)
+                };
+                scroll_rows = scroll_rows.child(
+                    div()
+                        .id(row_id)
+                        .relative()
+                        .when(on_active_ws, |d| d.tab_index(0))
+                        .w_full()
+                        .px(px(6.))
+                        .py(px(5.))
+                        .rounded(px(style::RADIUS_S))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .when(is_selected, |d| d.bg(rgb(p.surface)))
+                        .when(!on_active_ws, |d| d.opacity(0.6))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .when(on_active_ws, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.bg(rgb(p.surface)))
+                                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().flex_none().child(icon(
+                                    "application",
+                                    if is_selected || is_allowed { p.accent } else { p.muted },
+                                    13.,
+                                )))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(style::SMALL))
+                                        .font_weight(if is_selected || is_allowed {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(rgb(if on_active_ws { p.text } else { p.muted }))
+                                        .child(short),
+                                )
+                                .when_some(detail, |row, title| {
+                                    row.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_size(px(style::SMALL))
+                                            .text_color(rgb(p.muted))
+                                            .child(title),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .when(is_allowed, |row| {
+                                    row.child(
+                                        div()
+                                            .text_size(px(style::META))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.accent))
+                                            .child("Allowed"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(revoke_id.clone())
+                                            .relative()
+                                            .tab_index(0)
+                                            .px(px(3.))
+                                            .py(px(2.))
+                                            .rounded(px(style::RADIUS_S))
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.75))
+                                            .child(icon("close", p.muted, 11.))
+                                            .child(tracked(&self.frame, revoke_control.clone(), false))
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                cx.stop_propagation();
+                                                this.action(revoke_action_click.clone(), w, cx);
+                                            }))
+                                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                                cx.stop_propagation();
+                                                this.action(revoke_action_enter.clone(), w, cx);
+                                            })),
+                                    )
+                                })
+                                .when(is_active && !is_allowed, |row| {
+                                    row.child(
+                                        div()
+                                            .text_size(px(style::META))
+                                            .text_color(rgb(p.muted))
+                                            .child("Active"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(style::META))
+                                        .text_color(rgb(p.muted))
+                                        .child(ws_badge),
+                                )
+                                .when(is_selected, |row| row.child(icon("check", p.accent, 13.))),
+                        )
+                        .when(on_active_ws, |d| {
+                            d.child(tracked(&self.frame, control, false))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.action(action_click.clone(), w, cx);
+                                }))
+                                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                    cx.stop_propagation();
+                                    this.action(action_enter.clone(), w, cx);
+                                }))
+                        }),
+                );
+            }
+
+            for (idx, display) in controller.shareable_displays.iter().enumerate() {
+                let target = VisualShareTarget::Display(display.clone());
+                let is_selected = selected.as_ref() == Some(&target);
+                let is_allowed = controller.visual_allowances.contains(&target);
+                let action_click = ThreadAction::SelectVisualTarget(target.clone());
+                let action_enter = action_click.clone();
+                let control = control_id(&action_click);
+                let row_id = SharedString::from(format!("share-target-disp-{idx}"));
+                let revoke_id = SharedString::from(format!("share-target-disp-revoke-{idx}"));
+                let revoke_action_click = ThreadAction::RevokeVisualAllowance(target);
+                let revoke_action_enter = revoke_action_click.clone();
+                let revoke_control = control_id(&revoke_action_click);
+                let name = display.clone();
+                scroll_rows = scroll_rows.child(
+                    div()
+                        .id(row_id)
+                        .relative()
+                        .tab_index(0)
+                        .w_full()
+                        .px(px(6.))
+                        .py(px(5.))
+                        .rounded(px(style::RADIUS_S))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .when(is_selected, |d| d.bg(rgb(p.surface)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(p.surface)))
+                        .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().flex_none().child(icon(
+                                    "display",
+                                    if is_selected || is_allowed { p.accent } else { p.muted },
+                                    13.,
+                                )))
+                                .child(
+                                    div()
+                                        .text_size(px(style::SMALL))
+                                        .font_weight(if is_selected || is_allowed {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(rgb(p.text))
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(style::SMALL))
+                                        .text_color(rgb(p.muted))
+                                        .child("Whole display"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .when(is_allowed, |row| {
+                                    row.child(
+                                        div()
+                                            .text_size(px(style::META))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.accent))
+                                            .child("Allowed"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(revoke_id.clone())
+                                            .relative()
+                                            .tab_index(0)
+                                            .px(px(3.))
+                                            .py(px(2.))
+                                            .rounded(px(style::RADIUS_S))
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.75))
+                                            .child(icon("close", p.muted, 11.))
+                                            .child(tracked(&self.frame, revoke_control.clone(), false))
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                cx.stop_propagation();
+                                                this.action(revoke_action_click.clone(), w, cx);
+                                            }))
+                                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                                cx.stop_propagation();
+                                                this.action(revoke_action_enter.clone(), w, cx);
+                                            })),
+                                    )
+                                })
+                                .when(is_selected, |row| row.child(icon("check", p.accent, 13.))),
+                        )
+                        .child(tracked(&self.frame, control, false))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.action(action_click.clone(), w, cx);
+                        }))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            this.action(action_enter.clone(), w, cx);
+                        })),
+                );
+            }
+
+            panel = panel.child(list_section.child(scroll_rows));
+        }
+
+        panel.child(
+            div()
+                .mx(px(2.))
+                .mt(px(2.))
+                .px(px(6.))
+                .pt(px(5.))
+                .pb(px(1.))
+                .border_t_1()
+                .border_color(rgb(style::hairline(p)))
+                .font_family("IBM Plex Mono")
+                .text_size(px(style::META))
+                .text_color(rgb(p.muted))
+                .child("Tab move   Enter pick   Esc close"),
+        )
     }
 
     /// The picker over the message box: the providers, the Models of the one
@@ -3905,9 +4630,11 @@ impl AgentSurface {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.))
+                    .gap_x(px(12.))
+                    .gap_y(px(4.))
                     .child(status)
                     .when_some(context_toggle, |row, ct| row.child(ct)),
             );
@@ -3918,9 +4645,11 @@ impl AgentSurface {
                 .border_b_1()
                 .border_color(rgb(style::hairline(p)))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.));
+                .gap_x(px(12.))
+                .gap_y(px(4.));
             if let Some(acts) = &acts {
                 let label = match (&turn.state, &elapsed) {
                     (agent::TurnState::Stopped, Some(elapsed)) => {
@@ -3929,7 +4658,7 @@ impl AgentSurface {
                     (_, Some(elapsed)) => format!("Worked for {elapsed}  ·  {acts}"),
                     (_, None) => acts.clone(),
                 };
-                header = header.child(div().flex_1().min_w_0().child(self.toggle(
+                header = header.child(div().flex_none().child(self.toggle(
                     label,
                     controller.opened_turns.contains(&turn.turn),
                     ThreadAction::Acts(turn.turn),
@@ -4105,11 +4834,11 @@ impl AgentSurface {
         let share_waits =
             |req: &agent::ShareRequest| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting;
         for req in turn.share_requests.iter().filter(|req| !share_waits(req)) {
-            turn_col = turn_col.child(self.share_request_card(&turn.state, req, false, p, cx));
+            turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, false, p, cx));
         }
         for req in turn.share_requests.iter().filter(|req| share_waits(req)) {
             let hinted = first_waiting == Some(req.id.as_str());
-            turn_col = turn_col.child(self.share_request_card(&turn.state, req, hinted, p, cx));
+            turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, hinted, p, cx));
         }
         let ended = match &turn.state {
             agent::TurnState::Stopped if acts.is_none() => Some("Stopped."),
@@ -4283,15 +5012,23 @@ impl AgentSurface {
                 // slash in the message box would bring up: the keys are in
                 // the picker's search, so the picker must be what shows.
                 .when_some(
-                    shown_list(self.picker_open || controller.share_menu_open, controller.menu.as_ref()),
+                    shown_list(
+                        self.picker_open || controller.share_menu.is_some(),
+                        controller.menu.as_ref(),
+                    ),
                     |d, menu| d.child(self.list_panel(controller, menu, p, cx)),
                 )
                 .when(self.picker_open, |d| {
                     d.child(self.picker_panel(controller, column, p, window, cx))
                 })
-                .when(controller.share_menu_open && !self.picker_open, |d| {
-                    d.child(self.share_menu_panel(p, cx))
-                })
+                .when(
+                    controller.share_menu == Some(ShareMenuKind::Clipboard) && !self.picker_open,
+                    |d| d.child(self.share_menu_panel(p, cx)),
+                )
+                .when(
+                    controller.share_menu == Some(ShareMenuKind::Visual) && !self.picker_open,
+                    |d| d.child(self.visual_share_menu_panel(controller, p, cx)),
+                )
                 .child(
                     div()
                         .w_full()
@@ -4313,6 +5050,9 @@ impl AgentSurface {
                                 .pb(px(2.))
                                 .child(self.input.clone()),
                         )
+                        .when_some(self.share_controls_row(controller, p, cx), |box_div, row| {
+                            box_div.child(row)
+                        })
                         .child(
                             div()
                                 .w_full()
@@ -4323,7 +5063,6 @@ impl AgentSurface {
                                 .items_center()
                                 .gap(px(6.))
                                 .child(self.settings(state, p, cx))
-                                .when_some(self.share_control(controller, p, cx), |row, share| row.child(share))
                                 .child(send),
                         ),
                 ),
@@ -4674,7 +5413,7 @@ impl Render for AgentSurface {
             } else {
                 (
                     "Start a thread",
-                    "The Agent sees which windows are open when a thread starts or your desktop changes, and can inspect full desktop state on demand. It only reads your clipboard when you share it.".into(),
+                    "The Agent sees which windows are open when a thread starts or your desktop changes, and can inspect full desktop state on demand. It only reads your clipboard or captures a window or display when you share it.".into(),
                 )
             };
             let hints = state.connected && !state.no_harness && state.missing_model.is_none();
@@ -5440,10 +6179,79 @@ mod tests {
             bytes: 4096,
             truncated: false,
             timestamp: 1700000000,
+            ..Default::default()
         };
         assert_eq!(
             super::turn_header_context_label(&[], &[&audit]).as_deref(),
             Some("Shared: Clipboard")
+        );
+
+        let win_act = crate::agent::Act {
+            id: "cap-w1".into(),
+            kind: "read".into(),
+            title: "crowbar_capture_window".into(),
+            state: ActState::Done,
+            detail: Some(
+                r#"{"kind":"window","target":"0x2","title":"notes.md","app_id":"com.crowbaros.Editor","width":1280,"height":800,"scale":120,"mime":"image/png","bytes":84200,"truncated":false,"timestamp":1700000001}"#
+                    .into(),
+            ),
+        };
+        assert!(win_act.is_capture_window());
+        assert!(win_act.is_share_read());
+        assert_eq!(win_act.display_kind_label(), "Window");
+        assert_eq!(win_act.display_title(), "Captured Editor");
+        assert_eq!(
+            win_act.formatted_detail().as_deref(),
+            Some("Window · Editor — notes.md · 1280×800 · image/png · 82.2 KiB")
+        );
+
+        let disp_act = crate::agent::Act {
+            id: "cap-d1".into(),
+            kind: "read".into(),
+            title: "crowbar_capture_display".into(),
+            state: ActState::Done,
+            detail: Some(
+                r#"{"kind":"display","target":"Virtual-1","title":"Virtual-1","width":1920,"height":1080,"scale":120,"mime":"image/png","bytes":192400,"truncated":false,"timestamp":1700000002}"#
+                    .into(),
+            ),
+        };
+        assert!(disp_act.is_capture_display());
+        assert!(disp_act.is_share_read());
+        assert_eq!(disp_act.display_kind_label(), "Display");
+        assert_eq!(disp_act.display_title(), "Captured Virtual-1");
+        assert_eq!(
+            disp_act.formatted_detail().as_deref(),
+            Some("Display · Virtual-1 · 1920×1080 · image/png · 187.9 KiB")
+        );
+
+        let win_audit = crate::agent::ShareAudit {
+            kind: "window".into(),
+            target: Some("0x2".into()),
+            title: Some("notes.md".into()),
+            app_id: Some("com.crowbaros.Editor".into()),
+            width: Some(1280),
+            height: Some(800),
+            scale: Some(120),
+            mime: "image/png".into(),
+            bytes: 84_200,
+            timestamp: 1700000001,
+            ..Default::default()
+        };
+        let disp_audit = crate::agent::ShareAudit {
+            kind: "display".into(),
+            target: Some("Virtual-1".into()),
+            title: Some("Virtual-1".into()),
+            width: Some(1920),
+            height: Some(1080),
+            scale: Some(120),
+            mime: "image/png".into(),
+            bytes: 192_400,
+            timestamp: 1700000002,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::turn_header_context_label(&[], &[&audit, &win_audit, &disp_audit]).as_deref(),
+            Some("Shared: Clipboard, Window (Editor), Display (Virtual-1)")
         );
     }
 

@@ -210,7 +210,12 @@ fn ask_first_permission_for(documents: &[Value], agent_name: &str) -> Value {
         desktop_context.clone(),
         rules_for_default_allow(documents, agent_name, &desktop_context),
     );
-    for tool in [crate::mcp::TOOL_READ_CLIPBOARD, crate::mcp::TOOL_READ_SELECTION] {
+    for tool in [
+        crate::mcp::TOOL_READ_CLIPBOARD,
+        crate::mcp::TOOL_READ_SELECTION,
+        crate::mcp::TOOL_CAPTURE_WINDOW,
+        crate::mcp::TOOL_CAPTURE_DISPLAY,
+    ] {
         let key = format!("{}_{tool}", crate::mcp::MCP_SERVER_NAME);
         permission.insert(key.clone(), rules_for_default_allow(documents, agent_name, &key));
     }
@@ -951,7 +956,9 @@ mod tests {
                 "crowbar_make_project": { "*": "ask" },
                 "crowbar_desktop_context": { "*": "allow" },
                 "crowbar_read_clipboard": { "*": "allow" },
-                "crowbar_read_selection": { "*": "allow" }
+                "crowbar_read_selection": { "*": "allow" },
+                "crowbar_capture_window": { "*": "allow" },
+                "crowbar_capture_display": { "*": "allow" }
             })
         );
 
@@ -960,7 +967,8 @@ mod tests {
             "permission": {
                 "bash": { "*": "allow", "git status": "allow", "rm *": "deny" },
                 "edit": { "secret/**": "deny" },
-                "webfetch": "deny"
+                "webfetch": "deny",
+                "crowbar_capture_display": "deny"
             }
         });
         let permission = ask_first_permission(&[theirs]);
@@ -973,7 +981,9 @@ mod tests {
                 "crowbar_make_project": { "*": "ask" },
                 "crowbar_desktop_context": { "*": "allow" },
                 "crowbar_read_clipboard": { "*": "allow" },
-                "crowbar_read_selection": { "*": "allow" }
+                "crowbar_read_selection": { "*": "allow" },
+                "crowbar_capture_window": { "*": "allow" },
+                "crowbar_capture_display": { "*": "deny" }
             })
         );
         // Order is what decides, so it is kept.
@@ -998,7 +1008,22 @@ mod tests {
             .iter()
             .position(|k| k.as_str() == "crowbar_read_selection")
             .unwrap();
-        assert!(make_pos > star_pos && ctx_pos > star_pos && clip_pos > star_pos && sel_pos > star_pos);
+        let cap_win_pos = top_keys
+            .iter()
+            .position(|k| k.as_str() == "crowbar_capture_window")
+            .unwrap();
+        let cap_disp_pos = top_keys
+            .iter()
+            .position(|k| k.as_str() == "crowbar_capture_display")
+            .unwrap();
+        assert!(
+            make_pos > star_pos
+                && ctx_pos > star_pos
+                && clip_pos > star_pos
+                && sel_pos > star_pos
+                && cap_win_pos > star_pos
+                && cap_disp_pos > star_pos
+        );
 
         // A refusal of everything stays a refusal, where the person put it.
         let deny_all = json!({ "permission": { "bash": { "git *": "allow", "*": "deny" }, "edit": "deny" } });
@@ -1026,7 +1051,9 @@ mod tests {
                 "crowbar_make_project": { "*": "deny" },
                 "crowbar_desktop_context": { "*": "deny" },
                 "crowbar_read_clipboard": { "*": "deny" },
-                "crowbar_read_selection": { "*": "deny" }
+                "crowbar_read_selection": { "*": "deny" },
+                "crowbar_capture_window": { "*": "deny" },
+                "crowbar_capture_display": { "*": "deny" }
             })
         );
         let listed = json!({ "permissions": [
@@ -1043,7 +1070,9 @@ mod tests {
                 "crowbar_make_project": { "*": "ask" },
                 "crowbar_desktop_context": { "*": "allow" },
                 "crowbar_read_clipboard": { "*": "allow" },
-                "crowbar_read_selection": { "*": "allow" }
+                "crowbar_read_selection": { "*": "allow" },
+                "crowbar_capture_window": { "*": "allow" },
+                "crowbar_capture_display": { "*": "allow" }
             })
         );
 
@@ -1155,7 +1184,9 @@ mod tests {
                 "crowbar_make_project": { "*": "ask" },
                 "crowbar_desktop_context": { "*": "allow" },
                 "crowbar_read_clipboard": { "*": "allow" },
-                "crowbar_read_selection": { "*": "allow" }
+                "crowbar_read_selection": { "*": "allow" },
+                "crowbar_capture_window": { "*": "allow" },
+                "crowbar_capture_display": { "*": "allow" }
             })
         );
         // Older names are renamed whole before any pattern is matched: `ba*`
@@ -1172,7 +1203,9 @@ mod tests {
                 "crowbar_make_project": { "*": "ask" },
                 "crowbar_desktop_context": { "*": "allow" },
                 "crowbar_read_clipboard": { "*": "allow" },
-                "crowbar_read_selection": { "*": "allow" }
+                "crowbar_read_selection": { "*": "allow" },
+                "crowbar_capture_window": { "*": "allow" },
+                "crowbar_capture_display": { "*": "allow" }
             })
         );
         assert!(matches_wildcard("shell", "*"));

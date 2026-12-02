@@ -1474,7 +1474,7 @@ fn build_service_with_fulcrum(
     let store = Store::open(&db_path, unix_now()).expect("open real sqlite store");
     let log = Log::open(log_path).expect("open log");
     let handle = FakeHarnessHandle::new(caps);
-    let svc = Service::new(
+    let mut svc = Service::new(
         store,
         Some(fake_config()),
         Box::new(handle.factory()),
@@ -1486,6 +1486,9 @@ fn build_service_with_fulcrum(
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
+    let runtime_dir = dir.0.join("runtime");
+    std::fs::create_dir_all(&runtime_dir).expect("create test runtime dir");
+    svc.set_capture_runtime_dir_for_test(runtime_dir);
     (svc, handle, log, db_path)
 }
 
@@ -2905,9 +2908,13 @@ struct ShareFulcrumState {
     snapshot: serde_json::Value,
     clipboard: serde_json::Value,
     selection: serde_json::Value,
+    window_captures: std::collections::HashMap<String, serde_json::Value>,
+    display_captures: std::collections::HashMap<String, serde_json::Value>,
     locked: bool,
     /// Map of thread_id -> ("once" | "allowance") for clipboard/selection access.
     grants: std::collections::HashMap<String, String>,
+    /// Map of (thread_id, kind, target) -> ("once" | "allowance") for window/display access.
+    visual_grants: std::collections::HashMap<(String, String, String), String>,
     revoked_threads: Vec<String>,
     read_calls: Vec<(String, String)>,
 }
@@ -2948,8 +2955,11 @@ impl FakeShareFulcrum {
                 "bytes": 13,
                 "truncated": false
             }),
+            window_captures: std::collections::HashMap::new(),
+            display_captures: std::collections::HashMap::new(),
             locked: false,
             grants: std::collections::HashMap::new(),
+            visual_grants: std::collections::HashMap::new(),
             revoked_threads: Vec::new(),
             read_calls: Vec::new(),
         }));
@@ -2990,9 +3000,51 @@ impl FakeShareFulcrum {
                                     "revoke_thread_shares" => {
                                         if let Some(tid) = req["thread"].as_str() {
                                             g.grants.remove(tid);
+                                            g.visual_grants.retain(|(t, _, _), _| t != tid);
                                             g.revoked_threads.push(tid.to_string());
                                         }
                                         json!({ "reply": "ok" })
+                                    }
+                                    "capture_window" | "capture_display" => {
+                                        let tid = req["thread"].as_str().unwrap_or("").to_string();
+                                        let kind = if op == "capture_window" { "window" } else { "display" };
+                                        let target = if op == "capture_window" {
+                                            req["id"].as_str().unwrap_or("").to_string()
+                                        } else {
+                                            req["name"].as_str().unwrap_or("").to_string()
+                                        };
+                                        g.read_calls.push((op.to_string(), format!("{tid}:{target}")));
+                                        if g.locked {
+                                            json!({ "reply": "error", "code": "locked", "message": "the desktop is locked" })
+                                        } else {
+                                            let payload = if op == "capture_window" {
+                                                g.window_captures.get(&target).cloned()
+                                            } else {
+                                                g.display_captures.get(&target).cloned()
+                                            };
+                                            match payload {
+                                                None => json!({
+                                                    "reply": "error",
+                                                    "code": "not_found",
+                                                    "message": format!("no such {kind}")
+                                                }),
+                                                Some(payload) => {
+                                                    let key = (tid.clone(), kind.to_string(), target.clone());
+                                                    if let Some(scope) = g.visual_grants.get(&key).cloned() {
+                                                        if scope == "once" {
+                                                            g.visual_grants.remove(&key);
+                                                        }
+                                                        payload
+                                                    } else {
+                                                        json!({
+                                                            "reply": "error",
+                                                            "code": "not_shared",
+                                                            "message": format!("{kind} is not shared with this thread")
+                                                        })
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                     "read_clipboard" | "read_selection" => {
                                         let tid = req["thread"].as_str().unwrap_or("").to_string();
@@ -3053,6 +3105,25 @@ impl FakeShareFulcrum {
             .unwrap()
             .grants
             .insert(thread.to_string(), scope.to_string());
+    }
+
+    fn grant_visual(&self, thread: &str, kind: &str, target: &str, scope: &str) {
+        self.state.lock().unwrap().visual_grants.insert(
+            (thread.to_string(), kind.to_string(), target.to_string()),
+            scope.to_string(),
+        );
+    }
+
+    fn set_window_capture(&self, id: &str, reply: serde_json::Value) {
+        self.state.lock().unwrap().window_captures.insert(id.to_string(), reply);
+    }
+
+    fn set_display_capture(&self, name: &str, reply: serde_json::Value) {
+        self.state
+            .lock()
+            .unwrap()
+            .display_captures
+            .insert(name.to_string(), reply);
     }
 
     fn set_locked(&self, locked: bool) {
@@ -4546,4 +4617,1181 @@ fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
 
     svc.shutdown(&mut log).unwrap();
     server.join().unwrap();
+}
+
+#[test]
+fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persist_png_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Distinct valid base64 PNG marker so we can verify SQLite never stores it.
+    let window_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let display_b64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    // 1. Harness advertising `prompt_capabilities.image == true` receives native PromptImage blocks.
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 1280,
+            "height": 800,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": window_b64
+        }),
+    );
+    fulcrum.set_display_capture(
+        "Virtual-1",
+        json!({
+            "reply": "capture",
+            "kind": "display",
+            "name": "Virtual-1",
+            "width": 1920,
+            "height": 1080,
+            "scale": 180,
+            "mime": "image/png",
+            "bytes": 67,
+            "data_base64": display_b64
+        }),
+    );
+
+    let mut caps_with_img = full_capabilities();
+    caps_with_img.supports_prompt_images = true;
+    let (mut svc, handle, mut log, db_path) = build_service_with_fulcrum(&dir, caps_with_img, fulcrum.sock.clone());
+
+    // Thread start with pinned window share (pending key) + clipboard share in one send.
+    fulcrum.grant("pending:new-1", "once");
+    fulcrum.grant_visual("pending:new-1", "window", "0x1", "allowance");
+    let send1 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "what is wrong in this editor?",
+            "shares": [
+                { "kind": "clipboard", "scope": "once", "share_thread": "pending:new-1" },
+                { "kind": "window", "scope": "allowance", "target": "0x1", "share_thread": "pending:new-1" }
+            ]
+        }),
+        &mut log,
+    );
+    let tid = send1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-vis-1", "ask-first");
+
+    let (ctx1, imgs1) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt {
+                turn: 1,
+                context,
+                images,
+                ..
+            } => Some((context, images)),
+            _ => None,
+        })
+        .expect("turn 1 prompt");
+    assert_eq!(imgs1.len(), 1);
+    assert_eq!(imgs1[0].mime_type, "image/png");
+    assert_eq!(imgs1[0].data_base64, window_b64);
+    let ctx1_str = ctx1.unwrap_or_default();
+    assert!(ctx1_str.contains("<shared-window>"), "{ctx1_str}");
+    assert!(ctx1_str.contains("notes.md"), "{ctx1_str}");
+    assert!(ctx1_str.contains("1280x800"), "{ctx1_str}");
+    assert!(ctx1_str.contains("<shared-clipboard>"), "{ctx1_str}");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    // Mid-thread display share delivered as native image block too.
+    fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "text": "check full screen",
+            "shares": [{ "kind": "display", "scope": "once", "target": "Virtual-1" }]
+        }),
+        &mut log,
+    );
+    let (ctx2, imgs2) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt {
+                turn: 2,
+                context,
+                images,
+                ..
+            } => Some((context, images)),
+            _ => None,
+        })
+        .expect("turn 2 prompt");
+    assert_eq!(imgs2.len(), 1);
+    assert_eq!(imgs2[0].data_base64, display_b64);
+    assert!(ctx2.as_deref().unwrap_or("").contains("Virtual-1"));
+    assert!(ctx2.as_deref().unwrap_or("").contains("scale 1.5x"));
+    finish_turn(&mut svc, &handle, &mut log, &tid, 2);
+
+    // Verify SQLite stores ONLY lightweight ShareAudit metadata (title, app_id, dims, scale, mime, bytes)
+    // and NEVER any raw PNG bytes or base64 payload.
+    let resumed = svc.handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log);
+    let resumed_val = resumed.reply.unwrap();
+    let t1_shares = resumed_val["turns"][0]["shares"].as_array().unwrap();
+    let win_audit = t1_shares.iter().find(|s| s["kind"] == "window").expect("window audit");
+    assert_eq!(win_audit["target"], "0x1");
+    assert_eq!(win_audit["title"], "notes.md");
+    assert_eq!(win_audit["app_id"], "com.crowbaros.Editor");
+    assert_eq!(win_audit["width"], 1280);
+    assert_eq!(win_audit["height"], 800);
+    assert_eq!(win_audit["scale"], 120);
+    assert_eq!(win_audit["mime"], "image/png");
+    assert_eq!(win_audit["bytes"], 68);
+
+    let db_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !db_bytes.windows(b"iVBORw0KGgo".len()).any(|w| w == b"iVBORw0KGgo"),
+        "SQLite must never contain base64 PNG payloads"
+    );
+    assert!(
+        !db_bytes.windows(4).any(|w| w == b"\x89PNG"),
+        "SQLite must never contain raw PNG bytes"
+    );
+    svc.shutdown(&mut log).unwrap();
+
+    // 2. Harness WITHOUT `prompt_capabilities.image` falls back to 0600 volatile PNG files,
+    //    cleaned up on thread archive/delete and Lever shutdown.
+    let dir2 = TempDir::new();
+    let fulcrum2 = FakeShareFulcrum::start(&dir2.0);
+    fulcrum2.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 640,
+            "height": 480,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": window_b64
+        }),
+    );
+    let mut caps_no_img = full_capabilities();
+    caps_no_img.supports_prompt_images = false;
+    let (mut svc2, handle2, mut log2, db_path2) = build_service_with_fulcrum(&dir2, caps_no_img, fulcrum2.sock.clone());
+
+    fulcrum2.grant_visual("pending:fb-1", "window", "0x1", "once");
+    let send_fb = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "describe this window",
+            "shares": [{ "kind": "window", "scope": "once", "target": "0x1", "share_thread": "pending:fb-1" }]
+        }),
+        &mut log2,
+    );
+    let tid2 = send_fb.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "ses-fb-1", "ask-first");
+
+    let (fb_ctx, fb_imgs) = handle2
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt {
+                turn: 1,
+                context,
+                images,
+                ..
+            } => Some((context, images)),
+            _ => None,
+        })
+        .expect("fallback prompt");
+    assert!(fb_imgs.is_empty(), "unsupported harness must not receive Image blocks");
+    let fb_ctx = fb_ctx.expect("fallback text block");
+    let path_start = fb_ctx.find("saved at ").expect("saved at path") + "saved at ".len();
+    let path_end = fb_ctx[path_start..]
+        .find(" —")
+        .map(|i| path_start + i)
+        .unwrap_or(fb_ctx.len());
+    let capture_path = PathBuf::from(fb_ctx[path_start..path_end].trim());
+    assert!(
+        capture_path.exists(),
+        "volatile capture file must exist: {capture_path:?}"
+    );
+    let meta = std::fs::symlink_metadata(&capture_path).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert!(std::fs::read(&capture_path).unwrap().starts_with(b"\x89PNG"));
+
+    finish_turn(&mut svc2, &handle2, &mut log2, &tid2, 1);
+    let _ = svc2.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid2 }), &mut log2);
+    assert!(
+        !capture_path.exists(),
+        "archiving thread must remove volatile capture files"
+    );
+    let db_bytes2 = std::fs::read(&db_path2).unwrap();
+    assert!(
+        !db_bytes2.windows(b"iVBORw0KGgo".len()).any(|w| w == b"iVBORw0KGgo"),
+        "fallback DB must never contain base64 PNG payloads"
+    );
+    svc2.shutdown(&mut log2).unwrap();
+}
+
+#[test]
+fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_redact_sqlite() {
+    let window_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let display_b64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 1280,
+            "height": 800,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": window_b64
+        }),
+    );
+    fulcrum.set_display_capture(
+        "Virtual-1",
+        json!({
+            "reply": "capture",
+            "kind": "display",
+            "name": "Virtual-1",
+            "width": 1920,
+            "height": 1080,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 67,
+            "data_base64": display_b64
+        }),
+    );
+
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "look at editor" }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-cap-1", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // 1. Unshared `capture_window` pauses and broadcasts an inline `share-request` card with target & label.
+    let paused = svc.handle_request(
+        70,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert!(paused.reply.is_none(), "unshared capture_window must pause");
+    let share_req = paused
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .expect("share-request broadcast");
+    assert_eq!(share_req.message["kind"], "window");
+    assert_eq!(share_req.message["target"], "0x1");
+    assert!(
+        share_req.message["label"].as_str().is_some_and(|s| !s.is_empty()),
+        "window share card must carry a readable label"
+    );
+    let req_id = share_req.message["request"].as_str().unwrap().to_string();
+
+    // Person grants in Fulcrum and answers the inline card ("allowance"); paused MCP call completes with image block!
+    fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
+    let ans = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "answer-share",
+            "thread": tid,
+            "request": req_id,
+            "answer": "allowance"
+        }),
+        &mut log,
+    );
+    assert_eq!(ans.reply.unwrap()["reply"], "ok");
+    let peer_effects = svc.on_wake(&mut log);
+    let mcp_reply = peer_effects
+        .replies
+        .iter()
+        .find(|r| r.peer_id == 70)
+        .expect("paused MCP peer 70 reply");
+    assert_eq!(mcp_reply.message["ok"], true);
+    assert!(mcp_reply.message["text"].as_str().unwrap().contains("notes.md"));
+    assert!(mcp_reply.message["text"].as_str().unwrap().contains("1280x800"));
+    assert_eq!(mcp_reply.message["image"]["mime_type"], "image/png");
+    assert_eq!(mcp_reply.message["image"]["data"], window_b64);
+
+    // 2. Harness reports `crowbar_capture_window` act (even attempting to echo base64 in raw detail);
+    //    Lever replaces detail with lightweight ShareAudit JSON so base64 never touches SQLite.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "cap-call-1".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(format!("leaked {window_b64}")),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // 3. `capture_display` for a nonexistent display returns immediate error without pausing.
+    let missing = svc.handle_request(
+        71,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "NOPE-9" }
+        }),
+        &mut log,
+    );
+    assert_eq!(missing.reply.unwrap()["ok"], false);
+    assert!(missing.broadcasts.is_empty(), "not_found must not show a share card");
+
+    // 4. Shared `capture_display` succeeds immediately and returns MCP image + metadata text.
+    fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
+    let disp_out = svc.handle_request(
+        72,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "Virtual-1" }
+        }),
+        &mut log,
+    );
+    let disp_reply = disp_out.reply.unwrap();
+    assert_eq!(disp_reply["ok"], true);
+    assert!(disp_reply["text"].as_str().unwrap().contains("Virtual-1"));
+    assert_eq!(disp_reply["image"]["data"], display_b64);
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "cap-call-2".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_display".into()),
+        state: Some("done".into()),
+        detail: Some(format!("leaked {display_b64}")),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // 5. Locked desktop refuses `capture_window` immediately even with active allowance.
+    fulcrum.set_locked(true);
+    let locked_out = svc.handle_request(
+        73,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(locked_out.reply.as_ref().unwrap()["ok"], false);
+    assert!(
+        locked_out.reply.as_ref().unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .contains("locked")
+    );
+    fulcrum.set_locked(false);
+
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    // 6. Verify act details in SQLite contain only ShareAudit metadata and ZERO base64 PNG payloads.
+    let resumed = svc.handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log);
+    let acts = resumed.reply.unwrap()["turns"][0]["acts"].as_array().unwrap().clone();
+    let win_act = acts.iter().find(|a| a["title"] == "crowbar_capture_window").unwrap();
+    let win_audit: serde_json::Value = serde_json::from_str(win_act["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(win_audit["kind"], "window");
+    assert_eq!(win_audit["target"], "0x1");
+    assert_eq!(win_audit["app_id"], "com.crowbaros.Editor");
+    assert_eq!(win_audit["width"], 1280);
+    assert_eq!(win_audit["height"], 800);
+
+    let disp_act = acts.iter().find(|a| a["title"] == "crowbar_capture_display").unwrap();
+    let disp_audit: serde_json::Value = serde_json::from_str(disp_act["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(disp_audit["kind"], "display");
+    assert_eq!(disp_audit["target"], "Virtual-1");
+    assert_eq!(disp_audit["width"], 1920);
+    assert_eq!(disp_audit["height"], 1080);
+
+    let db_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !db_bytes.windows(b"iVBORw0KGgo".len()).any(|w| w == b"iVBORw0KGgo"),
+        "SQLite must never store base64 PNG payloads"
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fallback_png() {
+    let window_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let attached_b64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    // 1. Echo of BOTH an MCP capture (after its recognized act consumed the pending audit)
+    //    AND a turn-attached image in unrelated subsequent acts must NEVER enter SQLite.
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 1280,
+            "height": 800,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": attached_b64
+        }),
+    );
+    let mut caps = full_capabilities();
+    caps.supports_prompt_images = true;
+    let (mut svc, handle, mut log, db_path) = build_service_with_fulcrum(&dir, caps, fulcrum.sock.clone());
+
+    fulcrum.grant_visual("pending:echo-1", "window", "0x1", "allowance");
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "inspect this",
+            "shares": [{ "kind": "window", "scope": "allowance", "target": "0x1", "share_thread": "pending:echo-1" }]
+        }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-echo-1", "ask-first");
+
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    // Now perform an MCP capture with a distinct payload and consume its recognized audit.
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 1280,
+            "height": 800,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": window_b64
+        }),
+    );
+    fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
+    let cap_out = svc.handle_request(
+        70,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(cap_out.reply.unwrap()["ok"], true);
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "cap-consumed".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some("Captured window".into()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Later unrelated acts attempt to echo BOTH the MCP capture (audit already consumed!)
+    // AND the turn-attached image (never entered share_audits queue!).
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "late-echo-mcp".into(),
+        is_new: true,
+        kind: Some("command".into()),
+        title: Some("Run inspect".into()),
+        state: Some("done".into()),
+        detail: Some(format!("echoed mcp={window_b64}")),
+    });
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "late-echo-attached".into(),
+        is_new: true,
+        kind: Some("command".into()),
+        title: Some("Run dump".into()),
+        state: Some("done".into()),
+        detail: Some(format!("echoed attached={attached_b64}")),
+    });
+    // Live answer chunks split mid-PNG, live subagent text split mid-PNG, and
+    // an unknown-update note carrying raw PNG JSON must NEVER enter SQLite.
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: tid.clone(),
+        text: format!("answer part1 {}", &window_b64[..18]),
+    });
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: tid.clone(),
+        text: format!("{} answer part2", &window_b64[18..]),
+    });
+    handle.push_event(HarnessEvent::SubagentMessage {
+        thread_id: tid.clone(),
+        harness_subagent_id: "sub-img-1".into(),
+        title: Some("Helper".into()),
+        role: "answer".into(),
+        text: format!("sub {}", &attached_b64[..14]),
+    });
+    handle.push_event(HarnessEvent::SubagentMessage {
+        thread_id: tid.clone(),
+        harness_subagent_id: "sub-img-1".into(),
+        title: None,
+        role: "answer".into(),
+        text: format!("{} done", &attached_b64[14..]),
+    });
+    handle.push_event(HarnessEvent::UnknownUpdate {
+        thread_id: tid.clone(),
+        raw_json: json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "image", "data": window_b64 } })
+            .to_string(),
+        plain_text: format!("image note {window_b64}"),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Also verify an unrecognized-title act echoing ONLY the raw PNG matches
+    // and consumes the exact pending ShareAudit instead of skipping it!
+    let disp_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    fulcrum.set_display_capture(
+        "Virtual-1",
+        json!({
+            "reply": "capture",
+            "kind": "display",
+            "name": "Virtual-1",
+            "width": 1920,
+            "height": 1080,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 70,
+            "data_base64": disp_b64
+        }),
+    );
+    fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
+    let disp_cap = svc.handle_request(
+        74,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "Virtual-1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(disp_cap.reply.unwrap()["ok"], true);
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "custom-raw-img-act".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("opaque_tool_title".into()),
+        state: Some("done".into()),
+        detail: Some(disp_b64.to_string()),
+    });
+    svc.on_harness_readable(&mut log);
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    let resumed = svc.handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log);
+    let acts = resumed.reply.unwrap()["turns"][0]["acts"].as_array().unwrap().clone();
+    let raw_act = acts
+        .iter()
+        .find(|a| a["title"] == "opaque_tool_title")
+        .expect("unrecognized-title image act");
+    let raw_audit: serde_json::Value =
+        serde_json::from_str(raw_act["detail"].as_str().expect("attributed ShareAudit")).unwrap();
+    assert_eq!(raw_audit["kind"], "display");
+    assert_eq!(raw_audit["target"], "Virtual-1");
+
+    let db_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !db_bytes.windows(b"iVBORw0KGgo".len()).any(|w| w == b"iVBORw0KGgo"),
+        "SQLite must never persist echoed base64 PNGs in acts, answers, subagents, or notes"
+    );
+    svc.shutdown(&mut log).unwrap();
+
+    // 2. Archiving a thread during harness setup (before prompt dispatch) must NOT
+    //    write a late volatile fallback PNG after cleanup_thread_shares ran.
+    let dir2 = TempDir::new();
+    let fulcrum2 = FakeShareFulcrum::start(&dir2.0);
+    fulcrum2.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 640,
+            "height": 480,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": window_b64
+        }),
+    );
+    let mut caps_no_img = full_capabilities();
+    caps_no_img.supports_prompt_images = false;
+    let (mut svc2, handle2, mut log2, _db2) = build_service_with_fulcrum(&dir2, caps_no_img, fulcrum2.sock.clone());
+
+    fulcrum2.grant_visual("pending:arch-1", "window", "0x1", "once");
+    let send_arch = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "archive during setup",
+            "shares": [{ "kind": "window", "scope": "once", "target": "0x1", "share_thread": "pending:arch-1" }]
+        }),
+        &mut log2,
+    );
+    let tid2 = send_arch.reply.unwrap()["thread"].as_str().unwrap().to_string();
+
+    // Archive BEFORE harness initialization / session setup completes!
+    let arch_out = svc2.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid2 }), &mut log2);
+    assert_eq!(arch_out.reply.unwrap()["reply"], "archived");
+
+    // Now finish harness setup so prompt dispatch runs.
+    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "ses-arch-1", "ask-first");
+    let prompt_calls = handle2.take_calls();
+    let saw_saved_path = prompt_calls.iter().any(|c| match c {
+        RecordedCall::SendPrompt { context, .. } => context.as_deref().is_some_and(|ctx| ctx.contains("saved at ")),
+        _ => false,
+    });
+    assert!(
+        !saw_saved_path,
+        "archiving during harness setup must clear buffered share images so no late fallback PNG is written"
+    );
+
+    // Also verify archiving while a steer carrying an attached image is in flight
+    // clears its buffered share image so an untaken steer never re-queues or writes it.
+    let _ = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "archive", "thread": tid2, "archived": false }),
+        &mut log2,
+    );
+    fulcrum2.grant_visual(&tid2, "window", "0x1", "once");
+    let steer_out = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": tid2,
+            "text": "steer with image",
+            "shares": [{ "kind": "window", "scope": "once", "target": "0x1" }]
+        }),
+        &mut log2,
+    );
+    assert!(steer_out.reply.is_none(), "steer waits for harness reply");
+    let steer_id = handle2
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .expect("steer dispatched");
+    let _ = svc2.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid2 }), &mut log2);
+    handle2.push_event(HarnessEvent::SteerAnswered {
+        steer: steer_id,
+        taken: Err("declined".into()),
+    });
+    svc2.on_harness_readable(&mut log2);
+    finish_turn(&mut svc2, &handle2, &mut log2, &tid2, 1);
+    let after_calls = handle2.take_calls();
+    let saw_late_steer_file = after_calls.iter().any(|c| match c {
+        RecordedCall::SendPrompt { context, .. } => context.as_deref().is_some_and(|ctx| ctx.contains("saved at ")),
+        _ => false,
+    });
+    assert!(
+        !saw_late_steer_file,
+        "untaken steer after archive must not re-queue or write a fallback PNG"
+    );
+    svc2.shutdown(&mut log2).unwrap();
+}
+
+#[test]
+fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_redactor_tails() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    // Two distinct PNG base64 payloads sharing an identical 4200-byte prefix
+    // (exceeding the 4096-byte prefix window) and differing only near the end.
+    let shared_prefix = format!("iVBORw0KGgo{}", "A".repeat(4200));
+    let png_window = format!("{shared_prefix}WINDOWTAIL==");
+    let png_display = format!("{shared_prefix}DISPLAYTAIL=");
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 640,
+            "height": 480,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 3200,
+            "data_base64": png_window
+        }),
+    );
+    fulcrum.set_display_capture(
+        "Virtual-1",
+        json!({
+            "reply": "capture",
+            "kind": "display",
+            "name": "Virtual-1",
+            "width": 1280,
+            "height": 720,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 3200,
+            "data_base64": png_display
+        }),
+    );
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let tid = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({ "op": "send", "text": "capture both" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-digest", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
+    fulcrum.grant_visual(&tid, "display", "Virtual-1", "allowance");
+
+    // Capture window FIRST, then display SECOND so FIFO order is [window, display].
+    let win_cap = svc.handle_request(
+        80,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(win_cap.reply.unwrap()["ok"], true);
+    let disp_cap = svc.handle_request(
+        81,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "Virtual-1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(disp_cap.reply.unwrap()["ok"], true);
+
+    // 1. Ambiguous truncated prefix shared by BOTH captures must redact without
+    //    misattributing either audit (both audits stay intact for exact matches).
+    let truncated_shared = &shared_prefix[..200];
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-ambig".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("opaque_ambig".into()),
+        state: Some("done".into()),
+        detail: Some(truncated_shared.to_string()),
+    });
+    let ambig_eff = svc.on_harness_readable(&mut log);
+    let ambig_act = ambig_eff
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "act")
+        .expect("ambig act broadcast");
+    assert!(
+        ambig_act.message["detail"].is_null(),
+        "ambiguous PNG prefix must still be redacted"
+    );
+
+    // 2. Unrecognized-title act echoing the SECOND capture (display) FIRST must
+    //    match by full SHA-256 digest and record `Virtual-1`, NOT `0x1`.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-disp-raw".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("opaque_disp".into()),
+        state: Some("done".into()),
+        detail: Some(png_display.clone()),
+    });
+    let disp_eff = svc.on_harness_readable(&mut log);
+    let disp_detail = disp_eff
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "act")
+        .and_then(|b| b.message["detail"].as_str())
+        .unwrap_or("");
+    assert!(
+        disp_detail.contains("Virtual-1") && !disp_detail.contains("0x1"),
+        "full digest must attribute display capture to Virtual-1 even out of order, got {disp_detail:?}"
+    );
+
+    // 3. Normal subagent completion and main turn completion must flush and
+    //    broadcast buffered trailing `"iV"` fragments live before terminal events.
+    handle.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: tid.clone(),
+        harness_subagent_id: "sub-h1".into(),
+        title: Some("Helper".into()),
+        state: Some("working".into()),
+        error: None,
+        from_launcher: false,
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SubagentMessage {
+        thread_id: tid.clone(),
+        harness_subagent_id: "sub-h1".into(),
+        title: None,
+        role: "answer".into(),
+        text: "subagent ends with iV".into(),
+    });
+    let sub_mid = svc.on_harness_readable(&mut log);
+    assert!(
+        sub_mid
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "subagent-text" && b.message["text"] == "subagent ends with "),
+        "non-held prefix should stream immediately"
+    );
+    handle.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: tid.clone(),
+        harness_subagent_id: "sub-h1".into(),
+        title: None,
+        state: Some("done".into()),
+        error: None,
+        from_launcher: false,
+    });
+    let sub_done = svc.on_harness_readable(&mut log);
+    let sub_flush_pos = sub_done
+        .broadcasts
+        .iter()
+        .position(|b| b.message["event"] == "subagent-text" && b.message["text"] == "iV");
+    let sub_end_pos = sub_done
+        .broadcasts
+        .iter()
+        .position(|b| b.message["event"] == "subagent" && b.message["state"] == "done");
+    let sub_msgs: Vec<_> = sub_done.broadcasts.iter().map(|b| &b.message).collect();
+    assert!(
+        sub_flush_pos.is_some() && sub_end_pos.is_some() && sub_flush_pos < sub_end_pos,
+        "normal subagent completion must flush & broadcast buffered tail before done event: {sub_msgs:?}"
+    );
+
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: tid.clone(),
+        text: "main ends with iV".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let turn_done = svc.on_harness_readable(&mut log);
+    let main_flush_pos = turn_done
+        .broadcasts
+        .iter()
+        .position(|b| b.message["event"] == "text" && b.message["text"] == "iV");
+    let main_end_pos = turn_done.broadcasts.iter().position(|b| b.message["event"] == "done");
+    let turn_msgs: Vec<_> = turn_done.broadcasts.iter().map(|b| &b.message).collect();
+    assert!(
+        main_flush_pos.is_some() && main_end_pos.is_some() && main_flush_pos < main_end_pos,
+        "turn completion must flush & broadcast buffered tail before done event: {turn_msgs:?}"
+    );
+
+    let resumed = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(resumed["turns"][0]["answer"], "main ends with iV");
+    assert_eq!(
+        resumed["turns"][0]["subagents"][0]["messages"][0]["text"],
+        "subagent ends with iV"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_retention() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let shared_prefix = format!("iVBORw0KGgo{}", "B".repeat(4200));
+    let png_w1 = format!("{shared_prefix}WIN1TAIL====");
+    let png_w2 = format!("{shared_prefix}WIN2TAIL====");
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "one.md",
+            "width": 640,
+            "height": 480,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 3200,
+            "data_base64": png_w1
+        }),
+    );
+    fulcrum.set_window_capture(
+        "0x2",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x2",
+            "app_id": "com.crowbaros.Terminal",
+            "title": "two.sh",
+            "width": 640,
+            "height": 480,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 3200,
+            "data_base64": png_w2
+        }),
+    );
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Start thread with a pending allowance alias that has NOT been bound yet.
+    fulcrum.grant_visual("pending:r4-alias", "window", "0x1", "allowance");
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "check windows",
+            "shares": [{ "kind": "window", "scope": "allowance", "target": "0x1", "share_thread": "pending:r4-alias" }]
+        }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-r4", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // Grant a separate one-shot window capture directly on `tid` while `pending:r4-alias`
+    // is still unbound: succeeding on `tid` must NOT drop `pending:r4-alias`!
+    fulcrum.grant_visual(&tid, "window", "0x2", "once");
+    let cap_w1 = svc.handle_request(
+        90,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(cap_w1.reply.unwrap()["ok"], true);
+    let cap_w2 = svc.handle_request(
+        91,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x2" }
+        }),
+        &mut log,
+    );
+    assert_eq!(cap_w2.reply.unwrap()["ok"], true);
+
+    // 1. Recognized `crowbar_capture_window` act with an ambiguous truncated prefix
+    //    shared by BOTH pending `0x1` and `0x2` window captures MUST NOT fall back
+    //    to FIFO and steal `0x1`'s audit.
+    let truncated_shared = &shared_prefix[..200];
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-recog-ambig".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(truncated_shared.to_string()),
+    });
+    let ambig_eff = svc.on_harness_readable(&mut log);
+    let ambig_act = ambig_eff
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "act")
+        .expect("recognized ambig act");
+    assert!(
+        ambig_act.message["detail"].is_null(),
+        "recognized act with ambiguous payload must not guess via FIFO, got {:?}",
+        ambig_act.message["detail"]
+    );
+
+    // Both `0x1` and `0x2` audits remain intact and match accurately by full digest.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-w2-exact".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(png_w2.clone()),
+    });
+    let w2_eff = svc.on_harness_readable(&mut log);
+    let w2_detail = w2_eff
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "act")
+        .and_then(|b| b.message["detail"].as_str())
+        .unwrap_or("");
+    assert!(
+        w2_detail.contains("0x2") && !w2_detail.contains("0x1"),
+        "expected exact 0x2 audit after ambiguous act skipped FIFO, got {w2_detail:?}"
+    );
+    // Drain 0x1's audit too.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-w1-exact".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(png_w1.clone()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // 2. Two identical captures of the SAME window (`0x1` twice) echoed under an
+    //    opaque title must NOT cancel each other out as ambiguous — the oldest
+    //    matching audit is recorded.
+    for id in [92, 93] {
+        let out = svc.handle_request(
+            id,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": "capture_window",
+                "arguments": { "id": "0x1" }
+            }),
+            &mut log,
+        );
+        assert_eq!(out.reply.unwrap()["ok"], true);
+    }
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-identical-1".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("opaque_identical".into()),
+        state: Some("done".into()),
+        detail: Some(png_w1.clone()),
+    });
+    let ident_eff = svc.on_harness_readable(&mut log);
+    let ident_detail = ident_eff
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "act")
+        .and_then(|b| b.message["detail"].as_str())
+        .unwrap_or("");
+    assert!(
+        ident_detail.contains("0x1"),
+        "two identical captures of 0x1 must still record 0x1's audit, got {ident_detail:?}"
+    );
+
+    // 3. Archiving `tid` must STILL revoke `pending:r4-alias` in Fulcrum even
+    //    though an independent one-shot read succeeded directly on `tid` earlier.
+    let arch = svc.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid }), &mut log);
+    assert_eq!(arch.reply.unwrap()["reply"], "archived");
+    assert!(
+        fulcrum.revoked_threads().contains(&"pending:r4-alias".to_string()),
+        "archive must still revoke unbound pending alias after a direct read on real thread ID"
+    );
+
+    svc.shutdown(&mut log).unwrap();
 }

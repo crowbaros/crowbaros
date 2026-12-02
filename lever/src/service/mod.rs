@@ -90,6 +90,8 @@ pub struct Service {
     capture_files: HashMap<String, Vec<CaptureEntry>>,
     /// TTL before volatile capture PNG files are automatically swept.
     capture_ttl: Duration,
+    /// Optional runtime root override for tests where `$XDG_RUNTIME_DIR` is unset.
+    capture_runtime_override: Option<PathBuf>,
     /// Maximum wait before an unanswered inline Share card expires.
     share_request_timeout: Duration,
 }
@@ -136,6 +138,7 @@ impl Service {
             pending_peer_broadcasts: Vec::new(),
             capture_files: HashMap::new(),
             capture_ttl: shares::CAPTURE_TTL,
+            capture_runtime_override: None,
             share_request_timeout: shares::SHARE_REQUEST_TIMEOUT,
         }
     }
@@ -144,6 +147,12 @@ impl Service {
     pub fn set_share_timeouts_for_test(&mut self, capture_ttl: Duration, share_request_timeout: Duration) {
         self.capture_ttl = capture_ttl;
         self.share_request_timeout = share_request_timeout;
+    }
+
+    /// Overrides the volatile capture runtime root (for tests running in
+    /// environments without `$XDG_RUNTIME_DIR`).
+    pub fn set_capture_runtime_dir_for_test(&mut self, dir: PathBuf) {
+        self.capture_runtime_override = Some(dir);
     }
 
     /// Drains any deferred peer replies queued by a request handler (such as
@@ -311,7 +320,9 @@ impl Service {
         stopped_quiet.sort();
         for (thread_id, turn) in stopped_quiet {
             self.turns.working_turns.remove(&thread_id);
-            self.end_turn(&thread_id, turn, "stopped", None, log);
+            effects
+                .broadcasts
+                .extend(self.end_turn(&thread_id, turn, "stopped", None, log));
             effects.broadcasts.push(Broadcast {
                 thread_id: thread_id.clone(),
                 message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
@@ -620,7 +631,7 @@ impl Service {
             } else {
                 "interrupted"
             };
-            self.end_subagent(&sub.thread_id, &sub.subagent_id, state, None, log);
+            broadcasts.extend(self.end_subagent(&sub.thread_id, sub.turn, &sub.subagent_id, state, None, log));
             let record = SubagentRecord {
                 id: sub.subagent_id,
                 title: sub.title,
@@ -655,7 +666,7 @@ impl Service {
             .collect();
         ended.sort();
         for (thread_id, turn, state) in ended {
-            self.end_turn(&thread_id, turn, state, None, log);
+            broadcasts.extend(self.end_turn(&thread_id, turn, state, None, log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.clone(),
                 message: json!({

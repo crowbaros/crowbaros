@@ -34,6 +34,8 @@ pub enum Event {
     Lock(bool),
     Quit,
     Snapshot(crate::compositor::Snapshot),
+    /// Connected display names reported by the compositor.
+    Displays(Vec<String>),
     Launch(Result<(), String>),
     /// The launcher's entries and icons, read again.
     Apps(crate::catalog::Catalog),
@@ -54,6 +56,8 @@ pub enum Event {
     ShareGrantFailed {
         thread: Option<String>,
         request: Option<String>,
+        kind: Option<String>,
+        target: Option<String>,
         message: String,
     },
     /// A message from the person's notification service, and which

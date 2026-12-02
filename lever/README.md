@@ -287,15 +287,19 @@ ACP today:
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown sessions) and otherwise from
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
-  Lever exposes four tools: `make_project(name, place?)` (main thread
+  Lever exposes six tools: `make_project(name, place?)` (main thread
   only; subagents are refused), which creates
   `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
   existing directory as-is) and ties the calling thread to it; read-only
   `desktop_context()`, which returns Fulcrum's full enriched snapshot
   (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
-  displays, `pointer_display`, and `locked`); and Fulcrum-gated `read_clipboard()`
-  and `read_selection()`, which read the clipboard (text capped at 64 KiB or
-  `image/png` as an MCP `image` content block) and primary selection. When
+  displays, `pointer_display`, and `locked`); and Fulcrum-gated `read_clipboard()`,
+  `read_selection()`, `capture_window(id)`, and `capture_display(name)`, which
+  read the clipboard (text capped at 64 KiB or `image/png` as an MCP `image`
+  content block), primary selection, or a window/display PNG capture (downscaled
+  to at most 1920px on the longest edge and excluding the Agent's surface, mark
+  overlay, and ask cards, returned as an MCP `image` content block alongside a
+  brief metadata text block). When
   Fulcrum reports `not_shared` and the Agent's surface is attached, Lever pauses
   the tool call and broadcasts an inline `share-request` card (`Share once` /
   `Allow for this thread` / `Not now`), completing the same turn once the person
@@ -306,13 +310,14 @@ ACP today:
   succeed without altering the parent session's ambient baseline. In Ask first, the harness asks the person before calling
   `make_project` (respecting any explicit rule for `crowbar_make_project` in
   the person's OpenCode rules), while allowing read-only `crowbar_desktop_context`,
-  `crowbar_read_clipboard`, and `crowbar_read_selection`
+  `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,
+  and `crowbar_capture_display`
   by default unless the person's OpenCode rules say otherwise (top-level rules
   cover Ask first and its General subagent—Explore starts with a blanket deny
   and reads user rules only for shell commands—while rules under a specific
   `agent` entry apply only to that agent); in Full access,
   all run without a harness permission prompt (while Fulcrum still enforces
-  thread Shares). Explicit clipboard Shares attached on `send` (`shares`) are
+  thread Shares). Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
   fetched once from Fulcrum on send — including when a message is queued or
   steered, so one-shot shares stay bound to send time — wrapping UTF-8 text in
   escaped untrusted fences and delivering validated PNGs (downscaled by Fulcrum
@@ -320,10 +325,11 @@ ACP today:
   when the harness advertises `prompt_capabilities.image`, or as a `0600`
   volatile PNG under `$XDG_RUNTIME_DIR/crowbar-lever/captures/` (swept on
   startup, 15-minute TTL expiry, thread archive/delete, and Lever shutdown)
-  and never repeated automatically on later turns. Raw clipboard and primary
-  selection contents are never persisted to Lever's own SQLite database —
-  turns, steers, and `read_clipboard`/`read_selection` acts store only
-  lightweight `ShareAudit` metadata (`kind`, `mime`, `bytes`, `truncated`,
+  and never repeated automatically on later turns. Raw clipboard, primary
+  selection, and PNG capture bytes are never persisted to Lever's own SQLite database —
+  turns, steers, and share tool acts store only
+  lightweight `ShareAudit` metadata (`kind`, `target`, `title`, `app_id`,
+  `width`, `height`, `scale`, `mime`, `bytes`, `truncated`,
   `timestamp`) (individual harnesses may still retain their own session
   transcripts). Ambient desktop context on messages sent from the
   Agent's surface is tracked per active harness session `(thread_id, harness_session_id)`

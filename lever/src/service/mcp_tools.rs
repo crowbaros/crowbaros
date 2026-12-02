@@ -417,7 +417,10 @@ impl Service {
                     broadcasts: Vec::new(),
                 }
             }
-            mcp::TOOL_READ_CLIPBOARD | mcp::TOOL_READ_SELECTION => {
+            mcp::TOOL_READ_CLIPBOARD
+            | mcp::TOOL_READ_SELECTION
+            | mcp::TOOL_CAPTURE_WINDOW
+            | mcp::TOOL_CAPTURE_DISPLAY => {
                 let turn = if is_subagent {
                     let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
@@ -439,13 +442,53 @@ impl Service {
                         .map(|active| active.turn)
                         .unwrap_or(1)
                 };
-                match arguments {
-                    Value::Null => {}
-                    Value::Object(map) if map.is_empty() => {}
-                    Value::Object(_) => return mcp_error(&format!("{tool} takes no arguments.")),
-                    _ => return mcp_error(&format!("{tool} arguments must be a JSON object.")),
-                }
-                self.handle_mcp_share_tool(peer_id, &thread_id, turn, tool)
+                let target = match tool {
+                    mcp::TOOL_READ_CLIPBOARD | mcp::TOOL_READ_SELECTION => {
+                        match arguments {
+                            Value::Null => {}
+                            Value::Object(map) if map.is_empty() => {}
+                            Value::Object(_) => return mcp_error(&format!("{tool} takes no arguments.")),
+                            _ => return mcp_error(&format!("{tool} arguments must be a JSON object.")),
+                        }
+                        None
+                    }
+                    mcp::TOOL_CAPTURE_WINDOW => {
+                        let Some(map) = arguments.as_object() else {
+                            return mcp_error("capture_window arguments must be a JSON object.");
+                        };
+                        if map.keys().any(|k| k != "id") {
+                            return mcp_error("capture_window only accepts the 'id' argument.");
+                        }
+                        let Some(id) = map
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            return mcp_error("capture_window requires a non-empty string 'id' argument.");
+                        };
+                        Some(id.to_string())
+                    }
+                    mcp::TOOL_CAPTURE_DISPLAY => {
+                        let Some(map) = arguments.as_object() else {
+                            return mcp_error("capture_display arguments must be a JSON object.");
+                        };
+                        if map.keys().any(|k| k != "name") {
+                            return mcp_error("capture_display only accepts the 'name' argument.");
+                        }
+                        let Some(name) = map
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            return mcp_error("capture_display requires a non-empty string 'name' argument.");
+                        };
+                        Some(name.to_string())
+                    }
+                    other => return mcp_error(&format!("Unknown share tool: {other}")),
+                };
+                self.handle_mcp_share_tool(peer_id, &thread_id, turn, tool, target)
             }
             other => mcp_error(&format!("Unknown tool: {other}")),
         }

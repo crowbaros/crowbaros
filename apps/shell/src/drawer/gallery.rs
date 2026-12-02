@@ -30,7 +30,7 @@ use crate::{
     },
     appearance::{Preferences, Theme},
     composer,
-    compositor::{CompositorClient, Summon},
+    compositor::{Client, CompositorClient, ShareAllowance, Snapshot, Summon, Workspace},
     events,
     launcher_client::LauncherClient,
     ui::{self, Assets, Model, layer},
@@ -47,10 +47,11 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 17] = [
+pub const SCENES: [&str; 18] = [
     "thread",
     "request",
     "share",
+    "share-menu",
     "list",
     "empty",
     "first-run",
@@ -859,52 +860,136 @@ fn scene(name: &str) -> Scene {
             events: with(request_thread()),
             then: Vec::new(),
         },
-        "share" => {
+        "share" | "share-menu" => {
             let now = unix_now();
             let mut first = turn(
                 1,
-                "Check the stack trace I copied and see why the compositor test failed.",
-                "That failure is from `SUN_LEN`: the temporary directory path exceeded 108 bytes for a Unix domain socket. Run the suite with `TMPDIR=/tmp`.",
+                "Check the layout spacing in Editor and compare with the stack trace I copied.",
+                "The bottom row in `notes.md` clips when both share pills are active. Moving the share controls into their own compact row gives the model picker and window chip room to breathe.",
                 TurnState::Done,
                 (180, 168),
             );
-            first.shares = vec![ShareAudit {
-                kind: "clipboard".into(),
-                target: None,
-                mime: "text/plain;charset=utf-8".into(),
-                bytes: 1420,
-                truncated: false,
-                timestamp: now - 180,
-            }];
-            first.acts = vec![act(
-                "clip-1",
-                "read",
-                "crowbar_read_clipboard",
-                ActState::Done,
-                Some(
-                    r#"{"kind":"clipboard","mime":"text/plain;charset=utf-8","bytes":1420,"truncated":false,"timestamp":1700000000}"#,
+            first.shares = vec![
+                ShareAudit {
+                    kind: "clipboard".into(),
+                    mime: "text/plain;charset=utf-8".into(),
+                    bytes: 1420,
+                    timestamp: now - 180,
+                    ..Default::default()
+                },
+                ShareAudit {
+                    kind: "window".into(),
+                    target: Some("0x2".into()),
+                    title: Some("notes.md".into()),
+                    app_id: Some("com.crowbaros.Editor".into()),
+                    width: Some(1280),
+                    height: Some(800),
+                    scale: Some(120),
+                    mime: "image/png".into(),
+                    bytes: 84_200,
+                    timestamp: now - 179,
+                    ..Default::default()
+                },
+            ];
+            first.acts = vec![
+                act(
+                    "clip-1",
+                    "read",
+                    "crowbar_read_clipboard",
+                    ActState::Done,
+                    Some(
+                        r#"{"kind":"clipboard","mime":"text/plain;charset=utf-8","bytes":1420,"truncated":false,"timestamp":1700000000}"#,
+                    ),
                 ),
-            )];
+                act(
+                    "cap-1",
+                    "read",
+                    "crowbar_capture_window",
+                    ActState::Done,
+                    Some(
+                        r#"{"kind":"window","target":"0x2","title":"notes.md","app_id":"com.crowbaros.Editor","width":1280,"height":800,"scale":120,"mime":"image/png","bytes":84200,"truncated":false,"timestamp":1700000001}"#,
+                    ),
+                ),
+                act(
+                    "cap-2",
+                    "read",
+                    "crowbar_capture_display",
+                    ActState::Done,
+                    Some(
+                        r#"{"kind":"display","target":"Virtual-1","title":"Virtual-1","width":1920,"height":1080,"scale":120,"mime":"image/png","bytes":192400,"truncated":false,"timestamp":1700000002}"#,
+                    ),
+                ),
+            ];
             let mut second = turn(
                 2,
-                "Now check the snippet I just copied too.",
-                "I'll read your clipboard once you share it.",
+                "Take a look at Terminal too to verify the test output.",
+                "I'll capture Terminal once you share it.",
                 TurnState::Working,
                 (12, 0),
             );
             second.share_requests = vec![ShareRequest {
                 id: "sh-1".into(),
-                kind: "clipboard".into(),
-                target: None,
+                kind: "window".into(),
+                target: Some("0x3".into()),
+                label: Some("Terminal — ~/Code/crowbaros".into()),
                 state: RequestState::Waiting,
                 answer: None,
                 sending: None,
                 error: None,
             }];
-            let thread = resumed("t-share", "Check clipboard stack trace", HOME, vec![first, second]);
+            let editor = Client {
+                address: "0x2".into(),
+                class: "com.crowbaros.Editor".into(),
+                title: "notes.md".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+            };
+            let terminal = Client {
+                address: "0x3".into(),
+                class: "com.crowbaros.Terminal".into(),
+                title: "~/Code/crowbaros".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+            };
+            let files = Client {
+                address: "0x4".into(),
+                class: "com.crowbaros.Files".into(),
+                title: "Projects".into(),
+                workspace: Workspace { id: 2 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+            };
+            let snapshot = Snapshot {
+                workspace: 1,
+                clients: vec![editor.clone(), terminal, files],
+                active: editor,
+                connected: true,
+                locked: false,
+            };
+            let thread = resumed("t-share", "Review Editor spacing and logs", HOME, vec![first, second]);
+            let mut then = vec![
+                Then::Intent(AgentIntent::DesktopSnapshot {
+                    snapshot,
+                    displays: vec!["Virtual-1".into()],
+                }),
+                Then::Intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+                    thread: "t-share".into(),
+                    kind: "window".into(),
+                    target: Some("0x2".into()),
+                }])),
+                action(ThreadAction::Acts(1)),
+            ];
+            if name == "share-menu" {
+                then.push(action(ThreadAction::ToggleVisualShareMenu));
+            }
             Scene {
                 events: with(thread),
-                then: Vec::new(),
+                then,
             }
         }
         "list" => Scene {

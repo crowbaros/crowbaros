@@ -7,7 +7,7 @@ use std::{io::Write, time::Duration};
 use crowbar_compositor::agent::{AGENT_APP_ID, AGENT_NAMESPACE, MARK_NAMESPACE};
 use crowbar_probe::{KeyEvent, LayerRequest};
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
-    anchor::{BOTTOM, RIGHT, TOP},
+    anchor::{BOTTOM, LEFT, RIGHT, TOP},
     keyboard_interactivity::{NONE as NO_KEYBOARD, ON_DEMAND},
 };
 
@@ -965,4 +965,631 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(cleared_all, "allowances did not end when Agent disconnected");
+}
+
+fn decode_base64_for_test(input: &str) -> Vec<u8> {
+    fn val(b: u8) -> u8 {
+        match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => panic!("invalid base64 byte {b}"),
+        }
+    }
+    let bytes = input.as_bytes();
+    assert_eq!(bytes.len() % 4, 0);
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let a = val(chunk[0]);
+        let b = val(chunk[1]);
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]);
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]);
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    out
+}
+
+fn decode_png_rgba(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    let mut reader = decoder.read_info().expect("valid PNG header");
+    let mut buf = vec![0u8; reader.output_buffer_size().expect("buffer size")];
+    let info = reader.next_frame(&mut buf).expect("valid PNG frame");
+    buf.truncate(info.buffer_size());
+    (info.width, info.height, buf)
+}
+
+fn extract_json_str<'a>(json: &'a str, key: &str) -> &'a str {
+    let needle = format!(r#""{key}":""#);
+    json.split(&needle)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_else(|| panic!("missing string field {key:?} in {json}"))
+}
+
+fn open_colored_window(
+    compositor: &Compositor,
+    app_id: &str,
+    title: &str,
+    size: (i32, i32),
+    colour: u32,
+) -> (crowbar_probe::Client, crowbar_probe::Toplevel) {
+    let mut client = compositor.app();
+    let window = client.open_toplevel(title, app_id, size, colour).unwrap();
+    client.roundtrip().unwrap();
+    (client, window)
+}
+
+fn open_shell_layer(
+    compositor: &Compositor,
+    namespace: &str,
+    anchor: u32,
+    size: (u32, u32),
+    colour: u32,
+) -> (crowbar_probe::Client, crowbar_probe::LayerWindow) {
+    let mut shell = compositor.shell();
+    let layer = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace,
+                size,
+                anchor,
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            colour,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    (shell, layer)
+}
+
+#[test]
+fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_downscale() {
+    use crowbar_compositor::{FRAME_FOCUSED, InputSource};
+    const KEY_ENTER: u32 = 28;
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    // Open two distinct colored app windows (red Editor and green Terminal).
+    let (red_app, _red_win) =
+        open_colored_window(&compositor, "com.crowbaros.Editor", "notes.md", (300, 200), 0xffff_2020);
+    let (green_app, _green_win) = open_colored_window(&compositor, "foot", "shell", (300, 200), 0xff20_ff20);
+
+    // Also open a popped-out Agent window (bright cyan-purple) to verify it is excluded from display captures.
+    let mut agent_win_shell = compositor.shell();
+    let _popped_agent = agent_win_shell
+        .open_toplevel("Agent", AGENT_APP_ID, (320, 240), 0xffaa_00ff)
+        .unwrap();
+    agent_win_shell.roundtrip().unwrap();
+
+    // Map the Agent drawer, mark overlay (bright yellow), and an ask card (bright blue).
+    let (_drawer_shell, _drawer) = open_agent_drawer(&compositor, &mut shell_control);
+    let (_mark_shell, _mark) = open_shell_layer(
+        &compositor,
+        crowbar_compositor::agent::MARK_NAMESPACE,
+        TOP | RIGHT,
+        (120, 40),
+        0xffff_ff00,
+    );
+    let (_ask_shell, _ask) = open_shell_layer(&compositor, "crowbaros-ask", TOP | LEFT, (200, 120), 0xff00_00ff);
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let ids: Vec<String> = snap
+        .split(r#""id":""#)
+        .skip(1)
+        .filter_map(|s| s.split('"').next().map(str::to_string))
+        .collect();
+    assert_eq!(ids.len(), 2, "expected 2 non-agent app windows in {snap}");
+    let (red_id, green_id) = (&ids[0], &ids[1]);
+    let disp_name = extract_json_str(&snap, "name").to_string();
+
+    // Unshared captures are refused with not_shared.
+    let unshared_win = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{red_id}"}}"#));
+    assert!(unshared_win.contains(r#""code":"not_shared""#), "{unshared_win}");
+    let unshared_disp = agent.ask(&format!(
+        r#"{{"op":"capture_display","thread":"t-1","name":"{disp_name}"}}"#
+    ));
+    assert!(unshared_disp.contains(r#""code":"not_shared""#), "{unshared_disp}");
+
+    // Nonexistent window / display returns not_found (even before asking to share).
+    let missing_win = agent.ask(r#"{"op":"capture_window","thread":"t-1","id":"0xdeadbeef"}"#);
+    assert!(missing_win.contains(r#""code":"not_found""#), "{missing_win}");
+    let missing_disp = agent.ask(r#"{"op":"capture_display","thread":"t-1","name":"NOPE-9"}"#);
+    assert!(missing_disp.contains(r#""code":"not_found""#), "{missing_disp}");
+
+    let human_key = || {
+        compositor.with(|state| {
+            state.handle_key_from(InputSource::Human, KEY_ENTER, true, 1);
+            state.handle_key_from(InputSource::Human, KEY_ENTER, false, 2);
+        });
+    };
+
+    // Grant a pinned Window Allowance for red_id ONLY.
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"window","scope":"allowance","target":"{red_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // Capturing green_id (different window!) is still refused.
+    let wrong_win = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-1","id":"{green_id}"}}"#
+    ));
+    assert!(wrong_win.contains(r#""code":"not_shared""#), "{wrong_win}");
+
+    // Capturing red_id succeeds with valid red PNG pixels, metadata, and activates the capture outline.
+    let cap_win = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{red_id}"}}"#));
+    assert!(cap_win.contains(r#""reply":"capture""#), "{cap_win}");
+    assert!(cap_win.contains(r#""kind":"window""#), "{cap_win}");
+    assert!(cap_win.contains(r#""app_id":"com.crowbaros.Editor""#), "{cap_win}");
+    assert!(cap_win.contains(r#""title":"notes.md""#), "{cap_win}");
+    let b64 = extract_json_str(&cap_win, "data_base64");
+    let png_bytes = decode_base64_for_test(b64);
+    let (w, h, rgba) = decode_png_rgba(&png_bytes);
+    assert!(w > 0 && h > 0 && w <= 1920 && h <= 1920, "unexpected size {w}x{h}");
+    // Center pixel of the red window must be red (0xff, 0x20, 0x20, 0xff).
+    let center = ((h / 2) * w + (w / 2)) as usize * 4;
+    assert_eq!(&rgba[center..center + 4], &[0xff, 0x20, 0x20, 0xff]);
+    assert!(
+        compositor.with(|state| state.has_active_capture_outline()),
+        "capture_window must activate the transient capture outline"
+    );
+
+    // Confirm shell receives a share_take event for capture_window.
+    let mut saw_take = false;
+    for _ in 0..10 {
+        let ev = shell_control.message();
+        if ev.contains(r#""event":"share_take""#) && ev.contains(r#""kind":"window""#) {
+            saw_take = true;
+            break;
+        }
+    }
+    assert!(saw_take, "shell must receive share_take event for capture_window");
+
+    // Grant a one-shot display Share and capture the primary display.
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"grant_share","thread":"t-1","kind":"display","scope":"once","target":"{disp_name}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let cap_disp = agent.ask(&format!(
+        r#"{{"op":"capture_display","thread":"t-1","name":"{disp_name}"}}"#
+    ));
+    assert!(cap_disp.contains(r#""reply":"capture""#), "{cap_disp}");
+    assert!(cap_disp.contains(r#""kind":"display""#), "{cap_disp}");
+    assert!(cap_disp.contains(&format!(r#""name":"{disp_name}""#)), "{cap_disp}");
+    let disp_png = decode_base64_for_test(extract_json_str(&cap_disp, "data_base64"));
+    let (dw, dh, drgba) = decode_png_rgba(&disp_png);
+    assert_eq!((dw, dh), (OUTPUT_SIZE.0 as u32, OUTPUT_SIZE.1 as u32));
+    // Display capture must exclude popped-out Agent window (0xaa,0x00,0xff), mark overlay (0xff,0xff,0x00),
+    // ask card (0x00,0x00,0xff), and active cyan capture outline (edge pixels).
+    let has_pixel = |target: [u8; 4]| drgba.as_chunks::<4>().0.contains(&target);
+    assert!(
+        !has_pixel([0xaa, 0x00, 0xff, 0xff]),
+        "display capture must exclude popped-out Agent window"
+    );
+    assert!(
+        !has_pixel([0xff, 0xff, 0x00, 0xff]),
+        "display capture must exclude mark overlay"
+    );
+    assert!(
+        !has_pixel([0x00, 0x00, 0xff, 0xff]),
+        "display capture must exclude ask cards"
+    );
+    // Corner pixel of the live rendered frame HAS the accent capture outline (FRAME_FOCUSED),
+    // while the captured display PNG does NOT include the capture outline.
+    let live_corner = compositor.with(|state| {
+        let out = state.outputs()[0].number;
+        state.render_output(out).unwrap().pixel(0, 0)
+    });
+    assert_eq!(
+        live_corner,
+        Some(FRAME_FOCUSED),
+        "live display frame must show the accent capture outline at (0,0)"
+    );
+    assert_ne!(
+        &drgba[0..4],
+        &[0x49, 0xd7, 0xe8, 0xff],
+        "display capture itself must not include the capture outline"
+    );
+
+    // One-shot display share was consumed by that single take.
+    let second_disp = agent.ask(&format!(
+        r#"{{"op":"capture_display","thread":"t-1","name":"{disp_name}"}}"#
+    ));
+    assert!(second_disp.contains(r#""code":"not_shared""#), "{second_disp}");
+
+    // Locking ALWAYS refuses captures, even with active Allowance and YOLO mode enabled.
+    compositor.with(|state| state.set_yolo_mode(true));
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    let locked_win = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{red_id}"}}"#));
+    assert!(locked_win.contains(r#""code":"locked""#), "{locked_win}");
+    let locked_disp = agent.ask(&format!(
+        r#"{{"op":"capture_display","thread":"t-1","name":"{disp_name}"}}"#
+    ));
+    assert!(locked_disp.contains(r#""code":"locked""#), "{locked_disp}");
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+    compositor.with(|state| state.set_yolo_mode(false));
+
+    // Closing the pinned window auto-revokes its allowance and subsequent capture returns not_found.
+    drop(red_app);
+    let mut revoked = false;
+    for _ in 0..40 {
+        let shares = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+        if !shares.contains(r#""kind":"window""#) {
+            revoked = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(revoked, "closing pinned window must auto-revoke its Window Allowance");
+    let closed_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{red_id}"}}"#));
+    assert!(closed_cap.contains(r#""code":"not_found""#), "{closed_cap}");
+
+    // Oversized display (>1920px) is proportionally downscaled to at most 1920px on the longest edge.
+    compositor.with(|state| {
+        state.add_output("BIG-1", (2560, 1440), 60_000);
+    });
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"grant_share","thread":"t-1","kind":"display","scope":"once","target":"BIG-1"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let big_cap = agent.ask(r#"{"op":"capture_display","thread":"t-1","name":"BIG-1"}"#);
+    assert!(big_cap.contains(r#""reply":"capture""#), "{big_cap}");
+    let big_png = decode_base64_for_test(extract_json_str(&big_cap, "data_base64"));
+    let (bw, bh, _) = decode_png_rgba(&big_png);
+    assert_eq!((bw, bh), (1920, 1080), "2560x1440 display must downscale to 1920x1080");
+
+    // Atomic batch grant_shares grants both clipboard + window on one real human press and consumes the token.
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_shares","thread":"t-batch","clipboard_scope":"once","visual_kind":"window","visual_target":"{green_id}","visual_scope":"allowance"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let replay = ask_reply(
+        &mut shell_control,
+        r#"{"op":"grant_share","thread":"t-replay","kind":"clipboard","scope":"once"}"#,
+    );
+    assert!(
+        replay.starts_with(r#"{"reply":"error","#),
+        "batch grant must consume human input token: {replay}"
+    );
+    let green_cap = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-batch","id":"{green_id}"}}"#
+    ));
+    assert!(green_cap.contains(r#""reply":"capture""#), "{green_cap}");
+
+    // Wait for the ~1.5s capture outline timer to expire cleanly.
+    let deadline = std::time::Instant::now() + Duration::from_millis(2200);
+    while std::time::Instant::now() < deadline {
+        if !compositor.with(|state| state.has_active_capture_outline()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        !compositor.with(|state| state.has_active_capture_outline()),
+        "capture outline must expire after ~1.5s"
+    );
+
+    drop(green_app);
+}
+
+#[test]
+fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_bounded_geometry() {
+    use crowbar_compositor::{CAPTURE_OUTLINE_INNER, FRAME_FOCUSED, InputSource};
+    use fulcrum_wire::protocol::{
+        viewporter::{wp_viewport, wp_viewporter},
+        wayland::wl_surface,
+        xdg_shell::xdg_surface,
+    };
+    const KEY_ENTER: u32 = 28;
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    // Open a window and a fullscreen-sized Agent drawer overlay right over it.
+    let (mut app, win) = open_colored_window(
+        &compositor,
+        "com.crowbaros.Editor",
+        "overlay-check.md",
+        (300, 200),
+        0xffff_3030,
+    );
+    // Also open a popped-out Agent window and confirm capturing it by ID returns not_found.
+    let mut agent_win_shell = compositor.shell();
+    let popped_agent = agent_win_shell
+        .open_toplevel("Agent", AGENT_APP_ID, (220, 160), 0xffaa_00ff)
+        .unwrap();
+    agent_win_shell.roundtrip().unwrap();
+    let popped_agent_id = format!("0x{:x}", popped_agent.surface);
+    let cap_agent_win = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-1","id":"{popped_agent_id}"}}"#
+    ));
+    assert!(
+        cap_agent_win.contains(r#""code":"not_found""#),
+        "popped-out Agent window must return not_found: {cap_agent_win}"
+    );
+
+    // Full-screen overlay drawer covers the entire output (including the window behind it).
+    let mut drawer_shell = compositor.shell();
+    drawer_shell.listen_to_keyboard().unwrap();
+    let _drawer = drawer_shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: AGENT_NAMESPACE,
+                size: (0, 0),
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                exclusive_zone: -1,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_1018,
+        )
+        .unwrap();
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    drawer_shell.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = extract_json_str(&snap, "id").to_string();
+
+    let human_key = || {
+        compositor.with(|state| {
+            state.handle_key_from(InputSource::Human, KEY_ENTER, true, 1);
+            state.handle_key_from(InputSource::Human, KEY_ENTER, false, 2);
+        });
+    };
+
+    // Token-bound one-shot grant: competing untokened or wrong-token capture cannot steal it,
+    // and revoking one token leaves another in-flight token on the same (thread, target) intact.
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-tok","kind":"window","scope":"once","target":"{win_id}","token":"tok-1"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-tok","kind":"window","scope":"once","target":"{win_id}","token":"tok-2"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"revoke_share","thread":"t-tok","kind":"window","target":"{win_id}","token":"tok-2"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let revoked_tok = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}","token":"tok-2"}}"#
+    ));
+    assert!(
+        revoked_tok.contains(r#""code":"not_shared""#),
+        "revoked token must no longer authorize: {revoked_tok}"
+    );
+    let stolen_none = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}"}}"#
+    ));
+    assert!(
+        stolen_none.contains(r#""code":"not_shared""#),
+        "untokened call must not steal token-bound once grant: {stolen_none}"
+    );
+    let stolen_wrong = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}","token":"tok-wrong"}}"#
+    ));
+    assert!(
+        stolen_wrong.contains(r#""code":"not_shared""#),
+        "wrong token must not steal token-bound once grant: {stolen_wrong}"
+    );
+    let matched = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}","token":"tok-1"}}"#
+    ));
+    assert!(
+        matched.contains(r#""reply":"capture""#),
+        "matching token must succeed: {matched}"
+    );
+    // Live frame MUST show the capture outline ABOVE the overlay drawer!
+    let live = compositor.with(|state| {
+        let out = state.outputs()[0].number;
+        state.render_output(out).unwrap()
+    });
+    assert!(
+        live.pixels.contains(&FRAME_FOCUSED),
+        "window capture outline must render above OVERLAY layers so the drawer cannot hide it"
+    );
+    assert!(
+        live.pixels.contains(&CAPTURE_OUTLINE_INNER),
+        "window capture outline must render its distinct inner highlight ring above OVERLAY layers"
+    );
+
+    // Capturing a window on another (hidden) workspace is refused with not_visible so no invisible take happens.
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-ws","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let hidden_ws = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
+    assert!(
+        hidden_ws.contains(r#""code":"not_visible""#),
+        "capturing a window on another workspace must return not_visible: {hidden_ws}"
+    );
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
+        r#"{"reply":"ok"}"#
+    );
+
+    // Oversized client window geometry + oversized wp_viewport destination (20000x10000)
+    // is bounded to 1920x960 BEFORE rendering without allocating a 20000x10000 intermediate image.
+    let viewporter = app.bind(wp_viewporter::NAME, 1).unwrap();
+    let viewport = app.new_id(wp_viewport::NAME);
+    app.request(
+        viewporter,
+        wp_viewporter::Request::GetViewport {
+            id: viewport,
+            surface: fulcrum_wire::ObjectId(win.surface),
+        },
+    )
+    .unwrap();
+    app.request(
+        viewport.0,
+        wp_viewport::Request::SetDestination {
+            width: 20_000,
+            height: 10_000,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.xdg_surface,
+        xdg_surface::Request::SetWindowGeometry {
+            x: 0,
+            y: 0,
+            width: 20_000,
+            height: 10_000,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    let huge_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
+    assert!(
+        huge_cap.contains(r#""reply":"capture""#),
+        "oversized window geometry + viewport capture must succeed cleanly: {huge_cap}"
+    );
+    let huge_png = decode_base64_for_test(extract_json_str(&huge_cap, "data_base64"));
+    let (hw, hh, _) = decode_png_rgba(&huge_png);
+    assert_eq!(
+        (hw, hh),
+        (1920, 960),
+        "oversized 20000x10000 window geometry + viewport must bound to 1920x960 before rendering"
+    );
+
+    // Fractional output scale (1.5x = 180) scales window capture cleanly and reports scale=180.
+    app.request(
+        viewport.0,
+        wp_viewport::Request::SetDestination {
+            width: 300,
+            height: 200,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.xdg_surface,
+        xdg_surface::Request::SetWindowGeometry {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    compositor.with(|state| {
+        let out = state.outputs()[0].number;
+        state.set_output_scale(out, 180).unwrap();
+    });
+    let scaled_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
+    assert!(scaled_cap.contains(r#""scale":180"#), "{scaled_cap}");
+    let scaled_png = decode_base64_for_test(extract_json_str(&scaled_cap, "data_base64"));
+    let (sw, sh, _) = decode_png_rgba(&scaled_png);
+    assert_eq!(
+        (sw, sh),
+        (450, 300),
+        "300x200 window at 1.5x scale must capture at 450x300"
+    );
+
+    // Idle output hotplug pushes `{"event":"outputs",...}` immediately, and unplugging
+    // a pinned display pushes the updated list + auto-revokes its Display Allowance.
+    let extra_output = compositor.with(|state| state.add_output("EXT-1", (1280, 720), 60_000));
+    let mut saw_added_event = false;
+    for _ in 0..16 {
+        let Some(msg) = shell_control.frame_within(Duration::from_millis(200)) else {
+            break;
+        };
+        if msg.contains(r#""event":"outputs""#) && msg.contains(r#""EXT-1""#) {
+            saw_added_event = true;
+            break;
+        }
+    }
+    assert!(saw_added_event, "add_output must emit outputs event even when idle");
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"grant_share","thread":"t-disp","kind":"display","scope":"allowance","target":"EXT-1"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let before_remove = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(before_remove.contains(r#""target":"EXT-1""#), "{before_remove}");
+    compositor.with(move |state| state.remove_output(extra_output));
+    let mut saw_removed_event = false;
+    for _ in 0..16 {
+        let Some(msg) = shell_control.frame_within(Duration::from_millis(200)) else {
+            break;
+        };
+        if msg.contains(r#""event":"outputs""#) && !msg.contains(r#""EXT-1""#) {
+            saw_removed_event = true;
+            break;
+        }
+    }
+    assert!(
+        saw_removed_event,
+        "remove_output must emit outputs event even when idle"
+    );
+    let after_remove = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(
+        !after_remove.contains(r#""target":"EXT-1""#),
+        "unplugging pinned display must auto-revoke its Display Allowance: {after_remove}"
+    );
 }

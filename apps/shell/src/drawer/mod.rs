@@ -11,7 +11,7 @@ mod place;
 mod render;
 mod style;
 
-pub use place::{DrawerPlace, Keeper as PlaceKeeper};
+pub use place::{DrawerPlace, Keeper as PlaceKeeper, WINDOW_APP_ID};
 
 use gpui::{layer_shell::*, prelude::*, *};
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -234,13 +234,14 @@ enum ShellEffect {
         thread: String,
         kind: Option<String>,
         target: Option<String>,
+        token: Option<String>,
     },
     BindShare {
         from: String,
         thread: String,
     },
     SendWithShare {
-        grant: Option<agent::ShareGrant>,
+        grants: Vec<agent::ShareGrant>,
         command: agent::types::AgentCommand,
     },
     AnswerShareWithGrant {
@@ -292,14 +293,22 @@ fn classify_effect(effect: AgentEffect) -> RoutedEffect {
     match effect {
         AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(Box::new(ShellEffect::SendLeverCommand(cmd))),
         AgentEffect::GrantShare(grant) => RoutedEffect::Shell(Box::new(ShellEffect::GrantShare(grant))),
-        AgentEffect::RevokeShare { thread, kind, target } => {
-            RoutedEffect::Shell(Box::new(ShellEffect::RevokeShare { thread, kind, target }))
-        }
+        AgentEffect::RevokeShare {
+            thread,
+            kind,
+            target,
+            token,
+        } => RoutedEffect::Shell(Box::new(ShellEffect::RevokeShare {
+            thread,
+            kind,
+            target,
+            token,
+        })),
         AgentEffect::BindShare { from, thread } => {
             RoutedEffect::Shell(Box::new(ShellEffect::BindShare { from, thread }))
         }
-        AgentEffect::SendWithShare { grant, command } => {
-            RoutedEffect::Shell(Box::new(ShellEffect::SendWithShare { grant, command }))
+        AgentEffect::SendWithShare { grants, command } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::SendWithShare { grants, command }))
         }
         AgentEffect::AnswerShareWithGrant {
             grant,
@@ -362,6 +371,14 @@ fn enqueue_share_work(work: impl FnOnce() + Send + 'static) {
     let _ = tx.send(Box::new(work));
 }
 
+fn share_kind_noun(kind: &str) -> &'static str {
+    match kind {
+        "window" => "window",
+        "display" => "display",
+        _ => "clipboard",
+    }
+}
+
 /// Executes one shell-level (non-drawer-view) effect. Returns `true` when
 /// windows should be refreshed.
 fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App) -> bool {
@@ -378,54 +395,110 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 (m.compositor.clone(), m.tx.clone())
             };
             enqueue_share_work(move || {
-                if let Err(err) =
-                    compositor.grant_share(&grant.thread, &grant.kind, grant.target.as_deref(), &grant.scope)
-                {
-                    log::warn!("Grant share failed: {err}");
+                if let Err(err) = compositor.grant_share(
+                    &grant.thread,
+                    &grant.kind,
+                    grant.target.as_deref(),
+                    &grant.scope,
+                    grant.token.as_deref(),
+                ) {
+                    let noun = share_kind_noun(&grant.kind);
+                    log::warn!("Grant share failed ({noun}): {err}");
                     let _ = tx.send(crate::events::Event::ShareGrantFailed {
                         thread: Some(grant.thread),
                         request: None,
-                        message: format!("Could not share clipboard: {err}"),
+                        kind: Some(grant.kind),
+                        target: grant.target,
+                        message: format!("Could not share {noun}: {err}"),
                     });
                 }
             });
             false
         }
-        ShellEffect::RevokeShare { thread, kind, target } => {
+        ShellEffect::RevokeShare {
+            thread,
+            kind,
+            target,
+            token,
+        } => {
             let compositor = model.read(cx).compositor.clone();
             enqueue_share_work(move || {
-                if let Err(err) = compositor.revoke_share(&thread, kind.as_deref(), target.as_deref()) {
+                if let Err(err) = compositor.revoke_share(&thread, kind.as_deref(), target.as_deref(), token.as_deref())
+                {
                     log::warn!("Revoke share failed: {err}");
                 }
             });
             false
         }
         ShellEffect::BindShare { from, thread } => {
-            let compositor = model.read(cx).compositor.clone();
+            let (compositor, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.tx.clone())
+            };
             enqueue_share_work(move || {
                 if let Err(err) = compositor.bind_share(&from, &thread) {
-                    log::warn!("Bind share failed: {err}");
+                    log::warn!("Bind share failed: {err}; revoking pending share key");
+                    let _ = compositor.revoke_share(&from, None, None, None);
+                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        thread: Some(thread),
+                        request: None,
+                        kind: None,
+                        target: None,
+                        message: format!("Could not keep share allowance: {err}"),
+                    });
                 }
             });
             false
         }
-        ShellEffect::SendWithShare { grant, command } => {
+        ShellEffect::SendWithShare { grants, command } => {
             let (compositor, agent_tx, tx) = {
                 let m = model.read(cx);
                 (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
             };
             enqueue_share_work(move || {
-                if let Some(grant) = grant
-                    && let Err(err) =
-                        compositor.grant_share(&grant.thread, &grant.kind, grant.target.as_deref(), &grant.scope)
-                {
-                    log::warn!("Grant share before send failed: {err}");
-                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                        thread: Some(grant.thread),
-                        request: None,
-                        message: format!("Could not share clipboard: {err}"),
-                    });
-                    return;
+                if grants.len() == 1 {
+                    let grant = &grants[0];
+                    if let Err(err) = compositor.grant_share(
+                        &grant.thread,
+                        &grant.kind,
+                        grant.target.as_deref(),
+                        &grant.scope,
+                        grant.token.as_deref(),
+                    ) {
+                        let noun = share_kind_noun(&grant.kind);
+                        log::warn!("Grant share before send failed ({noun}): {err}");
+                        let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                            thread: Some(grant.thread.clone()),
+                            request: None,
+                            kind: Some(grant.kind.clone()),
+                            target: grant.target.clone(),
+                            message: format!("Could not share {noun}: {err}"),
+                        });
+                        return;
+                    }
+                } else if grants.len() > 1 {
+                    let thread = grants[0].thread.clone();
+                    let clipboard = grants.iter().find(|g| g.kind == "clipboard");
+                    let visual = grants.iter().find(|g| matches!(g.kind.as_str(), "window" | "display"));
+                    if let Err(err) = compositor.grant_shares(
+                        &thread,
+                        clipboard.map(|c| c.scope.as_str()),
+                        clipboard.and_then(|c| c.token.as_deref()),
+                        visual.map(|v| v.kind.as_str()),
+                        visual.and_then(|v| v.target.as_deref()),
+                        visual.map(|v| v.scope.as_str()),
+                        visual.and_then(|v| v.token.as_deref()),
+                    ) {
+                        log::warn!("Batch grant shares before send failed: {err}");
+                        let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                            thread: Some(thread),
+                            request: None,
+                            kind: None,
+                            target: None,
+                            message: format!("Could not share with this thread: {err}"),
+                        });
+                        return;
+                    }
                 }
                 if let Some(agent_tx) = agent_tx {
                     agent_tx.dispatch(command);
@@ -445,14 +518,22 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             };
             enqueue_share_work(move || {
                 if let Some(grant) = grant
-                    && let Err(err) =
-                        compositor.grant_share(&grant.thread, &grant.kind, grant.target.as_deref(), &grant.scope)
+                    && let Err(err) = compositor.grant_share(
+                        &grant.thread,
+                        &grant.kind,
+                        grant.target.as_deref(),
+                        &grant.scope,
+                        grant.token.as_deref(),
+                    )
                 {
-                    log::warn!("Grant share before answering card failed: {err}");
+                    let noun = share_kind_noun(&grant.kind);
+                    log::warn!("Grant share before answering card failed ({noun}): {err}");
                     let _ = tx.send(crate::events::Event::ShareGrantFailed {
                         thread: Some(grant.thread),
                         request: Some(request),
-                        message: format!("Could not share clipboard: {err}"),
+                        kind: Some(grant.kind),
+                        target: grant.target,
+                        message: format!("Could not share {noun}: {err}"),
                     });
                     return;
                 }

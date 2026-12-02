@@ -568,3 +568,389 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     store.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
+    use crate::harness::{ImportedAct, ImportedSubagent, ImportedTurn};
+
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-png-redact-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.db");
+
+    let store = Store::open(&db, 100).unwrap();
+    store
+        .create_discovered_thread(
+            "t-imp",
+            "Thread",
+            "/tmp/work",
+            Some("OpenCode"),
+            "ses-imp-1",
+            STARTING_MODE,
+            90,
+            95,
+        )
+        .unwrap();
+    let history = SessionHistory {
+        title: None,
+        turns: vec![ImportedTurn {
+            message: format!("see data:image/png;base64,{png_b64}"),
+            answer: format!("echoed {png_b64} done"),
+            acts: vec![ImportedAct {
+                harness_call_id: "call-img".to_string(),
+                kind: "other".to_string(),
+                title: "custom_echo".to_string(),
+                state: "done".to_string(),
+                detail: Some(format!("payload={png_b64}")),
+            }],
+            notes: vec![(format!(r#"{{"img":"{png_b64}"}}"#), format!("note {png_b64}"))],
+            subagents: vec![ImportedSubagent {
+                harness_session_id: "ses-sub-img".to_string(),
+                title: "Helper".to_string(),
+                state: "done".to_string(),
+                error: None,
+                prompt: Some(format!("inspect {png_b64}")),
+            }],
+            origin: None,
+        }],
+        model: None,
+        effort: None,
+    };
+    store.import_thread_history("t-imp", &history, None, 105).unwrap();
+
+    // Direct upsert_act with a raw base64 PNG payload is also redacted, while
+    // a short prose mention of the magic string ("iVBORw0KGgo") is preserved.
+    store
+        .upsert_act(
+            &ActPatch {
+                thread_id: "t-imp",
+                turn_number: 1,
+                harness_call_id: "call-live-echo",
+                is_new: true,
+                kind: Some("command"),
+                title: Some("echo"),
+                state: Some("done"),
+                detail: Some(&format!("leaked {png_b64}")),
+                replace_detail: false,
+            },
+            110,
+        )
+        .unwrap();
+    let (_, short_act) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: "t-imp",
+                turn_number: 1,
+                harness_call_id: "call-short-mention",
+                is_new: true,
+                kind: Some("read"),
+                title: Some("docs"),
+                state: Some("done"),
+                detail: Some("PNG magic in base64 starts with iVBORw0KGgo"),
+                replace_detail: false,
+            },
+            111,
+        )
+        .unwrap();
+    assert_eq!(
+        short_act.detail.as_deref(),
+        Some("PNG magic in base64 starts with iVBORw0KGgo")
+    );
+
+    store.close().unwrap();
+    let db_bytes = std::fs::read(&db).unwrap();
+    assert!(
+        !db_bytes.windows(png_b64.len()).any(|w| w == png_b64.as_bytes()),
+        "SQLite must never store raw base64 PNG payloads from live acts or history import"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text() {
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    // 1. Ordinary text ending in 'i' or 'iVX' streams cleanly without doubling or dropping.
+    let mut r1 = StreamingPngRedactor::default();
+    assert_eq!(r1.push("hi"), "hi");
+    assert_eq!(r1.push(" there"), " there");
+    assert_eq!(r1.push("i"), "i");
+    assert_eq!(r1.push("V"), "");
+    assert_eq!(r1.push("X!"), "VX!");
+    assert_eq!(r1.flush(), "");
+
+    // 2. Payload split 1 byte at a time across chunks never emits any PNG signature or body.
+    let mut r2 = StreamingPngRedactor::default();
+    let full = format!("before {png_b64} after");
+    let mut combined = String::new();
+    for ch in full.chars() {
+        let piece = r2.push(&ch.to_string());
+        assert!(
+            !piece.contains("iVBORw0KGgo") && !piece.contains("AAAANSUhEUg"),
+            "chunk must never emit PNG bytes: {piece:?}"
+        );
+        combined.push_str(&piece);
+    }
+    combined.push_str(&r2.flush());
+    assert!(!combined.contains("iVBORw0KGgo"));
+    assert!(!combined.contains("AAAANSUhEUg"));
+    assert!(combined.contains("[PNG image omitted]"));
+    assert!(combined.ends_with(" after"));
+
+    // 3. Payload split across a data URI boundary is redacted cleanly.
+    let mut r3 = StreamingPngRedactor::default();
+    let mut out3 = String::new();
+    out3.push_str(&r3.push("see data:image/png;base64,iVB"));
+    out3.push_str(&r3.push(&png_b64[3..30]));
+    out3.push_str(&r3.push(&png_b64[30..]));
+    out3.push_str(&r3.push(" end"));
+    out3.push_str(&r3.flush());
+    assert_eq!(out3, "see [PNG image omitted] end");
+
+    // 4. JSON-escaped `\n` / `\/` line-wrapped PNG fed in 32-char chunks and 1-byte
+    //    chunks (including split across `\` and `n`) never emits any PNG bytes,
+    //    while preserving non-base64 escapes like `\"` immediately after the PNG.
+    let escaped_wrapped = format!(
+        r#"{}\n{}\n{}\""#,
+        &png_b64[..32],
+        &png_b64[32..64],
+        png_b64[64..].replace('/', r"\/")
+    );
+    let mut r4 = StreamingPngRedactor::default();
+    let mut out4 = String::new();
+    for piece in [
+        r#"{"img":""#,
+        &format!(r"{}\n", &png_b64[..32]),
+        &format!(r"{}\n", &png_b64[32..64]),
+        &format!(r#"{}\"}}"#, png_b64[64..].replace('/', r"\/")),
+    ] {
+        let emitted = r4.push(piece);
+        assert!(
+            !emitted.contains("iVBORw0KGgo") && !emitted.contains("AAAANSUhEUg") && !emitted.contains("JRU5ErkJggg"),
+            "chunk must never emit escaped-wrapped PNG bytes: {emitted:?}"
+        );
+        out4.push_str(&emitted);
+    }
+    out4.push_str(&r4.flush());
+    assert_eq!(out4, r#"{"img":"[PNG image omitted]\"}"#);
+
+    let mut r5 = StreamingPngRedactor::default();
+    let mut out5 = String::new();
+    for ch in format!("pre {escaped_wrapped} post").chars() {
+        let emitted = r5.push(&ch.to_string());
+        assert!(
+            !emitted.contains("iVBORw0KGgo") && !emitted.contains("AAAANSUhEUg") && !emitted.contains("JRU5ErkJggg"),
+            "1-byte chunk must never emit escaped-wrapped PNG bytes: {emitted:?}"
+        );
+        out5.push_str(&emitted);
+    }
+    out5.push_str(&r5.flush());
+    assert!(out5.starts_with("pre "));
+    assert!(out5.ends_with(r#"[PNG image omitted]\" post"#));
+}
+
+#[test]
+fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
+    use crate::harness::{ImportedAct, ImportedTurn, SessionHistory};
+
+    let dir = std::env::temp_dir().join(format!("crowbar-lever-store-r3-{}", sys::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.sqlite");
+    let store = Store::open(&db, 100).unwrap();
+
+    let tid = "t-r3-notes";
+    let turn = store
+        .begin_turn(
+            tid,
+            Some(NewThread {
+                title: "notes",
+                cwd: "/tmp",
+                harness_name: Some("OpenCode"),
+                mode: "ask-first",
+            }),
+            "hi",
+            None,
+            Some("ask-first"),
+            100,
+        )
+        .unwrap();
+    // Wrap base64 with a newline BEFORE 48 chars so JSON serialization emits `\n`
+    // inside the string literal, which naive raw-string scanning would split on.
+    let png_wrapped =
+        "iVBORw0KGgoAAAANSUhEUg\nAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let unique_tail = "42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let raw_note = serde_json::json!({ "text": format!("captured: {png_wrapped}") }).to_string();
+    assert!(raw_note.contains("\\n"), "JSON must contain escaped newline");
+
+    let note = store
+        .insert_note(tid, turn, &raw_note, &format!("captured: {png_wrapped}"), false, 101)
+        .unwrap();
+    assert!(!note.text.contains(unique_tail));
+
+    let (_, act) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_call_id: "call-title-png",
+                is_new: true,
+                kind: Some("other"),
+                title: Some(&format!("tool {png_wrapped}")),
+                state: Some("done"),
+                detail: Some(&raw_note),
+                replace_detail: false,
+            },
+            102,
+        )
+        .unwrap();
+    assert!(!act.title.contains(unique_tail), "act title must be redacted");
+    assert!(
+        act.detail.is_none(),
+        "JSON-escaped wrapped PNG in act detail must be dropped"
+    );
+
+    let (_, sub) = store
+        .upsert_subagent(
+            &SubagentPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_session_id: "hs-1",
+                title: Some(&format!("sub {png_wrapped}")),
+                state: Some("done"),
+                error: Some(&format!("err {png_wrapped}")),
+            },
+            103,
+        )
+        .unwrap();
+    assert!(!sub.title.contains(unique_tail));
+    assert!(!sub.error.as_deref().unwrap_or("").contains(unique_tail));
+
+    let sub_act = store
+        .upsert_subagent_act(
+            &SubagentActPatch {
+                thread_id: tid,
+                subagent_id: &sub.id,
+                harness_call_id: "sub-call-1",
+                kind: Some("other"),
+                title: Some(&format!("sub-act {png_wrapped}")),
+                state: Some("done"),
+                detail: Some(&raw_note),
+                replace_detail: false,
+            },
+            104,
+        )
+        .unwrap();
+    assert!(!sub_act.title.contains(unique_tail));
+    assert!(sub_act.detail.is_none());
+
+    let req = store
+        .insert_request(
+            &NewRequest {
+                thread_id: tid,
+                turn_number: turn,
+                act: None,
+                subagent: None,
+                kind: "other",
+                title: &format!("req {png_wrapped}"),
+                detail: Some(&raw_note),
+                path: None,
+                answers: &[],
+            },
+            105,
+        )
+        .unwrap();
+    assert!(!req.title.contains(unique_tail));
+    assert!(req.detail.is_none());
+
+    // Also verify imported notes and imported act titles redact JSON-escaped PNGs.
+    store
+        .create_discovered_thread(
+            "t-r3-imp",
+            "Thread",
+            "/tmp",
+            Some("OpenCode"),
+            "hs-ext-r3",
+            STARTING_MODE,
+            106,
+            106,
+        )
+        .unwrap();
+    store
+        .import_thread_history(
+            "t-r3-imp",
+            &SessionHistory {
+                title: Some(format!("imported {png_wrapped}")),
+                model: None,
+                effort: None,
+                turns: vec![ImportedTurn {
+                    message: "m".into(),
+                    answer: "a".into(),
+                    acts: vec![ImportedAct {
+                        harness_call_id: "imp-call".into(),
+                        kind: "other".into(),
+                        title: format!("imp-act {png_wrapped}"),
+                        state: "done".into(),
+                        detail: Some(raw_note.clone()),
+                    }],
+                    notes: vec![(raw_note, format!("plain {png_wrapped}"))],
+                    subagents: Vec::new(),
+                    origin: None,
+                }],
+            },
+            None,
+            107,
+        )
+        .unwrap();
+
+    // Also verify literal `\n`-escaped PNGs inside act titles, live thread title
+    // updates, and discovered thread titles/updates are all redacted.
+    let png_lit_escaped =
+        r"iVBORw0KGgoAAAANSUhEUg\nAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let (_, esc_act) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_call_id: "call-lit-escaped-title",
+                is_new: true,
+                kind: Some("other"),
+                title: Some(&format!("tool {png_lit_escaped}")),
+                state: Some("done"),
+                detail: None,
+                replace_detail: false,
+            },
+            108,
+        )
+        .unwrap();
+    assert!(!esc_act.title.contains(unique_tail));
+    store
+        .update_thread_title(tid, &format!("live-title {png_lit_escaped}"), 109)
+        .unwrap();
+    store
+        .create_discovered_thread(
+            "t-r3-disc",
+            &format!("disc-title {png_lit_escaped}"),
+            "/tmp",
+            Some("OpenCode"),
+            "hs-disc-r3",
+            STARTING_MODE,
+            110,
+            110,
+        )
+        .unwrap();
+    store
+        .update_discovered_thread("t-r3-disc", Some(&format!("disc-upd {png_lit_escaped}")), 111)
+        .unwrap();
+
+    store.close().unwrap();
+    let db_bytes = std::fs::read(&db).unwrap();
+    assert!(
+        !db_bytes.windows(unique_tail.len()).any(|w| w == unique_tail.as_bytes()),
+        "SQLite must never store JSON-escaped wrapped PNGs or PNG titles in any table"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

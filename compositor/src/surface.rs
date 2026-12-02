@@ -278,6 +278,21 @@ impl Current {
         }
     }
 
+    /// Draws this surface's SHM pixels directly into `dst` at `dest` (applying
+    /// viewport crop and buffer scale on the fly without allocating an
+    /// intermediate viewport-sized image).
+    pub(crate) fn draw_into(&self, dst: &mut Image, dest: Rect) {
+        let Some(image) = self.content.as_ref().and_then(Content::image) else {
+            return;
+        };
+        let scale = f64::from(self.scale.max(1));
+        let crop = match self.source {
+            Some(c) => (c.x * scale, c.y * scale, c.width * scale, c.height * scale),
+            None => (0.0, 0.0, f64::from(image.width), f64::from(image.height)),
+        };
+        dst.draw_cropped_scaled(image, crop, dest);
+    }
+
     /// The pixels as they are shown: cropped and scaled by the viewport and
     /// the buffer scale, the size of [`Current::size`]. None where only the
     /// GPU has them.

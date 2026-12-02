@@ -57,7 +57,7 @@ pub const MAX_FRAME: usize = 4096;
 /// The most reply bytes that may wait for a connection that does not read.
 pub const MAX_PENDING: usize = 1024 * 1024;
 /// Larger pending reply budget for the Agent socket so base64 PNG replies fit.
-pub const AGENT_MAX_PENDING: usize = 8 * 1024 * 1024;
+pub const AGENT_MAX_PENDING: usize = 16 * 1024 * 1024;
 /// How many control connections the shell may hold at once.
 pub const MAX_CONNECTIONS: usize = 4;
 
@@ -402,14 +402,22 @@ impl State {
                     .map(|()| self.agent_snapshot_reply())
                     .unwrap_or_else(|message| error_reply(&message)),
             ),
-            "read_clipboard" => match only(&["thread", "include_selection"]) {
+            "read_clipboard" => match only(&["thread", "include_selection", "token"]) {
                 Ok(()) => self.agent_read_clipboard(id, &parsed),
                 Err(message) => Some(error_reply(&message)),
             },
-            "read_selection" => match only(&["thread"]) {
+            "read_selection" => match only(&["thread", "token"]) {
                 Ok(()) => self.agent_read_selection(id, &parsed),
                 Err(message) => Some(error_reply(&message)),
             },
+            "capture_window" => Some(match only(&["thread", "id", "token"]) {
+                Ok(()) => self.agent_capture_window(id, &parsed),
+                Err(message) => error_reply(&message),
+            }),
+            "capture_display" => Some(match only(&["thread", "name", "token"]) {
+                Ok(()) => self.agent_capture_display(id, &parsed),
+                Err(message) => error_reply(&message),
+            }),
             "revoke_thread_shares" => Some(
                 only(&["thread"])
                     .and_then(|()| self.agent_revoke_thread_shares(&parsed))
@@ -514,6 +522,14 @@ impl State {
     /// its object, as JSON.
     pub(crate) fn control_event_with(&mut self, name: &str, fields: &str) {
         self.send_control_event(format!("{{\"event\":{},{fields}}}", quote(name)));
+    }
+
+    /// Broadcasts the current connected output names to every shell control
+    /// connection when a display is plugged in or removed.
+    pub(crate) fn emit_outputs_changed(&mut self) {
+        let names: Vec<String> = self.outputs.iter().map(|o| quote(&o.name)).collect();
+        let fields = format!(r#""outputs":[{}]"#, names.join(","));
+        self.control_event_with("outputs", &fields);
     }
 
     fn send_control_event(&mut self, event: String) {
@@ -765,10 +781,24 @@ impl State {
             "unfocus_agent" => only(&[], &request)
                 .and_then(|()| self.unfocus_agent())
                 .map(|()| ok_reply()),
-            "grant_share" => only(&["thread", "kind", "scope", "target"], &request)
+            "grant_share" => only(&["thread", "kind", "scope", "target", "token"], &request)
                 .and_then(|()| self.control_grant_share(&request))
                 .map(|()| ok_reply()),
-            "revoke_share" => only(&["thread", "kind", "target"], &request)
+            "grant_shares" => only(
+                &[
+                    "thread",
+                    "clipboard_scope",
+                    "clipboard_token",
+                    "visual_kind",
+                    "visual_target",
+                    "visual_scope",
+                    "visual_token",
+                ],
+                &request,
+            )
+            .and_then(|()| self.control_grant_shares(&request))
+            .map(|()| ok_reply()),
+            "revoke_share" => only(&["thread", "kind", "target", "token"], &request)
                 .and_then(|()| self.control_revoke_share(&request))
                 .map(|()| ok_reply()),
             "bind_share" => only(&["from", "thread"], &request)

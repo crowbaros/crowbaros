@@ -44,9 +44,14 @@ pub const CLIPBOARD_TEXT_CAP: usize = 64 * 1024;
 const CLIPBOARD_IMAGE_RAW_CAP: usize = 16 * 1024 * 1024;
 /// Maximum encoded PNG bytes returned for a clipboard image read.
 pub const CLIPBOARD_IMAGE_CAP: usize = 4 * 1024 * 1024;
-/// Maximum longest-edge dimension (in pixels) for delivered clipboard PNGs
-/// (ADR 0044).
+/// Maximum encoded PNG bytes returned for a window or display capture.
+pub const CAPTURE_IMAGE_CAP: usize = 6 * 1024 * 1024;
+/// Maximum longest-edge dimension (in pixels) for delivered clipboard and
+/// capture PNGs (ADR 0044).
 pub const MAX_IMAGE_EDGE: u32 = 1920;
+/// Duration of the brief accent outline drawn around a captured window or
+/// display on every take (ADR 0044).
+pub const CAPTURE_OUTLINE_DURATION: Duration = Duration::from_millis(1500);
 /// Defensive upper bounds on decoded PNG dimensions and memory so malformed
 /// clipboard payloads cannot exhaust compositor memory.
 const MAX_IMAGE_DECODE_DIM: u32 = 16_384;
@@ -56,6 +61,8 @@ const MAX_IMAGE_DECODE_BYTES: usize = 64 * 1024 * 1024;
 pub const SHARE_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum length of a thread identifier accepted on the share ops.
 const MAX_THREAD_ID_BYTES: usize = 128;
+/// Maximum length of an optional single-use share token.
+const MAX_SHARE_TOKEN_BYTES: usize = 128;
 /// Maximum concurrent asynchronous clipboard/selection reads on the Agent socket.
 const MAX_PENDING_READS: usize = 8;
 
@@ -162,14 +169,30 @@ struct PendingShareRead {
     phase: ReadPhase,
 }
 
+/// What a transient capture outline highlights on screen (ADR 0044).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureOutlineTarget {
+    Window(SurfaceId),
+    Display(String),
+}
+
+/// One active ~1.5s capture outline drawn by Fulcrum after a take.
+pub(crate) struct CaptureOutline {
+    pub(crate) id: u64,
+    pub(crate) target: CaptureOutlineTarget,
+    pub(crate) timer: TimerId,
+}
+
 #[derive(Default)]
 pub(crate) struct Shares {
-    once: HashMap<(String, ShareTarget), u64>,
+    once: HashMap<(String, ShareTarget, Option<String>), u64>,
     allowances: HashMap<(String, ShareTarget), u64>,
     last_human_input: Option<Instant>,
     pub(crate) yolo_mode: bool,
     next_read: u64,
     pending_reads: HashMap<u64, PendingShareRead>,
+    next_outline: u64,
+    pub(crate) capture_outlines: Vec<CaptureOutline>,
 }
 
 impl Shares {
@@ -186,27 +209,29 @@ impl Shares {
             .is_some_and(|at| now.saturating_duration_since(at) <= HUMAN_INPUT_WINDOW)
     }
 
-    fn is_authorized(&self, conn_id: u64, thread: &str, target: &ShareTarget) -> bool {
+    fn is_authorized(&self, conn_id: u64, thread: &str, target: &ShareTarget, token: Option<&str>) -> bool {
         if self.yolo_mode {
             return true;
         }
-        let key = (thread.to_string(), target.clone());
-        if self.allowances.get(&key).is_some_and(|bound| *bound == conn_id) {
+        let allow_key = (thread.to_string(), target.clone());
+        if self.allowances.get(&allow_key).is_some_and(|bound| *bound == conn_id) {
             return true;
         }
-        self.once.get(&key).is_some_and(|bound| *bound == conn_id)
+        let once_key = (thread.to_string(), target.clone(), token.map(str::to_string));
+        self.once.get(&once_key).is_some_and(|bound| *bound == conn_id)
     }
 
-    fn authorize(&mut self, conn_id: u64, thread: &str, target: &ShareTarget) -> bool {
+    fn authorize(&mut self, conn_id: u64, thread: &str, target: &ShareTarget, token: Option<&str>) -> bool {
         if self.yolo_mode {
             return true;
         }
-        let key = (thread.to_string(), target.clone());
-        if self.allowances.get(&key).is_some_and(|bound| *bound == conn_id) {
+        let allow_key = (thread.to_string(), target.clone());
+        if self.allowances.get(&allow_key).is_some_and(|bound| *bound == conn_id) {
             return true;
         }
-        if self.once.get(&key).is_some_and(|bound| *bound == conn_id) {
-            self.once.remove(&key);
+        let once_key = (thread.to_string(), target.clone(), token.map(str::to_string));
+        if self.once.get(&once_key).is_some_and(|bound| *bound == conn_id) {
+            self.once.remove(&once_key);
             return true;
         }
         false
@@ -328,24 +353,67 @@ impl State {
     /// Ends any window-pinned shares/allowances when that window unmaps or closes.
     pub(crate) fn shares_window_closed(&mut self, surface: SurfaceId) {
         let target = ShareTarget::Window(surface);
-        self.shares.once.retain(|(_, t), _| *t != target);
+        self.shares.once.retain(|(_, t, _), _| *t != target);
         self.shares.allowances.retain(|(_, t), _| *t != target);
         self.cancel_pending_reads(|p| p.target == target, "not_shared", "pinned window closed");
+        self.clear_capture_outlines(|o| matches!(o.target, CaptureOutlineTarget::Window(s) if s == surface));
         self.shares_agent_surface_check();
     }
 
     /// Ends any display-pinned shares/allowances when that output is removed.
     pub(crate) fn shares_display_removed(&mut self, name: &str) {
         let target = ShareTarget::Display(name.to_string());
-        self.shares.once.retain(|(_, t), _| *t != target);
+        self.shares.once.retain(|(_, t, _), _| *t != target);
         self.shares.allowances.retain(|(_, t), _| *t != target);
         self.cancel_pending_reads(|p| p.target == target, "not_shared", "pinned display removed");
+        self.clear_capture_outlines(|o| matches!(&o.target, CaptureOutlineTarget::Display(n) if n == name));
     }
 
     /// Clears human-input verification and aborts in-flight agent share reads on lock.
     pub(crate) fn shares_on_lock(&mut self) {
         self.shares.clear_human_input();
         self.cancel_pending_reads(|_| true, "locked", "the desktop is locked");
+        self.clear_capture_outlines(|_| true);
+    }
+
+    fn show_capture_outline(&mut self, target: CaptureOutlineTarget) {
+        self.clear_capture_outlines(|o| o.target == target);
+        self.shares.next_outline += 1;
+        let id = self.shares.next_outline;
+        let timer = self
+            .event_loop
+            .set_timer(Instant::now() + CAPTURE_OUTLINE_DURATION, TimerKey::CaptureOutline(id));
+        self.shares.capture_outlines.push(CaptureOutline { id, target, timer });
+        self.queue_redraw_all();
+    }
+
+    /// Event loop callback when a transient capture outline's ~1.5s timer expires.
+    pub(crate) fn capture_outline_expired(&mut self, id: u64) {
+        self.clear_capture_outlines(|o| o.id == id);
+    }
+
+    fn clear_capture_outlines(&mut self, predicate: impl Fn(&CaptureOutline) -> bool) {
+        let mut removed = Vec::new();
+        let mut idx = 0;
+        while idx < self.shares.capture_outlines.len() {
+            if predicate(&self.shares.capture_outlines[idx]) {
+                removed.push(self.shares.capture_outlines.swap_remove(idx));
+            } else {
+                idx += 1;
+            }
+        }
+        if !removed.is_empty() {
+            for outline in removed {
+                self.event_loop.cancel_timer(outline.timer);
+            }
+            self.queue_redraw_all();
+        }
+    }
+
+    /// Returns whether a capture outline is currently active (for tests).
+    #[doc(hidden)]
+    pub fn has_active_capture_outline(&self) -> bool {
+        !self.shares.capture_outlines.is_empty()
     }
 
     /// Clears all shares and allowances when Lever's agent socket disconnects or is replaced.
@@ -385,15 +453,22 @@ impl State {
             _ => return Err("scope must be \"once\" or \"allowance\"".into()),
         };
         let target = self.parse_share_target(request.get("kind"), request.get("target"), true)?;
+        let token = parse_optional_token(request.get("token"))?;
+        if token.is_some() && scope != ShareScope::Once {
+            return Err("token is only valid for \"once\" shares".into());
+        }
         // Each real human press authorizes at most one grant.
         self.shares.clear_human_input();
-        let key = (thread.clone(), target.clone());
         match scope {
             ShareScope::Once => {
-                self.shares.once.insert(key, consumer);
+                self.shares
+                    .once
+                    .insert((thread.clone(), target.clone(), token), consumer);
             }
             ShareScope::Allowance => {
-                self.shares.allowances.insert(key, consumer);
+                self.shares
+                    .allowances
+                    .insert((thread.clone(), target.clone()), consumer);
             }
         }
         log::info!(
@@ -403,15 +478,91 @@ impl State {
         Ok(())
     }
 
+    /// Shell control op `grant_shares`: atomically grants one clipboard Share
+    /// and/or one visual (window or display) Share for a single `thread` from
+    /// one real human press on the Agent's surface, consuming the input token
+    /// once after validating all targets.
+    pub(crate) fn control_grant_shares(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
+        if self.locked() {
+            return Err("cannot grant a share while the desktop is locked".into());
+        }
+        if !self.is_agent_surface_visible() {
+            return Err("cannot grant a share while the Agent's surface is not shown".into());
+        }
+        if !self.shares.has_recent_human_input(Instant::now()) {
+            return Err("share grant requires recent real human input on the Agent's surface".into());
+        }
+        let Some(consumer) = self.active_agent_conn_id() else {
+            return Err("cannot grant a share while no Agent is connected".into());
+        };
+        let thread = parse_thread_id(request.get("thread"))?;
+        let mut grants: Vec<(ShareTarget, ShareScope, Option<String>)> = Vec::new();
+        if let Some(val) = request.get("clipboard_scope")
+            && !matches!(val, Value::Null)
+        {
+            let scope = parse_share_scope(Some(val))?;
+            let token = parse_optional_token(request.get("clipboard_token"))?;
+            if token.is_some() && scope != ShareScope::Once {
+                return Err("clipboard_token is only valid for \"once\" shares".into());
+            }
+            grants.push((ShareTarget::Clipboard, scope, token));
+        }
+        let has_visual = request.get("visual_kind").is_some_and(|v| !matches!(v, Value::Null))
+            || request.get("visual_target").is_some_and(|v| !matches!(v, Value::Null))
+            || request.get("visual_scope").is_some_and(|v| !matches!(v, Value::Null));
+        if has_visual {
+            let kind_val = request.get("visual_kind");
+            match kind_val {
+                Some(Value::String(s)) if matches!(s.as_str(), "window" | "display") => {}
+                _ => return Err("visual_kind must be \"window\" or \"display\"".into()),
+            }
+            let target = self.parse_share_target(kind_val, request.get("visual_target"), true)?;
+            let scope = parse_share_scope(request.get("visual_scope"))?;
+            let token = parse_optional_token(request.get("visual_token"))?;
+            if token.is_some() && scope != ShareScope::Once {
+                return Err("visual_token is only valid for \"once\" shares".into());
+            }
+            grants.push((target, scope, token));
+        }
+        if grants.is_empty() {
+            return Err("grant_shares requires at least one share grant".into());
+        }
+        // Single real human press authorizes this single atomic batch.
+        self.shares.clear_human_input();
+        for (target, scope, token) in grants {
+            match scope {
+                ShareScope::Once => {
+                    self.shares
+                        .once
+                        .insert((thread.clone(), target.clone(), token), consumer);
+                }
+                ShareScope::Allowance => {
+                    self.shares
+                        .allowances
+                        .insert((thread.clone(), target.clone()), consumer);
+                }
+            }
+            log::info!(
+                "share granted thread={thread} kind={} scope={scope:?}",
+                target.kind_str()
+            );
+        }
+        Ok(())
+    }
+
     /// Shell control op `revoke_share`.
     pub(crate) fn control_revoke_share(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
         let thread = parse_thread_id(request.get("thread"))?;
+        let token = parse_optional_token(request.get("token"))?;
         match request.get("kind") {
             None | Some(Value::Null) => {
                 if request.get("target").is_some_and(|v| !matches!(v, Value::Null)) {
                     return Err("target requires kind".into());
                 }
-                self.shares.once.retain(|(t, _), _| t != &thread);
+                if token.is_some() {
+                    return Err("token requires kind".into());
+                }
+                self.shares.once.retain(|(t, _, _), _| t != &thread);
                 self.shares.allowances.retain(|(t, _), _| t != &thread);
                 self.cancel_pending_reads(|p| p.thread == thread, "not_shared", "share was revoked");
             }
@@ -420,13 +571,20 @@ impl State {
                     Value::String(s) => s.as_str(),
                     _ => return Err("kind must be a string".into()),
                 };
+                if let Some(tok) = token {
+                    let target = self.parse_share_target(Some(kind_val), request.get("target"), false)?;
+                    self.shares.once.remove(&(thread, target, Some(tok)));
+                    return Ok(());
+                }
                 match request.get("target") {
                     None | Some(Value::Null) => {
                         let matches_kind = |target: &ShareTarget| target.kind_str() == kind;
                         if !matches!(kind, "clipboard" | "window" | "display") {
                             return Err(format!("unknown share kind {kind:?}"));
                         }
-                        self.shares.once.retain(|(t, k), _| !(t == &thread && matches_kind(k)));
+                        self.shares
+                            .once
+                            .retain(|(t, k, _), _| !(t == &thread && matches_kind(k)));
                         self.shares
                             .allowances
                             .retain(|(t, k), _| !(t == &thread && matches_kind(k)));
@@ -438,9 +596,8 @@ impl State {
                     }
                     Some(_) => {
                         let target = self.parse_share_target(Some(kind_val), request.get("target"), false)?;
-                        let key = (thread.clone(), target.clone());
-                        self.shares.once.remove(&key);
-                        self.shares.allowances.remove(&key);
+                        self.shares.once.retain(|(t, k, _), _| !(t == &thread && k == &target));
+                        self.shares.allowances.remove(&(thread.clone(), target.clone()));
                         self.cancel_pending_reads(
                             |p| p.thread == thread && p.target == target,
                             "not_shared",
@@ -465,16 +622,16 @@ impl State {
         if thread.starts_with("pending:") {
             return Err("thread must not be a pending share key".into());
         }
-        let moved_once: Vec<(ShareTarget, u64)> = self
+        let moved_once: Vec<(ShareTarget, Option<String>, u64)> = self
             .shares
             .once
             .iter()
-            .filter(|((t, _), _)| t == &from)
-            .map(|((_, k), c)| (k.clone(), *c))
+            .filter(|((t, _, _), _)| t == &from)
+            .map(|((_, k, tok), c)| (k.clone(), tok.clone(), *c))
             .collect();
-        for (target, consumer) in moved_once {
-            self.shares.once.remove(&(from.clone(), target.clone()));
-            self.shares.once.insert((thread.clone(), target), consumer);
+        for (target, token, consumer) in moved_once {
+            self.shares.once.remove(&(from.clone(), target.clone(), token.clone()));
+            self.shares.once.insert((thread.clone(), target, token), consumer);
         }
         let moved_allow: Vec<(ShareTarget, u64)> = self
             .shares
@@ -505,10 +662,152 @@ impl State {
     /// allowances in Fulcrum).
     pub(crate) fn agent_revoke_thread_shares(&mut self, request: &BTreeMap<String, Value>) -> Result<String, String> {
         let thread = parse_thread_id(request.get("thread"))?;
-        self.shares.once.retain(|(t, _), _| t != &thread);
+        self.shares.once.retain(|(t, _, _), _| t != &thread);
         self.shares.allowances.retain(|(t, _), _| t != &thread);
         self.cancel_pending_reads(|p| p.thread == thread, "not_shared", "share was revoked");
         Ok("{\"reply\":\"ok\"}".to_string())
+    }
+
+    /// Agent socket op `capture_window`: renders one visible non-Agent window
+    /// offscreen (excluding the Agent's surface, mark overlay, and ask cards),
+    /// pre-scaled to at most [`MAX_IMAGE_EDGE`] (1920px) on its longest edge, as PNG.
+    pub(crate) fn agent_capture_window(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> String {
+        let thread = match parse_thread_id(request.get("thread")) {
+            Ok(thread) => thread,
+            Err(err) => return error_reply_with_code("invalid_request", &err),
+        };
+        let token = match parse_optional_token(request.get("token")) {
+            Ok(token) => token,
+            Err(err) => return error_reply_with_code("invalid_request", &err),
+        };
+        let id_str = match request.get("id") {
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            _ => return error_reply_with_code("invalid_request", "id must be a non-empty window ID string"),
+        };
+        let Some(surface) = parse_window_id(&id_str) else {
+            return error_reply_with_code("invalid_request", "invalid window ID");
+        };
+        if self.locked() {
+            return error_reply_with_code("locked", "the desktop is locked");
+        }
+        let exists = self
+            .windows
+            .iter()
+            .any(|w| w.surface == surface && !self.is_agent_window(w.surface));
+        if !exists {
+            return error_reply_with_code("not_found", "no such window");
+        }
+        if !self.is_window_visibly_on_screen(surface) {
+            return error_reply_with_code(
+                "not_visible",
+                "window is not visible on the current workspace and cannot be visibly captured",
+            );
+        }
+        let target = ShareTarget::Window(surface);
+        if !self.shares.is_authorized(conn_id, &thread, &target, token.as_deref()) {
+            return error_reply_with_code("not_shared", "window is not shared with this thread");
+        }
+        let Some((scene, scale_120)) = self.window_capture_scene(surface) else {
+            return error_reply_with_code("capture_failed", "window cannot be captured right now");
+        };
+        let image = match self.render_capture(&scene) {
+            Ok(image) => image,
+            Err(err) => return error_reply_with_code("capture_failed", err),
+        };
+        let (png_bytes, width, height) = match encode_capture_image(&image) {
+            Ok(encoded) => encoded,
+            Err(err) => return error_reply_with_code("capture_failed", &err),
+        };
+        // Consume single-use share only once the capture succeeded.
+        self.shares.authorize(conn_id, &thread, &target, token.as_deref());
+        let canonical_id = window_id(surface);
+        let (app_id, title) = self
+            .xdg
+            .get(&surface)
+            .map(|xdg| (xdg.toplevel.app_id.clone(), xdg.toplevel.title.clone()))
+            .unwrap_or_default();
+        self.show_capture_outline(CaptureOutlineTarget::Window(surface));
+        self.emit_share_take(&thread, "window", Some(&canonical_id));
+        let bytes = png_bytes.len();
+        let data_base64 = encode_base64(&png_bytes);
+        format!(
+            r#"{{"reply":"capture","kind":"window","id":{},"app_id":{},"title":{},"width":{width},"height":{height},"scale":{scale_120},"mime":{},"bytes":{bytes},"data_base64":{}}}"#,
+            quote(&canonical_id),
+            quote(&app_id),
+            quote(&title),
+            quote(PNG_MIME),
+            quote(&data_base64),
+        )
+    }
+
+    /// Agent socket op `capture_display`: renders one connected display
+    /// offscreen (excluding the Agent's surface, floating mark overlay, any ask
+    /// cards, and any active capture outline), pre-scaled to at most
+    /// [`MAX_IMAGE_EDGE`] (1920px) on its longest edge, as PNG.
+    pub(crate) fn agent_capture_display(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> String {
+        let thread = match parse_thread_id(request.get("thread")) {
+            Ok(thread) => thread,
+            Err(err) => return error_reply_with_code("invalid_request", &err),
+        };
+        let token = match parse_optional_token(request.get("token")) {
+            Ok(token) => token,
+            Err(err) => return error_reply_with_code("invalid_request", &err),
+        };
+        let name = match request.get("name") {
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            _ => return error_reply_with_code("invalid_request", "name must be a non-empty display name string"),
+        };
+        if self.locked() {
+            return error_reply_with_code("locked", "the desktop is locked");
+        }
+        let Some((output_number, scale_120)) = self
+            .outputs
+            .iter()
+            .find(|o| o.name == name)
+            .map(|o| (o.number, o.scale_120))
+        else {
+            return error_reply_with_code("not_found", &format!("no output {name:?}"));
+        };
+        let target = ShareTarget::Display(name.clone());
+        if !self.shares.is_authorized(conn_id, &thread, &target, token.as_deref()) {
+            return error_reply_with_code("not_shared", "display is not shared with this thread");
+        }
+        let Some(scene) = self.display_capture_scene(output_number) else {
+            return error_reply_with_code("capture_failed", "display cannot be captured right now");
+        };
+        let image = match self.render_capture(&scene) {
+            Ok(image) => image,
+            Err(err) => return error_reply_with_code("capture_failed", err),
+        };
+        let (png_bytes, width, height) = match encode_capture_image(&image) {
+            Ok(encoded) => encoded,
+            Err(err) => return error_reply_with_code("capture_failed", &err),
+        };
+        self.shares.authorize(conn_id, &thread, &target, token.as_deref());
+        self.show_capture_outline(CaptureOutlineTarget::Display(name.clone()));
+        self.emit_share_take(&thread, "display", Some(&name));
+        let bytes = png_bytes.len();
+        let data_base64 = encode_base64(&png_bytes);
+        format!(
+            r#"{{"reply":"capture","kind":"display","name":{},"width":{width},"height":{height},"scale":{scale_120},"mime":{},"bytes":{bytes},"data_base64":{}}}"#,
+            quote(&name),
+            quote(PNG_MIME),
+            quote(&data_base64),
+        )
+    }
+
+    fn render_capture(&mut self, scene: &crate::scene::Scene) -> Result<crate::image::Image, &'static str> {
+        if let Some(mut backend) = self.backend.take() {
+            let gpu = backend.capture_scene_gpu(self, scene);
+            self.backend = Some(backend);
+            if let Some(image) = gpu {
+                return Ok(image);
+            }
+        }
+        if self.scene_has_gpu_content(scene) {
+            return Err("GPU capture failed for a hardware-rendered surface");
+        }
+        Ok(self.draw_scene(scene))
     }
 
     /// Agent socket op `read_clipboard`. Returns `Some(reply)` immediately when
@@ -517,6 +816,10 @@ impl State {
     pub(crate) fn agent_read_clipboard(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
         let thread = match parse_thread_id(request.get("thread")) {
             Ok(thread) => thread,
+            Err(err) => return Some(error_reply_with_code("invalid_request", &err)),
+        };
+        let token = match parse_optional_token(request.get("token")) {
+            Ok(token) => token,
             Err(err) => return Some(error_reply_with_code("invalid_request", &err)),
         };
         let include_selection = match request.get("include_selection") {
@@ -535,7 +838,10 @@ impl State {
         if self.shares.pending_reads.len() >= MAX_PENDING_READS {
             return Some(error_reply_with_code("busy", "too many pending clipboard reads"));
         }
-        if !self.shares.is_authorized(conn_id, &thread, &ShareTarget::Clipboard) {
+        if !self
+            .shares
+            .is_authorized(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref())
+        {
             return Some(error_reply_with_code(
                 "not_shared",
                 "clipboard is not shared with this thread",
@@ -544,7 +850,8 @@ impl State {
         let deadline = Instant::now() + SHARE_READ_TIMEOUT;
         match self.start_clipboard_pipe(deadline) {
             Ok(Some((read_id, pipe))) => {
-                self.shares.authorize(conn_id, &thread, &ShareTarget::Clipboard);
+                self.shares
+                    .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
                 self.emit_share_take(&thread, "clipboard", None);
                 self.shares.pending_reads.insert(
                     read_id,
@@ -563,7 +870,8 @@ impl State {
             }
             Ok(None) => {
                 // Clipboard is empty or offers no supported MIME type.
-                self.shares.authorize(conn_id, &thread, &ShareTarget::Clipboard);
+                self.shares
+                    .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
                 if include_selection {
                     self.start_selection_stage(conn_id, thread, deadline, Some(ClipboardPayload::Empty))
                 } else {
@@ -582,13 +890,20 @@ impl State {
             Ok(thread) => thread,
             Err(err) => return Some(error_reply_with_code("invalid_request", &err)),
         };
+        let token = match parse_optional_token(request.get("token")) {
+            Ok(token) => token,
+            Err(err) => return Some(error_reply_with_code("invalid_request", &err)),
+        };
         if self.locked() {
             return Some(error_reply_with_code("locked", "the desktop is locked"));
         }
         if self.shares.pending_reads.len() >= MAX_PENDING_READS {
             return Some(error_reply_with_code("busy", "too many pending selection reads"));
         }
-        if !self.shares.is_authorized(conn_id, &thread, &ShareTarget::Clipboard) {
+        if !self
+            .shares
+            .is_authorized(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref())
+        {
             return Some(error_reply_with_code(
                 "not_shared",
                 "primary selection is not shared with this thread",
@@ -597,7 +912,8 @@ impl State {
         let deadline = Instant::now() + SHARE_READ_TIMEOUT;
         match self.start_primary_selection_pipe(deadline) {
             Ok(Some((read_id, pipe))) => {
-                self.shares.authorize(conn_id, &thread, &ShareTarget::Clipboard);
+                self.shares
+                    .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
                 self.emit_share_take(&thread, "selection", None);
                 self.shares.pending_reads.insert(
                     read_id,
@@ -612,7 +928,8 @@ impl State {
                 None
             }
             Ok(None) => {
-                self.shares.authorize(conn_id, &thread, &ShareTarget::Clipboard);
+                self.shares
+                    .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
                 Some(format_selection_reply(&SelectionPayload::Empty))
             }
             Err(err) => Some(error_reply_with_code("read_failed", &err)),
@@ -996,6 +1313,22 @@ fn parse_thread_id(val: Option<&Value>) -> Result<String, String> {
     }
 }
 
+fn parse_optional_token(val: Option<&Value>) -> Result<Option<String>, String> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_SHARE_TOKEN_BYTES => Ok(Some(s.clone())),
+        _ => Err("token must be a non-empty string".into()),
+    }
+}
+
+fn parse_share_scope(val: Option<&Value>) -> Result<ShareScope, String> {
+    match val {
+        Some(Value::String(s)) if s == "once" => Ok(ShareScope::Once),
+        Some(Value::String(s)) if s == "allowance" => Ok(ShareScope::Allowance),
+        _ => Err("scope must be \"once\" or \"allowance\"".into()),
+    }
+}
+
 fn format_selection_fields(sel: &SelectionPayload) -> String {
     match sel {
         SelectionPayload::Empty => r#""empty":true"#.to_string(),
@@ -1209,14 +1542,65 @@ fn downscale_rgba_bilinear(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h
     dst
 }
 
+/// Converts a premultiplied ARGB8888 compositor [`Image`](crate::image::Image)
+/// to straight RGBA8, downscales proportionally when its longest edge exceeds
+/// [`MAX_IMAGE_EDGE`] (1920px), and encodes it as PNG within
+/// [`CAPTURE_IMAGE_CAP`].
+fn encode_capture_image(image: &crate::image::Image) -> Result<(Vec<u8>, u32, u32), String> {
+    if image.width <= 0 || image.height <= 0 {
+        return Err("capture image has zero dimensions".to_string());
+    }
+    let src_w = image.width as u32;
+    let src_h = image.height as u32;
+    let mut rgba = Vec::with_capacity(image.pixels.len() * 4);
+    for &px in &image.pixels {
+        let a = ((px >> 24) & 0xff) as u8;
+        let r = ((px >> 16) & 0xff) as u8;
+        let g = ((px >> 8) & 0xff) as u8;
+        let b = (px & 0xff) as u8;
+        if a == 255 {
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        } else if a == 0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let unpremul = |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+            rgba.extend_from_slice(&[unpremul(r), unpremul(g), unpremul(b), a]);
+        }
+    }
+    let longest = src_w.max(src_h);
+    let (dst_w, dst_h, out_rgba) = if longest > MAX_IMAGE_EDGE {
+        let (nw, nh) = scaled_dimensions(src_w, src_h, MAX_IMAGE_EDGE);
+        let scaled = downscale_rgba_bilinear(&rgba, src_w, src_h, nw, nh);
+        (nw, nh, scaled)
+    } else {
+        (src_w, src_h, rgba)
+    };
+    let mut encoded = encode_rgba_png_with(&out_rgba, dst_w, dst_h, png::Compression::Fast)?;
+    if encoded.len() > CAPTURE_IMAGE_CAP {
+        encoded = encode_rgba_png_with(&out_rgba, dst_w, dst_h, png::Compression::Balanced)?;
+    }
+    if encoded.len() > CAPTURE_IMAGE_CAP {
+        return Err("capture PNG exceeds size limit".to_string());
+    }
+    Ok((encoded, dst_w, dst_h))
+}
+
 fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    encode_rgba_png_with(rgba, width, height, png::Compression::Fast)
+}
+
+fn encode_rgba_png_with(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    compression: png::Compression,
+) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut out, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        // Fast compression keeps main-thread PNG re-encoding quick for large downscaled images.
-        encoder.set_compression(png::Compression::Fast);
+        encoder.set_compression(compression);
         let mut writer = encoder
             .write_header()
             .map_err(|err| format!("failed to encode PNG header: {err}"))?;
@@ -1303,20 +1687,33 @@ mod tests {
     #[test]
     fn share_once_is_consumed_while_allowance_persists_and_respects_consumer() {
         let mut shares = Shares::default();
-        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard));
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
 
-        shares.once.insert(("t-1".into(), ShareTarget::Clipboard), 1);
+        shares.once.insert(("t-1".into(), ShareTarget::Clipboard, None), 1);
         // Wrong consumer connection cannot consume or authorize another peer's grant.
-        assert!(!shares.is_authorized(2, "t-1", &ShareTarget::Clipboard));
-        assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard));
-        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard));
-        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard));
+        assert!(!shares.is_authorized(2, "t-1", &ShareTarget::Clipboard, None));
+        assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard, None));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
+
+        // Token-bound one-shot grants cannot be consumed without the matching token.
+        shares
+            .once
+            .insert(("t-1".into(), ShareTarget::Clipboard, Some("req-a".into())), 1);
+        shares
+            .once
+            .insert(("t-1".into(), ShareTarget::Clipboard, Some("req-b".into())), 1);
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, Some("req-wrong")));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, Some("req-a")));
+        assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, Some("req-a")));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, Some("req-b")));
 
         shares.allowances.insert(("t-1".into(), ShareTarget::Clipboard), 1);
-        assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard));
-        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard));
-        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard));
-        assert!(!shares.authorize(1, "t-2", &ShareTarget::Clipboard));
+        assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard, None));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
+        assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, Some("any-tok")));
+        assert!(!shares.authorize(1, "t-2", &ShareTarget::Clipboard, None));
     }
 
     #[test]

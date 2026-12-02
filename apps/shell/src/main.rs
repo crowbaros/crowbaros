@@ -97,12 +97,30 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
                 let locked = s.locked;
                 let lock_changes = lock::lock_screen_changes(&s, model.read(cx).lock.is_some());
-                model.update(cx, |m, _| m.snapshot = s);
+                let effects = model.update(cx, |m, _| {
+                    m.snapshot = s.clone();
+                    let displays = m.displays.clone();
+                    m.agent
+                        .handle_intent(AgentIntent::DesktopSnapshot { snapshot: s, displays })
+                });
+                let _ = drawer::apply_effects_from_app(model, effects, cx);
                 if lock_changes {
                     lock::set_lock_screen(model, locked, cx);
                 }
                 drawer::sync_mark_overlay(model, cx);
                 refresh = true;
+            }
+            Event::Displays(displays) => {
+                if model.read(cx).displays == displays {
+                    continue;
+                }
+                let effects = model.update(cx, |m, _| {
+                    m.displays = displays.clone();
+                    m.agent.handle_intent(AgentIntent::DisplaysChanged(displays))
+                });
+                if drawer::apply_effects_from_app(model, effects, cx) {
+                    refresh = true;
+                }
             }
             Event::Lock(locked) => {
                 if drawer::reconcile_drawer_window(model, cx) {
@@ -154,12 +172,16 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::ShareGrantFailed {
                 thread,
                 request,
+                kind,
+                target,
                 message,
             } => {
                 let effects = model.update(cx, |m, _| {
                     m.agent.handle_intent(AgentIntent::ShareGrantFailed {
                         thread,
                         request,
+                        kind,
+                        target,
                         message,
                     })
                 });
@@ -327,6 +349,7 @@ fn main() -> anyhow::Result<()> {
             let _ = watcher.send(Event::SharesChanged(allowances));
         }
         let mut last = None;
+        let mut last_displays: Option<Vec<String>> = None;
         loop {
             let snapshot = match watcher_compositor.snapshot() {
                 Ok(snapshot) => snapshot,
@@ -336,9 +359,19 @@ fn main() -> anyhow::Result<()> {
                 }
                 Err(_) => compositor::Snapshot::default(),
             };
-            if last.as_ref() != Some(&snapshot) {
+            let snapshot_changed = last.as_ref() != Some(&snapshot);
+            if snapshot_changed {
                 last = Some(snapshot.clone());
                 if watcher.send(Event::Snapshot(snapshot)).is_err() {
+                    break;
+                }
+            }
+            if (snapshot_changed || last_displays.is_none())
+                && let Some(displays) = watcher_compositor.display_names()
+                && last_displays.as_ref() != Some(&displays)
+            {
+                last_displays = Some(displays.clone());
+                if watcher.send(Event::Displays(displays)).is_err() {
                     break;
                 }
             }

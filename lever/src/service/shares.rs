@@ -3,21 +3,22 @@
 //! (ADR 0044).
 
 use super::Service;
-use super::turns::ShareActState;
+use super::turns::{ShareActState, ShareAuditMatch};
 use super::wire::{
     Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, share_request_event_json, to_wire,
     unix_now,
 };
-use crate::fulcrum::{self, ClipboardPayload, FulcrumError, SelectionPayload};
+use crate::fulcrum::{self, CapturePayload, ClipboardPayload, FulcrumError, SelectionPayload};
 use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::mcp;
 use crate::sys;
 use crowbar_ipc::protocol::{McpImageBlock, Reply as WireReply, SendShare, ShareAudit, ShareRequestWire};
 use serde_json::{Value, json};
-use std::fs::OpenOptions;
+use std::ffi::{CStr, CString, OsStr};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -29,21 +30,38 @@ pub(super) const SHARE_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// One volatile capture file tracked for TTL expiry, thread cleanup, and exit cleanup.
 pub(super) struct CaptureEntry {
-    pub(super) path: PathBuf,
+    pub(super) runtime_root: PathBuf,
+    pub(super) filename: String,
     pub(super) created_at: Instant,
 }
 
-/// An MCP `read_clipboard` / `read_selection` call paused while waiting for
-/// the person to answer an inline Share card in the drawer.
+/// An MCP `read_clipboard`, `read_selection`, `capture_window`, or
+/// `capture_display` call paused while waiting for the person to answer an
+/// inline Share card in the drawer.
 pub(super) struct WaitingShare {
     pub(super) id: String,
     pub(super) peer_id: u64,
     pub(super) thread_id: String,
     pub(super) turn: u64,
     pub(super) kind: String,
+    pub(super) target: Option<String>,
     pub(super) tool: String,
     pub(super) record: ShareRequestWire,
     pub(super) created_at: Instant,
+}
+
+/// An attached PNG image (clipboard image, window capture, or display capture)
+/// held strictly in memory until prompt dispatch (never persisted to SQLite).
+#[derive(Clone)]
+pub(super) struct AttachedShareImage {
+    pub(super) kind: String,
+    pub(super) target: Option<String>,
+    pub(super) app_id: Option<String>,
+    pub(super) title: Option<String>,
+    pub(super) width: Option<u32>,
+    pub(super) height: Option<u32>,
+    pub(super) scale: Option<u32>,
+    pub(super) image: PromptImage,
 }
 
 /// Share content fetched from Fulcrum once on send (in memory only — never
@@ -52,7 +70,7 @@ pub(super) struct WaitingShare {
 pub(super) struct AttachedSharePayload {
     pub(super) thread_id: String,
     pub(super) prompt: Option<String>,
-    pub(super) images: Vec<PromptImage>,
+    pub(super) images: Vec<AttachedShareImage>,
     pub(super) audits: Vec<ShareAudit>,
     pub(super) pending_alias: Option<String>,
 }
@@ -80,6 +98,27 @@ pub(super) fn parse_send_shares(value: &Value) -> Result<Vec<SendShare>, Request
                 &format!("Unsupported share scope {}.", share.scope),
             ));
         }
+        match share.kind.as_str() {
+            "clipboard" => {
+                if share.target.is_some() {
+                    return Err(error_outcome("invalid-request", "Clipboard shares take no target."));
+                }
+            }
+            "window" | "display" => {
+                if share.target.as_deref().is_none_or(|t| t.trim().is_empty()) {
+                    return Err(error_outcome(
+                        "invalid-request",
+                        &format!("{} shares require a non-empty target.", share.kind),
+                    ));
+                }
+            }
+            other => {
+                return Err(error_outcome(
+                    "invalid-request",
+                    &format!("Unsupported share kind {other}."),
+                ));
+            }
+        }
     }
     Ok(shares)
 }
@@ -96,6 +135,11 @@ fn format_mcp_clipboard(payload: ClipboardPayload, now: i64) -> (String, Option<
             ShareAudit {
                 kind: "clipboard".to_string(),
                 target: None,
+                title: None,
+                app_id: None,
+                width: None,
+                height: None,
+                scale: None,
                 mime: "empty".to_string(),
                 bytes: 0,
                 truncated: false,
@@ -119,6 +163,11 @@ fn format_mcp_clipboard(payload: ClipboardPayload, now: i64) -> (String, Option<
                 ShareAudit {
                     kind: "clipboard".to_string(),
                     target: None,
+                    title: None,
+                    app_id: None,
+                    width: None,
+                    height: None,
+                    scale: None,
                     mime,
                     bytes: bytes as u64,
                     truncated,
@@ -139,6 +188,11 @@ fn format_mcp_clipboard(payload: ClipboardPayload, now: i64) -> (String, Option<
             ShareAudit {
                 kind: "clipboard".to_string(),
                 target: None,
+                title: None,
+                app_id: None,
+                width: None,
+                height: None,
+                scale: None,
                 mime,
                 bytes: bytes as u64,
                 truncated: false,
@@ -155,6 +209,11 @@ fn format_mcp_selection(payload: SelectionPayload, now: i64) -> (String, ShareAu
             ShareAudit {
                 kind: "selection".to_string(),
                 target: None,
+                title: None,
+                app_id: None,
+                width: None,
+                height: None,
+                scale: None,
                 mime: "empty".to_string(),
                 bytes: 0,
                 truncated: false,
@@ -177,6 +236,11 @@ fn format_mcp_selection(payload: SelectionPayload, now: i64) -> (String, ShareAu
                 ShareAudit {
                     kind: "selection".to_string(),
                     target: None,
+                    title: None,
+                    app_id: None,
+                    width: None,
+                    height: None,
+                    scale: None,
                     mime,
                     bytes: bytes as u64,
                     truncated,
@@ -185,6 +249,37 @@ fn format_mcp_selection(payload: SelectionPayload, now: i64) -> (String, ShareAu
             )
         }
     }
+}
+
+fn format_mcp_capture(payload: CapturePayload, now: i64) -> (String, Option<McpImageBlock>, ShareAudit) {
+    let summary = fulcrum::format_capture_summary(fulcrum::CaptureMeta {
+        kind: &payload.kind,
+        target: Some(&payload.target),
+        app_id: payload.app_id.as_deref(),
+        title: payload.title.as_deref(),
+        width: Some(payload.width),
+        height: Some(payload.height),
+        scale: Some(payload.scale),
+    });
+    let text = format!("Captured {summary} ({} bytes).", payload.bytes);
+    let image = Some(McpImageBlock {
+        data: payload.data_base64,
+        mime_type: payload.mime.clone(),
+    });
+    let audit = ShareAudit {
+        kind: payload.kind,
+        target: Some(payload.target),
+        title: payload.title,
+        app_id: payload.app_id,
+        width: Some(payload.width),
+        height: Some(payload.height),
+        scale: Some(payload.scale),
+        mime: payload.mime,
+        bytes: payload.bytes as u64,
+        truncated: false,
+        timestamp: now,
+    };
+    (text, image, audit)
 }
 
 impl Service {
@@ -217,13 +312,14 @@ impl Service {
         Ok(())
     }
 
-    /// Fetches explicit clipboard/selection shares attached on `send` from
-    /// Fulcrum once, wrapping text in escaped untrusted-content fences and
-    /// returning only lightweight audit metadata for SQLite.
+    /// Fetches explicit clipboard/selection/window/display shares attached on
+    /// `send` from Fulcrum once, wrapping text in escaped untrusted-content
+    /// fences, holding images in memory only, and returning only lightweight
+    /// audit metadata for SQLite.
     ///
     /// Fails explicitly when the person attached a Share that Fulcrum cannot
-    /// satisfy (locked, not shared, timeout, or unavailable) rather than
-    /// silently sending the message without the attachment.
+    /// satisfy (locked, not shared, missing target, timeout, or unavailable)
+    /// rather than silently sending the message without the attachment.
     pub(super) fn fetch_attached_shares(
         &mut self,
         thread_id: &str,
@@ -234,108 +330,273 @@ impl Service {
             thread_id: thread_id.to_string(),
             ..Default::default()
         };
-        let Some(clip_share) = shares.iter().find(|s| s.kind == "clipboard") else {
+        if shares.is_empty() {
             return Ok(out);
-        };
-        let fulcrum_key = clip_share.share_thread.as_deref().unwrap_or(thread_id).to_string();
-        if clip_share.scope == "allowance"
-            && let Some(alias) = clip_share.share_thread.as_deref()
-            && alias != thread_id
-        {
-            out.pending_alias = Some(alias.to_string());
         }
-        let Some(client) = self.fulcrum.as_mut() else {
+        if self.fulcrum.is_none() {
             return Err(error_outcome(
                 "share-failed",
-                "Could not share the clipboard: Fulcrum is not connected.",
+                "Could not read the attached share: Fulcrum is not connected.",
             ));
-        };
-        let read = match client.read_clipboard(&fulcrum_key, true, fulcrum::SHARE_READ_TIMEOUT) {
-            Ok(read) => read,
-            Err(FulcrumError::Locked) => {
-                return Err(error_outcome(
-                    "locked",
-                    "The desktop is locked; the clipboard cannot be shared right now.",
-                ));
-            }
-            Err(FulcrumError::NotShared) => {
-                return Err(error_outcome(
-                    "not-shared",
-                    "Fulcrum has no active clipboard share for this message.",
-                ));
-            }
-            Err(FulcrumError::Unavailable(msg)) => {
-                return Err(error_outcome(
-                    "share-failed",
-                    &format!("Could not read the shared clipboard: {msg}"),
-                ));
-            }
-        };
+        }
         let now = unix_now();
         let mut blocks = Vec::new();
-        match read.clipboard {
-            ClipboardPayload::Empty => {
-                out.audits.push(ShareAudit {
-                    kind: "clipboard".to_string(),
-                    target: None,
-                    mime: "empty".to_string(),
-                    bytes: 0,
-                    truncated: false,
-                    timestamp: now,
-                });
+        for share in shares {
+            let fulcrum_key = share.share_thread.as_deref().unwrap_or(thread_id).to_string();
+            if share.scope == "allowance"
+                && out.pending_alias.is_none()
+                && let Some(alias) = share.share_thread.as_deref()
+                && alias != thread_id
+            {
+                out.pending_alias = Some(alias.to_string());
             }
-            ClipboardPayload::Text {
-                mime,
-                text,
-                bytes,
-                truncated,
-            } => {
-                blocks.push(fulcrum::format_shared_clipboard_text(&text, truncated));
-                out.audits.push(ShareAudit {
-                    kind: "clipboard".to_string(),
-                    target: None,
-                    mime,
-                    bytes: bytes as u64,
-                    truncated,
-                    timestamp: now,
-                });
+            let client = self.fulcrum.as_mut().expect("checked above");
+            let once_token = (share.scope == "once").then_some(share.token.as_deref()).flatten();
+            match share.kind.as_str() {
+                "clipboard" => {
+                    let read = match client.read_clipboard(&fulcrum_key, true, once_token, fulcrum::SHARE_READ_TIMEOUT)
+                    {
+                        Ok(read) => read,
+                        Err(FulcrumError::Locked) => {
+                            return Err(error_outcome(
+                                "locked",
+                                "The desktop is locked; the clipboard cannot be shared right now.",
+                            ));
+                        }
+                        Err(FulcrumError::NotShared) => {
+                            return Err(error_outcome(
+                                "not-shared",
+                                "Fulcrum has no active clipboard share for this message.",
+                            ));
+                        }
+                        Err(FulcrumError::NotFound(msg))
+                        | Err(FulcrumError::NotVisible(msg))
+                        | Err(FulcrumError::Unavailable(msg)) => {
+                            return Err(error_outcome(
+                                "share-failed",
+                                &format!("Could not read the shared clipboard: {msg}"),
+                            ));
+                        }
+                    };
+                    match read.clipboard {
+                        ClipboardPayload::Empty => {
+                            out.audits.push(ShareAudit {
+                                kind: "clipboard".to_string(),
+                                target: None,
+                                title: None,
+                                app_id: None,
+                                width: None,
+                                height: None,
+                                scale: None,
+                                mime: "empty".to_string(),
+                                bytes: 0,
+                                truncated: false,
+                                timestamp: now,
+                            });
+                        }
+                        ClipboardPayload::Text {
+                            mime,
+                            text,
+                            bytes,
+                            truncated,
+                        } => {
+                            blocks.push(fulcrum::format_shared_clipboard_text(&text, truncated));
+                            out.audits.push(ShareAudit {
+                                kind: "clipboard".to_string(),
+                                target: None,
+                                title: None,
+                                app_id: None,
+                                width: None,
+                                height: None,
+                                scale: None,
+                                mime,
+                                bytes: bytes as u64,
+                                truncated,
+                                timestamp: now,
+                            });
+                        }
+                        ClipboardPayload::Image {
+                            mime,
+                            data_base64,
+                            bytes,
+                        } => {
+                            out.images.push(AttachedShareImage {
+                                kind: "clipboard".to_string(),
+                                target: None,
+                                app_id: None,
+                                title: None,
+                                width: None,
+                                height: None,
+                                scale: None,
+                                image: PromptImage {
+                                    mime_type: mime.clone(),
+                                    data_base64,
+                                },
+                            });
+                            out.audits.push(ShareAudit {
+                                kind: "clipboard".to_string(),
+                                target: None,
+                                title: None,
+                                app_id: None,
+                                width: None,
+                                height: None,
+                                scale: None,
+                                mime,
+                                bytes: bytes as u64,
+                                truncated: false,
+                                timestamp: now,
+                            });
+                        }
+                    }
+                    if let Some(SelectionPayload::Text {
+                        mime,
+                        text,
+                        bytes,
+                        truncated,
+                    }) = read.selection
+                        && !text.is_empty()
+                    {
+                        blocks.push(fulcrum::format_shared_selection_text(&text, truncated));
+                        out.audits.push(ShareAudit {
+                            kind: "selection".to_string(),
+                            target: None,
+                            title: None,
+                            app_id: None,
+                            width: None,
+                            height: None,
+                            scale: None,
+                            mime,
+                            bytes: bytes as u64,
+                            truncated,
+                            timestamp: now,
+                        });
+                    }
+                }
+                "window" => {
+                    let target = share.target.as_deref().unwrap_or("");
+                    let cap = match client.capture_window(&fulcrum_key, target, once_token, fulcrum::SHARE_READ_TIMEOUT)
+                    {
+                        Ok(cap) => cap,
+                        Err(FulcrumError::Locked) => {
+                            return Err(error_outcome(
+                                "locked",
+                                "The desktop is locked; windows cannot be captured right now.",
+                            ));
+                        }
+                        Err(FulcrumError::NotShared) => {
+                            return Err(error_outcome(
+                                "not-shared",
+                                "Fulcrum has no active share for that window.",
+                            ));
+                        }
+                        Err(FulcrumError::NotFound(_)) => {
+                            return Err(error_outcome("share-failed", "The shared window is no longer open."));
+                        }
+                        Err(FulcrumError::NotVisible(_)) => {
+                            return Err(error_outcome(
+                                "share-failed",
+                                "That window is on another workspace; switch to its workspace to capture it.",
+                            ));
+                        }
+                        Err(FulcrumError::Unavailable(msg)) => {
+                            return Err(error_outcome(
+                                "share-failed",
+                                &format!("Could not capture the shared window: {msg}"),
+                            ));
+                        }
+                    };
+                    out.images.push(AttachedShareImage {
+                        kind: "window".to_string(),
+                        target: Some(cap.target.clone()),
+                        app_id: cap.app_id.clone(),
+                        title: cap.title.clone(),
+                        width: Some(cap.width),
+                        height: Some(cap.height),
+                        scale: Some(cap.scale),
+                        image: PromptImage {
+                            mime_type: cap.mime.clone(),
+                            data_base64: cap.data_base64,
+                        },
+                    });
+                    out.audits.push(ShareAudit {
+                        kind: "window".to_string(),
+                        target: Some(cap.target),
+                        title: cap.title,
+                        app_id: cap.app_id,
+                        width: Some(cap.width),
+                        height: Some(cap.height),
+                        scale: Some(cap.scale),
+                        mime: cap.mime,
+                        bytes: cap.bytes as u64,
+                        truncated: false,
+                        timestamp: now,
+                    });
+                }
+                "display" => {
+                    let target = share.target.as_deref().unwrap_or("");
+                    let cap =
+                        match client.capture_display(&fulcrum_key, target, once_token, fulcrum::SHARE_READ_TIMEOUT) {
+                            Ok(cap) => cap,
+                            Err(FulcrumError::Locked) => {
+                                return Err(error_outcome(
+                                    "locked",
+                                    "The desktop is locked; displays cannot be captured right now.",
+                                ));
+                            }
+                            Err(FulcrumError::NotShared) => {
+                                return Err(error_outcome(
+                                    "not-shared",
+                                    "Fulcrum has no active share for that display.",
+                                ));
+                            }
+                            Err(FulcrumError::NotFound(_)) => {
+                                return Err(error_outcome(
+                                    "share-failed",
+                                    "The shared display is no longer connected.",
+                                ));
+                            }
+                            Err(FulcrumError::NotVisible(_)) => {
+                                return Err(error_outcome(
+                                    "share-failed",
+                                    "The shared display is not currently visible.",
+                                ));
+                            }
+                            Err(FulcrumError::Unavailable(msg)) => {
+                                return Err(error_outcome(
+                                    "share-failed",
+                                    &format!("Could not capture the shared display: {msg}"),
+                                ));
+                            }
+                        };
+                    out.images.push(AttachedShareImage {
+                        kind: "display".to_string(),
+                        target: Some(cap.target.clone()),
+                        app_id: None,
+                        title: None,
+                        width: Some(cap.width),
+                        height: Some(cap.height),
+                        scale: Some(cap.scale),
+                        image: PromptImage {
+                            mime_type: cap.mime.clone(),
+                            data_base64: cap.data_base64,
+                        },
+                    });
+                    out.audits.push(ShareAudit {
+                        kind: "display".to_string(),
+                        target: Some(cap.target),
+                        title: None,
+                        app_id: None,
+                        width: Some(cap.width),
+                        height: Some(cap.height),
+                        scale: Some(cap.scale),
+                        mime: cap.mime,
+                        bytes: cap.bytes as u64,
+                        truncated: false,
+                        timestamp: now,
+                    });
+                }
+                _ => {}
             }
-            ClipboardPayload::Image {
-                mime,
-                data_base64,
-                bytes,
-            } => {
-                out.images.push(PromptImage {
-                    mime_type: mime.clone(),
-                    data_base64,
-                });
-                out.audits.push(ShareAudit {
-                    kind: "clipboard".to_string(),
-                    target: None,
-                    mime,
-                    bytes: bytes as u64,
-                    truncated: false,
-                    timestamp: now,
-                });
-            }
-        }
-        if let Some(SelectionPayload::Text {
-            mime,
-            text,
-            bytes,
-            truncated,
-        }) = read.selection
-            && !text.is_empty()
-        {
-            blocks.push(fulcrum::format_shared_selection_text(&text, truncated));
-            out.audits.push(ShareAudit {
-                kind: "selection".to_string(),
-                target: None,
-                mime,
-                bytes: bytes as u64,
-                truncated,
-                timestamp: now,
-            });
         }
         if !blocks.is_empty() {
             out.prompt = Some(blocks.join("\n\n"));
@@ -343,44 +604,86 @@ impl Service {
         Ok(out)
     }
 
-    /// Resolves fetched clipboard images at prompt-dispatch time (once the
-    /// harness has reported its `prompt_capabilities.image`): passes native
-    /// `PromptImage` blocks when supported, or writes `0600` volatile PNG
-    /// captures under `$XDG_RUNTIME_DIR/crowbar-lever/captures/` otherwise.
+    /// Resolves fetched share images (clipboard PNGs, window captures, display
+    /// captures) at prompt-dispatch time once the harness has reported its
+    /// `prompt_capabilities.image`: passes native `PromptImage` blocks when
+    /// supported (with a brief metadata caption for window/display captures),
+    /// or writes `0600` volatile PNG captures under
+    /// `$XDG_RUNTIME_DIR/crowbar-lever/captures/` otherwise.
     ///
-    /// If volatile storage fails, removes the undelivered image audit so
-    /// recorded metadata never claims an image was shared when it was not.
+    /// If volatile storage fails for an image, removes that undelivered image's
+    /// audit so recorded metadata never claims an image was shared when it was
+    /// not.
     pub(super) fn resolve_share_images(
         &mut self,
         thread_id: &str,
-        images: Vec<PromptImage>,
+        images: Vec<AttachedShareImage>,
         audits: &mut Vec<ShareAudit>,
     ) -> (Vec<PromptImage>, Vec<String>) {
         if images.is_empty() {
             return (Vec::new(), Vec::new());
+        }
+        // Never write volatile fallback PNGs or deliver buffered images after
+        // a thread has been archived or deleted.
+        if self.store.is_thread_archived(thread_id).unwrap_or(true) {
+            audits.retain(|a| !a.mime.starts_with("image/"));
+            return (Vec::new(), Vec::new());
+        }
+        // Record fingerprints for every delivered image so an act echoing its
+        // base64 payload later in the turn is always redacted before SQLite.
+        for img in &images {
+            self.turns
+                .record_turn_share_fingerprint(thread_id, &img.kind, &img.image.data_base64);
         }
         let supports_images = self
             .harness
             .as_ref()
             .is_some_and(|h| h.capabilities().supports_prompt_images);
         if supports_images {
-            return (images, Vec::new());
+            let mut prompt_images = Vec::with_capacity(images.len());
+            let mut captions = Vec::new();
+            for img in images {
+                if img.kind != "clipboard" {
+                    captions.push(fulcrum::format_shared_capture_caption(fulcrum::CaptureMeta {
+                        kind: &img.kind,
+                        target: img.target.as_deref(),
+                        app_id: img.app_id.as_deref(),
+                        title: img.title.as_deref(),
+                        width: img.width,
+                        height: img.height,
+                        scale: img.scale,
+                    }));
+                }
+                prompt_images.push(img.image);
+            }
+            return (prompt_images, captions);
         }
         let mut fallback_blocks = Vec::new();
-        let mut any_failed = false;
         for img in images {
-            if let Some(path) = self.write_volatile_capture(thread_id, &img.data_base64) {
-                fallback_blocks.push(fulcrum::format_shared_clipboard_image_path(&path));
+            if let Some(path) = self.write_volatile_capture(thread_id, &img.image.data_base64) {
+                fallback_blocks.push(fulcrum::format_shared_capture_image_path(
+                    fulcrum::CaptureMeta {
+                        kind: &img.kind,
+                        target: img.target.as_deref(),
+                        app_id: img.app_id.as_deref(),
+                        title: img.title.as_deref(),
+                        width: img.width,
+                        height: img.height,
+                        scale: img.scale,
+                    },
+                    &path,
+                ));
             } else {
-                any_failed = true;
+                audits.retain(|a| !(a.kind == img.kind && a.target == img.target && a.mime.starts_with("image/")));
+                let what = match img.kind.as_str() {
+                    "window" => "window capture",
+                    "display" => "display capture",
+                    _ => "clipboard image",
+                };
+                fallback_blocks.push(format!(
+                    "[Note: the attached {what} could not be written to volatile capture storage and was not delivered.]"
+                ));
             }
-        }
-        if any_failed {
-            audits.retain(|a| !(a.kind == "clipboard" && a.mime.starts_with("image/")));
-            fallback_blocks.push(
-                "[Note: the attached clipboard image could not be written to volatile capture storage and was not delivered.]"
-                    .to_string(),
-            );
         }
         (Vec::new(), fallback_blocks)
     }
@@ -389,6 +692,8 @@ impl Service {
         &mut self,
         thread_id: &str,
         tool: &str,
+        target: Option<&str>,
+        token: Option<&str>,
     ) -> Result<(String, Option<McpImageBlock>, ShareAudit), FulcrumError> {
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
         let Some(client) = self.fulcrum.as_mut() else {
@@ -397,56 +702,117 @@ impl Service {
         let now = unix_now();
         match tool {
             mcp::TOOL_READ_CLIPBOARD => {
-                let res = match client.read_clipboard(thread_id, false, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => {
-                        // Direct lookup succeeded (bind_share finished); prune any stale alias.
-                        self.turns.pending_share_aliases.remove(thread_id);
-                        Ok(ok)
-                    }
+                let res = match client.read_clipboard(thread_id, false, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => Ok(ok),
                     Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.read_clipboard(alias.as_deref().unwrap(), false, fulcrum::SHARE_READ_TIMEOUT)
+                        client.read_clipboard(alias.as_deref().unwrap(), false, token, fulcrum::SHARE_READ_TIMEOUT)
                     }
                     other => other,
                 }?;
                 Ok(format_mcp_clipboard(res.clipboard, now))
             }
             mcp::TOOL_READ_SELECTION => {
-                let res = match client.read_selection(thread_id, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => {
-                        self.turns.pending_share_aliases.remove(thread_id);
-                        Ok(ok)
-                    }
+                let res = match client.read_selection(thread_id, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => Ok(ok),
                     Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.read_selection(alias.as_deref().unwrap(), fulcrum::SHARE_READ_TIMEOUT)
+                        client.read_selection(alias.as_deref().unwrap(), token, fulcrum::SHARE_READ_TIMEOUT)
                     }
                     other => other,
                 }?;
                 let (text, audit) = format_mcp_selection(res, now);
                 Ok((text, None, audit))
             }
+            mcp::TOOL_CAPTURE_WINDOW => {
+                let id = target.ok_or_else(|| FulcrumError::Unavailable("Missing window ID.".to_string()))?;
+                let res = match client.capture_window(thread_id, id, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => Ok(ok),
+                    Err(FulcrumError::NotShared) if alias.is_some() => {
+                        client.capture_window(alias.as_deref().unwrap(), id, token, fulcrum::SHARE_READ_TIMEOUT)
+                    }
+                    other => other,
+                }?;
+                Ok(format_mcp_capture(res, now))
+            }
+            mcp::TOOL_CAPTURE_DISPLAY => {
+                let name = target.ok_or_else(|| FulcrumError::Unavailable("Missing display name.".to_string()))?;
+                let res = match client.capture_display(thread_id, name, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => Ok(ok),
+                    Err(FulcrumError::NotShared) if alias.is_some() => {
+                        client.capture_display(alias.as_deref().unwrap(), name, token, fulcrum::SHARE_READ_TIMEOUT)
+                    }
+                    other => other,
+                }?;
+                Ok(format_mcp_capture(res, now))
+            }
             other => Err(FulcrumError::Unavailable(format!("Unknown share tool: {other}"))),
         }
     }
 
-    /// Handles MCP `read_clipboard` and `read_selection` tool calls.
-    /// When Fulcrum reports `NotShared` and a drawer surface is attached,
-    /// pauses the tool call and emits an inline `share-request` card.
+    fn resolve_share_request_label(&mut self, thread_id: &str, kind: &str, target: Option<&str>) -> Option<String> {
+        let target = target?;
+        match kind {
+            "display" => Some(target.to_string()),
+            "window" => {
+                let norm_target = normalize_window_id(target);
+                let cached = self
+                    .turns
+                    .latest_desktop_context_for_thread(thread_id)
+                    .and_then(|s| s.windows.iter().find(|w| normalize_window_id(&w.id) == norm_target))
+                    .cloned();
+                let win = cached.or_else(|| {
+                    self.fulcrum
+                        .as_mut()
+                        .and_then(|client| client.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT))
+                        .and_then(|s| {
+                            s.windows
+                                .into_iter()
+                                .find(|w| normalize_window_id(&w.id) == norm_target)
+                        })
+                });
+                if let Some(win) = win {
+                    let app = short_app_label(&win.app_id);
+                    let title = win.title.trim();
+                    if !app.is_empty() && !title.is_empty() && !title.eq_ignore_ascii_case(app) {
+                        return Some(format!("{app} — {title}"));
+                    }
+                    if !title.is_empty() {
+                        return Some(title.to_string());
+                    }
+                    if !app.is_empty() {
+                        return Some(app.to_string());
+                    }
+                }
+                Some(target.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Handles MCP `read_clipboard`, `read_selection`, `capture_window`, and
+    /// `capture_display` tool calls. When Fulcrum reports `NotShared` and a
+    /// drawer surface is attached, pauses the tool call and emits an inline
+    /// `share-request` card.
     pub(super) fn handle_mcp_share_tool(
         &mut self,
         peer_id: u64,
         thread_id: &str,
         turn: u64,
         tool: &str,
+        target: Option<String>,
     ) -> RequestOutcome {
-        let kind = if tool == mcp::TOOL_READ_SELECTION {
-            "selection"
-        } else {
-            "clipboard"
+        let kind = match tool {
+            mcp::TOOL_READ_SELECTION => "selection",
+            mcp::TOOL_CAPTURE_WINDOW => "window",
+            mcp::TOOL_CAPTURE_DISPLAY => "display",
+            _ => "clipboard",
         };
-        match self.read_share_from_fulcrum(thread_id, tool) {
+        match self.read_share_from_fulcrum(thread_id, tool, target.as_deref(), None) {
             Ok((text, image, audit)) => {
-                let payload_hint = (audit.mime != "empty" && image.is_none()).then_some(text.as_str());
-                self.turns.record_share_audit(thread_id, kind, audit, payload_hint);
+                let payload_hint = (audit.mime != "empty" && (image.is_none() || matches!(kind, "window" | "display")))
+                    .then_some(text.as_str());
+                let extra_payload = image.as_ref().map(|img| img.data.as_str());
+                self.turns
+                    .record_share_audit(thread_id, kind, audit, payload_hint, extra_payload);
                 RequestOutcome {
                     reply: Some(mcp_result_json(true, text, image)),
                     subscribe: None,
@@ -454,35 +820,33 @@ impl Service {
                 }
             }
             Err(FulcrumError::Locked) => RequestOutcome {
-                reply: Some(mcp_result_json(
-                    false,
-                    "The desktop is locked; clipboard and primary selection cannot be read while locked.".to_string(),
-                    None,
-                )),
+                reply: Some(mcp_result_json(false, share_locked_message(kind).to_string(), None)),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            },
+            Err(FulcrumError::NotFound(msg)) | Err(FulcrumError::NotVisible(msg)) => RequestOutcome {
+                reply: Some(mcp_result_json(false, msg, None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             },
             Err(FulcrumError::Unavailable(msg)) => RequestOutcome {
-                reply: Some(mcp_result_json(
-                    false,
-                    format!("Clipboard is not available right now: {msg}"),
-                    None,
-                )),
+                reply: Some(mcp_result_json(false, share_unavailable_message(kind, &msg), None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             },
             Err(FulcrumError::NotShared) => {
                 if self.surface_peers.is_empty() {
-                    let what = if kind == "selection" {
-                        "primary selection"
-                    } else {
-                        "clipboard"
+                    let what = share_kind_noun(kind);
+                    let ask_what = match kind {
+                        "window" => "share that window",
+                        "display" => "share that display",
+                        _ => "share the clipboard",
                     };
                     return RequestOutcome {
                         reply: Some(mcp_result_json(
                             false,
                             format!(
-                                "The {what} is not shared with this thread and no Agent's surface is attached. Ask the person to open the Agent's surface and share the clipboard."
+                                "The {what} is not shared with this thread and no Agent's surface is attached. Ask the person to open the Agent's surface and {ask_what}."
                             ),
                             None,
                         )),
@@ -490,11 +854,13 @@ impl Service {
                         broadcasts: Vec::new(),
                     };
                 }
+                let label = self.resolve_share_request_label(thread_id, kind, target.as_deref());
                 let id = format!("sh-{}", sys::random_hex(6));
                 let record = ShareRequestWire {
                     id: id.clone(),
                     kind: kind.to_string(),
-                    target: None,
+                    target: target.clone(),
+                    label,
                     state: "waiting".to_string(),
                     answer: None,
                 };
@@ -506,6 +872,7 @@ impl Service {
                         thread_id: thread_id.to_string(),
                         turn,
                         kind: kind.to_string(),
+                        target,
                         tool: tool.to_string(),
                         record: record.clone(),
                         created_at: Instant::now(),
@@ -541,23 +908,19 @@ impl Service {
                 request_id,
             );
         }
-        let Some((tool, kind, turn)) = self
+        let Some((tool, kind, target, turn)) = self
             .turns
             .waiting_shares
             .get(request_id)
             .filter(|w| w.thread_id == thread_id)
-            .map(|w| (w.tool.clone(), w.kind.clone(), w.turn))
+            .map(|w| (w.tool.clone(), w.kind.clone(), w.target.clone(), w.turn))
         else {
             return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
         };
 
         if answer == "no" {
             let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
-            let what = if kind == "selection" {
-                "primary selection"
-            } else {
-                "clipboard"
-            };
+            let what = share_kind_noun(&kind);
             self.pending_peer_replies.push(PeerReply {
                 peer_id: waiting.peer_id,
                 message: mcp_result_json(false, format!("The person chose not to share the {what}."), None),
@@ -580,11 +943,25 @@ impl Service {
         // Verify the grant against Fulcrum before completing the paused MCP call:
         // Fulcrum's trust boundary remains authoritative even if a client calls
         // `answer-share` without a human-verified grant on the shell socket.
-        match self.read_share_from_fulcrum(thread_id, &tool) {
+        // For one-shot answers, try the request-bound token first and fall back
+        // to an untokened grant for older callers.
+        let read_result = if answer == "once" {
+            match self.read_share_from_fulcrum(thread_id, &tool, target.as_deref(), Some(request_id)) {
+                Err(FulcrumError::NotShared) => self.read_share_from_fulcrum(thread_id, &tool, target.as_deref(), None),
+                other => other,
+            }
+        } else {
+            self.read_share_from_fulcrum(thread_id, &tool, target.as_deref(), None)
+        };
+        match read_result {
             Ok((text, image, audit)) => {
                 let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
-                let payload_hint = (audit.mime != "empty" && image.is_none()).then_some(text.as_str());
-                self.turns.record_share_audit(thread_id, &kind, audit, payload_hint);
+                let payload_hint = (audit.mime != "empty"
+                    && (image.is_none() || matches!(kind.as_str(), "window" | "display")))
+                .then_some(text.as_str());
+                let extra_payload = image.as_ref().map(|img| img.data.as_str());
+                self.turns
+                    .record_share_audit(thread_id, &kind, audit, payload_hint, extra_payload);
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result_json(true, text, image),
@@ -608,16 +985,27 @@ impl Service {
                 "Fulcrum has no active share for this thread; approve it in the Agent's surface first.",
                 request_id,
             ),
+            Err(FulcrumError::NotFound(msg)) | Err(FulcrumError::NotVisible(msg)) => {
+                let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
+                self.pending_peer_replies.push(PeerReply {
+                    peer_id: waiting.peer_id,
+                    message: mcp_result_json(false, msg.clone(), None),
+                    subscribe: None,
+                });
+                let mut record = waiting.record;
+                record.state = "withdrawn".to_string();
+                let mut outcome = error_outcome_for_request("not-found", &msg, request_id);
+                outcome.broadcasts.push(Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: share_request_event_json(thread_id, turn, &record),
+                });
+                outcome
+            }
             Err(FulcrumError::Locked) => {
                 let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(
-                        false,
-                        "The desktop is locked; clipboard and primary selection cannot be read while locked."
-                            .to_string(),
-                        None,
-                    ),
+                    message: mcp_result_json(false, share_locked_message(&kind).to_string(), None),
                     subscribe: None,
                 });
                 let mut record = waiting.record;
@@ -633,7 +1021,7 @@ impl Service {
                 let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, format!("Clipboard is not available right now: {msg}"), None),
+                    message: mcp_result_json(false, share_unavailable_message(&kind, &msg), None),
                     subscribe: None,
                 });
                 let mut record = waiting.record;
@@ -715,7 +1103,7 @@ impl Service {
         self.capture_files.retain(|_, entries| {
             entries.retain(|entry| {
                 if entry.created_at.elapsed() >= ttl {
-                    let _ = std::fs::remove_file(&entry.path);
+                    remove_volatile_capture_entry(entry);
                     false
                 } else {
                     true
@@ -726,13 +1114,25 @@ impl Service {
     }
 
     /// Revokes a thread's Fulcrum shares and removes any volatile capture files
-    /// and queued in-memory share payloads when a thread is archived or deleted.
+    /// and buffered in-memory share payloads when a thread is archived or deleted.
     pub(super) fn cleanup_thread_shares(&mut self, thread_id: &str) {
         let alias = self.turns.pending_share_aliases.remove(thread_id);
         self.turns.clear_share_audits_for_thread(thread_id);
         self.turns
             .queued_shares
             .retain(|_, payload| payload.thread_id != thread_id);
+        if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+            active.share_prompt = None;
+            active.share_images.clear();
+            active.share_audits.clear();
+        }
+        for steer in &mut self.turns.pending_steers {
+            if steer.thread_id == thread_id {
+                steer.share_prompt = None;
+                steer.share_images.clear();
+                steer.pre_strip_shares.clear();
+            }
+        }
         if let Some(client) = self.fulcrum.as_mut() {
             client.revoke_thread_shares(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
             if let Some(alias) = alias {
@@ -741,7 +1141,7 @@ impl Service {
         }
         if let Some(entries) = self.capture_files.remove(thread_id) {
             for entry in entries {
-                let _ = std::fs::remove_file(entry.path);
+                remove_volatile_capture_entry(&entry);
             }
         }
     }
@@ -750,27 +1150,29 @@ impl Service {
     pub(super) fn cleanup_all_captures(&mut self) {
         for (_, entries) in self.capture_files.drain() {
             for entry in entries {
-                let _ = std::fs::remove_file(entry.path);
+                remove_volatile_capture_entry(&entry);
             }
         }
     }
 
     /// Writes a `0600` PNG file into volatile `$XDG_RUNTIME_DIR/crowbar-lever/captures/`
-    /// (falling back to a private `0700` UID-owned directory under `temp_dir` when
-    /// `XDG_RUNTIME_DIR` is unset) for harnesses that do not advertise native
-    /// `prompt_capabilities.image`.
+    /// (requiring an absolute, UID-owned, non-symlink `XDG_RUNTIME_DIR` — never
+    /// falling back to disk-backed `/tmp`) for harnesses that do not advertise
+    /// native `prompt_capabilities.image`.
     fn write_volatile_capture(&mut self, thread_id: &str, data_base64: &str) -> Option<PathBuf> {
+        let runtime_root = self
+            .capture_runtime_override
+            .as_deref()
+            .and_then(normalize_runtime_root)
+            .or_else(|| volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()))?;
         let bytes = fulcrum::decode_base64(data_base64)?;
-        let path = write_volatile_capture_bytes(
-            &volatile_capture_dirs(std::env::var_os("XDG_RUNTIME_DIR").as_deref()),
-            thread_id,
-            &bytes,
-        )?;
+        let (path, filename) = write_volatile_capture_bytes(&runtime_root, thread_id, &bytes)?;
         self.capture_files
             .entry(thread_id.to_string())
             .or_default()
             .push(CaptureEntry {
-                path: path.clone(),
+                runtime_root,
+                filename,
                 created_at: Instant::now(),
             });
         Some(path)
@@ -831,6 +1233,7 @@ impl Service {
             .and_then(fulcrum::share_tool_kind)
             .or_else(|| self.turns.share_act_calls.get(&call_key).map(|s| s.kind));
         let mut matched_audit = None;
+        let mut ambiguous_audit = false;
         let mut fingerprint_only_redaction = false;
         let detected = if let Some(kind) = title_or_prior_kind {
             // Even for a title-recognized Share act, match its own payload first
@@ -841,26 +1244,48 @@ impl Service {
                 .share_act_calls
                 .get(&call_key)
                 .is_none_or(|s| !s.audit_consumed && s.pending_audit.is_none());
-            if needs_audit
-                && let Some(d) = raw_detail
-                && let Some((_, audit)) = self
+            if needs_audit && let Some(d) = raw_detail {
+                match self
                     .turns
                     .take_matching_share_audit(thread_id, Some(kind), act_kind, true, d)
-            {
-                matched_audit = Some(audit);
+                {
+                    ShareAuditMatch::Matched(_, audit) => matched_audit = Some(audit),
+                    ShareAuditMatch::Ambiguous => ambiguous_audit = true,
+                    ShareAuditMatch::None => {}
+                }
             }
             Some(kind)
         } else if let Some(d) = raw_detail {
-            if let Some((kind, audit)) = self.turns.take_matching_share_audit(thread_id, None, act_kind, true, d) {
-                matched_audit = Some(audit);
-                Some(kind)
-            } else if let Some(kind) = self.turns.matches_turn_share_fingerprint(thread_id, d) {
-                // Retained turn-wide fingerprint match redacts raw detail
-                // without consuming a queued audit belonging to another read.
-                fingerprint_only_redaction = true;
-                Some(kind)
-            } else {
-                None
+            match self.turns.take_matching_share_audit(thread_id, None, act_kind, true, d) {
+                ShareAuditMatch::Matched(kind, audit) => {
+                    matched_audit = Some(audit);
+                    Some(kind)
+                }
+                ShareAuditMatch::Ambiguous => {
+                    ambiguous_audit = true;
+                    fingerprint_only_redaction = true;
+                    Some("window")
+                }
+                ShareAuditMatch::None => {
+                    if let Some(kind) = self.turns.matches_turn_share_fingerprint(thread_id, d) {
+                        // Retained turn-wide fingerprint match redacts raw detail
+                        // without consuming a queued audit belonging to another read.
+                        fingerprint_only_redaction = true;
+                        Some(kind)
+                    } else if crate::store::contains_base64_png_payload(d) {
+                        // Unconditional SQLite privacy guard: never persist echoed
+                        // base64 PNG payloads, even after audits have been consumed.
+                        if let Some((kind, audit)) = self.turns.take_pending_image_share_audit(thread_id) {
+                            matched_audit = Some(audit);
+                            Some(kind)
+                        } else {
+                            fingerprint_only_redaction = true;
+                            Some("window")
+                        }
+                    } else {
+                        None
+                    }
+                }
             }
         } else {
             None
@@ -891,11 +1316,15 @@ impl Service {
             kind,
             turn,
             pending_audit: None,
+            ambiguous_audit,
             audit_consumed: fingerprint_only_redaction,
         });
         entry.kind = kind;
         if let Some(audit) = matched_audit {
             entry.pending_audit = Some(audit);
+            entry.ambiguous_audit = false;
+        } else if ambiguous_audit {
+            entry.ambiguous_audit = true;
         }
         if entry.audit_consumed {
             // Preserve any already-saved `ShareAudit` row (or redact a
@@ -904,16 +1333,57 @@ impl Service {
         }
         if state == Some("done") {
             entry.audit_consumed = true;
-            let audit = entry
-                .pending_audit
-                .take()
-                .or_else(|| self.turns.take_share_audit(thread_id, kind));
+            let is_ambiguous = entry.ambiguous_audit;
+            let audit = entry.pending_audit.take().or_else(|| {
+                (!is_ambiguous)
+                    .then(|| self.turns.take_share_audit(thread_id, kind))
+                    .flatten()
+            });
             let detail = audit.and_then(|a| serde_json::to_string(&a).ok());
             (detail, true)
         } else {
             (None, true)
         }
     }
+}
+
+fn share_kind_noun(kind: &str) -> &'static str {
+    match kind {
+        "selection" => "primary selection",
+        "window" => "window",
+        "display" => "display",
+        _ => "clipboard",
+    }
+}
+
+fn share_locked_message(kind: &str) -> &'static str {
+    match kind {
+        "window" | "display" => "The desktop is locked; captures cannot be taken while locked.",
+        _ => "The desktop is locked; clipboard and primary selection cannot be read while locked.",
+    }
+}
+
+fn share_unavailable_message(kind: &str, msg: &str) -> String {
+    match kind {
+        "window" => format!("Window capture is not available right now: {msg}"),
+        "display" => format!("Display capture is not available right now: {msg}"),
+        _ => format!("Clipboard is not available right now: {msg}"),
+    }
+}
+
+fn short_app_label(app_id: &str) -> &str {
+    let trimmed = app_id.trim();
+    trimmed.rsplit('.').next().filter(|s| !s.is_empty()).unwrap_or(trimmed)
+}
+
+fn normalize_window_id(id: &str) -> String {
+    let trimmed = id.trim();
+    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
+        && let Ok(num) = u64::from_str_radix(hex, 16)
+    {
+        return format!("0x{num:x}");
+    }
+    trimmed.to_string()
 }
 
 fn is_placeholder_act_title(title: &str) -> bool {
@@ -924,96 +1394,197 @@ fn is_placeholder_act_title(title: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("mcp")
 }
 
-fn volatile_capture_dirs(xdg_runtime_dir: Option<&std::ffi::OsStr>) -> (PathBuf, PathBuf) {
-    let uid = sys::current_uid();
-    match xdg_runtime_dir.filter(|v| !v.is_empty()) {
-        Some(rt) => {
-            let root = PathBuf::from(rt).join("crowbar-lever");
-            let caps = root.join("captures");
-            (root, caps)
-        }
-        None => {
-            let root = std::env::temp_dir().join(format!("crowbar-lever-{uid}"));
-            let caps = root.join("captures");
-            (root, caps)
-        }
-    }
-}
-
-fn ensure_private_dir(target: &Path, uid: u32) -> Option<()> {
-    if let Ok(meta) = std::fs::symlink_metadata(target) {
-        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
-            return None;
-        }
-    } else {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(target)
-            .ok()?;
-    }
-    let meta = std::fs::symlink_metadata(target).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+/// Normalizes an absolute runtime root path by removing trailing `/` and `/.`
+/// components (rejecting `..` components) so `O_NOFOLLOW` on Linux never
+/// follows a symlinked directory when the path ends with `/` or `/.`.
+fn normalize_runtime_root(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
         return None;
     }
-    sys::chmod(target, 0o700).ok()?;
-    Some(())
+    let mut normalized = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::RootDir => normalized.push(comp.as_os_str()),
+            std::path::Component::Normal(part) => normalized.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    let bytes = normalized.as_os_str().as_bytes();
+    let mut end = bytes.len();
+    while end > 1 && bytes[end - 1] == b'/' {
+        end -= 1;
+    }
+    Some(PathBuf::from(OsStr::from_bytes(&bytes[..end])))
 }
 
-fn write_volatile_capture_bytes(dirs: &(PathBuf, PathBuf), thread_id: &str, bytes: &[u8]) -> Option<PathBuf> {
+/// Resolves the verified volatile runtime root from `XDG_RUNTIME_DIR`.
+/// Returns `None` when unset, empty, relative, or containing `..` so captures
+/// are never written to disk-backed `/tmp`.
+fn volatile_runtime_root(xdg_runtime_dir: Option<&OsStr>) -> Option<PathBuf> {
+    let rt = xdg_runtime_dir.filter(|v| !v.is_empty())?;
+    normalize_runtime_root(Path::new(rt))
+}
+
+fn cstring_from_os(s: &OsStr) -> Option<CString> {
+    CString::new(s.as_bytes()).ok()
+}
+
+fn verify_dir_fd(fd: RawFd, uid: u32) -> bool {
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut stat) } != 0 {
+        return false;
+    }
+    (stat.st_mode & libc::S_IFMT) == libc::S_IFDIR && stat.st_uid == uid
+}
+
+fn open_verified_root_dir(root: &Path, uid: u32) -> Option<OwnedFd> {
+    let clean = normalize_runtime_root(root)?;
+    let meta = std::fs::symlink_metadata(&clean).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    let c_root = cstring_from_os(clean.as_os_str())?;
+    let fd = unsafe {
+        libc::open(
+            c_root.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    verify_dir_fd(owned.as_raw_fd(), uid).then_some(owned)
+}
+
+fn open_verified_subdir(parent: RawFd, name: &CStr, uid: u32, create_mode: Option<libc::mode_t>) -> Option<OwnedFd> {
+    if let Some(mode) = create_mode {
+        let rc = unsafe { libc::mkdirat(parent, name.as_ptr(), mode) };
+        if rc != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) {
+            return None;
+        }
+    }
+    let fd = unsafe {
+        libc::openat(
+            parent,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    if !verify_dir_fd(owned.as_raw_fd(), uid) {
+        return None;
+    }
+    if let Some(mode) = create_mode
+        && unsafe { libc::fchmod(owned.as_raw_fd(), mode) } != 0
+    {
+        return None;
+    }
+    Some(owned)
+}
+
+fn open_captures_dir_fd(runtime_root: &Path, uid: u32, create: bool) -> Option<OwnedFd> {
+    let mode = create.then_some(0o700);
+    let root_fd = open_verified_root_dir(runtime_root, uid)?;
+    let lever_fd = open_verified_subdir(root_fd.as_raw_fd(), c"crowbar-lever", uid, mode)?;
+    open_verified_subdir(lever_fd.as_raw_fd(), c"captures", uid, mode)
+}
+
+fn write_volatile_capture_bytes(runtime_root: &Path, thread_id: &str, bytes: &[u8]) -> Option<(PathBuf, String)> {
     let uid = sys::current_uid();
-    ensure_private_dir(&dirs.0, uid)?;
-    ensure_private_dir(&dirs.1, uid)?;
+    let caps_fd = open_captures_dir_fd(runtime_root, uid, true)?;
     let safe_tid: String = thread_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         .collect();
-    let path = dirs.1.join(format!("{safe_tid}-{}.png", sys::random_hex(6)));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
-        .ok()?;
-    if sys::fchmod(&file, 0o600).is_err() {
-        let _ = std::fs::remove_file(&path);
+    let filename = format!("{safe_tid}-{}.png", sys::random_hex(6));
+    let c_name = CString::new(filename.as_bytes()).ok()?;
+    let fd = unsafe {
+        libc::openat(
+            caps_fd.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
         return None;
     }
-    if file.write_all(bytes).is_err() {
-        let _ = std::fs::remove_file(&path);
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    if sys::fchmod(&file, 0o600).is_err() || file.write_all(bytes).is_err() {
+        unsafe {
+            libc::unlinkat(caps_fd.as_raw_fd(), c_name.as_ptr(), 0);
+        }
         return None;
     }
-    Some(path)
+    let full_path = runtime_root.join("crowbar-lever").join("captures").join(&filename);
+    Some((full_path, filename))
+}
+
+fn remove_volatile_capture_entry(entry: &CaptureEntry) {
+    let uid = sys::current_uid();
+    let Some(caps_fd) = open_captures_dir_fd(&entry.runtime_root, uid, false) else {
+        return;
+    };
+    let Ok(c_name) = CString::new(entry.filename.as_bytes()) else {
+        return;
+    };
+    unsafe {
+        libc::unlinkat(caps_fd.as_raw_fd(), c_name.as_ptr(), 0);
+    }
 }
 
 /// Startup orphan sweep: removes any leftover `.png` files in this user's
 /// verified volatile captures directory from a prior abruptly exited Lever.
 pub fn sweep_stale_captures_dir() {
-    sweep_stale_captures_in(&volatile_capture_dirs(std::env::var_os("XDG_RUNTIME_DIR").as_deref()));
+    if let Some(root) = volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()) {
+        sweep_stale_captures_in(&root);
+    }
 }
 
-fn sweep_stale_captures_in(dirs: &(PathBuf, PathBuf)) {
+fn sweep_stale_captures_in(runtime_root: &Path) {
     let uid = sys::current_uid();
-    for target in [&dirs.0, &dirs.1] {
-        let Ok(meta) = std::fs::symlink_metadata(target) else {
-            return;
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
-            return;
-        }
-    }
-    let Ok(entries) = std::fs::read_dir(&dirs.1) else {
+    let Some(caps_fd) = open_captures_dir_fd(runtime_root, uid, false) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("png")
-            && let Ok(meta) = std::fs::symlink_metadata(&path)
-            && meta.file_type().is_file()
-            && meta.uid() == uid
+    let dup_fd = unsafe { libc::fcntl(caps_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return;
+    }
+    let dir = unsafe { libc::fdopendir(dup_fd) };
+    if dir.is_null() {
+        unsafe {
+            libc::close(dup_fd);
+        }
+        return;
+    }
+    let mut names = Vec::new();
+    loop {
+        let entry = unsafe { libc::readdir(dir) };
+        if entry.is_null() {
+            break;
+        }
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name.to_bytes().ends_with(b".png") {
+            names.push(name.to_owned());
+        }
+    }
+    unsafe {
+        libc::closedir(dir);
+    }
+    for name in names {
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatat(caps_fd.as_raw_fd(), name.as_ptr(), &mut stat, libc::AT_SYMLINK_NOFOLLOW) } == 0
+            && (stat.st_mode & libc::S_IFMT) == libc::S_IFREG
+            && stat.st_uid == uid
         {
-            let _ = std::fs::remove_file(&path);
+            unsafe {
+                libc::unlinkat(caps_fd.as_raw_fd(), name.as_ptr(), 0);
+            }
         }
     }
 }
@@ -1021,43 +1592,72 @@ fn sweep_stale_captures_in(dirs: &(PathBuf, PathBuf)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     #[test]
-    fn volatile_capture_uses_private_uid_fallback_when_xdg_runtime_dir_is_unset() {
-        let dirs = volatile_capture_dirs(None);
-        let uid = sys::current_uid();
-        assert!(dirs.0.ends_with(format!("crowbar-lever-{uid}")));
-        assert!(dirs.1.ends_with("captures"));
-
-        let path = write_volatile_capture_bytes(&dirs, "t-fallback", b"\x89PNG").expect("write capture");
-        let meta = std::fs::symlink_metadata(&path).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-        assert_eq!(meta.uid(), uid);
-        let dir_meta = std::fs::symlink_metadata(&dirs.1).unwrap();
-        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
-        let _ = std::fs::remove_file(&path);
+    fn volatile_capture_requires_absolute_xdg_runtime_dir_and_never_falls_back_to_tmp() {
+        assert!(volatile_runtime_root(None).is_none());
+        assert!(volatile_runtime_root(Some(OsStr::new(""))).is_none());
+        assert!(volatile_runtime_root(Some(OsStr::new("relative/runtime"))).is_none());
+        assert_eq!(
+            volatile_runtime_root(Some(OsStr::new("/run/user/1000"))),
+            Some(PathBuf::from("/run/user/1000"))
+        );
     }
 
     #[test]
-    fn volatile_capture_refuses_symlinked_directory_and_sweeps_stale_files() {
+    fn volatile_capture_uses_verified_dirfd_refuses_symlinks_and_sweeps_orphans() {
+        let uid = sys::current_uid();
         let base = std::env::temp_dir().join(format!("crowbar-lever-share-test-{}", sys::random_hex(6)));
-        let real_target = base.join("real");
-        std::fs::create_dir_all(&real_target).unwrap();
-        let sym_root = base.join("sym-root");
-        std::os::unix::fs::symlink(&real_target, &sym_root).unwrap();
-        let sym_dirs = (sym_root.clone(), sym_root.join("captures"));
+        let rt = base.join("runtime");
+        std::fs::create_dir_all(&rt).unwrap();
+
+        let (path, filename) = write_volatile_capture_bytes(&rt, "t-cap", b"\x89PNG").expect("write capture");
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(meta.uid(), uid);
+        let dir_meta = std::fs::symlink_metadata(rt.join("crowbar-lever").join("captures")).unwrap();
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+
+        remove_volatile_capture_entry(&CaptureEntry {
+            runtime_root: rt.clone(),
+            filename,
+            created_at: Instant::now(),
+        });
+        assert!(!path.exists(), "dirfd unlinkat must remove capture file");
+
+        let (orphan, _) = write_volatile_capture_bytes(&rt, "t-old", b"\x89PNG").unwrap();
+        assert!(orphan.exists());
+        sweep_stale_captures_in(&rt);
+        assert!(!orphan.exists(), "startup sweep must remove orphaned PNG captures");
+
+        // Symlinked runtime root (with or without a trailing slash) must be refused.
+        let sym_rt = base.join("sym-runtime");
+        std::os::unix::fs::symlink(&rt, &sym_rt).unwrap();
         assert!(
-            write_volatile_capture_bytes(&sym_dirs, "t-sym", b"\x89PNG").is_none(),
-            "must refuse writing through a symlinked root directory"
+            write_volatile_capture_bytes(&sym_rt, "t-sym", b"\x89PNG").is_none(),
+            "must refuse writing through a symlinked XDG_RUNTIME_DIR"
+        );
+        let sym_rt_slash = PathBuf::from(format!("{}/", sym_rt.display()));
+        assert!(
+            write_volatile_capture_bytes(&sym_rt_slash, "t-sym-slash", b"\x89PNG").is_none(),
+            "must refuse writing through a trailing-slash symlinked XDG_RUNTIME_DIR"
+        );
+        let sym_rt_dot = sym_rt.join(".");
+        assert!(
+            write_volatile_capture_bytes(&sym_rt_dot, "t-sym-dot", b"\x89PNG").is_none(),
+            "must refuse writing through a trailing `/.` symlinked XDG_RUNTIME_DIR"
         );
 
-        let clean_root = base.join("clean-root");
-        let clean_dirs = (clean_root.clone(), clean_root.join("captures"));
-        let orphan = write_volatile_capture_bytes(&clean_dirs, "t-old", b"\x89PNG").unwrap();
-        assert!(orphan.exists());
-        sweep_stale_captures_in(&clean_dirs);
-        assert!(!orphan.exists(), "startup sweep must remove orphaned PNG captures");
+        // Symlinked `crowbar-lever` subdir must also be refused.
+        let rt2 = base.join("runtime2");
+        std::fs::create_dir_all(&rt2).unwrap();
+        std::os::unix::fs::symlink(&rt, rt2.join("crowbar-lever")).unwrap();
+        assert!(
+            write_volatile_capture_bytes(&rt2, "t-sym2", b"\x89PNG").is_none(),
+            "must refuse writing through a symlinked crowbar-lever dir"
+        );
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -20,9 +20,382 @@ pub use records::*;
 use crate::harness::STARTING_MODE;
 use crate::sys;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::borrow::Cow;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+/// Minimum base64 characters starting with the PNG signature `iVBORw0KGgo`
+/// treated as an encoded PNG payload (the smallest valid 1x1 PNG is 67 bytes
+/// = 92 base64 chars; 48 chars catches even partial PNG payloads without
+/// false-positiving on short mentions of the magic string).
+const MIN_BASE64_PNG_RUN: usize = 48;
+const PNG_BASE64_MAGIC: &str = "iVBORw0KGgo";
+
+fn is_base64_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
+}
+
+/// Steps past one base64 character, raw CR/LF wrap, or JSON-escaped wrap/slash
+/// (`\n`, `\r`, `\/`, `\\n`, `\\r`) starting at `bytes[i]`. Returns
+/// `(bytes_consumed, base64_chars_added)`.
+fn base64_scan_step(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
+    let b = bytes[i];
+    if is_base64_char(b) {
+        return Some((1, 1));
+    }
+    if matches!(b, b'\r' | b'\n') {
+        return Some((1, 0));
+    }
+    if b == b'\\' && i + 1 < bytes.len() {
+        match bytes[i + 1] {
+            b'n' | b'r' => return Some((2, 0)),
+            b'/' => return Some((2, 1)),
+            b'\\' if i + 2 < bytes.len() && matches!(bytes[i + 2], b'n' | b'r') => return Some((3, 0)),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn contains_base64_png_plain(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(PNG_BASE64_MAGIC) {
+        let start = offset + rel;
+        let mut idx = start;
+        let mut count = 0usize;
+        while idx < bytes.len() {
+            let Some((step, b64_added)) = base64_scan_step(bytes, idx) else {
+                break;
+            };
+            idx += step;
+            count += b64_added;
+            if count >= MIN_BASE64_PNG_RUN {
+                return true;
+            }
+        }
+        offset = start + PNG_BASE64_MAGIC.len();
+    }
+    false
+}
+
+fn json_value_contains_base64_png(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(s) => contains_base64_png_plain(s),
+        serde_json::Value::Array(items) => items.iter().any(json_value_contains_base64_png),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| contains_base64_png_plain(k) || json_value_contains_base64_png(v)),
+        _ => false,
+    }
+}
+
+fn sanitize_json_value(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(s) => {
+            if contains_base64_png_plain(s) {
+                *s = strip_base64_png_payloads(s).into_owned();
+                true
+            } else {
+                false
+            }
+        }
+        serde_json::Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= sanitize_json_value(item);
+            }
+            changed
+        }
+        serde_json::Value::Object(map) => {
+            let mut changed = false;
+            let has_png_key = map.keys().any(|k| contains_base64_png_plain(k));
+            if has_png_key {
+                let mut rebuilt = serde_json::Map::with_capacity(map.len());
+                for (k, mut v) in std::mem::take(map) {
+                    let safe_k = strip_base64_png_payloads(&k).into_owned();
+                    sanitize_json_value(&mut v);
+                    rebuilt.insert(safe_k, v);
+                }
+                *map = rebuilt;
+                return true;
+            }
+            for v in map.values_mut() {
+                changed |= sanitize_json_value(v);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `text` contains a base64-encoded PNG image payload,
+/// including line-wrapped payloads encoded inside JSON string literals.
+pub fn contains_base64_png_payload(text: &str) -> bool {
+    if contains_base64_png_plain(text) {
+        return true;
+    }
+    if text.contains(PNG_BASE64_MAGIC)
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
+    {
+        return json_value_contains_base64_png(&value);
+    }
+    false
+}
+
+/// Redacts an act detail at the SQLite persistence boundary if it contains a
+/// raw base64 PNG image payload (ADR 0044: SQLite never stores image payloads).
+pub(super) fn sanitize_act_detail_for_storage(detail: Option<&str>) -> Option<String> {
+    detail.filter(|d| !contains_base64_png_payload(d)).map(str::to_string)
+}
+
+/// Redacts base64 PNG payloads inside a JSON-serialized string (such as
+/// `notes.raw_json`) by decoding JSON strings first so `\n`-escaped line
+/// breaks inside base64 strings cannot split the run across escapes.
+pub(super) fn sanitize_json_str_for_storage(raw: &str) -> Cow<'_, str> {
+    if !raw.contains(PNG_BASE64_MAGIC) {
+        return Cow::Borrowed(raw);
+    }
+    if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) {
+        if sanitize_json_value(&mut value) {
+            return match serde_json::to_string(&value) {
+                Ok(serialized) => Cow::Owned(serialized),
+                Err(_) => strip_base64_png_payloads(raw),
+            };
+        }
+        return Cow::Borrowed(raw);
+    }
+    strip_base64_png_payloads(raw)
+}
+
+/// Replaces any embedded base64 PNG payloads (including `data:image/png;base64,`
+/// URIs) with a short placeholder before storing text in SQLite.
+pub fn strip_base64_png_payloads(text: &str) -> Cow<'_, str> {
+    if !contains_base64_png_plain(text) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let bytes = text.as_bytes();
+    while let Some(rel) = text[cursor..].find(PNG_BASE64_MAGIC) {
+        let magic_start = cursor + rel;
+        let mut end = magic_start;
+        let mut b64_count = 0usize;
+        while end < bytes.len() {
+            let Some((step, b64_added)) = base64_scan_step(bytes, end) else {
+                break;
+            };
+            end += step;
+            b64_count += b64_added;
+        }
+        if b64_count >= MIN_BASE64_PNG_RUN {
+            // Also strip an immediately preceding `data:image/png;base64,` prefix if present.
+            let prefix = "data:image/png;base64,";
+            let replace_start = if text[cursor..magic_start].to_ascii_lowercase().ends_with(prefix) {
+                magic_start - prefix.len()
+            } else {
+                magic_start
+            };
+            out.push_str(&text[cursor..replace_start]);
+            out.push_str("[PNG image omitted]");
+            cursor = end;
+        } else {
+            let next = magic_start + PNG_BASE64_MAGIC.len();
+            out.push_str(&text[cursor..next]);
+            cursor = next;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    Cow::Owned(out)
+}
+
+/// Returns the length (`1` or `2`) of a trailing incomplete escape sequence
+/// (`\` or `\\`) at `bytes[pos..]` that could be completed by the next chunk
+/// into `\n`, `\r`, `\/`, `\\n`, or `\\r`.
+fn trailing_incomplete_escape_len(bytes: &[u8], pos: usize) -> usize {
+    let rem = bytes.len().saturating_sub(pos);
+    if rem == 1 && bytes[pos] == b'\\' {
+        1
+    } else if rem == 2 && bytes[pos] == b'\\' && bytes[pos + 1] == b'\\' {
+        2
+    } else {
+        0
+    }
+}
+
+/// Stateful chunk-boundary-safe redactor for streamed harness text (answers and
+/// subagent messages) so a base64 PNG payload split across chunks (including
+/// raw or JSON-escaped line wraps) can never enter SQLite or its WAL, while
+/// ordinary prose streams with zero buffering.
+#[derive(Default)]
+pub struct StreamingPngRedactor {
+    pending: String,
+    /// True when the immediately preceding emitted byte was `'i'` and `pending`
+    /// is empty.
+    prev_was_i: bool,
+    /// True when `pending` begins with a synthetic `'i'` that was already
+    /// emitted on a prior chunk (so if `pending` is later released as harmless
+    /// non-PNG text, the leading `'i'` is not emitted twice).
+    pending_synthetic_i: bool,
+    /// True while discarding the tail of an already-redacted base64 PNG run.
+    in_png: bool,
+    /// Partial trailing `\` or `\\` held while `in_png` is true in case the
+    /// next chunk completes `\n`, `\r`, `\/`, `\\n`, or `\\r`.
+    in_png_escape: String,
+}
+
+impl StreamingPngRedactor {
+    fn take_prefix_for_emit(&mut self, len: usize) -> String {
+        let mut s: String = self.pending.drain(..len).collect();
+        if self.pending_synthetic_i {
+            self.pending_synthetic_i = false;
+            if s.starts_with('i') {
+                s.remove(0);
+            }
+        }
+        s
+    }
+
+    pub fn push(&mut self, chunk: &str) -> String {
+        let mut out = String::new();
+        let owned_rest;
+        let mut rest = chunk;
+
+        if self.in_png {
+            let combined: &str = if self.in_png_escape.is_empty() {
+                rest
+            } else {
+                let mut buf = std::mem::take(&mut self.in_png_escape);
+                buf.push_str(rest);
+                owned_rest = buf;
+                &owned_rest
+            };
+            let bytes = combined.as_bytes();
+            let mut idx = 0usize;
+            while idx < bytes.len() {
+                if let Some((step, _)) = base64_scan_step(bytes, idx) {
+                    idx += step;
+                } else {
+                    break;
+                }
+            }
+            let partial = trailing_incomplete_escape_len(bytes, idx);
+            if idx + partial == bytes.len() {
+                if partial > 0 {
+                    self.in_png_escape.push_str(&combined[idx..]);
+                }
+                return out;
+            }
+            self.in_png = false;
+            rest = &combined[idx..];
+        }
+
+        if rest.is_empty() {
+            return out;
+        }
+
+        if self.prev_was_i && self.pending.is_empty() && rest.starts_with('V') {
+            self.pending.push('i');
+            self.pending_synthetic_i = true;
+        }
+        self.pending.push_str(rest);
+        self.prev_was_i = false;
+
+        let mut search_from = 0usize;
+        while let Some(rel) = self.pending[search_from..].find(PNG_BASE64_MAGIC) {
+            let magic_start = search_from + rel;
+            let bytes = self.pending.as_bytes();
+            let mut end = magic_start;
+            let mut b64_count = 0usize;
+            while end < bytes.len() {
+                let Some((step, b64_added)) = base64_scan_step(bytes, end) else {
+                    break;
+                };
+                end += step;
+                b64_count += b64_added;
+            }
+            let partial_esc = trailing_incomplete_escape_len(bytes, end);
+            let prefix = "data:image/png;base64,";
+            let replace_start = if self.pending[..magic_start].to_ascii_lowercase().ends_with(prefix) {
+                magic_start - prefix.len()
+            } else {
+                magic_start
+            };
+            if b64_count >= MIN_BASE64_PNG_RUN {
+                let reaches_end = end + partial_esc == self.pending.len();
+                if reaches_end {
+                    let trailing_esc = self.pending[end..].to_string();
+                    if replace_start > 0 {
+                        out.push_str(&self.take_prefix_for_emit(replace_start));
+                    }
+                    self.pending.clear();
+                    self.pending_synthetic_i = false;
+                    self.in_png = true;
+                    self.in_png_escape = trailing_esc;
+                    out.push_str("[PNG image omitted]");
+                    return out;
+                }
+                if replace_start > 0 {
+                    out.push_str(&self.take_prefix_for_emit(replace_start));
+                    let remaining_end = end - replace_start;
+                    self.pending.drain(..remaining_end);
+                } else {
+                    self.pending_synthetic_i = false;
+                    self.pending.drain(..end);
+                }
+                out.push_str("[PNG image omitted]");
+                search_from = 0;
+            } else if end + partial_esc == self.pending.len() {
+                if replace_start > 0 {
+                    out.push_str(&self.take_prefix_for_emit(replace_start));
+                }
+                return out;
+            } else {
+                search_from = magic_start + PNG_BASE64_MAGIC.len();
+            }
+        }
+
+        let hold = trailing_magic_prefix_len(&self.pending);
+        let emit_len = self.pending.len() - hold;
+        if emit_len > 0 {
+            out.push_str(&self.take_prefix_for_emit(emit_len));
+        }
+        if self.pending.is_empty() {
+            self.prev_was_i = out.ends_with('i');
+        }
+        out
+    }
+
+    pub fn flush(&mut self) -> String {
+        self.in_png = false;
+        self.prev_was_i = false;
+        let mut out = std::mem::take(&mut self.in_png_escape);
+        let len = self.pending.len();
+        out.push_str(&self.take_prefix_for_emit(len));
+        out
+    }
+}
+
+/// Returns the length (`>= 2`) of the longest suffix of `s` that is a proper
+/// prefix of [`PNG_BASE64_MAGIC`] (`"iVBORw0KGgo"`), or `0` if none.
+fn trailing_magic_prefix_len(s: &str) -> usize {
+    let max_len = (PNG_BASE64_MAGIC.len() - 1).min(s.len());
+    for len in (2..=max_len).rev() {
+        if s.is_char_boundary(s.len() - len) && s.ends_with(&PNG_BASE64_MAGIC[..len]) {
+            let prefix = "data:image/png;base64,";
+            let before = s.len() - len;
+            if before >= prefix.len()
+                && s.is_char_boundary(before - prefix.len())
+                && s[before - prefix.len()..before].eq_ignore_ascii_case(prefix)
+            {
+                return len + prefix.len();
+            }
+            return len;
+        }
+    }
+    0
+}
 
 pub struct Store {
     pub(super) path: PathBuf,

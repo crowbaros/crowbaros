@@ -228,11 +228,40 @@ impl AgentState {
         })
     }
 
-    /// Whether `thread` holds an active clipboard Allowance in Fulcrum.
-    pub fn has_clipboard_allowance(&self, thread: &str) -> bool {
+    /// Whether `thread` holds an active Allowance in Fulcrum matching `(kind, target)`.
+    pub fn has_allowance(&self, thread: &str, kind: &str, target: Option<&str>) -> bool {
         self.active_allowances
             .iter()
-            .any(|a| a.thread == thread && a.kind == "clipboard")
+            .any(|a| a.thread == thread && a.kind == kind && a.target.as_deref() == target)
+    }
+
+    /// Whether `thread` holds an active clipboard Allowance in Fulcrum.
+    pub fn has_clipboard_allowance(&self, thread: &str) -> bool {
+        self.has_allowance(thread, "clipboard", None)
+    }
+
+    /// Active visual (`window` or `display`) Allowance held by `thread` in Fulcrum, if any.
+    /// Returns `(kind, target)`.
+    pub fn visual_allowance(&self, thread: &str) -> Option<(String, String)> {
+        self.visual_allowances(thread).into_iter().next()
+    }
+
+    /// All active visual (`window` or `display`) Allowances held by `thread` in Fulcrum.
+    /// Returns `(kind, target)` pairs in Fulcrum's stable order.
+    pub fn visual_allowances(&self, thread: &str) -> Vec<(String, String)> {
+        self.active_allowances
+            .iter()
+            .filter_map(|a| {
+                if a.thread == thread
+                    && matches!(a.kind.as_str(), "window" | "display")
+                    && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
+                {
+                    Some((a.kind.clone(), target.to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     /// Whether any thread currently holds a live Allowance in Fulcrum.
@@ -435,8 +464,8 @@ impl AgentState {
         Some(thread)
     }
 
-    /// The person answered an inline Share request. Returns `(thread_id, kind)`.
-    pub fn begin_answer_share(&mut self, request: &str, answer: &str) -> Option<(String, String)> {
+    /// The person answered an inline Share request. Returns `(thread_id, kind, target)`.
+    pub fn begin_answer_share(&mut self, request: &str, answer: &str) -> Option<(String, String, Option<String>)> {
         if !self.connected || !matches!(answer, "once" | "allowance" | "no") {
             return None;
         }
@@ -452,7 +481,7 @@ impl AgentState {
         }
         req.sending = Some(answer.to_string());
         req.error = None;
-        Some((thread, req.kind.clone()))
+        Some((thread, req.kind.clone(), req.target.clone()))
     }
 
     /// Records a Fulcrum grant failure on a pending inline Share card or the drawer banner.

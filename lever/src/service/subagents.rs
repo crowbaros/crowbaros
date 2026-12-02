@@ -268,6 +268,7 @@ impl Service {
             if was_working {
                 self.turns.heard_from(thread_id);
             }
+            broadcasts.extend(self.flush_subagent_redactors(thread_id, recorded_turn, &record.id, None, log));
             broadcasts.extend(self.withdraw_requests(
                 |w| w.thread_id == thread_id && w.record.subagent.as_deref() == Some(record.id.as_str()),
                 log,
@@ -307,14 +308,74 @@ impl Service {
         }
     }
 
+    /// Flushes and removes buffered streaming PNG redactors for `subagent_id`
+    /// (optionally keeping `exclude_role` open during a role switch), storing
+    /// any non-empty tail and returning `subagent-text` broadcasts for live
+    /// subscribers.
+    pub(super) fn flush_subagent_redactors(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: &str,
+        exclude_role: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let prefix = format!("{subagent_id}:");
+        let mut keys: Vec<(String, String)> = self
+            .turns
+            .text_redactors
+            .keys()
+            .filter(|(tid, stream)| {
+                tid == thread_id
+                    && stream
+                        .strip_prefix(&prefix)
+                        .is_some_and(|role| exclude_role != Some(role))
+            })
+            .cloned()
+            .collect();
+        keys.sort();
+        let mut broadcasts = Vec::new();
+        for key in keys {
+            if let Some(mut redactor) = self.turns.text_redactors.remove(&key) {
+                let tail = redactor.flush();
+                let role = key.1.strip_prefix(&prefix).unwrap_or("answer");
+                if !tail.is_empty() {
+                    match self
+                        .store
+                        .append_subagent_message(thread_id, subagent_id, role, &tail, unix_now())
+                    {
+                        Ok(true) => {
+                            broadcasts.push(Broadcast {
+                                thread_id: thread_id.to_string(),
+                                message: serde_json::json!({
+                                    "event": "subagent-text",
+                                    "thread": thread_id,
+                                    "turn": turn,
+                                    "subagent": subagent_id,
+                                    "role": role,
+                                    "text": tail,
+                                }),
+                            });
+                        }
+                        Ok(false) => {}
+                        Err(err) => store_failed(log, &err),
+                    }
+                }
+            }
+        }
+        broadcasts
+    }
+
     pub(super) fn end_subagent(
         &mut self,
         thread_id: &str,
+        turn: u64,
         subagent_id: &str,
         state: &'static str,
         error: Option<&str>,
         log: &mut Log,
-    ) {
+    ) -> Vec<Broadcast> {
+        let broadcasts = self.flush_subagent_redactors(thread_id, turn, subagent_id, None, log);
         if let Err(err) = self
             .store
             .finish_subagent(thread_id, subagent_id, state, error, unix_now())
@@ -323,6 +384,7 @@ impl Service {
             self.journal
                 .push_subagent_ending(thread_id, subagent_id, state, error.map(str::to_string));
         }
+        broadcasts
     }
 
     /// The working subagent of a thread that launched a nested one.
