@@ -2227,11 +2227,23 @@ impl AgentSurface {
                 div()
                     .px(px(8.))
                     .pt(px(3.))
-                    .pb(px(4.))
-                    .text_size(px(style::UI))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text))
-                    .child("Share window or display"),
+                    .pb(px(5.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(style::UI))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child("Share window or display"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(style::META))
+                            .text_color(rgb(p.muted))
+                            .child("Once: next message only  ·  Allow: until switched off or closed"),
+                    ),
             );
 
         if active_windows.is_empty() && controller.shareable_displays.is_empty() && other_windows.is_empty() {
@@ -2301,8 +2313,7 @@ impl AgentSurface {
                 .id(row_id.clone())
                 .relative()
                 .w_full()
-                .pl(px(6.))
-                .pr(px(6.))
+                .px(px(8.))
                 .py(px(6.))
                 .rounded(px(style::RADIUS_S))
                 .border_1()
@@ -2314,75 +2325,92 @@ impl AgentSurface {
                 .gap(px(8.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                .when(is_highlighted, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(1.))
+                            .top(px(7.))
+                            .bottom(px(7.))
+                            .w(px(2.))
+                            .rounded_full()
+                            .bg(rgb(ink)),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(8.))
                         .child(
                             div()
                                 .flex_none()
-                                .w(px(2.))
-                                .h(px(16.))
-                                .rounded_full()
-                                .bg(if is_highlighted {
-                                    rgb(ink).into()
-                                } else {
-                                    transparent_black()
+                                .child(icon(kind_icon, if is_allowed { ink } else { p.muted }, 15.)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .text_size(px(style::UI))
+                                                .font_weight(if is_allowed {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(rgb(p.text))
+                                                .child(title),
+                                        )
+                                        .when(is_requested && !is_allowed, |row| {
+                                            row.child(
+                                                div()
+                                                    .flex_none()
+                                                    .px(px(5.))
+                                                    .py(px(1.))
+                                                    .rounded(px(4.))
+                                                    .bg(rgb(style::mix(p.elevated(), p.warning(), 0.16)))
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(p.warning()))
+                                                    .child("Requested"),
+                                            )
+                                        }),
+                                )
+                                .when_some(subtitle, |col, detail| {
+                                    col.child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_size(px(style::SMALL))
+                                            .text_color(rgb(p.muted))
+                                            .child(detail),
+                                    )
                                 }),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .child(icon(kind_icon, if is_allowed { ink } else { p.muted }, 14.)),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(style::SMALL))
-                                .font_weight(if is_allowed {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(rgb(p.text))
-                                .child(title),
-                        )
-                        .when_some(subtitle, |row, detail| {
-                            row.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_size(px(style::SMALL))
-                                    .text_color(rgb(p.muted))
-                                    .child(detail),
-                            )
-                        })
-                        .when(is_requested && !is_allowed, |row| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .px(px(5.))
-                                    .py(px(1.))
-                                    .rounded(px(4.))
-                                    .bg(rgb(style::mix(p.elevated(), p.warning(), 0.16)))
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.warning()))
-                                    .child("Requested"),
-                            )
-                        }),
+                        ),
                 )
                 .child(
                     div()
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
+                        .gap(px(6.))
                         .when(is_allowed, |right| {
                             right
                                 .child(
@@ -2390,7 +2418,6 @@ impl AgentSurface {
                                         .flex()
                                         .items_center()
                                         .gap(px(5.))
-                                        .pr(px(2.))
                                         .child(div().size(px(6.)).rounded_full().bg(rgb(ink)))
                                         .child(
                                             div()
@@ -2429,7 +2456,6 @@ impl AgentSurface {
                             right
                                 .child(
                                     div()
-                                        .pr(px(2.))
                                         .text_size(px(style::META))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(p.muted))
@@ -2444,14 +2470,14 @@ impl AgentSurface {
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
-                                        .border_color(rgb(p.line))
+                                        .border_color(rgb(style::hairline(p)))
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
                                         .text_size(px(style::META))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.text))
-                                        .hover(move |s| s.bg(rgb(p.surface)))
+                                        .text_color(rgb(p.muted))
+                                        .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(p.surface)))
                                         .child("Allow")
                                         .child(tracked(&self.frame, allow_control.clone(), false))
                                         .on_click(cx.listener(move |this, _, w, cx| {
@@ -2487,22 +2513,22 @@ impl AgentSurface {
                                         .relative()
                                         .tab_index(0)
                                         .h(px(24.))
-                                        .px(px(8.))
+                                        .px(px(9.))
                                         .rounded(px(style::RADIUS_S))
                                         .bg(rgb(style::mix(
                                             p.elevated(),
-                                            ink,
-                                            if p.is_dark() { 0.16 } else { 0.10 },
+                                            p.text,
+                                            if p.is_dark() { 0.08 } else { 0.05 },
                                         )))
                                         .border_1()
-                                        .border_color(rgb(style::mix(p.elevated(), ink, 0.38)))
+                                        .border_color(rgb(p.line))
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
                                         .text_size(px(style::META))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(ink))
-                                        .hover(|s| s.opacity(0.88))
+                                        .text_color(rgb(p.text))
+                                        .hover(move |s| s.bg(rgb(p.surface)))
                                         .focus(move |s| s.border_color(rgb(p.focus)))
                                         .child("Once")
                                         .child(tracked(&self.frame, once_control.clone(), false))
@@ -2524,14 +2550,14 @@ impl AgentSurface {
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
-                                        .border_color(rgb(p.line))
+                                        .border_color(rgb(style::hairline(p)))
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
                                         .text_size(px(style::META))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.text))
-                                        .hover(move |s| s.bg(rgb(p.surface)))
+                                        .text_color(rgb(p.muted))
+                                        .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(p.surface)))
                                         .focus(move |s| s.border_color(rgb(p.focus)))
                                         .child("Allow")
                                         .child(tracked(&self.frame, allow_control.clone(), false))
@@ -2600,15 +2626,14 @@ impl AgentSurface {
             let mut section = div().flex().flex_col().gap(px(2.));
             if !active_windows.is_empty() {
                 section = section
-                    .mx(px(2.))
                     .mt(px(4.))
-                    .pt(px(5.))
+                    .pt(px(6.))
                     .border_t_1()
                     .border_color(rgb(style::hairline(p)));
             }
             section = section.child(
                 div()
-                    .px(px(6.))
+                    .px(px(8.))
                     .pb(px(1.))
                     .text_size(px(style::META))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -2641,19 +2666,19 @@ impl AgentSurface {
         }
 
         if !other_windows.is_empty() {
+            let caption_ink = style::mix(p.elevated(), p.muted, 0.72);
             let mut section = div()
-                .mx(px(2.))
                 .mt(px(4.))
-                .pt(px(5.))
+                .pt(px(6.))
                 .border_t_1()
                 .border_color(rgb(style::hairline(p)))
                 .flex()
                 .flex_col()
-                .gap(px(1.))
+                .gap(px(2.))
                 .child(
                     div()
-                        .px(px(6.))
-                        .pb(px(2.))
+                        .px(px(8.))
+                        .pb(px(1.))
                         .text_size(px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
@@ -2666,8 +2691,7 @@ impl AgentSurface {
                     div()
                         .id(SharedString::from(format!("share-target-other-{idx}")))
                         .w_full()
-                        .pl(px(15.))
-                        .pr(px(8.))
+                        .px(px(8.))
                         .py(px(4.))
                         .flex()
                         .items_center()
@@ -2679,8 +2703,8 @@ impl AgentSurface {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(7.))
-                                .child(div().flex_none().child(icon("application", p.muted, 13.)))
+                                .gap(px(8.))
+                                .child(div().flex_none().child(icon("application", p.muted, 14.)))
                                 .child(
                                     div()
                                         .flex_none()
@@ -2697,7 +2721,7 @@ impl AgentSurface {
                                             .overflow_hidden()
                                             .text_ellipsis()
                                             .text_size(px(style::SMALL))
-                                            .text_color(rgb(p.muted))
+                                            .text_color(rgb(caption_ink))
                                             .child(title),
                                     )
                                 }),
@@ -2713,19 +2737,18 @@ impl AgentSurface {
             }
             section = section.child(
                 div()
-                    .pl(px(15.))
-                    .pr(px(8.))
-                    .pt(px(2.))
+                    .px(px(8.))
+                    .pt(px(1.))
                     .pb(px(1.))
                     .text_size(px(style::META))
-                    .text_color(rgb(p.muted))
+                    .text_color(rgb(caption_ink))
                     .child("Switch to that workspace to share its windows."),
             );
             scroll_rows = scroll_rows.child(section);
         }
 
         let footer_hints: &[(&str, &str)] = if highlighted_is_allowed {
-            &[("↑↓", "move"), ("Enter", "revoke"), ("Esc", "close")]
+            &[("↑↓", "move"), ("Enter", "once"), ("Del", "revoke"), ("Esc", "close")]
         } else {
             &[
                 ("↑↓", "move"),
@@ -5555,7 +5578,9 @@ impl AgentSurface {
         true
     }
 
-    /// Activates the highlighted row in the open Share popover (`Enter` / `Shift+Enter`).
+    /// Activates the highlighted row in the open Share popover (`Enter` = once,
+    /// `Shift+Enter` = allow in thread). Never revokes on `Enter`; `Delete` /
+    /// `Backspace` handles revocation explicitly.
     fn activate_share_menu_row(&mut self, allow: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.picker_open {
             return false;
@@ -5574,19 +5599,47 @@ impl AgentSurface {
             Some(ShareMenuKind::Visual) => {
                 let targets = Self::visual_share_capturable_targets(&snap);
                 if let Some(target) = targets.get(self.share_menu_row.min(targets.len().saturating_sub(1))) {
-                    let action = if snap.visual_allowances.contains(target) {
-                        ThreadAction::RevokeVisualAllowance(target.clone())
-                    } else {
+                    self.action(
                         ThreadAction::PickVisualShare {
                             target: target.clone(),
                             scope: if allow { ShareScope::Allowance } else { ShareScope::Once },
-                        }
-                    };
-                    self.action(action, window, cx);
+                        },
+                        window,
+                        cx,
+                    );
                 }
                 true
             }
             None => false,
+        }
+    }
+
+    /// Revokes the highlighted Share in the open Share popover (`Delete` / `Backspace`).
+    fn revoke_share_menu_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.picker_open {
+            return false;
+        }
+        let snap = self.model.read(cx).agent.render_snapshot();
+        match snap.share_menu {
+            Some(ShareMenuKind::Clipboard) if snap.clipboard_share != ClipboardShareMode::Off => {
+                self.action(ThreadAction::ClearClipboardShare, window, cx);
+                true
+            }
+            Some(ShareMenuKind::Visual) => {
+                let targets = Self::visual_share_capturable_targets(&snap);
+                if let Some(target) = targets.get(self.share_menu_row.min(targets.len().saturating_sub(1))) {
+                    if snap.visual_allowances.contains(target) {
+                        self.action(ThreadAction::RevokeVisualAllowance(target.clone()), window, cx);
+                        return true;
+                    }
+                    if matches!(&snap.visual_share, VisualShareMode::Once(t) if t == target) {
+                        self.action(ThreadAction::ClearVisualShare, window, cx);
+                        return true;
+                    }
+                }
+                false
+            }
+            _ => false,
         }
     }
 
@@ -5667,10 +5720,29 @@ impl Render for AgentSurface {
                 Some(ShareMenuKind::Clipboard) if controller.clipboard_share == ClipboardShareMode::Allowance => 1,
                 Some(ShareMenuKind::Visual) => {
                     let targets = Self::visual_share_capturable_targets(&controller);
-                    controller
-                        .visual_picker_target
-                        .as_ref()
-                        .and_then(|t| targets.iter().position(|c| c == t))
+                    let requested = Self::waiting_visual_request_targets(&controller);
+                    let matches_requested = |t: &VisualShareTarget| match t {
+                        VisualShareTarget::Window(id) => {
+                            requested.contains(&VisualShareTarget::Window(normalize_window_id(id)))
+                        }
+                        other => requested.contains(other),
+                    };
+                    // Prefer the first pending Requested target, then the first unshared
+                    // target, then the controller's default picker target.
+                    targets
+                        .iter()
+                        .position(|t| matches_requested(t) && !controller.visual_allowances.contains(t))
+                        .or_else(|| {
+                            targets
+                                .iter()
+                                .position(|t| !controller.visual_allowances.contains(t))
+                        })
+                        .or_else(|| {
+                            controller
+                                .visual_picker_target
+                                .as_ref()
+                                .and_then(|t| targets.iter().position(|c| c == t))
+                        })
                         .unwrap_or(0)
                 }
                 _ => 0,
@@ -6342,6 +6414,14 @@ impl Render for AgentSurface {
                     {
                         this.dispatch_intent(AgentIntent::Enter, w, cx);
                     }
+                } else if matches!(key, "delete" | "backspace")
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform
+                    && !this.input.focus_handle(cx).is_focused(w)
+                    && this.revoke_share_menu_row(w, cx)
+                {
+                    cx.stop_propagation();
                 } else if matches!(key, "up" | "down")
                     && !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt
