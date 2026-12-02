@@ -1576,14 +1576,13 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let ink = style::accent_ink(p);
+        let _ = menu_open;
         let bg = if allowance {
             style::mix(field_fill(p), ink, if p.is_dark() { 0.14 } else { 0.09 })
         } else {
             field_fill(p)
         };
-        let border = if menu_open {
-            ink
-        } else if allowance {
+        let border = if allowance {
             style::mix(field_fill(p), ink, if p.is_dark() { 0.50 } else { 0.40 })
         } else {
             p.line
@@ -1884,30 +1883,42 @@ impl AgentSurface {
                        allowed: bool,
                        action: ThreadAction,
                        cx: &mut Context<Self>| {
-            let icon_color = if open {
-                p.text
-            } else if allowed {
+            let icon_color = if allowed {
                 ink
-            } else if active {
+            } else if open {
                 p.text
             } else {
                 p.muted
             };
-            let bg = if open {
-                Some(style::hover_fill(p))
-            } else if allowed {
-                Some(style::mix(field_fill(p), ink, if p.is_dark() { 0.14 } else { 0.09 }))
-            } else if active {
+            let bg = if allowed {
+                Some(style::mix(
+                    field_fill(p),
+                    ink,
+                    if open {
+                        if p.is_dark() { 0.20 } else { 0.14 }
+                    } else if p.is_dark() {
+                        0.14
+                    } else {
+                        0.09
+                    },
+                ))
+            } else if open {
                 Some(style::mix(field_fill(p), p.text, if p.is_dark() { 0.11 } else { 0.08 }))
+            } else if active {
+                Some(style::mix(field_fill(p), p.text, if p.is_dark() { 0.06 } else { 0.05 }))
             } else {
                 None
             };
-            let border = if open {
-                rgb(ink).into()
+            let border = if open && !allowed {
+                rgb(style::mix(p.line, p.text, 0.35)).into()
             } else if allowed {
-                rgb(style::mix(field_fill(p), ink, if p.is_dark() { 0.35 } else { 0.28 })).into()
+                if open {
+                    rgb(style::mix(p.line, p.text, 0.35)).into()
+                } else {
+                    rgb(style::mix(field_fill(p), ink, if p.is_dark() { 0.35 } else { 0.28 })).into()
+                }
             } else if active {
-                rgb(p.line).into()
+                rgb(style::hairline(p)).into()
             } else {
                 transparent_black()
             };
@@ -2046,6 +2057,9 @@ impl AgentSurface {
         let active_mode = controller.clipboard_share;
         let border = style::mix(p.line, p.text, if p.is_dark() { 0.16 } else { 0.14 });
 
+        let focus_fill = style::popover_row_focus(p);
+        let focus_bar = style::mix(p.muted, p.text, 0.55);
+
         let row = |idx: usize,
                    id: &'static str,
                    label: &'static str,
@@ -2063,44 +2077,38 @@ impl AgentSurface {
                 .relative()
                 .tab_index(0)
                 .w_full()
-                .pl(px(6.))
+                .pl(px(8.))
                 .pr(px(8.))
                 .py(px(7.))
                 .rounded(px(style::RADIUS_S))
                 .border_1()
                 .border_color(transparent_black())
-                .when(is_highlighted, |d| d.bg(rgb(style::hover_fill(p))))
+                .when(is_highlighted, |d| d.bg(rgb(focus_fill)))
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
                 .cursor_pointer()
-                .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(style::hover_fill(p))))
+                .hover(move |s| s.bg(rgb(focus_fill)))
+                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(focus_fill)))
+                .when(is_highlighted, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(1.))
+                            .top(px(6.))
+                            .bottom(px(6.))
+                            .w(px(2.))
+                            .rounded_full()
+                            .bg(rgb(focus_bar)),
+                    )
+                })
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(2.))
-                                .h(px(16.))
-                                .rounded_full()
-                                .bg(if is_highlighted {
-                                    rgb(ink).into()
-                                } else {
-                                    transparent_black()
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(style::UI))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.text))
-                                .child(label),
-                        ),
+                        .text_size(px(style::UI))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .child(label),
                 )
                 .child(
                     div()
@@ -2300,7 +2308,7 @@ impl AgentSurface {
 
         let mut scroll_rows = div()
             .id("share-target-list")
-            .max_h(px(340.))
+            .max_h(px(370.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -2340,13 +2348,20 @@ impl AgentSurface {
             let revoke_click = revoke_action.clone();
             let revoke_enter = revoke_action.clone();
             let revoke_control = control_id(&revoke_action);
+            let focus_fill = style::popover_row_focus(p);
+            let focus_bar = style::mix(p.muted, p.text, 0.55);
             let row_click_action = if is_allowed { select_click } else { once_action };
             let row_bg = if is_highlighted {
-                Some(style::hover_fill(p))
+                Some(focus_fill)
             } else if is_allowed {
-                Some(style::mix(p.elevated(), ink, if p.is_dark() { 0.08 } else { 0.05 }))
+                Some(style::mix(p.elevated(), ink, if p.is_dark() { 0.08 } else { 0.08 }))
             } else {
                 None
+            };
+            let row_border = if is_allowed {
+                rgb(style::mix(p.elevated(), ink, if p.is_dark() { 0.30 } else { 0.28 })).into()
+            } else {
+                transparent_black()
             };
 
             div()
@@ -2357,14 +2372,14 @@ impl AgentSurface {
                 .py(px(6.))
                 .rounded(px(style::RADIUS_S))
                 .border_1()
-                .border_color(transparent_black())
+                .border_color(row_border)
                 .when_some(row_bg, |d, c| d.bg(rgb(c)))
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
                 .cursor_pointer()
-                .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                .hover(move |s| s.bg(rgb(focus_fill)))
                 .when(is_highlighted, |d| {
                     d.child(
                         div()
@@ -2374,7 +2389,7 @@ impl AgentSurface {
                             .bottom(px(7.))
                             .w(px(2.))
                             .rounded_full()
-                            .bg(rgb(ink)),
+                            .bg(rgb(focus_bar)),
                     )
                 })
                 .child(
@@ -2590,14 +2605,14 @@ impl AgentSurface {
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
-                                        .border_color(rgb(style::hairline(p)))
+                                        .border_color(rgb(p.line))
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
                                         .text_size(px(style::META))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.muted))
-                                        .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(p.surface)))
+                                        .text_color(rgb(p.text))
+                                        .hover(move |s| s.bg(rgb(p.surface)))
                                         .focus(move |s| s.border_color(rgb(p.focus)))
                                         .child("Allow")
                                         .child(tracked(&self.frame, allow_control.clone(), false))
@@ -2732,7 +2747,9 @@ impl AgentSurface {
                         .id(SharedString::from(format!("share-target-other-{idx}")))
                         .w_full()
                         .px(px(8.))
-                        .py(px(4.))
+                        .py(px(6.))
+                        .border_1()
+                        .border_color(transparent_black())
                         .flex()
                         .items_center()
                         .justify_between()
@@ -2744,27 +2761,36 @@ impl AgentSurface {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(div().flex_none().child(icon("application", p.muted, 14.)))
+                                .child(div().flex_none().child(icon("application", p.muted, 15.)))
                                 .child(
                                     div()
-                                        .flex_none()
-                                        .text_size(px(style::SMALL))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.muted))
-                                        .child(short),
-                                )
-                                .when_some(detail, |row, title| {
-                                    row.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .text_size(px(style::SMALL))
-                                            .text_color(rgb(caption_ink))
-                                            .child(title),
-                                    )
-                                }),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .text_size(px(style::UI))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(p.muted))
+                                                .child(short),
+                                        )
+                                        .when_some(detail, |col, title| {
+                                            col.child(
+                                                div()
+                                                    .w_full()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .text_size(px(style::SMALL))
+                                                    .text_color(rgb(caption_ink))
+                                                    .child(title),
+                                            )
+                                        }),
+                                ),
                         )
                         .child(
                             div()

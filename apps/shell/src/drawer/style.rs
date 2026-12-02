@@ -95,6 +95,17 @@ pub(crate) fn accent_ink(p: Palette) -> u32 {
     if p.is_dark() { p.accent } else { p.focus }
 }
 
+/// Focused or hovered row fill inside an elevated popover: lighter than
+/// `p.elevated()` in dark mode so keyboard focus lifts off the surface rather
+/// than receding, and soft surface tint in light mode.
+pub(crate) fn popover_row_focus(p: Palette) -> u32 {
+    if p.is_dark() {
+        mix(p.elevated(), p.text, 0.08)
+    } else {
+        p.surface
+    }
+}
+
 /// Layered elevation shadow separating floating popovers from the thread and composer.
 pub(crate) fn popover_shadow(p: Palette) -> Vec<BoxShadow> {
     if p.is_dark() {
