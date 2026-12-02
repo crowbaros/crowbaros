@@ -2300,7 +2300,7 @@ impl AgentSurface {
 
         let mut scroll_rows = div()
             .id("share-target-list")
-            .max_h(px(280.))
+            .max_h(px(340.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -5590,7 +5590,7 @@ impl AgentSurface {
                                             .flex_none()
                                             .w(px(1.))
                                             .h(px(14.))
-                                            .mx(px(4.))
+                                            .mx(px(2.))
                                             .bg(rgb(style::hairline(p))),
                                     )
                                 })
