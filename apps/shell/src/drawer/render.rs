@@ -759,7 +759,7 @@ impl AgentSurface {
                         .flex_none()
                         .tab_index(0)
                         .h(px(30.))
-                        .px(px(if ghost { 6. } else { 8. }))
+                        .px(px(if ghost { 5. } else { 7. }))
                         .rounded(px(style::RADIUS_S))
                         .flex()
                         .items_center()
@@ -799,16 +799,16 @@ impl AgentSurface {
                         .when(hinted && answerable, |b| {
                             b.child(
                                 div()
-                                    .px(px(4.))
+                                    .px(px(3.))
                                     .py(px(1.))
-                                    .rounded(px(4.))
+                                    .rounded(px(3.))
                                     .bg(if primary {
                                         hsla(0., 0., 0., 0.14)
                                     } else {
                                         rgb(style::mix(p.canvas, p.line, 0.35)).into()
                                     })
                                     .font_family("IBM Plex Mono")
-                                    .text_size(px(10.))
+                                    .text_size(px(9.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(if primary { p.on_accent } else { p.text }))
                                     .child(format!("Alt+{}", i + 1)),
