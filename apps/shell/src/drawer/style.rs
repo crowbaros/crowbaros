@@ -88,6 +88,23 @@ pub(crate) fn hairline(p: Palette) -> u32 {
     mix(p.canvas, p.line, 0.75)
 }
 
+/// Readable accent colour for text, icons, and thin borders on canvas/surface:
+/// `p.accent` on dark grounds, `p.focus` (deeper teal/slate) on light grounds
+/// so accent text and icons keep WCAG-AA contrast.
+pub(crate) fn accent_ink(p: Palette) -> u32 {
+    if p.is_dark() { p.accent } else { p.focus }
+}
+
+/// Soft elevation shadow separating floating popovers from the thread and composer.
+pub(crate) fn popover_shadow(p: Palette) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0., 0., 0., if p.is_dark() { 0.42 } else { 0.12 }),
+        offset: point(px(0.), px(8.)),
+        blur_radius: px(24.),
+        spread_radius: px(-2.),
+    }]
+}
+
 /// The drawer's face for words: Manrope as it is written, with no letters
 /// joined or swapped, so that `--` in a command stays two dashes.
 pub(crate) fn face() -> Font {

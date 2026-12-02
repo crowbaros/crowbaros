@@ -637,16 +637,21 @@ impl AgentSurface {
         let answerable = waiting && self.reachable;
         let choices = [
             ("once", "Share once"),
-            ("allowance", "Allow for this thread"),
+            ("allowance", "Allow in thread"),
             ("no", "Not now"),
         ];
+        let ink = style::accent_ink(p);
         let mut card = div()
             .w_full()
             .p(px(12.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(style::block_fill(p)))
             .border_1()
-            .border_color(rgb(if waiting { p.accent } else { style::hairline(p) }))
+            .border_color(rgb(if waiting {
+                style::mix(p.line, ink, if p.is_dark() { 0.55 } else { 0.45 })
+            } else {
+                style::hairline(p)
+            }))
             .flex()
             .flex_col()
             .gap(px(8.));
@@ -667,7 +672,7 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(icon(card_icon, if waiting { p.accent } else { p.muted }, 14.))
+                    .child(icon(card_icon, if waiting { ink } else { p.muted }, 14.))
                     .child(
                         div()
                             .text_size(px(style::META))
@@ -711,10 +716,11 @@ impl AgentSurface {
             );
         }
         if waiting {
-            let mut row = div().w_full().flex().flex_wrap().gap(px(6.));
+            let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
             for (i, (answer_key, label)) in choices.iter().enumerate() {
                 let id = format!("share-answer:{}:{answer_key}", req.id);
                 let primary = i == 0;
+                let ghost = i == 2;
                 let request_click = req.id.clone();
                 let answer_click = (*answer_key).to_string();
                 let request_enter = req.id.clone();
@@ -724,16 +730,21 @@ impl AgentSurface {
                     div()
                         .id(SharedString::from(id.clone()))
                         .relative()
+                        .flex_none()
                         .tab_index(0)
-                        .h(px(32.))
-                        .px(px(10.))
+                        .h(px(30.))
+                        .px(px(if ghost { 8. } else { 10. }))
                         .rounded(px(style::RADIUS_S))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .gap(px(6.))
+                        .gap(px(5.))
                         .text_size(px(style::SMALL))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(if ghost {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::SEMIBOLD
+                        })
                         .when(answerable, |b| b.cursor_pointer())
                         .when(!answerable, |b| b.opacity(0.45))
                         .when(primary && answerable, |b| {
@@ -744,21 +755,28 @@ impl AgentSurface {
                                 .focus(move |s| s.border_color(rgb(p.text)))
                                 .hover(|s| s.opacity(0.9))
                         })
-                        .when(!primary || !answerable, |b| {
+                        .when(!primary && !ghost || !answerable, |b| {
                             b.border_1()
                                 .border_color(rgb(p.line))
                                 .text_color(rgb(p.text))
                                 .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
                                 .hover(move |s| s.bg(rgb(p.surface)))
                         })
+                        .when(ghost && answerable, |b| {
+                            b.border_1()
+                                .border_color(transparent_black())
+                                .text_color(rgb(p.muted))
+                                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
+                                .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(p.surface)))
+                        })
                         .child(*label)
                         .when(hinted && answerable, |b| {
                             b.child(
                                 div()
                                     .font_family("IBM Plex Mono")
-                                    .text_size(px(style::META))
+                                    .text_size(px(10.5))
                                     .font_weight(FontWeight::NORMAL)
-                                    .opacity(0.9)
+                                    .opacity(if primary { 0.8 } else { 0.72 })
                                     .child(format!("Alt+{}", i + 1)),
                             )
                         })
