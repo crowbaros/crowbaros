@@ -791,18 +791,26 @@ impl AgentSurface {
                         .when(ghost && answerable, |b| {
                             b.border_1()
                                 .border_color(transparent_black())
-                                .text_color(rgb(p.muted))
+                                .text_color(rgb(style::mix(p.muted, p.text, 0.45)))
                                 .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
-                                .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(p.surface)))
+                                .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(style::hover_fill(p))))
                         })
                         .child(*label)
                         .when(hinted && answerable, |b| {
                             b.child(
                                 div()
+                                    .px(px(4.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(if primary {
+                                        hsla(0., 0., 0., 0.14)
+                                    } else {
+                                        rgb(style::mix(p.canvas, p.line, 0.35)).into()
+                                    })
                                     .font_family("IBM Plex Mono")
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .opacity(if primary { 0.8 } else { 0.72 })
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(if primary { p.on_accent } else { p.text }))
                                     .child(format!("Alt+{}", i + 1)),
                             )
                         })
@@ -2325,11 +2333,11 @@ impl AgentSurface {
                                     transparent_black()
                                 }),
                         )
-                        .child(div().flex_none().child(icon(
-                            kind_icon,
-                            if is_allowed { ink } else { p.muted },
-                            14.,
-                        )))
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(icon(kind_icon, if is_allowed { ink } else { p.muted }, 14.)),
+                        )
                         .child(
                             div()
                                 .flex_none()
@@ -3609,6 +3617,26 @@ pub(crate) fn turn_shares(turn: &agent::Turn) -> Vec<&agent::ShareAudit> {
         out.extend(steer.shares.iter());
     }
     out
+}
+
+/// Compact work-header toggle label for narrow drawer widths: reports share
+/// counts (`Desktop · 3 windows · 3 shared`) so the pill stays right-aligned on
+/// the status row without ellipsis while full details remain in the act rows.
+pub(crate) fn turn_header_context_compact(
+    contexts: &[(Option<usize>, &agent::types::DesktopContext)],
+    shares: &[&agent::ShareAudit],
+) -> Option<String> {
+    let ctx = turn_context_label(contexts);
+    let shared = match shares.len() {
+        0 => None,
+        n => Some(format!("{n} shared")),
+    };
+    match (ctx, shared) {
+        (Some(c), Some(s)) => Some(format!("{c}  ·  {s}")),
+        (Some(c), None) => Some(c),
+        (None, Some(s)) => Some(s),
+        (None, None) => None,
+    }
 }
 
 /// Combined work-header toggle label for desktop context and attached Shares.
@@ -4992,6 +5020,7 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         turn: &agent::Turn,
         first_waiting: Option<&str>,
+        compact: bool,
         now: i64,
         p: Palette,
         cx: &mut Context<Self>,
@@ -5023,7 +5052,12 @@ impl AgentSurface {
         let shares = turn_shares(turn);
         let has_context_or_shares = !contexts.is_empty() || !shares.is_empty();
         let context_open = has_context_or_shares && controller.expanded_context.contains(&turn.turn);
-        let context_toggle = turn_header_context_label(&contexts, &shares)
+        let context_label = if compact {
+            turn_header_context_compact(&contexts, &shares)
+        } else {
+            turn_header_context_label(&contexts, &shares)
+        };
+        let context_toggle = context_label
             .map(|label| self.compact_toggle(label, context_open, ThreadAction::Context(turn.turn), p.muted, p, cx));
         let asks = turn
             .requests
@@ -5375,7 +5409,9 @@ impl AgentSurface {
                 .relative()
                 .flex_none()
                 .when(compact_stop, |b| b.size(px(style::CONTROL)).justify_center())
-                .when(!compact_stop, |b| b.h(px(style::CONTROL)).pl(px(8.)).pr(px(12.)).gap(px(4.)))
+                .when(!compact_stop, |b| {
+                    b.h(px(style::CONTROL)).pl(px(8.)).pr(px(12.)).gap(px(4.))
+                })
                 .rounded_full()
                 .bg(rgb(p.elevated()))
                 .border_1()
@@ -5457,7 +5493,12 @@ impl AgentSurface {
                         .bg(rgb(field_fill(p)))
                         .border_1()
                         .border_color(rgb(
-                            if focused && self.reachable && !state.waiting() && !self.picker_open && controller.share_menu.is_none() {
+                            if focused
+                                && self.reachable
+                                && !state.waiting()
+                                && !self.picker_open
+                                && controller.share_menu.is_none()
+                            {
                                 style::mix(p.line, p.focus, 0.55)
                             } else {
                                 p.line
@@ -5890,7 +5931,15 @@ impl Render for AgentSurface {
                     })
                 });
             for turn in &state.turns {
-                body = body.child(self.turn(&controller, turn, first_waiting.as_deref(), now, p, cx));
+                body = body.child(self.turn(
+                    &controller,
+                    turn,
+                    first_waiting.as_deref(),
+                    layout == Layout::Single,
+                    now,
+                    p,
+                    cx,
+                ));
             }
         } else {
             let (title, says): (&str, String) = if !state.configured || !state.connected {
@@ -6033,7 +6082,9 @@ impl Render for AgentSurface {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .when(controller.share_menu.is_some() && !self.picker_open, |d| d.opacity(0.62))
+                            .when(controller.share_menu.is_some() && !self.picker_open, |d| {
+                                d.opacity(0.62)
+                            })
                             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
                             .child(body),
                     )
