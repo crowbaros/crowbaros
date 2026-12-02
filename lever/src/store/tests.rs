@@ -710,6 +710,47 @@ fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text
     out3.push_str(&r3.push(" end"));
     out3.push_str(&r3.flush());
     assert_eq!(out3, "see [PNG image omitted] end");
+
+    // 4. JSON-escaped `\n` / `\/` line-wrapped PNG fed in 32-char chunks and 1-byte
+    //    chunks (including split across `\` and `n`) never emits any PNG bytes,
+    //    while preserving non-base64 escapes like `\"` immediately after the PNG.
+    let escaped_wrapped = format!(
+        r#"{}\n{}\n{}\""#,
+        &png_b64[..32],
+        &png_b64[32..64],
+        png_b64[64..].replace('/', r"\/")
+    );
+    let mut r4 = StreamingPngRedactor::default();
+    let mut out4 = String::new();
+    for piece in [
+        r#"{"img":""#,
+        &format!(r"{}\n", &png_b64[..32]),
+        &format!(r"{}\n", &png_b64[32..64]),
+        &format!(r#"{}\"}}"#, png_b64[64..].replace('/', r"\/")),
+    ] {
+        let emitted = r4.push(piece);
+        assert!(
+            !emitted.contains("iVBORw0KGgo") && !emitted.contains("AAAANSUhEUg") && !emitted.contains("JRU5ErkJggg"),
+            "chunk must never emit escaped-wrapped PNG bytes: {emitted:?}"
+        );
+        out4.push_str(&emitted);
+    }
+    out4.push_str(&r4.flush());
+    assert_eq!(out4, r#"{"img":"[PNG image omitted]\"}"#);
+
+    let mut r5 = StreamingPngRedactor::default();
+    let mut out5 = String::new();
+    for ch in format!("pre {escaped_wrapped} post").chars() {
+        let emitted = r5.push(&ch.to_string());
+        assert!(
+            !emitted.contains("iVBORw0KGgo") && !emitted.contains("AAAANSUhEUg") && !emitted.contains("JRU5ErkJggg"),
+            "1-byte chunk must never emit escaped-wrapped PNG bytes: {emitted:?}"
+        );
+        out5.push_str(&emitted);
+    }
+    out5.push_str(&r5.flush());
+    assert!(out5.starts_with("pre "));
+    assert!(out5.ends_with(r#"[PNG image omitted]\" post"#));
 }
 
 #[test]

@@ -210,9 +210,24 @@ pub fn strip_base64_png_payloads(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Returns the length (`1` or `2`) of a trailing incomplete escape sequence
+/// (`\` or `\\`) at `bytes[pos..]` that could be completed by the next chunk
+/// into `\n`, `\r`, `\/`, `\\n`, or `\\r`.
+fn trailing_incomplete_escape_len(bytes: &[u8], pos: usize) -> usize {
+    let rem = bytes.len().saturating_sub(pos);
+    if rem == 1 && bytes[pos] == b'\\' {
+        1
+    } else if rem == 2 && bytes[pos] == b'\\' && bytes[pos + 1] == b'\\' {
+        2
+    } else {
+        0
+    }
+}
+
 /// Stateful chunk-boundary-safe redactor for streamed harness text (answers and
-/// subagent messages) so a base64 PNG payload split across chunks can never
-/// enter SQLite or its WAL, while ordinary prose streams with zero buffering.
+/// subagent messages) so a base64 PNG payload split across chunks (including
+/// raw or JSON-escaped line wraps) can never enter SQLite or its WAL, while
+/// ordinary prose streams with zero buffering.
 #[derive(Default)]
 pub struct StreamingPngRedactor {
     pending: String,
@@ -225,6 +240,9 @@ pub struct StreamingPngRedactor {
     pending_synthetic_i: bool,
     /// True while discarding the tail of an already-redacted base64 PNG run.
     in_png: bool,
+    /// Partial trailing `\` or `\\` held while `in_png` is true in case the
+    /// next chunk completes `\n`, `\r`, `\/`, `\\n`, or `\\r`.
+    in_png_escape: String,
 }
 
 impl StreamingPngRedactor {
@@ -241,18 +259,36 @@ impl StreamingPngRedactor {
 
     pub fn push(&mut self, chunk: &str) -> String {
         let mut out = String::new();
+        let owned_rest;
         let mut rest = chunk;
 
         if self.in_png {
-            let skip = rest
-                .bytes()
-                .take_while(|&b| is_base64_char(b) || matches!(b, b'\r' | b'\n'))
-                .count();
-            rest = &rest[skip..];
-            if rest.is_empty() {
+            let combined: &str = if self.in_png_escape.is_empty() {
+                rest
+            } else {
+                let mut buf = std::mem::take(&mut self.in_png_escape);
+                buf.push_str(rest);
+                owned_rest = buf;
+                &owned_rest
+            };
+            let bytes = combined.as_bytes();
+            let mut idx = 0usize;
+            while idx < bytes.len() {
+                if let Some((step, _)) = base64_scan_step(bytes, idx) {
+                    idx += step;
+                } else {
+                    break;
+                }
+            }
+            let partial = trailing_incomplete_escape_len(bytes, idx);
+            if idx + partial == bytes.len() {
+                if partial > 0 {
+                    self.in_png_escape.push_str(&combined[idx..]);
+                }
                 return out;
             }
             self.in_png = false;
+            rest = &combined[idx..];
         }
 
         if rest.is_empty() {
@@ -273,16 +309,13 @@ impl StreamingPngRedactor {
             let mut end = magic_start;
             let mut b64_count = 0usize;
             while end < bytes.len() {
-                let b = bytes[end];
-                if is_base64_char(b) {
-                    b64_count += 1;
-                    end += 1;
-                } else if matches!(b, b'\r' | b'\n') {
-                    end += 1;
-                } else {
+                let Some((step, b64_added)) = base64_scan_step(bytes, end) else {
                     break;
-                }
+                };
+                end += step;
+                b64_count += b64_added;
             }
+            let partial_esc = trailing_incomplete_escape_len(bytes, end);
             let prefix = "data:image/png;base64,";
             let replace_start = if self.pending[..magic_start].to_ascii_lowercase().ends_with(prefix) {
                 magic_start - prefix.len()
@@ -290,30 +323,30 @@ impl StreamingPngRedactor {
                 magic_start
             };
             if b64_count >= MIN_BASE64_PNG_RUN {
+                let reaches_end = end + partial_esc == self.pending.len();
+                if reaches_end {
+                    let trailing_esc = self.pending[end..].to_string();
+                    if replace_start > 0 {
+                        out.push_str(&self.take_prefix_for_emit(replace_start));
+                    }
+                    self.pending.clear();
+                    self.pending_synthetic_i = false;
+                    self.in_png = true;
+                    self.in_png_escape = trailing_esc;
+                    out.push_str("[PNG image omitted]");
+                    return out;
+                }
                 if replace_start > 0 {
                     out.push_str(&self.take_prefix_for_emit(replace_start));
                     let remaining_end = end - replace_start;
-                    if remaining_end == self.pending.len() {
-                        self.pending.clear();
-                        self.pending_synthetic_i = false;
-                        out.push_str("[PNG image omitted]");
-                        self.in_png = true;
-                        return out;
-                    }
                     self.pending.drain(..remaining_end);
                 } else {
                     self.pending_synthetic_i = false;
-                    if end == self.pending.len() {
-                        self.pending.clear();
-                        out.push_str("[PNG image omitted]");
-                        self.in_png = true;
-                        return out;
-                    }
                     self.pending.drain(..end);
                 }
                 out.push_str("[PNG image omitted]");
                 search_from = 0;
-            } else if end == self.pending.len() {
+            } else if end + partial_esc == self.pending.len() {
                 if replace_start > 0 {
                     out.push_str(&self.take_prefix_for_emit(replace_start));
                 }
@@ -337,8 +370,10 @@ impl StreamingPngRedactor {
     pub fn flush(&mut self) -> String {
         self.in_png = false;
         self.prev_was_i = false;
+        let mut out = std::mem::take(&mut self.in_png_escape);
         let len = self.pending.len();
-        self.take_prefix_for_emit(len)
+        out.push_str(&self.take_prefix_for_emit(len));
+        out
     }
 }
 
