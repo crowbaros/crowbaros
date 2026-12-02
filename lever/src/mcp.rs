@@ -29,6 +29,10 @@ pub const TOOL_DESKTOP_CONTEXT: &str = "desktop_context";
 pub const TOOL_READ_CLIPBOARD: &str = "read_clipboard";
 /// The Fulcrum-guarded MCP tool that reads the person's primary selection.
 pub const TOOL_READ_SELECTION: &str = "read_selection";
+/// The Fulcrum-guarded MCP tool that captures one window as PNG.
+pub const TOOL_CAPTURE_WINDOW: &str = "capture_window";
+/// The Fulcrum-guarded MCP tool that captures one display as PNG.
+pub const TOOL_CAPTURE_DISPLAY: &str = "capture_display";
 
 /// Environment variable holding Lever's private tool Unix socket path.
 pub const ENV_MCP_SOCKET: &str = "CROWBAR_MCP_SOCKET";
@@ -143,6 +147,48 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_CAPTURE_WINDOW,
+            "description": "Capture a PNG screenshot of one open window by its window ID (from desktop_context), excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Requires an active Share or pinned Window Allowance for that window; if not yet shared, the person is asked inline in the Agent's surface. Always unavailable while the desktop is locked.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Window ID from desktop_context (for example '0x5')."
+                    }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_CAPTURE_DISPLAY,
+            "description": "Capture a PNG screenshot of a connected display by its display name (from desktop_context), excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Requires an active Share or Display Allowance for that display; if not yet shared, the person is asked inline in the Agent's surface. Always unavailable while the desktop is locked.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Display name from desktop_context (for example 'DP-1' or 'Virtual-1')."
+                    }
+                },
+                "required": ["name"],
                 "additionalProperties": false
             },
             "annotations": {
@@ -436,7 +482,10 @@ fn call_lever_tool_inner(
     // Share-gated tools may pause while an inline Share card waits for the
     // person's answer in the drawer (ADR 0044), bounded above Lever's own
     // waiting-share timeout so an orphaned call can never hang the bridge.
-    if matches!(tool, TOOL_READ_CLIPBOARD | TOOL_READ_SELECTION) {
+    if matches!(
+        tool,
+        TOOL_READ_CLIPBOARD | TOOL_READ_SELECTION | TOOL_CAPTURE_WINDOW | TOOL_CAPTURE_DISPLAY
+    ) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(210)));
     }
 
@@ -511,6 +560,10 @@ mod tests {
         assert_eq!(lines[2]["result"]["tools"][2]["annotations"]["readOnlyHint"], true);
         assert_eq!(lines[2]["result"]["tools"][3]["name"], "read_selection");
         assert_eq!(lines[2]["result"]["tools"][3]["annotations"]["readOnlyHint"], true);
+        assert_eq!(lines[2]["result"]["tools"][4]["name"], "capture_window");
+        assert_eq!(lines[2]["result"]["tools"][4]["annotations"]["readOnlyHint"], true);
+        assert_eq!(lines[2]["result"]["tools"][5]["name"], "capture_display");
+        assert_eq!(lines[2]["result"]["tools"][5]["annotations"]["readOnlyHint"], true);
 
         assert_eq!(lines[3]["id"], 3);
         assert_eq!(lines[3]["result"]["isError"], false);

@@ -148,13 +148,24 @@ impl DesktopContext {
 }
 
 /// Lightweight audit metadata for a Share attached to a turn/steer or taken
-/// via MCP (`kind`, `target`, `mime`, `bytes`, `truncated`, `timestamp`).
-/// Raw clipboard or selection contents are never persisted or carried here.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// via MCP (`kind`, `target`, target window `title`/`app_id`, dimensions,
+/// `scale`, `mime`, `bytes`, `truncated`, `timestamp`).
+/// Raw clipboard, selection, or PNG bytes are never persisted or carried here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareAudit {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<u32>,
     pub mime: String,
     #[serde(default)]
     pub bytes: u64,
@@ -184,6 +195,8 @@ pub struct ShareRequestWire {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default = "default_waiting")]
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1298,8 +1311,9 @@ mod tests {
             turn: 1,
             request: ShareRequestWire {
                 id: "sh-1".into(),
-                kind: "clipboard".into(),
-                target: None,
+                kind: "window".into(),
+                target: Some("0x5".into()),
+                label: Some("Editor — notes.md".into()),
                 state: "waiting".into(),
                 answer: None,
             },
@@ -1310,14 +1324,28 @@ mod tests {
         let turn_shares = Event::TurnShares {
             thread: "t-1".into(),
             turn: 1,
-            shares: vec![ShareAudit {
-                kind: "clipboard".into(),
-                target: None,
-                mime: "text/plain;charset=utf-8".into(),
-                bytes: 42,
-                truncated: false,
-                timestamp: 1700000000,
-            }],
+            shares: vec![
+                ShareAudit {
+                    kind: "clipboard".into(),
+                    mime: "text/plain;charset=utf-8".into(),
+                    bytes: 42,
+                    timestamp: 1700000000,
+                    ..Default::default()
+                },
+                ShareAudit {
+                    kind: "window".into(),
+                    target: Some("0x5".into()),
+                    title: Some("notes.md".into()),
+                    app_id: Some("com.crowbaros.Editor".into()),
+                    width: Some(1280),
+                    height: Some(800),
+                    scale: Some(120),
+                    mime: "image/png".into(),
+                    bytes: 48120,
+                    truncated: false,
+                    timestamp: 1700000001,
+                },
+            ],
         };
         let encoded_ts = serde_json::to_value(&turn_shares).unwrap();
         assert_eq!(serde_json::from_value::<Event>(encoded_ts).unwrap(), turn_shares);

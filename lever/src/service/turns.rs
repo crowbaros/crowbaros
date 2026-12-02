@@ -2,13 +2,12 @@
 
 use super::Service;
 use super::catalog::PendingSetModel;
-use super::shares::{AttachedSharePayload, WaitingShare};
+use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, UNSAVED_MESSAGE, error_json,
     error_outcome, store_failed, turn_shares_event_json, unix_now,
 };
 use crate::fulcrum::DesktopContext;
-use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, ThreadMeta};
 use crowbar_ipc::protocol::ShareAudit;
@@ -62,7 +61,7 @@ pub(super) struct WorkingTurn {
     /// in memory only — never persisted to SQLite).
     pub(super) share_prompt: Option<String>,
     /// Attached image blocks from explicit Shares (held in memory only).
-    pub(super) share_images: Vec<PromptImage>,
+    pub(super) share_images: Vec<AttachedShareImage>,
     /// Lightweight audit metadata for explicit Shares attached to this turn.
     pub(super) share_audits: Vec<ShareAudit>,
     pub(super) cwd: String,
@@ -130,8 +129,8 @@ pub(super) struct PendingSteer {
     /// queue retains its exact send-time clipboard/selection payload.
     pub(super) share_prompt: Option<String>,
     /// In-memory share images kept so a steer that falls back to the queue
-    /// retains its exact send-time clipboard image payload.
-    pub(super) share_images: Vec<PromptImage>,
+    /// retains its exact send-time clipboard/capture image payload.
+    pub(super) share_images: Vec<AttachedShareImage>,
     /// Sequenced snapshot to record in `last_sent_desktop_context` once the
     /// harness confirms it took this steer (`None` when unchanged or when
     /// overlapping steers make harness application order uncertain).
@@ -198,6 +197,15 @@ pub(super) struct ShareActState {
 pub(super) struct PendingShareAudit {
     pub(super) audit: ShareAudit,
     pub(super) fingerprint: Option<String>,
+}
+
+fn static_share_kind(kind: &str) -> &'static str {
+    match kind {
+        "selection" => "selection",
+        "window" => "window",
+        "display" => "display",
+        _ => "clipboard",
+    }
 }
 
 #[derive(Default)]
@@ -324,7 +332,7 @@ impl TurnTracker {
             .filter(|s| !s.is_empty())
             .map(bounded_share_fingerprint);
         if let Some(fp) = fingerprint.as_ref() {
-            let static_kind = if kind == "selection" { "selection" } else { "clipboard" };
+            let static_kind = static_share_kind(kind);
             let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
             if fps.len() >= 16 {
                 fps.remove(0);
@@ -392,11 +400,7 @@ impl TurnTracker {
         if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
             self.share_audits.remove(&key);
         }
-        let static_kind = if kind_key == "selection" {
-            "selection"
-        } else {
-            "clipboard"
-        };
+        let static_kind = static_share_kind(&kind_key);
         Some((static_kind, pending.audit))
     }
 
