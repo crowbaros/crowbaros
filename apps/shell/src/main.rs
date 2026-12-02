@@ -116,9 +116,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
                 let effects = model.update(cx, |m, _| {
                     m.displays = displays.clone();
-                    let snapshot = m.snapshot.clone();
-                    m.agent
-                        .handle_intent(AgentIntent::DesktopSnapshot { snapshot, displays })
+                    m.agent.handle_intent(AgentIntent::DisplaysChanged(displays))
                 });
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;

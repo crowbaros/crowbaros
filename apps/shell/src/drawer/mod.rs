@@ -434,7 +434,8 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             let compositor = model.read(cx).compositor.clone();
             enqueue_share_work(move || {
                 if let Err(err) = compositor.bind_share(&from, &thread) {
-                    log::warn!("Bind share failed: {err}");
+                    log::warn!("Bind share failed: {err}; revoking pending share key");
+                    let _ = compositor.revoke_share(&from, None, None, None);
                 }
             });
             false

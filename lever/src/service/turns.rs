@@ -197,10 +197,12 @@ pub(super) struct ShareActState {
 pub(super) struct PendingShareAudit {
     pub(super) audit: ShareAudit,
     pub(super) fingerprint: Option<String>,
-    /// Secondary fingerprint (for example the base64 PNG prefix of an image
-    /// capture) so an unrecognized-title act echoing only the image still
-    /// matches and consumes this exact audit instead of falling back to FIFO.
-    pub(super) extra_fingerprint: Option<String>,
+    /// Full-payload SHA-256 digest of the normalized base64 image capture so
+    /// distinct PNGs sharing a prefix never collide during audit attribution.
+    pub(super) image_digest: Option<[u8; 32]>,
+    /// Normalized base64 prefix (up to 4096 bytes) used only when an echo is
+    /// truncated (`>= 64` base64 chars) and uniquely identifies one audit.
+    pub(super) image_prefix: Option<String>,
 }
 
 fn static_share_kind(kind: &str) -> &'static str {
@@ -329,7 +331,8 @@ impl TurnTracker {
             || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
     }
 
-    pub(super) fn insert_pending_share_alias(&mut self, thread_id: String, alias: String) {
+    pub(super) fn insert_pending_share_alias(&mut self, thread_id: String, alias: String) -> Option<String> {
+        let mut evicted = None;
         if self.pending_share_aliases.len() >= 32
             && !self.pending_share_aliases.contains_key(&thread_id)
             && let Some(evict_key) = self
@@ -339,9 +342,10 @@ impl TurnTracker {
                 .cloned()
                 .or_else(|| self.pending_share_aliases.keys().next().cloned())
         {
-            self.pending_share_aliases.remove(&evict_key);
+            evicted = self.pending_share_aliases.remove(&evict_key);
         }
         self.pending_share_aliases.insert(thread_id, alias);
+        evicted
     }
 
     pub(super) fn record_share_audit(
@@ -356,10 +360,9 @@ impl TurnTracker {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(bounded_share_fingerprint);
-        let extra_fingerprint = extra_payload
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(bounded_share_fingerprint);
+        let normalized_image = extra_payload.map(normalize_base64_str).filter(|s| !s.is_empty());
+        let image_digest = normalized_image.as_deref().map(|s| sha256_bytes(s.as_bytes()));
+        let image_prefix = normalized_image.as_deref().map(bounded_share_fingerprint);
         if let Some(fp) = fingerprint.as_ref() {
             let static_kind = static_share_kind(kind);
             let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
@@ -368,7 +371,7 @@ impl TurnTracker {
             }
             fps.push((static_kind, fp.clone()));
         }
-        if let Some(fp) = extra_fingerprint.as_ref() {
+        if let Some(fp) = image_prefix.as_ref() {
             let static_kind = static_share_kind(kind);
             let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
             if fps.len() >= 16 {
@@ -386,7 +389,8 @@ impl TurnTracker {
         queue.push_back(PendingShareAudit {
             audit,
             fingerprint,
-            extra_fingerprint,
+            image_digest,
+            image_prefix,
         });
     }
 
@@ -397,9 +401,11 @@ impl TurnTracker {
     }
 
     /// Matches `raw_detail` against pending in-memory Share payloads for
-    /// `thread_id` in priority order (exact match -> strong `>= 12` byte match
-    /// -> bounded short-wrapped match) and removes that exact `ShareAudit` from
-    /// the queue so concurrent reads keep accurate audit attribution.
+    /// `thread_id` in priority order (exact text or full image SHA-256 digest
+    /// -> strong `>= 12`-byte text / `>= 64`-byte image prefix match -> bounded
+    /// short-wrapped match) and removes that exact `ShareAudit` from the queue.
+    /// Ambiguous ties across distinct pending audits return `None` so one
+    /// capture is never misattributed to another.
     pub(super) fn take_matching_share_audit(
         &mut self,
         thread_id: &str,
@@ -413,8 +419,16 @@ impl TurnTracker {
             return None;
         }
         let allow_short = allow_short_wrapped && !matches!(act_kind, Some("command" | "edit" | "delete" | "move"));
+        let extracted_pngs: Vec<(String, [u8; 32])> = extract_base64_png_runs(haystack)
+            .into_iter()
+            .map(|run| {
+                let digest = sha256_bytes(run.as_bytes());
+                (run, digest)
+            })
+            .collect();
         let mut best: Option<(u8, String, usize)> = None;
-        'outer: for ((tid, kind), queue) in &self.share_audits {
+        let mut ambiguous = false;
+        for ((tid, kind), queue) in &self.share_audits {
             if tid != thread_id {
                 continue;
             }
@@ -422,20 +436,51 @@ impl TurnTracker {
                 continue;
             }
             for (idx, item) in queue.iter().enumerate() {
-                for fp in [item.fingerprint.as_deref(), item.extra_fingerprint.as_deref()]
-                    .into_iter()
-                    .flatten()
+                let mut item_rank: Option<u8> = None;
+                if let Some(fp) = item.fingerprint.as_deref()
+                    && let Some(rank) = fingerprint_match_rank(haystack, fp, allow_short)
                 {
-                    if let Some(rank) = fingerprint_match_rank(haystack, fp, allow_short)
-                        && best.as_ref().is_none_or(|(best_rank, _, _)| rank < *best_rank)
-                    {
-                        best = Some((rank, kind.clone(), idx));
-                        if rank == 0 {
-                            break 'outer;
+                    item_rank = Some(item_rank.map_or(rank, |cur| cur.min(rank)));
+                }
+                if !extracted_pngs.is_empty() {
+                    for (run, digest) in &extracted_pngs {
+                        let rank = if item.image_digest == Some(*digest) {
+                            Some(0)
+                        } else if run.len() >= 64
+                            && item
+                                .image_prefix
+                                .as_deref()
+                                .is_some_and(|prefix| prefix.starts_with(run.as_str()) || run.starts_with(prefix))
+                        {
+                            Some(1)
+                        } else {
+                            None
+                        };
+                        if let Some(r) = rank {
+                            item_rank = Some(item_rank.map_or(r, |cur| cur.min(r)));
                         }
                     }
                 }
+                if let Some(rank) = item_rank {
+                    match &best {
+                        None => {
+                            best = Some((rank, kind.clone(), idx));
+                            ambiguous = false;
+                        }
+                        Some((best_rank, _, _)) if rank < *best_rank => {
+                            best = Some((rank, kind.clone(), idx));
+                            ambiguous = false;
+                        }
+                        Some((best_rank, _, _)) if rank == *best_rank => {
+                            ambiguous = true;
+                        }
+                        _ => {}
+                    }
+                }
             }
+        }
+        if ambiguous {
+            return None;
         }
         let (_, kind_key, idx) = best?;
         let key = (thread_id.to_string(), kind_key.clone());
@@ -486,16 +531,31 @@ impl TurnTracker {
         fps.push((static_kind, fp));
     }
 
+    /// Pops the sole pending image Share audit on `thread_id`. Returns `None`
+    /// if zero or multiple image audits are pending so an unattributed image
+    /// echo never consumes another capture's audit.
     pub(super) fn take_pending_image_share_audit(&mut self, thread_id: &str) -> Option<(&'static str, ShareAudit)> {
-        let key = self.share_audits.iter().find_map(|((tid, kind), queue)| {
-            (tid == thread_id && queue.front().is_some_and(|p| p.audit.mime.starts_with("image/")))
-                .then(|| (tid.clone(), kind.clone()))
-        })?;
-        let pending = self.share_audits.get_mut(&key)?.pop_front()?;
+        let mut sole: Option<(String, usize)> = None;
+        for ((tid, kind), queue) in &self.share_audits {
+            if tid != thread_id {
+                continue;
+            }
+            for (idx, item) in queue.iter().enumerate() {
+                if item.audit.mime.starts_with("image/") {
+                    if sole.is_some() {
+                        return None;
+                    }
+                    sole = Some((kind.clone(), idx));
+                }
+            }
+        }
+        let (kind_key, idx) = sole?;
+        let key = (thread_id.to_string(), kind_key.clone());
+        let pending = self.share_audits.get_mut(&key)?.remove(idx)?;
         if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
             self.share_audits.remove(&key);
         }
-        Some((static_share_kind(&key.1), pending.audit))
+        Some((static_share_kind(&kind_key), pending.audit))
     }
 
     pub(super) fn latest_desktop_context_for_thread(&self, thread_id: &str) -> Option<&DesktopContext> {
@@ -804,14 +864,14 @@ impl Service {
             .remove(thread_id)
             .is_some_and(|active| active.unsaved);
         if unsaved {
-            self.end_turn(thread_id, turn, "failed", Some(UNSAVED_MESSAGE), log);
+            broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(UNSAVED_MESSAGE), log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
                 message: json!({ "event": "failed", "thread": thread_id, "turn": turn, "message": UNSAVED_MESSAGE }),
             });
             return broadcasts;
         }
-        self.end_turn(thread_id, turn, "done", None, log);
+        broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: json!({ "event": "done", "thread": thread_id, "turn": turn }),
@@ -825,8 +885,10 @@ impl Service {
     /// interrupted.
     pub(super) fn force_stop(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
         self.turns.working_turns.remove(thread_id);
-        self.end_turn(thread_id, turn, "stopped", None, log);
         let mut effects = Effects::default();
+        effects
+            .broadcasts
+            .extend(self.end_turn(thread_id, turn, "stopped", None, log));
         effects.broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
@@ -963,12 +1025,13 @@ impl Service {
                 self.catalog
                     .modes_in_flight
                     .push((thread_id.to_string(), Instant::now()));
-                self.end_turn(thread_id, turn, "stopped", None, log);
+                let mut ended = self.end_turn(thread_id, turn, "stopped", None, log);
                 self.refresh_idle_timer();
-                vec![Broadcast {
+                ended.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
-                }]
+                });
+                ended
             }
             TurnDispatch::WaitingForInit
             | TurnDispatch::WaitingForSession
@@ -988,16 +1051,17 @@ impl Service {
                         in_flight_on_session: true,
                     });
                 }
-                self.end_turn(thread_id, turn, "stopped", None, log);
+                let mut ended = self.end_turn(thread_id, turn, "stopped", None, log);
                 self.refresh_idle_timer();
-                vec![Broadcast {
+                ended.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({
                         "event": "stopped",
                         "thread": thread_id,
                         "turn": turn,
                     }),
-                }]
+                });
+                ended
             }
         };
         broadcasts.extend(ended);
@@ -1253,7 +1317,7 @@ impl Service {
         );
         self.turns.working_turns.remove(thread_id);
         self.turns.forget_desktop_context(thread_id);
-        self.end_turn(thread_id, turn, "failed", Some(message), log);
+        broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(message), log));
         self.refresh_idle_timer();
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
@@ -1269,7 +1333,8 @@ impl Service {
 
     /// Records how a turn ended. An end the database does not take is kept
     /// and tried again on each wake, so the thread is not left working in the
-    /// record after its turn is over.
+    /// record after its turn is over. Returns any flushed streaming text
+    /// broadcasts that must precede the terminal turn event.
     pub(super) fn end_turn(
         &mut self,
         thread_id: &str,
@@ -1277,18 +1342,46 @@ impl Service {
         state: &'static str,
         error: Option<&str>,
         log: &mut Log,
-    ) {
+    ) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
         if let Some(mut redactor) = self
             .turns
             .text_redactors
             .remove(&(thread_id.to_string(), String::new()))
         {
             let tail = redactor.flush();
-            if !tail.is_empty()
-                && let Err(err) = self.store.append_answer(thread_id, turn, &tail, unix_now())
-            {
-                store_failed(log, &err);
+            if !tail.is_empty() {
+                if let Err(err) = self.store.append_answer(thread_id, turn, &tail, unix_now()) {
+                    store_failed(log, &err);
+                } else {
+                    broadcasts.push(Broadcast {
+                        thread_id: thread_id.to_string(),
+                        message: json!({
+                            "event": "text",
+                            "thread": thread_id,
+                            "turn": turn,
+                            "text": tail,
+                        }),
+                    });
+                }
             }
+        }
+        // Flush any non-working subagent redactors on this thread so stopped or
+        // finished subagent entries never linger in memory.
+        let orphan_subs: Vec<String> = self
+            .turns
+            .text_redactors
+            .keys()
+            .filter_map(|(tid, stream)| {
+                if tid != thread_id || stream.is_empty() {
+                    return None;
+                }
+                let (sub_id, _) = stream.split_once(':')?;
+                (!self.turns.working_subagents.contains_key(sub_id)).then(|| sub_id.to_string())
+            })
+            .collect();
+        for sub_id in orphan_subs {
+            broadcasts.extend(self.flush_subagent_redactors(thread_id, turn, &sub_id, None, log));
         }
         // Drop any unconsumed MCP share audits when the turn finishes so a
         // failed or unreported share call cannot hold detail withholding open
@@ -1304,6 +1397,7 @@ impl Service {
             store_failed(log, &err);
             self.journal.push_turn_ending(thread_id, turn, state, error);
         }
+        broadcasts
     }
 
     /// Sends the prompts that waited on a subagent's request, once no
@@ -1422,7 +1516,7 @@ impl Service {
                 }),
                 _ => {}
             }
-            self.end_turn(thread_id, turn, "failed", Some(NOT_SENT_MESSAGE), log);
+            broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(NOT_SENT_MESSAGE), log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
                 message: json!({ "event": "failed", "thread": thread_id, "turn": turn, "message": NOT_SENT_MESSAGE }),
@@ -1640,4 +1734,148 @@ fn fingerprint_match_rank(haystack: &str, fp: &str, allow_short_wrapped: bool) -
         }
     }
     None
+}
+
+fn is_base64_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
+}
+
+fn normalize_base64_str(raw: &str) -> String {
+    raw.bytes().filter(|&b| is_base64_byte(b)).map(char::from).collect()
+}
+
+fn collect_png_runs_from_plain(text: &str, out: &mut Vec<String>) {
+    const MAGIC: &str = "iVBORw0KGgo";
+    let bytes = text.as_bytes();
+    let mut offset = 0usize;
+    while let Some(rel) = text[offset..].find(MAGIC) {
+        let start = offset + rel;
+        let mut end = start;
+        let mut run = String::new();
+        while end < bytes.len() {
+            let b = bytes[end];
+            if is_base64_byte(b) {
+                run.push(char::from(b));
+                end += 1;
+            } else if matches!(b, b'\r' | b'\n') {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        if run.len() >= 48 {
+            out.push(run);
+            offset = end;
+        } else {
+            offset = start + MAGIC.len();
+        }
+    }
+}
+
+fn collect_png_runs_from_json(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(s) => collect_png_runs_from_plain(s, out),
+        Value::Array(items) => {
+            for item in items {
+                collect_png_runs_from_json(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                collect_png_runs_from_json(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracts normalized base64 PNG payloads (`>= 48` base64 chars starting with
+/// `iVBORw0KGgo`) from plain text or decoded JSON string fields so full-payload
+/// digest matching works even when JSON escapes line breaks as `\n`.
+fn extract_base64_png_runs(text: &str) -> Vec<String> {
+    if !text.contains("iVBORw0KGgo") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        collect_png_runs_from_json(&value, &mut out);
+    }
+    if out.is_empty() {
+        collect_png_runs_from_plain(text, &mut out);
+    }
+    out
+}
+
+/// Minimal FIPS 180-4 SHA-256 digest used for in-memory full-payload Share
+/// audit matching without adding a new crate dependency.
+fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+        0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+        0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9).next_multiple_of(64));
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 64];
+    for chunk in padded.as_chunks::<64>().0 {
+        for (i, &word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(word);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
 }

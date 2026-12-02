@@ -311,7 +311,9 @@ impl Service {
         stopped_quiet.sort();
         for (thread_id, turn) in stopped_quiet {
             self.turns.working_turns.remove(&thread_id);
-            self.end_turn(&thread_id, turn, "stopped", None, log);
+            effects
+                .broadcasts
+                .extend(self.end_turn(&thread_id, turn, "stopped", None, log));
             effects.broadcasts.push(Broadcast {
                 thread_id: thread_id.clone(),
                 message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
@@ -620,7 +622,7 @@ impl Service {
             } else {
                 "interrupted"
             };
-            self.end_subagent(&sub.thread_id, &sub.subagent_id, state, None, log);
+            broadcasts.extend(self.end_subagent(&sub.thread_id, sub.turn, &sub.subagent_id, state, None, log));
             let record = SubagentRecord {
                 id: sub.subagent_id,
                 title: sub.title,
@@ -655,7 +657,7 @@ impl Service {
             .collect();
         ended.sort();
         for (thread_id, turn, state) in ended {
-            self.end_turn(&thread_id, turn, state, None, log);
+            broadcasts.extend(self.end_turn(&thread_id, turn, state, None, log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.clone(),
                 message: json!({

@@ -386,6 +386,7 @@ impl Store {
                 for act in &turn.acts {
                     act_seq += 1;
                     let act_id = format!("act-{}", sys::random_hex(6));
+                    let safe_title = super::strip_base64_png_payloads(&act.title);
                     let safe_detail = super::sanitize_act_detail_for_storage(act.detail.as_deref());
                     self.conn
                         .execute(
@@ -397,7 +398,7 @@ impl Store {
                                 turn_number,
                                 act.harness_call_id,
                                 act.kind,
-                                act.title,
+                                safe_title.as_ref(),
                                 act.state,
                                 safe_detail.as_deref(),
                                 act_seq,
@@ -409,7 +410,7 @@ impl Store {
                 for (raw_json, plain_text) in &turn.notes {
                     note_seq += 1;
                     let note_id = format!("note-{}", sys::random_hex(6));
-                    let safe_raw = super::strip_base64_png_payloads(raw_json);
+                    let safe_raw = super::sanitize_json_str_for_storage(raw_json);
                     let safe_plain = super::strip_base64_png_payloads(plain_text);
                     self.conn
                         .execute(
@@ -430,6 +431,11 @@ impl Store {
                 for sub in &turn.subagents {
                     sub_seq += 1;
                     let sub_id = format!("sub-{}", sys::random_hex(6));
+                    let safe_sub_title = super::strip_base64_png_payloads(&sub.title);
+                    let safe_sub_error = sub
+                        .error
+                        .as_deref()
+                        .map(|e| super::strip_base64_png_payloads(e).into_owned());
                     let inserted = self
                         .conn
                         .execute(
@@ -440,9 +446,9 @@ impl Store {
                                 thread_id,
                                 turn_number,
                                 sub.harness_session_id,
-                                sub.title,
+                                safe_sub_title.as_ref(),
                                 sub.state,
-                                sub.error.as_deref(),
+                                safe_sub_error.as_deref(),
                                 created_at,
                                 turn_time,
                                 sub_seq,
@@ -472,7 +478,8 @@ impl Store {
                     (cur_title.trim().is_empty() || cur_title == "Thread")
                         .then_some(fallback_title)
                         .flatten()
-                });
+                })
+                .map(|t| super::strip_base64_png_payloads(t).into_owned());
             self.conn
                 .execute(
                     "UPDATE threads \
@@ -483,7 +490,7 @@ impl Store {
                          updated_at = MAX(updated_at, ?4) \
                      WHERE id = ?5",
                     params![
-                        new_title,
+                        new_title.as_deref(),
                         history.model.as_deref(),
                         history.effort.as_deref(),
                         now.min(turn_time.max(created_at)),

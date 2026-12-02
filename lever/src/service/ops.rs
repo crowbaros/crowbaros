@@ -665,8 +665,11 @@ impl Service {
         // turn opens a fresh session in the project's folder.
         self.flush_pending_session_reset(&target.thread_id);
 
-        if let Some(alias) = attached.pending_alias {
-            self.turns.insert_pending_share_alias(target.thread_id.clone(), alias);
+        if let Some(alias) = attached.pending_alias
+            && let Some(evicted_alias) = self.turns.insert_pending_share_alias(target.thread_id.clone(), alias)
+            && let Some(client) = self.fulcrum.as_mut()
+        {
+            client.revoke_thread_shares(&evicted_alias, fulcrum::SNAPSHOT_TIMEOUT);
         }
 
         let handoff_pending = handoff_prompt.is_some();

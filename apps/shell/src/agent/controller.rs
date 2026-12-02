@@ -244,6 +244,8 @@ pub enum AgentIntent {
         snapshot: Snapshot,
         displays: Vec<String>,
     },
+    /// Authoritative display list pushed by Fulcrum on output hotplug/unplug.
+    DisplaysChanged(Vec<String>),
     /// A Fulcrum `grant_share` / `grant_shares` call failed while answering a card or sending.
     ShareGrantFailed {
         thread: Option<String>,
@@ -487,6 +489,9 @@ pub struct AgentController {
     shareable_windows: Vec<ShareableWindow>,
     /// Connected display names from Fulcrum.
     shareable_displays: Vec<String>,
+    /// True once Fulcrum has supplied an authoritative display list so cached
+    /// window `output` names never reintroduce a disconnected display.
+    displays_authoritative: bool,
     /// Clipboard share mode staged on a new thread before its first message is sent.
     new_thread_clipboard: ClipboardShareMode,
     /// Visual share mode staged on a new thread before its first message is sent.
@@ -567,6 +572,7 @@ impl AgentController {
             last_active_window: None,
             shareable_windows: Vec::new(),
             shareable_displays: Vec::new(),
+            displays_authoritative: false,
             new_thread_clipboard: ClipboardShareMode::Off,
             new_thread_visual: VisualShareMode::Off,
             pending_once_clipboard: HashSet::new(),
@@ -1397,6 +1403,13 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::DisplaysChanged(displays) => {
+                let changed = self.apply_authoritative_displays(displays);
+                if changed && self.drawer_up {
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
             AgentIntent::ShareGrantFailed {
                 thread,
                 request,
@@ -1781,9 +1794,13 @@ impl AgentController {
                 next_displays.push(d);
             }
         }
-        for w in &next_windows {
-            if !w.output.trim().is_empty() && !next_displays.contains(&w.output) {
-                next_displays.push(w.output.clone());
+        if !next_displays.is_empty() {
+            self.displays_authoritative = true;
+        } else if !self.displays_authoritative {
+            for w in &next_windows {
+                if !w.output.trim().is_empty() && !next_displays.contains(&w.output) {
+                    next_displays.push(w.output.clone());
+                }
             }
         }
         if self.shareable_windows != next_windows {
@@ -1811,6 +1828,34 @@ impl AgentController {
             self.last_active_window = None;
             changed = true;
         }
+        if self.prune_stale_visual_targets() {
+            changed = true;
+        }
+        changed
+    }
+
+    fn apply_authoritative_displays(&mut self, displays: Vec<String>) -> bool {
+        let mut changed = !self.desktop_known;
+        self.desktop_known = true;
+        self.displays_authoritative = true;
+        let mut next_displays = Vec::new();
+        for d in displays {
+            if !d.trim().is_empty() && !next_displays.contains(&d) {
+                next_displays.push(d);
+            }
+        }
+        if self.shareable_displays != next_displays {
+            self.shareable_displays = next_displays;
+            changed = true;
+        }
+        if self.prune_stale_visual_targets() {
+            changed = true;
+        }
+        changed
+    }
+
+    fn prune_stale_visual_targets(&mut self) -> bool {
+        let mut changed = false;
         // Automatically clear any staged/pending visual share whose pinned
         // window closed or display disconnected.
         let live_windows: HashSet<&str> = self.shareable_windows.iter().map(|w| w.id.as_str()).collect();
@@ -2598,9 +2643,39 @@ impl AgentController {
         if !self.state.can_send() || !self.state.configured {
             return;
         }
+        let thread = self.state.thread.clone();
+        // Validate any staged visual attachment before consuming it or starting
+        // a send so switching workspaces keeps the attachment intact to retry.
+        let staged_visual_to_attach: Option<VisualShareTarget> = match thread.as_deref() {
+            None => self
+                .new_thread_visual
+                .target()
+                .filter(|t| self.is_visual_target_live(t))
+                .cloned(),
+            Some(tid) => self
+                .pending_once_visual
+                .get(tid)
+                .filter(|t| self.is_visual_target_live(t))
+                .cloned()
+                .or_else(|| {
+                    self.visual_attach_on_next_send
+                        .get(tid)
+                        .filter(|t| {
+                            let pending_allow = self.pending_visual_allowance.get(tid) == Some(*t);
+                            let confirmed_allow = self.state.has_allowance(tid, t.kind(), Some(t.target()));
+                            (confirmed_allow || pending_allow) && self.is_visual_target_live(t)
+                        })
+                        .cloned()
+                }),
+        };
+        if let Some(target) = staged_visual_to_attach.as_ref()
+            && let Err(msg) = self.check_visual_target_capturable(target)
+        {
+            self.refuse(msg, effects);
+            return;
+        }
         self.state.sending = true;
         self.state.error = None;
-        let thread = self.state.thread.clone();
         let (mode, model, effort) = if thread.is_none() {
             (
                 self.state.pending_mode.clone(),

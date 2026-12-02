@@ -711,3 +711,165 @@ fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text
     out3.push_str(&r3.flush());
     assert_eq!(out3, "see [PNG image omitted] end");
 }
+
+#[test]
+fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
+    use crate::harness::{ImportedAct, ImportedTurn, SessionHistory};
+
+    let dir = std::env::temp_dir().join(format!("crowbar-lever-store-r3-{}", sys::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.sqlite");
+    let store = Store::open(&db, 100).unwrap();
+
+    let tid = "t-r3-notes";
+    let turn = store
+        .begin_turn(
+            tid,
+            Some(NewThread {
+                title: "notes",
+                cwd: "/tmp",
+                harness_name: Some("OpenCode"),
+                mode: "ask-first",
+            }),
+            "hi",
+            None,
+            Some("ask-first"),
+            100,
+        )
+        .unwrap();
+    // Wrap base64 with a newline BEFORE 48 chars so JSON serialization emits `\n`
+    // inside the string literal, which naive raw-string scanning would split on.
+    let png_wrapped =
+        "iVBORw0KGgoAAAANSUhEUg\nAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let unique_tail = "42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let raw_note = serde_json::json!({ "text": format!("captured: {png_wrapped}") }).to_string();
+    assert!(raw_note.contains("\\n"), "JSON must contain escaped newline");
+
+    let note = store
+        .insert_note(tid, turn, &raw_note, &format!("captured: {png_wrapped}"), false, 101)
+        .unwrap();
+    assert!(!note.text.contains(unique_tail));
+
+    let (_, act) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_call_id: "call-title-png",
+                is_new: true,
+                kind: Some("other"),
+                title: Some(&format!("tool {png_wrapped}")),
+                state: Some("done"),
+                detail: Some(&raw_note),
+                replace_detail: false,
+            },
+            102,
+        )
+        .unwrap();
+    assert!(!act.title.contains(unique_tail), "act title must be redacted");
+    assert!(
+        act.detail.is_none(),
+        "JSON-escaped wrapped PNG in act detail must be dropped"
+    );
+
+    let (_, sub) = store
+        .upsert_subagent(
+            &SubagentPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_session_id: "hs-1",
+                title: Some(&format!("sub {png_wrapped}")),
+                state: Some("done"),
+                error: Some(&format!("err {png_wrapped}")),
+            },
+            103,
+        )
+        .unwrap();
+    assert!(!sub.title.contains(unique_tail));
+    assert!(!sub.error.as_deref().unwrap_or("").contains(unique_tail));
+
+    let sub_act = store
+        .upsert_subagent_act(
+            &SubagentActPatch {
+                thread_id: tid,
+                subagent_id: &sub.id,
+                harness_call_id: "sub-call-1",
+                kind: Some("other"),
+                title: Some(&format!("sub-act {png_wrapped}")),
+                state: Some("done"),
+                detail: Some(&raw_note),
+                replace_detail: false,
+            },
+            104,
+        )
+        .unwrap();
+    assert!(!sub_act.title.contains(unique_tail));
+    assert!(sub_act.detail.is_none());
+
+    let req = store
+        .insert_request(
+            &NewRequest {
+                thread_id: tid,
+                turn_number: turn,
+                act: None,
+                subagent: None,
+                kind: "other",
+                title: &format!("req {png_wrapped}"),
+                detail: Some(&raw_note),
+                path: None,
+                answers: &[],
+            },
+            105,
+        )
+        .unwrap();
+    assert!(!req.title.contains(unique_tail));
+    assert!(req.detail.is_none());
+
+    // Also verify imported notes and imported act titles redact JSON-escaped PNGs.
+    store
+        .create_discovered_thread(
+            "t-r3-imp",
+            "Thread",
+            "/tmp",
+            Some("OpenCode"),
+            "hs-ext-r3",
+            STARTING_MODE,
+            106,
+            106,
+        )
+        .unwrap();
+    store
+        .import_thread_history(
+            "t-r3-imp",
+            &SessionHistory {
+                title: Some(format!("imported {png_wrapped}")),
+                model: None,
+                effort: None,
+                turns: vec![ImportedTurn {
+                    message: "m".into(),
+                    answer: "a".into(),
+                    acts: vec![ImportedAct {
+                        harness_call_id: "imp-call".into(),
+                        kind: "other".into(),
+                        title: format!("imp-act {png_wrapped}"),
+                        state: "done".into(),
+                        detail: Some(raw_note.clone()),
+                    }],
+                    notes: vec![(raw_note, format!("plain {png_wrapped}"))],
+                    subagents: Vec::new(),
+                    origin: None,
+                }],
+            },
+            None,
+            107,
+        )
+        .unwrap();
+
+    store.close().unwrap();
+    let db_bytes = std::fs::read(&db).unwrap();
+    assert!(
+        !db_bytes.windows(unique_tail.len()).any(|w| w == unique_tail.as_bytes()),
+        "SQLite must never store JSON-escaped wrapped PNGs or PNG titles in any table"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -779,6 +779,9 @@ impl Service {
         else {
             return Effects::default();
         };
+        // Flush any buffered tail from a prior role on this subagent before
+        // appending the new role so message ordering stays exact.
+        broadcasts.extend(self.flush_subagent_redactors(thread_id, turn, &sub.id, Some(role), log));
         let safe_text = self
             .turns
             .text_redactors
@@ -1010,7 +1013,7 @@ impl Service {
         );
         match outcome {
             TurnOutcome::Done => {
-                self.end_turn(thread_id, turn, "done", None, log);
+                broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({
@@ -1025,7 +1028,7 @@ impl Service {
                 // the prompt into its session history; drop the cached ambient
                 // snapshot so the next turn re-baselines cleanly.
                 self.turns.forget_desktop_context(thread_id);
-                self.end_turn(thread_id, turn, "stopped", None, log);
+                broadcasts.extend(self.end_turn(thread_id, turn, "stopped", None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({
@@ -1039,7 +1042,7 @@ impl Service {
                 // If the turn failed, drop the cached ambient snapshot for this
                 // thread so the next retry sends a fresh lean baseline.
                 self.turns.forget_desktop_context(thread_id);
-                self.end_turn(thread_id, turn, "failed", Some(&msg), log);
+                broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(&msg), log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({

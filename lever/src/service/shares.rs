@@ -549,10 +549,16 @@ impl Service {
                                     "Fulcrum has no active share for that display.",
                                 ));
                             }
-                            Err(FulcrumError::NotFound(_)) | Err(FulcrumError::NotVisible(_)) => {
+                            Err(FulcrumError::NotFound(_)) => {
                                 return Err(error_outcome(
                                     "share-failed",
                                     "The shared display is no longer connected.",
+                                ));
+                            }
+                            Err(FulcrumError::NotVisible(_)) => {
+                                return Err(error_outcome(
+                                    "share-failed",
+                                    "The shared display is not currently visible.",
                                 ));
                             }
                             Err(FulcrumError::Unavailable(msg)) => {
@@ -696,47 +702,63 @@ impl Service {
         let now = unix_now();
         match tool {
             mcp::TOOL_READ_CLIPBOARD => {
-                let res = match client.read_clipboard(thread_id, false, token, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.read_clipboard(alias.as_deref().unwrap(), false, token, fulcrum::SHARE_READ_TIMEOUT)
-                    }
-                    other => other,
-                }?;
-                Ok(format_mcp_clipboard(res.clipboard, now))
+                let (res, bound) = match client.read_clipboard(thread_id, false, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => (Ok(ok), true),
+                    Err(FulcrumError::NotShared) if alias.is_some() => (
+                        client.read_clipboard(alias.as_deref().unwrap(), false, token, fulcrum::SHARE_READ_TIMEOUT),
+                        false,
+                    ),
+                    other => (other, false),
+                };
+                if bound && alias.is_some() {
+                    self.turns.pending_share_aliases.remove(thread_id);
+                }
+                Ok(format_mcp_clipboard(res?.clipboard, now))
             }
             mcp::TOOL_READ_SELECTION => {
-                let res = match client.read_selection(thread_id, token, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.read_selection(alias.as_deref().unwrap(), token, fulcrum::SHARE_READ_TIMEOUT)
-                    }
-                    other => other,
-                }?;
-                let (text, audit) = format_mcp_selection(res, now);
+                let (res, bound) = match client.read_selection(thread_id, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => (Ok(ok), true),
+                    Err(FulcrumError::NotShared) if alias.is_some() => (
+                        client.read_selection(alias.as_deref().unwrap(), token, fulcrum::SHARE_READ_TIMEOUT),
+                        false,
+                    ),
+                    other => (other, false),
+                };
+                if bound && alias.is_some() {
+                    self.turns.pending_share_aliases.remove(thread_id);
+                }
+                let (text, audit) = format_mcp_selection(res?, now);
                 Ok((text, None, audit))
             }
             mcp::TOOL_CAPTURE_WINDOW => {
                 let id = target.ok_or_else(|| FulcrumError::Unavailable("Missing window ID.".to_string()))?;
-                let res = match client.capture_window(thread_id, id, token, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.capture_window(alias.as_deref().unwrap(), id, token, fulcrum::SHARE_READ_TIMEOUT)
-                    }
-                    other => other,
-                }?;
-                Ok(format_mcp_capture(res, now))
+                let (res, bound) = match client.capture_window(thread_id, id, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => (Ok(ok), true),
+                    Err(FulcrumError::NotShared) if alias.is_some() => (
+                        client.capture_window(alias.as_deref().unwrap(), id, token, fulcrum::SHARE_READ_TIMEOUT),
+                        false,
+                    ),
+                    other => (other, false),
+                };
+                if bound && alias.is_some() {
+                    self.turns.pending_share_aliases.remove(thread_id);
+                }
+                Ok(format_mcp_capture(res?, now))
             }
             mcp::TOOL_CAPTURE_DISPLAY => {
                 let name = target.ok_or_else(|| FulcrumError::Unavailable("Missing display name.".to_string()))?;
-                let res = match client.capture_display(thread_id, name, token, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.capture_display(alias.as_deref().unwrap(), name, token, fulcrum::SHARE_READ_TIMEOUT)
-                    }
-                    other => other,
-                }?;
-                Ok(format_mcp_capture(res, now))
+                let (res, bound) = match client.capture_display(thread_id, name, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => (Ok(ok), true),
+                    Err(FulcrumError::NotShared) if alias.is_some() => (
+                        client.capture_display(alias.as_deref().unwrap(), name, token, fulcrum::SHARE_READ_TIMEOUT),
+                        false,
+                    ),
+                    other => (other, false),
+                };
+                if bound && alias.is_some() {
+                    self.turns.pending_share_aliases.remove(thread_id);
+                }
+                Ok(format_mcp_capture(res?, now))
             }
             other => Err(FulcrumError::Unavailable(format!("Unknown share tool: {other}"))),
         }
@@ -1365,24 +1387,36 @@ fn is_placeholder_act_title(title: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("mcp")
 }
 
-/// Strips trailing slashes (preserving `"/"`) so `O_NOFOLLOW` on Linux never
-/// follows a symlinked directory when the path ends with `'/'`.
-fn strip_trailing_slashes(path: &Path) -> PathBuf {
-    let bytes = path.as_os_str().as_bytes();
+/// Normalizes an absolute runtime root path by removing trailing `/` and `/.`
+/// components (rejecting `..` components) so `O_NOFOLLOW` on Linux never
+/// follows a symlinked directory when the path ends with `/` or `/.`.
+fn normalize_runtime_root(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut normalized = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::RootDir => normalized.push(comp.as_os_str()),
+            std::path::Component::Normal(part) => normalized.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    let bytes = normalized.as_os_str().as_bytes();
     let mut end = bytes.len();
     while end > 1 && bytes[end - 1] == b'/' {
         end -= 1;
     }
-    PathBuf::from(OsStr::from_bytes(&bytes[..end]))
+    Some(PathBuf::from(OsStr::from_bytes(&bytes[..end])))
 }
 
 /// Resolves the verified volatile runtime root from `XDG_RUNTIME_DIR`.
-/// Returns `None` when unset, empty, or relative so captures are never written
-/// to disk-backed `/tmp`.
+/// Returns `None` when unset, empty, relative, or containing `..` so captures
+/// are never written to disk-backed `/tmp`.
 fn volatile_runtime_root(xdg_runtime_dir: Option<&OsStr>) -> Option<PathBuf> {
     let rt = xdg_runtime_dir.filter(|v| !v.is_empty())?;
-    let path = PathBuf::from(rt);
-    path.is_absolute().then(|| strip_trailing_slashes(&path))
+    normalize_runtime_root(Path::new(rt))
 }
 
 fn cstring_from_os(s: &OsStr) -> Option<CString> {
@@ -1398,10 +1432,11 @@ fn verify_dir_fd(fd: RawFd, uid: u32) -> bool {
 }
 
 fn open_verified_root_dir(root: &Path, uid: u32) -> Option<OwnedFd> {
-    if !root.is_absolute() {
+    let clean = normalize_runtime_root(root)?;
+    let meta = std::fs::symlink_metadata(&clean).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
         return None;
     }
-    let clean = strip_trailing_slashes(root);
     let c_root = cstring_from_os(clean.as_os_str())?;
     let fd = unsafe {
         libc::open(
@@ -1600,6 +1635,11 @@ mod tests {
         assert!(
             write_volatile_capture_bytes(&sym_rt_slash, "t-sym-slash", b"\x89PNG").is_none(),
             "must refuse writing through a trailing-slash symlinked XDG_RUNTIME_DIR"
+        );
+        let sym_rt_dot = sym_rt.join(".");
+        assert!(
+            write_volatile_capture_bytes(&sym_rt_dot, "t-sym-dot", b"\x89PNG").is_none(),
+            "must refuse writing through a trailing `/.` symlinked XDG_RUNTIME_DIR"
         );
 
         // Symlinked `crowbar-lever` subdir must also be refused.

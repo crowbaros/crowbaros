@@ -2265,3 +2265,116 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
         "failed one-shot Share card must revoke with its own request token, got {fail_effects:?}"
     );
 }
+
+#[test]
+fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_staged_share() {
+    use super::controller::{ShareScope, VisualShareMode, VisualShareTarget};
+    use crate::compositor::{Client, Snapshot, Workspace};
+
+    let make_client = |id: &str, class: &str, title: &str, ws: i32, output: &str| Client {
+        address: id.into(),
+        class: class.into(),
+        title: title.into(),
+        workspace: Workspace { id: ws },
+        attention: false,
+        fullscreen: false,
+        output: output.into(),
+    };
+    let editor_w1 = make_client("0x2", "com.crowbaros.Editor", "notes.md", 1, "HDMI-A-1");
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor_w1.clone()],
+            active: editor_w1.clone(),
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["DP-1".into(), "HDMI-A-1".into()],
+    });
+
+    // 1. Stage HDMI-A-1, then Fulcrum pushes an authoritative unplug event leaving only DP-1.
+    //    Cached window `editor_w1` still has `output == "HDMI-A-1"`, yet HDMI-A-1 must vanish
+    //    immediately and the staged share must clear.
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickVisualShare {
+        target: VisualShareTarget::Display("HDMI-A-1".into()),
+        scope: ShareScope::Once,
+    }));
+    assert_eq!(
+        ctrl.current_visual_share(),
+        VisualShareMode::Once(VisualShareTarget::Display("HDMI-A-1".into()))
+    );
+    let _ = ctrl.handle_intent(AgentIntent::DisplaysChanged(vec!["DP-1".into()]));
+    assert_eq!(ctrl.render_snapshot().shareable_displays, vec!["DP-1".to_string()]);
+    assert_eq!(
+        ctrl.current_visual_share(),
+        VisualShareMode::Off,
+        "unplugging a display must clear its staged share even before the next window snapshot"
+    );
+
+    // 2. Stage window `0x2` on W1, switch to W2, and press Enter: send must refuse
+    //    clearly WITHOUT consuming the staged attachment so switching back to W1 succeeds.
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickVisualShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Once,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 2,
+            clients: vec![editor_w1.clone()],
+            active: Client::default(),
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["DP-1".into()],
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("look at notes".into()));
+    let refused = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        !ctrl.state().sending,
+        "refused off-workspace send must not enter sending state"
+    );
+    assert!(
+        !refused
+            .iter()
+            .any(|e| matches!(e, AgentEffect::SendWithShare { .. } | AgentEffect::SendLeverCommand(_))),
+        "refused off-workspace send must not emit Send or grants"
+    );
+    assert!(
+        ctrl.state()
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("workspace W1")),
+        "expected workspace W1 error, got {:?}",
+        ctrl.state().error
+    );
+    assert_eq!(
+        ctrl.current_visual_share(),
+        VisualShareMode::Once(VisualShareTarget::Window("0x2".into())),
+        "staged visual share must stay intact so the person can switch back and retry"
+    );
+
+    // Switching back to W1 lets Enter send with the preserved attachment.
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor_w1.clone()],
+            active: editor_w1,
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["DP-1".into()],
+    });
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.state().sending);
+    assert!(sent.iter().any(|e| matches!(
+        e,
+        AgentEffect::SendWithShare {
+            grants,
+            ..
+        } if grants.len() == 1 && grants[0].target.as_deref() == Some("0x2")
+    )));
+}

@@ -116,13 +116,16 @@ impl Store {
                 .title
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_string)
+                .map(|t| super::strip_base64_png_payloads(t).into_owned())
                 .unwrap_or(cur_title);
             let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
             let new_error = if new_state == "working" {
                 None
             } else {
-                patch.error.map(str::to_string).or(cur_error)
+                patch
+                    .error
+                    .map(|e| super::strip_base64_png_payloads(e).into_owned())
+                    .or(cur_error)
             };
             let new_ended = if new_state == "working" {
                 None
@@ -164,10 +167,10 @@ impl Store {
                 .title
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Subagent")
-                .to_string();
+                .map(|t| super::strip_base64_png_payloads(t).into_owned())
+                .unwrap_or_else(|| "Subagent".to_string());
             let state = patch.state.unwrap_or("working").to_string();
-            let error = patch.error.map(str::to_string);
+            let error = patch.error.map(|e| super::strip_base64_png_payloads(e).into_owned());
             let ended = (state != "working").then_some(now);
             self.conn
                     .execute(
@@ -229,11 +232,12 @@ impl Store {
         error: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
+        let safe_error = error.map(|e| super::strip_base64_png_payloads(e).into_owned());
         self.conn
             .execute(
                 "UPDATE subagents SET state = ?1, error = COALESCE(?2, error), ended_at = COALESCE(ended_at, ?3) \
                  WHERE id = ?4",
-                params![state, error, now, subagent_id],
+                params![state, safe_error.as_deref(), now, subagent_id],
             )
             .map_err(|e| format!("could not finish subagent: {e}"))?;
         self.touch_thread(thread_id, now)?;
@@ -335,10 +339,11 @@ impl Store {
             .map_err(|e| format!("could not query subagent act: {e}"))?;
 
         let safe_detail = super::sanitize_act_detail_for_storage(patch.detail);
+        let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let redact_existing = patch.detail.is_some_and(super::contains_base64_png_payload);
         let record = if let Some((id, cur_kind, cur_title, cur_state, cur_detail)) = existing {
             let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
-            let new_title = patch.title.map(str::to_string).unwrap_or(cur_title);
+            let new_title = safe_title.unwrap_or(cur_title);
             let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
             let new_detail = if patch.replace_detail || redact_existing {
                 safe_detail
@@ -369,7 +374,7 @@ impl Store {
                 .map_err(|e| format!("could not compute subagent act sequence: {e}"))?;
             let id = format!("act-{}", sys::random_hex(6));
             let new_kind = patch.kind.unwrap_or("other").to_string();
-            let new_title = patch.title.unwrap_or("Act").to_string();
+            let new_title = safe_title.unwrap_or_else(|| "Act".to_string());
             let new_state = patch.state.unwrap_or("pending").to_string();
             let new_detail = safe_detail;
             self.conn

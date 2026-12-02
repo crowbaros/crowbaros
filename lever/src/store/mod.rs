@@ -36,8 +36,7 @@ fn is_base64_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
 }
 
-/// Returns whether `text` contains a base64-encoded PNG image payload.
-pub fn contains_base64_png_payload(text: &str) -> bool {
+fn contains_base64_png_plain(text: &str) -> bool {
     let mut offset = 0;
     while let Some(rel) = text[offset..].find(PNG_BASE64_MAGIC) {
         let start = offset + rel;
@@ -59,16 +58,99 @@ pub fn contains_base64_png_payload(text: &str) -> bool {
     false
 }
 
+fn json_value_contains_base64_png(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(s) => contains_base64_png_plain(s),
+        serde_json::Value::Array(items) => items.iter().any(json_value_contains_base64_png),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| contains_base64_png_plain(k) || json_value_contains_base64_png(v)),
+        _ => false,
+    }
+}
+
+fn sanitize_json_value(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(s) => {
+            if contains_base64_png_plain(s) {
+                *s = strip_base64_png_payloads(s).into_owned();
+                true
+            } else {
+                false
+            }
+        }
+        serde_json::Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= sanitize_json_value(item);
+            }
+            changed
+        }
+        serde_json::Value::Object(map) => {
+            let mut changed = false;
+            let has_png_key = map.keys().any(|k| contains_base64_png_plain(k));
+            if has_png_key {
+                let mut rebuilt = serde_json::Map::with_capacity(map.len());
+                for (k, mut v) in std::mem::take(map) {
+                    let safe_k = strip_base64_png_payloads(&k).into_owned();
+                    sanitize_json_value(&mut v);
+                    rebuilt.insert(safe_k, v);
+                }
+                *map = rebuilt;
+                return true;
+            }
+            for v in map.values_mut() {
+                changed |= sanitize_json_value(v);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `text` contains a base64-encoded PNG image payload,
+/// including line-wrapped payloads encoded inside JSON string literals.
+pub fn contains_base64_png_payload(text: &str) -> bool {
+    if contains_base64_png_plain(text) {
+        return true;
+    }
+    if text.contains(PNG_BASE64_MAGIC)
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
+    {
+        return json_value_contains_base64_png(&value);
+    }
+    false
+}
+
 /// Redacts an act detail at the SQLite persistence boundary if it contains a
 /// raw base64 PNG image payload (ADR 0044: SQLite never stores image payloads).
 pub(super) fn sanitize_act_detail_for_storage(detail: Option<&str>) -> Option<String> {
     detail.filter(|d| !contains_base64_png_payload(d)).map(str::to_string)
 }
 
+/// Redacts base64 PNG payloads inside a JSON-serialized string (such as
+/// `notes.raw_json`) by decoding JSON strings first so `\n`-escaped line
+/// breaks inside base64 strings cannot split the run across escapes.
+pub(super) fn sanitize_json_str_for_storage(raw: &str) -> Cow<'_, str> {
+    if !raw.contains(PNG_BASE64_MAGIC) {
+        return Cow::Borrowed(raw);
+    }
+    if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) {
+        if sanitize_json_value(&mut value) {
+            return match serde_json::to_string(&value) {
+                Ok(serialized) => Cow::Owned(serialized),
+                Err(_) => strip_base64_png_payloads(raw),
+            };
+        }
+        return Cow::Borrowed(raw);
+    }
+    strip_base64_png_payloads(raw)
+}
+
 /// Replaces any embedded base64 PNG payloads (including `data:image/png;base64,`
-/// URIs) with a short placeholder before storing imported history text.
+/// URIs) with a short placeholder before storing text in SQLite.
 pub fn strip_base64_png_payloads(text: &str) -> Cow<'_, str> {
-    if !contains_base64_png_payload(text) {
+    if !contains_base64_png_plain(text) {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());

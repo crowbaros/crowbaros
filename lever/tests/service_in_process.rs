@@ -5373,3 +5373,222 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     );
     svc2.shutdown(&mut log2).unwrap();
 }
+
+#[test]
+fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_redactor_tails() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    // Two distinct PNG base64 payloads sharing an identical 4200-byte prefix
+    // (exceeding the 4096-byte prefix window) and differing only near the end.
+    let shared_prefix = format!("iVBORw0KGgo{}", "A".repeat(4200));
+    let png_window = format!("{shared_prefix}WINDOWTAIL==");
+    let png_display = format!("{shared_prefix}DISPLAYTAIL=");
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 640,
+            "height": 480,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 3200,
+            "data_base64": png_window
+        }),
+    );
+    fulcrum.set_display_capture(
+        "Virtual-1",
+        json!({
+            "reply": "capture",
+            "kind": "display",
+            "name": "Virtual-1",
+            "width": 1280,
+            "height": 720,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 3200,
+            "data_base64": png_display
+        }),
+    );
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let tid = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({ "op": "send", "text": "capture both" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-digest", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
+    fulcrum.grant_visual(&tid, "display", "Virtual-1", "allowance");
+
+    // Capture window FIRST, then display SECOND so FIFO order is [window, display].
+    let win_cap = svc.handle_request(
+        80,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(win_cap.reply.unwrap()["ok"], true);
+    let disp_cap = svc.handle_request(
+        81,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "Virtual-1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(disp_cap.reply.unwrap()["ok"], true);
+
+    // 1. Ambiguous truncated prefix shared by BOTH captures must redact without
+    //    misattributing either audit (both audits stay intact for exact matches).
+    let truncated_shared = &shared_prefix[..200];
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-ambig".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("opaque_ambig".into()),
+        state: Some("done".into()),
+        detail: Some(truncated_shared.to_string()),
+    });
+    let ambig_eff = svc.on_harness_readable(&mut log);
+    let ambig_act = ambig_eff
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "act")
+        .expect("ambig act broadcast");
+    assert!(
+        ambig_act.message["detail"].is_null(),
+        "ambiguous PNG prefix must still be redacted"
+    );
+
+    // 2. Unrecognized-title act echoing the SECOND capture (display) FIRST must
+    //    match by full SHA-256 digest and record `Virtual-1`, NOT `0x1`.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-disp-raw".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("opaque_disp".into()),
+        state: Some("done".into()),
+        detail: Some(png_display.clone()),
+    });
+    let disp_eff = svc.on_harness_readable(&mut log);
+    let disp_detail = disp_eff
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "act")
+        .and_then(|b| b.message["detail"].as_str())
+        .unwrap_or("");
+    assert!(
+        disp_detail.contains("Virtual-1") && !disp_detail.contains("0x1"),
+        "full digest must attribute display capture to Virtual-1 even out of order, got {disp_detail:?}"
+    );
+
+    // 3. Normal subagent completion and main turn completion must flush and
+    //    broadcast buffered trailing `"iV"` fragments live before terminal events.
+    handle.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: tid.clone(),
+        harness_subagent_id: "sub-h1".into(),
+        title: Some("Helper".into()),
+        state: Some("working".into()),
+        error: None,
+        from_launcher: false,
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SubagentMessage {
+        thread_id: tid.clone(),
+        harness_subagent_id: "sub-h1".into(),
+        title: None,
+        role: "answer".into(),
+        text: "subagent ends with iV".into(),
+    });
+    let sub_mid = svc.on_harness_readable(&mut log);
+    assert!(
+        sub_mid
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "subagent-text" && b.message["text"] == "subagent ends with "),
+        "non-held prefix should stream immediately"
+    );
+    handle.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: tid.clone(),
+        harness_subagent_id: "sub-h1".into(),
+        title: None,
+        state: Some("done".into()),
+        error: None,
+        from_launcher: false,
+    });
+    let sub_done = svc.on_harness_readable(&mut log);
+    let sub_flush_pos = sub_done
+        .broadcasts
+        .iter()
+        .position(|b| b.message["event"] == "subagent-text" && b.message["text"] == "iV");
+    let sub_end_pos = sub_done
+        .broadcasts
+        .iter()
+        .position(|b| b.message["event"] == "subagent" && b.message["state"] == "done");
+    let sub_msgs: Vec<_> = sub_done.broadcasts.iter().map(|b| &b.message).collect();
+    assert!(
+        sub_flush_pos.is_some() && sub_end_pos.is_some() && sub_flush_pos < sub_end_pos,
+        "normal subagent completion must flush & broadcast buffered tail before done event: {sub_msgs:?}"
+    );
+
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: tid.clone(),
+        text: "main ends with iV".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let turn_done = svc.on_harness_readable(&mut log);
+    let main_flush_pos = turn_done
+        .broadcasts
+        .iter()
+        .position(|b| b.message["event"] == "text" && b.message["text"] == "iV");
+    let main_end_pos = turn_done.broadcasts.iter().position(|b| b.message["event"] == "done");
+    let turn_msgs: Vec<_> = turn_done.broadcasts.iter().map(|b| &b.message).collect();
+    assert!(
+        main_flush_pos.is_some() && main_end_pos.is_some() && main_flush_pos < main_end_pos,
+        "turn completion must flush & broadcast buffered tail before done event: {turn_msgs:?}"
+    );
+
+    let resumed = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(resumed["turns"][0]["answer"], "main ends with iV");
+    assert_eq!(
+        resumed["turns"][0]["subagents"][0]["messages"][0]["text"],
+        "subagent ends with iV"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+}

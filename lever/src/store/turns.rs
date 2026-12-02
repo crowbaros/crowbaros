@@ -161,11 +161,12 @@ impl Store {
         error: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
+        let safe_error = error.map(|e| super::strip_base64_png_payloads(e).into_owned());
         self.conn
             .execute(
                 "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3 \
                  WHERE thread_id = ?4 AND turn_number = ?5",
-                params![state, error, now, thread_id, turn_number as i64],
+                params![state, safe_error.as_deref(), now, thread_id, turn_number as i64],
             )
             .map_err(|e| format!("could not finish turn: {e}"))?;
         self.touch_thread(thread_id, now)?;
@@ -286,11 +287,12 @@ impl Store {
         };
 
         let safe_detail = super::sanitize_act_detail_for_storage(patch.detail);
+        let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let redact_existing = patch.detail.is_some_and(super::contains_base64_png_payload);
         let (recorded_turn, record) =
             if let Some((id, orig_turn, cur_kind, cur_title, cur_state, cur_detail)) = existing {
                 let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
-                let new_title = patch.title.map(str::to_string).unwrap_or(cur_title);
+                let new_title = safe_title.unwrap_or(cur_title);
                 let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
                 let new_detail = if patch.replace_detail || redact_existing {
                     safe_detail
@@ -324,7 +326,7 @@ impl Store {
                     .map_err(|e| format!("could not compute act sequence: {e}"))?;
                 let id = format!("act-{}", sys::random_hex(6));
                 let new_kind = patch.kind.unwrap_or("other").to_string();
-                let new_title = patch.title.unwrap_or("Act").to_string();
+                let new_title = safe_title.unwrap_or_else(|| "Act".to_string());
                 let new_state = patch.state.unwrap_or("pending").to_string();
                 let new_detail = safe_detail;
                 self.conn
@@ -541,7 +543,7 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|e| format!("could not compute note sequence: {e}"))?;
-        let safe_raw = super::strip_base64_png_payloads(raw_json);
+        let safe_raw = super::sanitize_json_str_for_storage(raw_json);
         let safe_plain = super::strip_base64_png_payloads(plain_text);
         let id = format!("note-{}", sys::random_hex(6));
         self.conn
@@ -582,6 +584,8 @@ impl Store {
             )
             .map_err(|e| format!("could not compute request sequence: {e}"))?;
         let id = format!("r-{}", sys::random_hex(6));
+        let safe_title = super::strip_base64_png_payloads(request.title).into_owned();
+        let safe_detail = super::sanitize_act_detail_for_storage(request.detail);
         let answers = serde_json::to_string(request.answers).map_err(|e| format!("could not encode answers: {e}"))?;
         self.conn
             .execute(
@@ -594,8 +598,8 @@ impl Store {
                     request.act,
                     request.subagent,
                     request.kind,
-                    request.title,
-                    request.detail,
+                    safe_title,
+                    safe_detail,
                     request.path,
                     answers,
                     seq
@@ -609,8 +613,8 @@ impl Store {
             act: request.act.map(str::to_string),
             subagent: request.subagent.map(str::to_string),
             kind: request.kind.to_string(),
-            title: request.title.to_string(),
-            detail: request.detail.map(str::to_string),
+            title: safe_title,
+            detail: safe_detail,
             path: request.path.map(str::to_string),
             answers: request.answers.to_vec(),
             state: "waiting".to_string(),

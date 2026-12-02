@@ -296,7 +296,6 @@ impl Current {
     /// The pixels as they are shown: cropped and scaled by the viewport and
     /// the buffer scale, the size of [`Current::size`]. None where only the
     /// GPU has them.
-    #[allow(dead_code)]
     pub(crate) fn shown(&self) -> Option<Cow<'_, Image>> {
         let image = self.content.as_ref()?.image()?;
         if self.scale == 1 && self.source.is_none() && self.destination.is_none() {
