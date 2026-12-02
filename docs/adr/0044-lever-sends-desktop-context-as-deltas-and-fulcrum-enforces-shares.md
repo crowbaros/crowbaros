@@ -1,6 +1,6 @@
 # Lever sends desktop context as deltas, and Fulcrum enforces shares
 
-**Status:** accepted on December 1, 2026, by Jim Martin. It settles the desktop context, share, allowance, and capture parts of [ADR 0036](0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md) that were left open when [ADR 0035](0035-fulcrum-draws-every-ask-and-holds-what-the-agent-may-take.md) was withdrawn.
+**Status:** accepted on December 1, 2026, by Jim Martin. It settles the desktop context, share, allowance, and capture parts of [ADR 0036](0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md) that were left open when [ADR 0035](0035-fulcrum-draws-every-ask-and-holds-what-the-agent-may-take.md) was withdrawn. [ADR 0046](0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md) adds the use share, and allows Lever's input tools under one as this record allows the capture tools.
 
 Today, every message and steer sent from the Agent's surface fetches a point-in-time snapshot from Fulcrum and prepends the entire `<desktop-context>` block — every workspace, every window's title and app ID without its window ID, and every display's pixel coordinates and scale — to the harness prompt. On every round trip in a thread, the same block is repeated verbatim even when nothing on the desktop moved. Meanwhile, Lever has no Model Context Protocol (MCP) tool for a harness to inspect the desktop on demand, and no path for the person to share window contents, the clipboard, or the primary selection with a thread at start or mid-conversation.
 
