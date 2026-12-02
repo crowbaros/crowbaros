@@ -633,21 +633,20 @@ pub fn render_center_bars(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>
 
 pub fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Div> {
     let ctrl = &app.controller;
-    let (msg, accent) = if let Some(err) = &ctrl.error {
-        (err.clone(), true)
-    } else if (ctrl.quit_requested || ctrl.mutation_in_flight)
-        && let Some(status) = &ctrl.status
-    {
-        (status.clone(), false)
+    let notice = if let Some(err) = &ctrl.error {
+        Some((err.clone(), p.signal_fg()))
+    } else if ctrl.active_operation.is_some() {
+        None
     } else if let Some(clip) = &ctrl.clipboard {
         let verb = if clip.op == ClipboardOp::Copy { "Copied" } else { "Cut" };
         let name = clip.path.file_name().and_then(|n| n.to_str()).unwrap_or("item");
-        (format!("{verb} “{name}” · Ctrl+V to paste"), false)
-    } else if let Some(status) = &ctrl.status {
-        (status.clone(), false)
+        Some((format!("{verb} “{name}” · Ctrl+V to paste"), p.muted))
     } else {
-        return None;
+        ctrl.status.clone().map(|msg| (msg, p.muted))
     };
+    if ctrl.active_operation.is_none() && notice.is_none() {
+        return None;
+    }
 
     Some(
         div()
@@ -655,21 +654,23 @@ pub fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesAp
             .px(px(14.))
             .flex()
             .items_center()
-            .justify_between()
+            .gap(px(12.))
             .bg(rgb(p.surface))
             .border_t_1()
             .border_color(rgb(p.line))
             .text_size(px(TEXT_SUPPORTING))
-            .text_color(rgb(if accent { p.signal_fg() } else { p.muted }))
-            .child(msg)
-            .child(
-                div()
-                    .id("dismiss-notice")
-                    .cursor_pointer()
-                    .child(icon("close", p.muted, 12.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.dismiss_notice(cx);
-                    })),
-            ),
+            .text_color(rgb(p.muted))
+            .when_some(ctrl.active_operation, |bar, operation| bar.child(operation))
+            .when_some(notice, |bar, (msg, color)| {
+                bar.child(div().flex_1().text_color(rgb(color)).child(msg)).child(
+                    div()
+                        .id("dismiss-notice")
+                        .cursor_pointer()
+                        .child(icon("close", p.muted, 12.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismiss_notice(cx);
+                        })),
+                )
+            }),
     )
 }

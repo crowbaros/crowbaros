@@ -375,7 +375,6 @@ pub struct MutationResult {
     error: Option<String>,
     prefer_select: Option<PathBuf>,
     clear_clipboard_if_matches: Option<FileClipboard>,
-    pub should_reload: bool,
 }
 
 impl MutationResult {
@@ -386,18 +385,16 @@ impl MutationResult {
             error: None,
             prefer_select,
             clear_clipboard_if_matches: None,
-            should_reload: true,
         }
     }
 
-    fn err(pane_id: u64, error: String, should_reload: bool) -> Self {
+    fn err(pane_id: u64, error: String) -> Self {
         Self {
             pane_id,
             status: None,
             error: Some(error),
             prefer_select: None,
             clear_clipboard_if_matches: None,
-            should_reload,
         }
     }
 
@@ -414,10 +411,10 @@ impl MutationJob {
             MutationKind::Paste { clip, dst_dir } => {
                 if !clip.may_paste(fs_model::item_identity(&clip.path)) {
                     let msg = format!(
-                        "“{}” is not what was cut any more; nothing was moved. Refresh (F5) and cut it again.",
+                        "“{}” is not what was cut any more; nothing was moved. Cut it again to move it.",
                         clip.path.display()
                     );
-                    return MutationResult::err(pane_id, msg, false).with_clear_clipboard(Some(clip));
+                    return MutationResult::err(pane_id, msg).with_clear_clipboard(Some(clip));
                 }
                 let (result, cut_spent) = match clip.op {
                     ClipboardOp::Copy => (fs_model::copy_entry(&clip.path, &dst_dir), false),
@@ -443,8 +440,7 @@ impl MutationJob {
                         );
                         MutationResult::ok(pane_id, status, Some(dest)).with_clear_clipboard(clear_clip)
                     }
-                    // A failed paste can still have changed the disk; show what is there now.
-                    Err(e) => MutationResult::err(pane_id, e, true).with_clear_clipboard(clear_clip),
+                    Err(e) => MutationResult::err(pane_id, e).with_clear_clipboard(clear_clip),
                 }
             }
             MutationKind::Duplicate { src } => match fs_model::duplicate_entry(&src) {
@@ -456,7 +452,7 @@ impl MutationJob {
                     ),
                     Some(dup),
                 ),
-                Err(e) => MutationResult::err(pane_id, e, false),
+                Err(e) => MutationResult::err(pane_id, e),
             },
             MutationKind::Rename { src, new_name } => match fs_model::rename_entry(&src, &new_name) {
                 Ok(new_path) => MutationResult::ok(
@@ -467,7 +463,7 @@ impl MutationJob {
                     ),
                     Some(new_path),
                 ),
-                Err(e) => MutationResult::err(pane_id, e, false),
+                Err(e) => MutationResult::err(pane_id, e),
             },
             MutationKind::NewFolder { dir, name } => match fs_model::create_folder(&dir, &name) {
                 Ok(created) => MutationResult::ok(
@@ -478,7 +474,7 @@ impl MutationJob {
                     ),
                     Some(created),
                 ),
-                Err(e) => MutationResult::err(pane_id, e, false),
+                Err(e) => MutationResult::err(pane_id, e),
             },
             MutationKind::Trash { entry, trash_root } => {
                 let res = match trash_root {
@@ -487,8 +483,7 @@ impl MutationJob {
                 };
                 match res {
                     Ok(_) => MutationResult::ok(pane_id, format!("Moved “{}” to Trash", entry.name), None),
-                    // A failed trash can still have changed the disk; show what is there now.
-                    Err(e) => MutationResult::err(pane_id, e, true),
+                    Err(e) => MutationResult::err(pane_id, e),
                 }
             }
             MutationKind::Restore { entry, trash_root } => {
@@ -502,8 +497,7 @@ impl MutationJob {
                         format!("Restored to {}", fs_model::display_path(&dst, &self.home)),
                         None,
                     ),
-                    // A failed restore can still have changed the disk; show what is there now.
-                    Err(e) => MutationResult::err(pane_id, e, true),
+                    Err(e) => MutationResult::err(pane_id, e),
                 }
             }
             MutationKind::DeletePermanent { entry } => {
@@ -513,16 +507,14 @@ impl MutationJob {
                     return MutationResult::err(
                         pane_id,
                         format!(
-                            "“{}” changed since it was listed; nothing was deleted. Refresh (F5) and try again.",
+                            "“{}” changed since it was listed; nothing was deleted. Check the item and try again.",
                             entry.name
                         ),
-                        true,
                     );
                 }
                 match fs_model::delete_permanently(&entry.path) {
                     Ok(()) => MutationResult::ok(pane_id, format!("Deleted “{}” permanently", entry.name), None),
-                    // A delete that stopped partway has still removed some of it; show what is left.
-                    Err(e) => MutationResult::err(pane_id, e, true),
+                    Err(e) => MutationResult::err(pane_id, e),
                 }
             }
         }
@@ -570,7 +562,7 @@ pub struct FilesController {
     sidebar_gen: u64,
     path_resolve_gen: u64,
     initial_open_pending: Option<(u64, u64)>,
-    pub mutation_in_flight: bool,
+    pub active_operation: Option<&'static str>,
     pub quit_requested: bool,
     launcher: Arc<dyn ExternalLauncher>,
     trash_root_override: Option<PathBuf>,
@@ -638,7 +630,7 @@ impl FilesController {
             sidebar_gen,
             path_resolve_gen: 0,
             initial_open_pending: Some((initial_job.pane_id, initial_job.generation)),
-            mutation_in_flight: false,
+            active_operation: None,
             quit_requested: false,
             launcher,
             trash_root_override: None,
@@ -1044,41 +1036,40 @@ impl FilesController {
     /// in flight; otherwise records a deferred quit so closing completes as soon as the active
     /// writes finish.
     pub fn request_quit(&mut self, save_pending: bool) -> bool {
-        if !self.mutation_in_flight && !save_pending {
+        if self.active_operation.is_none() && !save_pending {
             return true;
         }
         self.quit_requested = true;
-        if self.mutation_in_flight {
-            self.status = Some("Finishing current file operation before closing…".into());
+        if self.active_operation.is_some() {
+            self.active_operation = Some("Finishing current file operation before closing…");
         }
         false
     }
 
     pub fn should_finish_quit(&self, save_pending: bool) -> bool {
-        self.quit_requested && !self.mutation_in_flight && !save_pending
+        self.quit_requested && self.active_operation.is_none() && !save_pending
     }
 
     /// Recover from a panicked mutation worker, returning a reload batch (unless quitting) because
     /// the disk may already have changed partway through the operation.
     pub fn recover_mutation_panic(&mut self) -> Option<ReloadBatch> {
-        self.mutation_in_flight = false;
+        self.active_operation = None;
         self.status = None;
         self.error = Some("The file operation failed unexpectedly.".into());
         (!self.quit_requested).then(|| self.reload_all(None))
     }
 
-    fn begin_mutation(&mut self, pending_status: &str, kind: MutationKind) -> Option<MutationJob> {
+    fn begin_mutation(&mut self, pending_status: &'static str, kind: MutationKind) -> Option<MutationJob> {
         if self.quit_requested {
             self.error = Some("Closing after the current file operation finishes.".into());
             return None;
         }
-        if self.mutation_in_flight {
+        if self.active_operation.is_some() {
             self.error = Some(BUSY_MUTATION_ERROR.into());
             return None;
         }
         self.clear_notices();
-        self.mutation_in_flight = true;
-        self.status = Some(pending_status.into());
+        self.active_operation = Some(pending_status);
         Some(MutationJob {
             pane_id: self.pane().id,
             kind,
@@ -1088,7 +1079,7 @@ impl FilesController {
 
     pub fn start_paste(&mut self) -> Option<MutationJob> {
         let clip = self.clipboard.clone()?;
-        if self.mutation_in_flight {
+        if self.active_operation.is_some() {
             self.error = Some(BUSY_MUTATION_ERROR.into());
             return None;
         }
@@ -1139,7 +1130,7 @@ impl FilesController {
             self.error = Some("Closing after the current file operation finishes.".into());
             return None;
         }
-        if self.mutation_in_flight {
+        if self.active_operation.is_some() {
             self.error = Some(BUSY_MUTATION_ERROR.into());
             return None;
         }
@@ -1148,7 +1139,7 @@ impl FilesController {
     }
 
     pub fn apply_mutation_result(&mut self, result: MutationResult) -> Option<ReloadBatch> {
-        self.mutation_in_flight = false;
+        self.active_operation = None;
         if let Some(spent) = result.clear_clipboard_if_matches
             && self.clipboard.as_ref() == Some(&spent)
         {
@@ -1156,7 +1147,7 @@ impl FilesController {
         }
         self.status = result.status;
         self.error = result.error;
-        if result.should_reload && !self.quit_requested {
+        if !self.quit_requested {
             let target = result.prefer_select.map(|path| (result.pane_id, path));
             Some(self.reload_all_targeting(target))
         } else {
@@ -1165,7 +1156,9 @@ impl FilesController {
     }
 
     pub fn submit_prompt(&mut self, value: String) -> PromptSubmitAction {
-        if matches!(self.prompt, Some(PromptMode::Rename(_) | PromptMode::NewFolder(_))) && self.mutation_in_flight {
+        if matches!(self.prompt, Some(PromptMode::Rename(_) | PromptMode::NewFolder(_)))
+            && self.active_operation.is_some()
+        {
             self.error = Some(BUSY_MUTATION_ERROR.into());
             return PromptSubmitAction::None;
         }
@@ -1637,7 +1630,9 @@ mod tests {
             PromptSubmitAction::Mutation(job) => job,
             _ => panic!("expected NewFolder mutation job"),
         };
-        assert!(ctrl.mutation_in_flight);
+        assert_eq!(ctrl.active_operation, Some("Creating folder…"));
+        ctrl.dismiss_notice();
+        assert_eq!(ctrl.active_operation, Some("Creating folder…"));
 
         // Overlapping mutations surface a busy notice and keep prompt / confirm overlay intact.
         assert!(ctrl.start_duplicate().is_none());
@@ -1665,7 +1660,7 @@ mod tests {
         ctrl.dismiss_overlay();
 
         let reload = ctrl.apply_mutation_result(mk_job.run()).unwrap();
-        assert!(!ctrl.mutation_in_flight);
+        assert!(ctrl.active_operation.is_none());
         assert_eq!(ctrl.status.as_deref(), Some("Created folder alpha"));
         drain_reload(&mut ctrl, reload);
         assert_eq!(ctrl.pane().selected_entry().unwrap().name, "alpha");
@@ -1772,6 +1767,31 @@ mod tests {
     }
 
     #[test]
+    fn failed_duplicate_reloads_both_panes_when_the_source_disappears() {
+        let dir = TempDir::new("failed-duplicate");
+        let source = dir.path().join("notes.txt");
+        fs::write(&source, "notes").unwrap();
+        let (mut ctrl, init, _) = FilesController::new(
+            dir.path().to_path_buf(),
+            SavedState::default(),
+            dir.path().to_path_buf(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+        let split = ctrl.toggle_split().unwrap();
+        ctrl.apply_pane_load(split.run());
+
+        let duplicate = ctrl.start_duplicate().unwrap();
+        fs::remove_file(source).unwrap();
+        let reload = ctrl
+            .apply_mutation_result(duplicate.run())
+            .expect("refresh after failure");
+        drain_reload(&mut ctrl, reload);
+        assert!(ctrl.error.is_some());
+        assert!(ctrl.panes.iter().all(|pane| pane.entries.is_empty()));
+    }
+
+    #[test]
     fn stale_cut_paste_is_refused_and_path_prompt_resolves_off_thread() {
         let dir = TempDir::new("stale-cut");
         let sub = dir.path().join("sub");
@@ -1806,7 +1826,8 @@ mod tests {
 
         // Paste refuses because inode changed after cut, clears clipboard, and does not move the new file.
         let paste_job = ctrl.start_paste().unwrap();
-        assert!(ctrl.apply_mutation_result(paste_job.run()).is_none());
+        let reload = ctrl.apply_mutation_result(paste_job.run()).unwrap();
+        drain_reload(&mut ctrl, reload);
         assert!(ctrl.clipboard.is_none());
         assert!(ctrl.error.as_deref().unwrap().contains("not what was cut"));
         assert!(file.exists());
@@ -1842,7 +1863,8 @@ mod tests {
         let nav = ctrl.navigate_active(Location::Directory(sub.clone()), None);
         ctrl.apply_pane_load(nav.run());
         let paste_job = ctrl.start_paste().unwrap();
-        assert!(ctrl.apply_mutation_result(paste_job.run()).is_none());
+        let reload = ctrl.apply_mutation_result(paste_job.run()).unwrap();
+        drain_reload(&mut ctrl, reload);
         assert!(ctrl.clipboard.is_none());
         assert!(ctrl.error.as_deref().unwrap().contains("not what was cut"));
         assert_eq!(fs::read_to_string(&file).unwrap(), "v2");
