@@ -388,7 +388,32 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.toggle_sized(label, open, action, color, false, p, cx)
+        let control = control_id(&action);
+        div()
+            .id(SharedString::from(control.clone()))
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(6.))
+            .py(px(2.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(style::hover_fill(p)))
+            .text_size(px(style::META))
+            .text_color(rgb(color))
+            .cursor_pointer()
+            .hover(move |s| s.text_color(rgb(p.text)))
+            .child(div().flex_none().child(label))
+            .child(
+                div()
+                    .flex_none()
+                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 12.)),
+            )
+            .child(tracked(&self.frame, control, true))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.action(action.clone(), w, cx);
+            }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1544,11 +1569,11 @@ impl AgentSurface {
                     .when(allowance, |d| {
                         d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(ink)))
                     })
-                    .child(div().flex_none().child(icon(
-                        kind_icon,
-                        if allowance { ink } else { p.muted },
-                        12.,
-                    )))
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(icon(kind_icon, if allowance { ink } else { p.muted }, 12.)),
+                    )
                     .child(
                         div()
                             .max_w(px(140.))
@@ -1854,9 +1879,7 @@ impl AgentSurface {
                     )
                 })
                 .child(tracked(&self.frame, control.into(), false))
-                .tooltip(move |_, cx| {
-                    cx.new(|_| style::Tip::new(tip, p)).into()
-                })
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if live {
                         this.close_picker(true, w, cx);
@@ -2239,11 +2262,7 @@ impl AgentSurface {
             let revoke_click = revoke_action.clone();
             let revoke_enter = revoke_action.clone();
             let revoke_control = control_id(&revoke_action);
-            let row_click_action = if is_allowed {
-                select_click
-            } else {
-                once_action
-            };
+            let row_click_action = if is_allowed { select_click } else { once_action };
             let row_bg = if is_highlighted {
                 Some(style::hover_fill(p))
             } else if is_allowed {
@@ -2384,7 +2403,11 @@ impl AgentSurface {
                                         .h(px(22.))
                                         .px(px(7.))
                                         .rounded(px(style::RADIUS_S))
-                                        .bg(rgb(style::mix(p.elevated(), ink, if p.is_dark() { 0.16 } else { 0.10 })))
+                                        .bg(rgb(style::mix(
+                                            p.elevated(),
+                                            ink,
+                                            if p.is_dark() { 0.16 } else { 0.10 },
+                                        )))
                                         .border_1()
                                         .border_color(rgb(style::mix(p.elevated(), ink, 0.35)))
                                         .flex()
@@ -2460,7 +2483,11 @@ impl AgentSurface {
                                         .h(px(22.))
                                         .px(px(7.))
                                         .rounded(px(style::RADIUS_S))
-                                        .bg(rgb(style::mix(p.elevated(), ink, if p.is_dark() { 0.16 } else { 0.10 })))
+                                        .bg(rgb(style::mix(
+                                            p.elevated(),
+                                            ink,
+                                            if p.is_dark() { 0.16 } else { 0.10 },
+                                        )))
                                         .border_1()
                                         .border_color(rgb(style::mix(p.elevated(), ink, 0.35)))
                                         .flex()
@@ -2506,13 +2533,20 @@ impl AgentSurface {
                 let target = VisualShareTarget::Window(w.id.clone());
                 let is_allowed = controller.visual_allowances.contains(&target);
                 let is_once = matches!(&controller.visual_share, VisualShareMode::Once(t) if *t == target);
+                let is_active = controller.active_window_id.as_deref() == Some(w.id.as_str());
                 let is_highlighted = highlighted == nav_idx;
+                let detail = match (w.detail_label(), is_active && !is_allowed && !is_once) {
+                    (Some(d), true) => Some(format!("{d} · Active")),
+                    (Some(d), false) => Some(d),
+                    (None, true) => Some("Active".into()),
+                    (None, false) => None,
+                };
                 let row = build_capturable_row(
                     nav_idx,
                     SharedString::from(format!("share-target-win-{idx}")),
                     "application",
                     w.short_label(),
-                    w.detail_label(),
+                    detail,
                     target,
                     is_allowed,
                     is_once,
@@ -5548,6 +5582,14 @@ impl Render for AgentSurface {
             self.share_menu_seen = controller.share_menu;
             self.share_menu_row = match controller.share_menu {
                 Some(ShareMenuKind::Clipboard) if controller.clipboard_share == ClipboardShareMode::Allowance => 1,
+                Some(ShareMenuKind::Visual) => {
+                    let targets = Self::visual_share_capturable_targets(&controller);
+                    controller
+                        .visual_picker_target
+                        .as_ref()
+                        .and_then(|t| targets.iter().position(|c| c == t))
+                        .unwrap_or(0)
+                }
                 _ => 0,
             };
         }

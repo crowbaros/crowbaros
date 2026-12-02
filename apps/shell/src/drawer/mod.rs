@@ -874,10 +874,7 @@ impl AgentSurface {
         self.apply_effects(effects, Some(window), cx);
         let (list_open, share_open) = {
             let m = self.model.read(cx);
-            (
-                m.agent.menu().is_some(),
-                m.agent.render_snapshot().share_menu.is_some(),
-            )
+            (m.agent.menu().is_some(), m.agent.render_snapshot().share_menu.is_some())
         };
         self.input.update(cx, |input, _| {
             input.list_open = list_open || share_open;

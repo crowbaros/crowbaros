@@ -892,6 +892,18 @@ fn scene(name: &str) -> Scene {
                     timestamp: now - 179,
                     ..Default::default()
                 },
+                ShareAudit {
+                    kind: "display".into(),
+                    target: Some("Virtual-1".into()),
+                    title: Some("Virtual-1".into()),
+                    width: Some(1920),
+                    height: Some(1080),
+                    scale: Some(120),
+                    mime: "image/png".into(),
+                    bytes: 192_400,
+                    timestamp: now - 178,
+                    ..Default::default()
+                },
             ];
             first.acts = vec![
                 act(
@@ -1014,10 +1026,23 @@ fn scene(name: &str) -> Scene {
                     crate::agent::ClipboardShareMode::Once,
                 )));
             }
-            Scene {
-                events: with(thread),
-                then,
+            let mut events = with(thread);
+            for ev in &mut events {
+                if let AgentEvent::Threads { threads: list, .. } = ev {
+                    list.insert(
+                        0,
+                        summary(
+                            "t-share",
+                            "Review Editor spacing and logs",
+                            HOME,
+                            if name == "share-both" { "done" } else { "waiting" },
+                            12,
+                            0,
+                        ),
+                    );
+                }
             }
+            Scene { events, then }
         }
         "share-clipboard-menu" => {
             let editor = Client {
