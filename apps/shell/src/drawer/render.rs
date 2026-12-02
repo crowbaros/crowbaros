@@ -799,9 +799,9 @@ impl AgentSurface {
             let primary_cap_bg = if dimmed_by_popover {
                 rgb(style::mix(p.canvas, p.line, 0.35)).into()
             } else if p.is_dark() {
-                hsla(0., 0., 0., 0.14)
+                hsla(0., 0., 0., 0.20)
             } else {
-                hsla(0., 0., 1., 0.20)
+                hsla(0., 0., 0., 0.24)
             };
             let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
             for (i, (answer_key, label)) in choices.iter().enumerate() {
@@ -1477,15 +1477,28 @@ impl AgentSurface {
             Some(model) => state.model_label(model),
             None => state.harnesses.first().cloned().unwrap_or_else(|| "Model".into()),
         };
-        let show_effort = !compact || runs_on.chars().count() <= 14;
-        if show_effort && let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
-            runs_on.push_str("  ·  ");
-            runs_on.push_str(&state.effort_label(model.as_deref(), &effort));
+        if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
+            let label = state.effort_label(model.as_deref(), &effort);
+            let compact_label = if compact && runs_on.chars().count() > 14 {
+                match label.as_str() {
+                    "Medium" => "Med",
+                    "Minimal" => "Min",
+                    other => other,
+                }
+            } else {
+                label.as_str()
+            };
+            runs_on.push_str(if compact { " · " } else { "  ·  " });
+            runs_on.push_str(compact_label);
         }
         let mode = state.shown_mode();
         let full_access = mode.as_deref() == Some("full-access");
-        // Lifted off the box's own fill, so each reads as a control.
-        let fill = style::mix(field_fill(p), p.text, 0.08);
+        // Lifted off the box's own fill, so each reads as a control; cool blue-tinted in light.
+        let fill = if p.is_dark() {
+            style::mix(field_fill(p), p.text, 0.08)
+        } else {
+            p.surface
+        };
         let chip = |id: &'static str, control: &'static str| {
             div()
                 .id(id)
@@ -1907,34 +1920,28 @@ impl AgentSurface {
                 p.muted
             };
             let bg = if allowed {
-                Some(style::mix(
-                    field_fill(p),
-                    ink,
-                    if open {
-                        if p.is_dark() { 0.20 } else { 0.14 }
-                    } else if p.is_dark() {
-                        0.14
-                    } else {
-                        0.09
-                    },
-                ))
+                Some(style::mix(field_fill(p), ink, if p.is_dark() { 0.14 } else { 0.09 }))
             } else if open {
-                Some(style::mix(field_fill(p), p.text, if p.is_dark() { 0.11 } else { 0.08 }))
+                Some(if p.is_dark() {
+                    style::mix(field_fill(p), p.text, 0.11)
+                } else {
+                    p.surface
+                })
             } else if active {
-                Some(style::mix(field_fill(p), p.text, if p.is_dark() { 0.06 } else { 0.05 }))
+                Some(if p.is_dark() {
+                    style::mix(field_fill(p), p.text, 0.06)
+                } else {
+                    p.surface
+                })
             } else {
                 None
             };
-            let border = if open && !allowed {
-                rgb(style::mix(p.line, p.text, 0.35)).into()
-            } else if allowed {
-                if open {
-                    rgb(style::mix(p.line, p.text, 0.35)).into()
-                } else {
-                    rgb(style::mix(field_fill(p), ink, if p.is_dark() { 0.35 } else { 0.28 })).into()
-                }
+            let border = if allowed {
+                rgb(style::mix(field_fill(p), ink, if p.is_dark() { 0.35 } else { 0.28 })).into()
+            } else if open {
+                rgb(style::mix(p.line, p.text, 0.30)).into()
             } else if active {
-                rgb(style::hairline(p)).into()
+                rgb(p.line).into()
             } else {
                 transparent_black()
             };
@@ -2033,8 +2040,8 @@ impl AgentSurface {
             .mx(px(2.))
             .mt(px(4.))
             .px(px(6.))
-            .pt(px(6.))
-            .pb(px(2.))
+            .pt(px(9.))
+            .pb(px(4.))
             .border_t_1()
             .border_color(rgb(style::hairline(p)))
             .flex()
@@ -2324,11 +2331,11 @@ impl AgentSurface {
 
         let mut scroll_rows = div()
             .id("share-target-list")
-            .max_h(px(370.))
+            .max_h(px(380.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(2.));
+            .gap(px(4.));
 
         let mut nav_idx = 0usize;
 
@@ -2370,15 +2377,11 @@ impl AgentSurface {
             let row_bg = if is_highlighted {
                 Some(focus_fill)
             } else if is_allowed {
-                Some(style::mix(p.elevated(), ink, 0.08))
+                Some(style::mix(p.elevated(), ink, if p.is_dark() { 0.10 } else { 0.08 }))
             } else {
                 None
             };
-            let row_border = if is_allowed {
-                rgb(style::mix(p.elevated(), ink, if p.is_dark() { 0.30 } else { 0.28 })).into()
-            } else {
-                transparent_black()
-            };
+            let row_border = transparent_black();
 
             div()
                 .id(row_id.clone())
@@ -2583,16 +2586,12 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-once-{nav_idx}")))
                                         .relative()
                                         .tab_index(0)
-                                        .h(px(24.))
+                                        .h(px(26.))
                                         .px(px(9.))
                                         .rounded(px(style::RADIUS_S))
-                                        .bg(rgb(style::mix(
-                                            p.elevated(),
-                                            p.text,
-                                            if p.is_dark() { 0.08 } else { 0.05 },
-                                        )))
+                                        .bg(rgb(style::popover_primary_fill(p, is_highlighted)))
                                         .border_1()
-                                        .border_color(rgb(p.line))
+                                        .border_color(rgb(style::popover_primary_border(p, is_highlighted)))
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
@@ -2617,7 +2616,7 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-allow-{nav_idx}")))
                                         .relative()
                                         .tab_index(0)
-                                        .h(px(24.))
+                                        .h(px(26.))
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
@@ -5726,7 +5725,7 @@ impl AgentSurface {
     }
 
     /// The edge the person drags to make the drawer wider or narrower.
-    fn resize_handle(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn resize_handle(&self, recessed: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let grabbed = self.resize_grab.is_some();
         div()
             .id("agent-resize")
@@ -5739,14 +5738,16 @@ impl AgentSurface {
             .cursor_col_resize()
             .flex()
             .items_center()
-            .child(
-                div()
-                    .w(px(3.))
-                    .h(px(40.))
-                    .rounded_full()
-                    .bg(rgb(if grabbed { p.accent } else { p.line }))
-                    .group_hover("agent-resize", move |s| s.bg(rgb(p.accent))),
-            )
+            .when(!recessed || grabbed, |handle| {
+                handle.child(
+                    div()
+                        .w(px(3.))
+                        .h(px(40.))
+                        .rounded_full()
+                        .bg(rgb(if grabbed { p.accent } else { p.line }))
+                        .group_hover("agent-resize", move |s| s.bg(rgb(p.accent))),
+                )
+            })
             .child(tracked(&self.frame, "resize".into(), false))
             .on_mouse_down(
                 MouseButton::Left,
@@ -6137,11 +6138,23 @@ impl Render for AgentSurface {
                             .child(says),
                     )
             };
-            let icon_hint = |glyph: &'static str, says: &'static str| {
+            let icon_hint = |id: &'static str,
+                             glyph: &'static str,
+                             says: &'static str,
+                             action: ThreadAction,
+                             cx: &mut Context<Self>| {
+                let click = action.clone();
                 div()
+                    .id(id)
+                    .mx(px(-6.))
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
                     .child(
                         div()
                             .flex_none()
@@ -6158,10 +6171,14 @@ impl Render for AgentSurface {
                             .text_color(rgb(p.muted))
                             .child(says),
                     )
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.close_picker(true, w, cx);
+                        this.action(click.clone(), w, cx);
+                    }))
             };
             body = body.child(
                 div()
-                    .pt(px(12.))
+                    .pt(px(if split { 88. } else { 12. }))
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -6188,8 +6205,20 @@ impl Render for AgentSurface {
                                 .child(hint("/", "Every command"))
                                 .child(hint("/model", "Pick the Model"))
                                 .child(hint("/mode", "How much the Agent asks before it acts"))
-                                .child(icon_hint("clipboard", "Share clipboard"))
-                                .child(icon_hint("display", "Share a window or display")),
+                                .child(icon_hint(
+                                    "empty-hint-clipboard",
+                                    "clipboard",
+                                    "Share clipboard",
+                                    ThreadAction::ToggleShareMenu,
+                                    cx,
+                                ))
+                                .child(icon_hint(
+                                    "empty-hint-window",
+                                    "display",
+                                    "Share a window or display",
+                                    ThreadAction::ToggleVisualShareMenu,
+                                    cx,
+                                )),
                         )
                     })
                     .when(show_model_actions, |d| {
@@ -6561,7 +6590,9 @@ impl Render for AgentSurface {
                 root.child(self.sidebar(&controller, mark(), p, window, cx))
             })
             .child(main)
-            .when(!self.popped, |root| root.child(self.resize_handle(p, cx)))
+            .when(!self.popped, |root| {
+                root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
+            })
             .when(resizing, |root| {
                 // While the edge is held, the pointer is followed wherever it
                 // goes on the display, not only over the edge.

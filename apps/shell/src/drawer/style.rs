@@ -95,14 +95,37 @@ pub(crate) fn accent_ink(p: Palette) -> u32 {
     if p.is_dark() { p.accent } else { p.focus }
 }
 
-/// Focused or hovered row fill inside an elevated popover: lighter than
-/// `p.elevated()` in dark mode so keyboard focus lifts off the surface rather
-/// than receding, and soft surface tint in light mode.
+/// Focused or hovered row fill inside an elevated popover: subtly lifted above
+/// `p.elevated()` in dark mode so keyboard focus reads clearly while leaving
+/// tonal headroom for filled buttons, and cool blue-tinted surface in light mode.
 pub(crate) fn popover_row_focus(p: Palette) -> u32 {
     if p.is_dark() {
-        mix(p.elevated(), p.text, 0.08)
+        mix(p.elevated(), p.text, 0.05)
     } else {
         p.surface
+    }
+}
+
+/// Fill colour for a default neutral button inside a share popover (`Once`),
+/// lifted clearly above both resting and focused rows and cool-tinted in light.
+pub(crate) fn popover_primary_fill(p: Palette, on_focused_row: bool) -> u32 {
+    if p.is_dark() {
+        mix(p.elevated(), p.text, if on_focused_row { 0.17 } else { 0.10 })
+    } else if on_focused_row {
+        mix(p.surface, p.line, 0.22)
+    } else {
+        p.surface
+    }
+}
+
+/// Border colour for a default neutral button inside a share popover (`Once`).
+pub(crate) fn popover_primary_border(p: Palette, on_focused_row: bool) -> u32 {
+    if !on_focused_row {
+        p.line
+    } else if p.is_dark() {
+        mix(p.line, p.text, 0.30)
+    } else {
+        mix(p.line, p.text, 0.28)
     }
 }
 

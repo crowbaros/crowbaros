@@ -941,6 +941,8 @@ fn scene(name: &str) -> Scene {
                 TurnState::Working,
                 (12, 0),
             );
+            // Desktop did not change since Turn 1's baseline; unchanged turns carry no context chrome.
+            second.context = None;
             second.share_requests = vec![ShareRequest {
                 id: "sh-1".into(),
                 kind: "window".into(),
