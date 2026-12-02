@@ -824,6 +824,17 @@ impl Service {
         else {
             return Effects::default();
         };
+        let (safe_detail, is_share) = self.sanitize_share_act_detail(
+            thread_id,
+            &sub.id,
+            turn,
+            harness_call_id,
+            false,
+            kind,
+            title,
+            state,
+            detail,
+        );
         let patch = SubagentActPatch {
             subagent_id: &sub.id,
             thread_id,
@@ -831,7 +842,8 @@ impl Service {
             kind,
             title,
             state,
-            detail,
+            detail: safe_detail.as_deref(),
+            replace_detail: is_share,
         };
         match self.store.upsert_subagent_act(&patch, unix_now()) {
             Ok(act) => {
@@ -893,6 +905,8 @@ impl Service {
             return Effects::default();
         };
         self.mark_handoff_delivered(thread_id, log);
+        let (safe_detail, is_share) =
+            self.sanitize_share_act_detail(thread_id, "", turn, harness_call_id, is_new, kind, title, state, detail);
         let patch = ActPatch {
             thread_id,
             turn_number: turn,
@@ -901,7 +915,8 @@ impl Service {
             kind,
             title,
             state,
-            detail,
+            detail: safe_detail.as_deref(),
+            replace_detail: is_share,
         };
         let (recorded_turn, act) = match self.store.upsert_act(&patch, unix_now()) {
             Ok(saved) => saved,
@@ -965,17 +980,21 @@ impl Service {
             TurnOutcome::Done if unsaved => TurnOutcome::Failed(UNSAVED_MESSAGE.to_string()),
             other => other,
         };
-        let broadcasts = match outcome {
+        let mut broadcasts = self.withdraw_waiting_shares(
+            |w| w.thread_id == thread_id && w.turn == turn,
+            "The turn ended before the share request was answered.",
+        );
+        match outcome {
             TurnOutcome::Done => {
                 self.end_turn(thread_id, turn, "done", None, log);
-                vec![Broadcast {
+                broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({
                         "event": "done",
                         "thread": thread_id,
                         "turn": turn,
                     }),
-                }]
+                });
             }
             TurnOutcome::Stopped => {
                 // Cancellation may have happened before the harness ingested
@@ -983,21 +1002,21 @@ impl Service {
                 // snapshot so the next turn re-baselines cleanly.
                 self.turns.forget_desktop_context(thread_id);
                 self.end_turn(thread_id, turn, "stopped", None, log);
-                vec![Broadcast {
+                broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({
                         "event": "stopped",
                         "thread": thread_id,
                         "turn": turn,
                     }),
-                }]
+                });
             }
             TurnOutcome::Failed(msg) => {
                 // If the turn failed, drop the cached ambient snapshot for this
                 // thread so the next retry sends a fresh lean baseline.
                 self.turns.forget_desktop_context(thread_id);
                 self.end_turn(thread_id, turn, "failed", Some(&msg), log);
-                vec![Broadcast {
+                broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({
                         "event": "failed",
@@ -1005,12 +1024,12 @@ impl Service {
                         "turn": turn,
                         "message": msg,
                     }),
-                }]
+                });
             }
-        };
+        }
         Effects {
             broadcasts,
-            replies: Vec::new(),
+            replies: self.take_peer_replies(),
         }
     }
 }

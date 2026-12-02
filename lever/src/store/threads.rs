@@ -694,7 +694,7 @@ impl Store {
         let mut turn_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, message, context, answer, state, error, mode, created_at, ended_at, origin \
+                "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin \
                  FROM turns WHERE thread_id = ?1 ORDER BY turn_number ASC",
             )
             .map_err(|e| format!("could not prepare turns query: {e}"))?;
@@ -702,19 +702,25 @@ impl Store {
             .query_map(params![thread_id], |r| {
                 let raw_context: Option<String> = r.get(2)?;
                 let context = raw_context.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+                let raw_shares: Option<String> = r.get(3)?;
+                let shares = raw_shares
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default();
                 Ok(TurnRecord {
                     turn: r.get::<_, i64>(0)? as u64,
                     message: r.get(1)?,
                     context,
-                    answer: r.get(3)?,
-                    state: r.get(4)?,
-                    error: r.get(5)?,
-                    mode: r.get(6)?,
-                    started: r.get(7)?,
-                    ended: r.get(8)?,
-                    origin: r.get(9)?,
+                    shares,
+                    answer: r.get(4)?,
+                    state: r.get(5)?,
+                    error: r.get(6)?,
+                    mode: r.get(7)?,
+                    started: r.get(8)?,
+                    ended: r.get(9)?,
+                    origin: r.get(10)?,
                     acts: Vec::new(),
                     requests: Vec::new(),
+                    share_requests: Vec::new(),
                     notes: Vec::new(),
                     subagents: Vec::new(),
                     steered: Vec::new(),
@@ -821,17 +827,21 @@ impl Store {
 
         let mut steer_stmt = self
             .conn
-            .prepare("SELECT turn_number, text, context, at FROM steers WHERE thread_id = ?1 ORDER BY id ASC")
+            .prepare("SELECT turn_number, text, context, shares, at FROM steers WHERE thread_id = ?1 ORDER BY id ASC")
             .map_err(|e| format!("could not prepare steers query: {e}"))?;
         let steer_rows = steer_stmt
             .query_map(params![thread_id], |r| {
                 let raw_context: Option<String> = r.get(2)?;
+                let raw_shares: Option<String> = r.get(3)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     SteerRecord {
                         text: r.get(1)?,
                         context: raw_context.and_then(|s| serde_json::from_str(&s).ok()),
-                        at: r.get::<_, i64>(3)? as u64,
+                        shares: raw_shares
+                            .and_then(|s| serde_json::from_str(&s).ok())
+                            .unwrap_or_default(),
+                        at: r.get::<_, i64>(4)? as u64,
                     },
                 ))
             })

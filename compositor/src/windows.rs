@@ -315,6 +315,7 @@ impl State {
             xdg.mapped = false;
         }
         self.windows.retain(|window| window.surface != surface);
+        self.shares_window_closed(surface);
         self.pass_children_up(surface);
         self.drag_surface_unmapped(surface);
         self.drop_focus_from(surface);

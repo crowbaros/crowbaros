@@ -20,7 +20,8 @@ use std::{
 use super::{DrawerPlace, apply_effects_from_app, handle_agent_event, place, summoned};
 use crate::{
     agent::{
-        AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot, ThreadAction,
+        AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot, ShareAudit, ShareRequest,
+        ThreadAction,
         types::{
             Act, ActState, CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Note,
             Offer, Queued, Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer, Subagent,
@@ -46,9 +47,10 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 16] = [
+pub const SCENES: [&str; 17] = [
     "thread",
     "request",
+    "share",
     "list",
     "empty",
     "first-run",
@@ -444,9 +446,11 @@ fn turn(number: u64, message: &str, answer: &str, state: TurnState, ago: (i64, i
         turn: number,
         message: message.into(),
         context: Some(context()),
+        shares: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
+        share_requests: Vec::new(),
         subagents: Vec::new(),
         mode: Some("ask-first".into()),
         answer: answer.into(),
@@ -690,6 +694,7 @@ fn trouble_thread() -> ResumedThread {
         text: "It runs from cron, not as a service.".into(),
         at: 68,
         context: None,
+        shares: Vec::new(),
     }];
     resumed("t-backup", "Nightly backup stopped running", HOME, vec![first, second])
 }
@@ -854,6 +859,54 @@ fn scene(name: &str) -> Scene {
             events: with(request_thread()),
             then: Vec::new(),
         },
+        "share" => {
+            let now = unix_now();
+            let mut first = turn(
+                1,
+                "Check the stack trace I copied and see why the compositor test failed.",
+                "That failure is from `SUN_LEN`: the temporary directory path exceeded 108 bytes for a Unix domain socket. Run the suite with `TMPDIR=/tmp`.",
+                TurnState::Done,
+                (180, 168),
+            );
+            first.shares = vec![ShareAudit {
+                kind: "clipboard".into(),
+                target: None,
+                mime: "text/plain;charset=utf-8".into(),
+                bytes: 1420,
+                truncated: false,
+                timestamp: now - 180,
+            }];
+            first.acts = vec![act(
+                "clip-1",
+                "read",
+                "crowbar_read_clipboard",
+                ActState::Done,
+                Some(
+                    r#"{"kind":"clipboard","mime":"text/plain;charset=utf-8","bytes":1420,"truncated":false,"timestamp":1700000000}"#,
+                ),
+            )];
+            let mut second = turn(
+                2,
+                "Now check the snippet I just copied too.",
+                "I'll read your clipboard once you share it.",
+                TurnState::Working,
+                (12, 0),
+            );
+            second.share_requests = vec![ShareRequest {
+                id: "sh-1".into(),
+                kind: "clipboard".into(),
+                target: None,
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+                error: None,
+            }];
+            let thread = resumed("t-share", "Check clipboard stack trace", HOME, vec![first, second]);
+            Scene {
+                events: with(thread),
+                then: Vec::new(),
+            }
+        }
         "list" => Scene {
             events: with(chrome_thread()),
             then: vec![action(ThreadAction::List)],

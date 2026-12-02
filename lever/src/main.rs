@@ -272,6 +272,7 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
             b.message["event"].as_str(),
             Some(
                 "request"
+                    | "share-request"
                     | "message"
                     | "thread-updated"
                     | "subagent"
@@ -604,6 +605,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         }
     };
 
+    crowbar_lever::service::sweep_stale_captures_dir();
     let discoverer = options.harness.as_ref().and_then(acp::discoverer_for_harness);
     let mut service = Service::new(
         store,
@@ -637,7 +639,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         let watcher_fd = service.watcher_fd();
         let discovery_fd = service.discovery_fd();
 
-        let mut pollfds = Vec::with_capacity(8 + peers.len());
+        let mut pollfds = Vec::with_capacity(9 + peers.len());
         pollfds.push(libc::pollfd {
             fd: signals.fd(),
             events: libc::POLLIN,
@@ -709,6 +711,16 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             });
             i
         });
+        // Watch Fulcrum's persistent Agent socket for peer hangup (`POLLRDHUP` /
+        // `POLLHUP`) so an otherwise idle Lever wakes immediately if Fulcrum
+        // restarts and reconnects on `on_wake`.
+        if let Some(fd) = service.fulcrum_fd() {
+            pollfds.push(libc::pollfd {
+                fd,
+                events: libc::POLLRDHUP,
+                revents: 0,
+            });
+        }
 
         // A peer whose requests wait, and who has made room for their
         // replies, is answered now and not at the next thing that happens.
@@ -815,6 +827,8 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
                 peer.on_gone(log);
             }
             keep[idx] = alive;
+            let extra_replies = service.take_peer_replies();
+            deliver_replies(&extra_replies, &mut peers, &keep, log);
             deliver_broadcasts(&broadcasts, &mut peers, &keep, log, &service);
         }
 

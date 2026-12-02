@@ -11,26 +11,31 @@ mod mcp_tools;
 mod ops;
 mod queue;
 mod requests;
+mod shares;
 mod subagents;
 mod turns;
 mod wire;
 
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
+pub use shares::sweep_stale_captures_dir;
 pub use wire::{Broadcast, Effects, PeerReply, RequestOutcome, THREAD_LIST_SUBSCRIPTION, unix_now};
 
 use catalog::CatalogState;
 use discovery::DiscoveryCoordinator;
 use journal::WriteBehindJournal;
 use mcp_tools::McpTools;
+use shares::CaptureEntry;
 use turns::{TurnDispatch, TurnTracker, WorkingSubagent};
 use wire::{store_failed, subagent_event_json};
 
 use crate::discovery::SessionDiscoverer;
+use crate::fulcrum::{self, FulcrumClient};
 use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessFactory, HarnessLaunchOptions};
 use crate::log::{Event, Log};
 use crate::store::{Store, SubagentRecord};
 use crate::sys;
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -42,11 +47,16 @@ pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the harness says nothing in a turn it began itself before Lever
 /// takes that turn as done. ACP gives such a turn no end of its own.
 pub const DEFAULT_WAKE_QUIET: Duration = Duration::from_secs(10);
+/// Minimum interval between background reconnect attempts to Fulcrum's agent
+/// socket when Lever started ahead of Fulcrum or dropped the socket fail-closed.
+const FULCRUM_RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
+/// Short timeout for non-critical proactive reconnect attempts to Fulcrum.
+const FULCRUM_RECONNECT_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub struct Service {
     store: Store,
     harness_config: Option<HarnessConfig>,
-    fulcrum_socket: Option<PathBuf>,
+    fulcrum: Option<FulcrumClient>,
     harness: Option<Box<dyn Harness>>,
     harness_factory: Box<dyn HarnessFactory>,
     harness_gen: u64,
@@ -66,6 +76,22 @@ pub struct Service {
     catalog: CatalogState,
     journal: WriteBehindJournal,
     mcp: McpTools,
+    /// Connected Agent's surface peer IDs (used to decide whether an unshared
+    /// MCP tool call can pause for an inline Share card).
+    surface_peers: HashSet<u64>,
+    /// Deferred replies to other peers queued by a synchronous request handler
+    /// (for example `answer-share` unblocking a paused MCP tool peer).
+    pending_peer_replies: Vec<PeerReply>,
+    /// Broadcasts queued outside `handle_request` (e.g. a paused tool peer
+    /// disconnecting in `on_peer_gone`), flushed on `on_wake`.
+    pending_peer_broadcasts: Vec<Broadcast>,
+    /// Volatile `0600` PNG files created in `$XDG_RUNTIME_DIR` when a harness
+    /// does not advertise `prompt_capabilities.image`, keyed by thread ID.
+    capture_files: HashMap<String, Vec<CaptureEntry>>,
+    /// TTL before volatile capture PNG files are automatically swept.
+    capture_ttl: Duration,
+    /// Maximum wait before an unanswered inline Share card expires.
+    share_request_timeout: Duration,
 }
 
 impl Service {
@@ -82,10 +108,14 @@ impl Service {
         wake_quiet: Duration,
         discovery_debounce: Duration,
     ) -> Self {
+        let mut fulcrum = fulcrum_socket.map(FulcrumClient::new);
+        if let Some(client) = fulcrum.as_mut() {
+            client.try_connect(fulcrum::SNAPSHOT_TIMEOUT);
+        }
         Self {
             store,
             harness_config,
-            fulcrum_socket,
+            fulcrum,
             harness: None,
             harness_factory,
             harness_gen: 0,
@@ -101,7 +131,25 @@ impl Service {
             catalog: CatalogState::default(),
             journal: WriteBehindJournal::default(),
             mcp: McpTools::new(tool_socket),
+            surface_peers: HashSet::new(),
+            pending_peer_replies: Vec::new(),
+            pending_peer_broadcasts: Vec::new(),
+            capture_files: HashMap::new(),
+            capture_ttl: shares::CAPTURE_TTL,
+            share_request_timeout: shares::SHARE_REQUEST_TIMEOUT,
         }
+    }
+
+    /// Overrides volatile capture TTL and inline Share timeout (for tests).
+    pub fn set_share_timeouts_for_test(&mut self, capture_ttl: Duration, share_request_timeout: Duration) {
+        self.capture_ttl = capture_ttl;
+        self.share_request_timeout = share_request_timeout;
+    }
+
+    /// Drains any deferred peer replies queued by a request handler (such as
+    /// `answer-share` or `stop` unblocking a paused MCP tool peer).
+    pub fn take_peer_replies(&mut self) -> Vec<PeerReply> {
+        std::mem::take(&mut self.pending_peer_replies)
     }
 
     pub fn harness_stdout_fd(&self) -> Option<RawFd> {
@@ -113,6 +161,10 @@ impl Service {
             .as_ref()
             .filter(|h| h.wants_write())
             .and_then(|h| h.stdin_fd())
+    }
+
+    pub fn fulcrum_fd(&self) -> Option<RawFd> {
+        self.fulcrum.as_ref().and_then(FulcrumClient::raw_fd)
     }
 
     fn holds_prompt_during_subagent_request(&self) -> bool {
@@ -130,6 +182,20 @@ impl Service {
             || self.catalog.has_active_work()
             || self.discovery.has_active_work()
             || self.harness.as_ref().is_some_and(|h| h.probing_models())
+    }
+
+    /// Attempts to re-establish Lever's persistent Agent socket to Fulcrum
+    /// when configured and currently disconnected.
+    pub(super) fn maybe_reconnect_fulcrum(&mut self, force: bool) {
+        if let Some(client) = self.fulcrum.as_mut() {
+            client.reconnect_if_needed(FULCRUM_RECONNECT_TIMEOUT, FULCRUM_RECONNECT_INTERVAL, force);
+        }
+    }
+
+    fn next_fulcrum_reconnect(&self) -> Option<Duration> {
+        self.fulcrum
+            .as_ref()
+            .and_then(|c| c.next_reconnect_wait(FULCRUM_RECONNECT_INTERVAL))
     }
 
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
@@ -152,10 +218,22 @@ impl Service {
             .filter_map(|(tid, active)| self.turns.harness_turn_quiet_in(tid, active, self.wake_quiet))
             .min();
         let discovery = self.discovery.next_wait(Instant::now());
-        match [self.idle_remaining(), retry, stop, quiet, discovery]
-            .into_iter()
-            .flatten()
-            .min()
+        let share_timeout = self.next_share_request_timeout();
+        let capture_expiry = self.next_capture_expiry();
+        let fulcrum_reconnect = self.next_fulcrum_reconnect();
+        match [
+            self.idle_remaining(),
+            retry,
+            stop,
+            quiet,
+            discovery,
+            share_timeout,
+            capture_expiry,
+            fulcrum_reconnect,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
         {
             None => -1,
             // Rounded up: the last part of a millisecond is waited for, not
@@ -179,15 +257,20 @@ impl Service {
     /// the harness if no thread has worked for `idle_timeout`.
     pub fn on_wake(&mut self, log: &mut Log) -> Effects {
         sys::reap_orphans(self.harness.as_ref().and_then(|h| h.pid()));
+        self.maybe_reconnect_fulcrum(false);
         self.give_up_unanswered_live_list(log);
         if self.discovery.take_due(Instant::now()) {
             self.trigger_discovery(log);
         }
         self.save_endings();
+        self.sweep_expired_captures();
+        let expired_shares = self.expire_waiting_shares();
         let mut effects = Effects {
-            broadcasts: self.send_held_prompts(log),
-            replies: Vec::new(),
+            broadcasts: std::mem::take(&mut self.pending_peer_broadcasts),
+            replies: std::mem::take(&mut self.pending_peer_replies),
         };
+        effects.broadcasts.extend(expired_shares);
+        effects.broadcasts.extend(self.send_held_prompts(log));
         // A turn the harness began that it has said nothing in since the
         // person stopped it, with nothing of it still working, has stopped:
         // the harness need not be.
@@ -210,6 +293,11 @@ impl Service {
                     && !self
                         .turns
                         .waiting
+                        .values()
+                        .any(|w| &w.thread_id == *tid && w.turn == t.turn)
+                    && !self
+                        .turns
+                        .waiting_shares
                         .values()
                         .any(|w| &w.thread_id == *tid && w.turn == t.turn)
                     && !self
@@ -252,7 +340,7 @@ impl Service {
             .collect();
         quiet.sort();
         for (thread_id, turn) in quiet {
-            effects.broadcasts.push(self.end_harness_turn(&thread_id, turn, log));
+            effects.broadcasts.extend(self.end_harness_turn(&thread_id, turn, log));
         }
         self.refresh_idle_timer();
         let overdue_subagent = self
@@ -280,6 +368,7 @@ impl Service {
         }
         effects.broadcasts.extend(self.drain_queues(log));
         effects.broadcasts.extend(self.turns.activity_changed());
+        effects.replies.extend(self.take_peer_replies());
         effects
     }
 
@@ -287,6 +376,16 @@ impl Service {
     /// An in-flight `session/set_config_option` RPC keeps its thread locked
     /// until the harness answers, with `peer_id` cleared so no reply is sent.
     pub fn on_peer_gone(&mut self, peer_id: u64) {
+        let was_surface = self.surface_peers.remove(&peer_id);
+        let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
+        self.pending_peer_broadcasts.extend(withdrawn);
+        if was_surface && self.surface_peers.is_empty() && !self.turns.waiting_shares.is_empty() {
+            let no_surface = self.withdraw_waiting_shares(
+                |_| true,
+                "The Agent's surface closed before the share request was answered.",
+            );
+            self.pending_peer_broadcasts.extend(no_surface);
+        }
         self.catalog.on_peer_gone(peer_id);
         self.turns.on_peer_gone(peer_id);
         self.discovery.on_peer_gone(peer_id);
@@ -299,6 +398,7 @@ impl Service {
             let mut effects = self.on_harness_exited(log);
             effects.broadcasts.extend(self.drain_queues(log));
             effects.broadcasts.extend(self.turns.activity_changed());
+            effects.replies.extend(self.take_peer_replies());
             return effects;
         }
         Effects::default()
@@ -356,10 +456,15 @@ impl Service {
         self.refresh_idle_timer();
         effects.broadcasts.extend(self.drain_queues(log));
         effects.broadcasts.extend(self.turns.activity_changed());
+        effects.replies.extend(self.take_peer_replies());
         effects
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.cleanup_all_captures();
+        // Dropping the persistent Fulcrum socket immediately clears any
+        // memory-only Allowances held by Fulcrum for this Lever instance.
+        self.fulcrum = None;
         if self.harness.is_some() {
             self.stop_harness("on Lever stop", log);
         }
@@ -495,6 +600,8 @@ impl Service {
         let mut replies = self.fail_pending_peer_requests(why);
         self.catalog.modes_in_flight.clear();
         let mut broadcasts = self.withdraw_requests(|_| true, log);
+        broadcasts.extend(self.withdraw_waiting_shares(|_| true, why));
+        replies.extend(self.take_peer_replies());
         // What the harness had yet to say it took into a turn waits behind it.
         for pending in std::mem::take(&mut self.turns.pending_steers) {
             let effects = self.queue_untaken(pending, log);

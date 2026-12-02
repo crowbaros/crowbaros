@@ -386,6 +386,7 @@ mod tests {
             turn,
             message: message.to_string(),
             context: None,
+            shares: Vec::new(),
             answer: answer.to_string(),
             state: "done".to_string(),
             error: None,
@@ -395,6 +396,7 @@ mod tests {
             ended: Some(1001 + turn as i64),
             acts: Vec::new(),
             requests: Vec::new(),
+            share_requests: Vec::new(),
             notes: Vec::new(),
             subagents: Vec::new(),
             steered: Vec::new(),
@@ -436,6 +438,7 @@ mod tests {
         t1.steered.push(SteerRecord {
             text: "Use plain Markdown files".into(),
             context: None,
+            shares: Vec::new(),
             at: 5,
         });
         let t2 = sample_turn(2, "Make this a project", "Created ~/Projects/notes.");

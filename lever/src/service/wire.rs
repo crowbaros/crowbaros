@@ -9,7 +9,8 @@ use crate::store::{
 };
 use crowbar_ipc::protocol::{
     self as wire, ActWire, CommandInfo, DesktopContext, EffortInfo, ModeInfo, ModelInfo, NoteWire, Offer, QueuedWire,
-    RequestAnswer, RequestWire, ResumedWire, SteerWire, SubagentEventWire, SubagentMessage, SubagentWire, TurnWire,
+    RequestAnswer, RequestWire, ResumedWire, ShareAudit, ShareRequestWire, SteerWire, SubagentEventWire,
+    SubagentMessage, SubagentWire, TurnWire,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -101,12 +102,25 @@ pub(super) fn error_json(code: &str, message: &str) -> Value {
     to_wire(&wire::Reply::Error {
         code: code.to_string(),
         message: message.to_string(),
+        request: None,
     })
 }
 
 pub(super) fn error_outcome(code: &str, message: &str) -> RequestOutcome {
     RequestOutcome {
         reply: Some(error_json(code, message)),
+        subscribe: None,
+        broadcasts: Vec::new(),
+    }
+}
+
+pub(super) fn error_outcome_for_request(code: &str, message: &str, request: &str) -> RequestOutcome {
+    RequestOutcome {
+        reply: Some(to_wire(&wire::Reply::Error {
+            code: code.to_string(),
+            message: message.to_string(),
+            request: Some(request.to_string()),
+        })),
         subscribe: None,
         broadcasts: Vec::new(),
     }
@@ -241,8 +255,10 @@ fn turn_wire(t: &TurnRecord) -> TurnWire {
         mode: t.mode.clone(),
         origin: t.origin.clone(),
         context: context_from_value(&t.context),
+        shares: t.shares.clone(),
         acts: t.acts.iter().map(act_wire).collect(),
         requests: t.requests.iter().map(request_wire).collect(),
+        share_requests: t.share_requests.clone(),
         notes: t.notes.iter().map(note_wire).collect(),
         subagents: t.subagents.iter().map(subagent_wire).collect(),
         steered: t.steered.iter().map(steer_wire).collect(),
@@ -274,7 +290,24 @@ fn steer_wire(s: &SteerRecord) -> SteerWire {
         text: s.text.clone(),
         at: Some(s.at),
         context: context_from_value(&s.context),
+        shares: s.shares.clone(),
     }
+}
+
+pub(super) fn share_request_event_json(thread_id: &str, turn: u64, request: &ShareRequestWire) -> Value {
+    to_wire(&wire::Event::ShareRequest {
+        thread: thread_id.to_string(),
+        turn,
+        request: request.clone(),
+    })
+}
+
+pub(super) fn turn_shares_event_json(thread_id: &str, turn: u64, shares: &[ShareAudit]) -> Value {
+    to_wire(&wire::Event::TurnShares {
+        thread: thread_id.to_string(),
+        turn,
+        shares: shares.to_vec(),
+    })
 }
 
 fn subagent_wire(s: &SubagentRecord) -> SubagentWire {

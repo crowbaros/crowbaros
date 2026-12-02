@@ -131,6 +131,16 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_turn_shares(&self, thread_id: &str, turn_number: u64, shares: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET shares = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                params![shares, thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not save turn shares: {e}"))?;
+        Ok(())
+    }
+
     pub fn append_answer(&self, thread_id: &str, turn_number: u64, chunk: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
@@ -279,7 +289,11 @@ impl Store {
                 let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
                 let new_title = patch.title.map(str::to_string).unwrap_or(cur_title);
                 let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
-                let new_detail = patch.detail.map(str::to_string).or(cur_detail);
+                let new_detail = if patch.replace_detail {
+                    patch.detail.map(str::to_string)
+                } else {
+                    patch.detail.map(str::to_string).or(cur_detail)
+                };
                 self.conn
                     .execute(
                         "UPDATE acts SET kind = ?1, title = ?2, state = ?3, detail = ?4 WHERE id = ?5",
@@ -351,15 +365,16 @@ impl Store {
         turn_number: u64,
         text: &str,
         context: Option<&str>,
+        shares: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
         let kept = self
             .conn
             .execute(
-                "INSERT INTO steers (thread_id, turn_number, text, context, at, created_at) \
-                 SELECT ?1, ?2, ?3, ?4, length(CAST(answer AS BLOB)), ?5 FROM turns \
+                "INSERT INTO steers (thread_id, turn_number, text, context, shares, at, created_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, length(CAST(answer AS BLOB)), ?6 FROM turns \
                  WHERE thread_id = ?1 AND turn_number = ?2",
-                params![thread_id, turn_number as i64, text, context, now],
+                params![thread_id, turn_number as i64, text, context, shares, now],
             )
             .map_err(|e| format!("could not insert steered message: {e}"))?;
         if kept == 0 {
@@ -380,6 +395,7 @@ impl Store {
         text: &str,
         context: Option<&str>,
         from_surface: bool,
+        had_shares: bool,
         state: &str,
         now: i64,
     ) -> Result<QueuedRecord, String> {
@@ -387,8 +403,8 @@ impl Store {
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, state, created_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, state, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         id,
                         thread_id,
@@ -396,6 +412,7 @@ impl Store {
                         text,
                         context,
                         i64::from(from_surface),
+                        i64::from(had_shares),
                         state,
                         now
                     ],
@@ -408,6 +425,7 @@ impl Store {
             text: text.to_string(),
             context: context.and_then(|c| serde_json::from_str(c).ok()),
             from_surface,
+            had_shares,
             state: state.to_string(),
         })
     }
@@ -418,7 +436,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, context, from_surface, state FROM queued \
+                "SELECT turn_number, id, text, context, from_surface, had_shares, state FROM queued \
                  WHERE thread_id = ?1 AND (state = 'queued' OR (?2 AND state = 'dropped')) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -432,7 +450,8 @@ impl Store {
                         text: r.get(2)?,
                         context: raw_context.and_then(|s| serde_json::from_str(&s).ok()),
                         from_surface: r.get::<_, i64>(4)? != 0,
-                        state: r.get(5)?,
+                        had_shares: r.get::<_, i64>(5)? != 0,
+                        state: r.get(6)?,
                     },
                 ))
             })

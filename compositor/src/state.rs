@@ -122,6 +122,7 @@ pub struct State {
     /// When the workspaces last changed, and the layers that drew since.
     pub(crate) workspaces_changed: Option<crate::evidence::WorkspacesChanged>,
     pub(crate) clipboard: crate::clipboard::Clipboard,
+    pub(crate) shares: crate::shares::Shares,
     pub(crate) data: crate::data_device::DataDevices,
     pub(crate) dmabufs: crate::dmabuf::Dmabufs,
 }
@@ -185,6 +186,7 @@ impl State {
             last_report: None,
             workspaces_changed: None,
             clipboard: Default::default(),
+            shares: Default::default(),
             data: crate::data_device::DataDevices::default(),
             dmabufs: crate::dmabuf::Dmabufs::default(),
         };
@@ -296,6 +298,7 @@ impl State {
                 Token::AgentListener => self.accept_control(crate::control::ChannelKind::Agent),
                 Token::Control(id) => self.control_ready(id, readiness),
                 Token::Clipboard => self.clipboard_ready(),
+                Token::AgentShareRead(read_id) => self.agent_share_read_ready(read_id),
                 Token::Held(surface) => self.release_held(surface),
                 Token::Backend(source) => {
                     if let Some(mut backend) = self.backend.take() {
@@ -312,6 +315,7 @@ impl State {
                 TimerKey::RetryListener(index) => self.retry_listener(index),
                 TimerKey::FrameWait(output, draw) => self.wait_over(output, Some(draw)),
                 TimerKey::Clipboard(generation) => self.clipboard_timeout(generation),
+                TimerKey::AgentShareRead(read_id) => self.agent_share_read_timeout(read_id),
                 TimerKey::IdleLock => self.idle_timer(),
                 TimerKey::LockShown(id) => self.answer_lock_anyway(id),
             }

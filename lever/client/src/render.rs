@@ -54,7 +54,7 @@ impl Answer {
 
 /// When a reply is an error, prints it to stderr and returns its error code.
 pub fn refused(reply: &Reply) -> Option<&str> {
-    let Reply::Error { code, message } = reply else {
+    let Reply::Error { code, message, .. } = reply else {
         return None;
     };
     eprintln!("crowbar-agent: {}", plain(message));

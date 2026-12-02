@@ -1,6 +1,7 @@
 //! Active-turn steering and queued-message drain (ADR 0037).
 
 use super::Service;
+use super::shares::AttachedSharePayload;
 use super::turns::{PendingSteer, TurnDispatch, Wanted};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_json, error_outcome, queued_event_json,
@@ -8,6 +9,7 @@ use super::wire::{
 };
 use crate::log::{Event, Log};
 use crate::store::{QueuedRecord, ThreadMeta};
+use crowbar_ipc::protocol::SendShare;
 use serde_json::{Value, json};
 
 impl Service {
@@ -38,6 +40,7 @@ impl Service {
         session_id: &str,
         meta: &ThreadMeta,
         text: &str,
+        shares: &[SendShare],
         wanted: Wanted<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -46,12 +49,23 @@ impl Service {
         if !self.harness.as_ref().is_some_and(|h| h.can_steer(session_id))
             || self.turns.has_waiting_subagent_request(thread_id)
         {
-            return self.queue_message(peer_id, is_person, thread_id, meta, text, wanted, log);
+            return self.queue_message(peer_id, is_person, thread_id, meta, text, shares, wanted, log);
         }
         // The turn runs in the mode, Model, and effort it began with.
         if wanted.changes(meta) {
             return error_outcome("working", STEER_CHANGES_MESSAGE);
         }
+        let mut attached = if !is_person && !shares.is_empty() {
+            if let Err(outcome) = self.validate_send_shares(shares, false) {
+                return outcome;
+            }
+            match self.fetch_attached_shares(thread_id, shares, log) {
+                Ok(attached) => attached,
+                Err(outcome) => return outcome,
+            }
+        } else {
+            AttachedSharePayload::default()
+        };
         // If another steer with desktop context is already in flight on this
         // session, send a fresh lean baseline instead of a delta against the
         // older confirmed snapshot AND invalidate the session's cached
@@ -62,14 +76,29 @@ impl Service {
         let overlapped = self.turns.has_pending_context_steer(thread_id, session_id);
         let delta_base = (!overlapped).then_some(session_id);
         let ambient = self.ambient_desktop_context(is_person, thread_id, delta_base);
+        let combined_prompt = match (&ambient.prompt, &attached.prompt) {
+            (Some(a), Some(s)) => Some(format!("{a}\n\n{s}")),
+            (Some(a), None) => Some(a.clone()),
+            (None, Some(s)) => Some(s.clone()),
+            (None, None) => None,
+        };
         // Commit the steering reservation before sending the RPC so a failed
         // write or commit never dispatches a steer to the harness. If the steer
         // is not taken and falls back to the queue, ambient context is computed
-        // freshly at drain time from `from_surface`.
-        let queued = match self
-            .store
-            .insert_queued(thread_id, turn, text, None, !is_person, "steering", unix_now())
-        {
+        // freshly at drain time from `from_surface`, while explicit one-shot
+        // shares stay bound to the send-time attachment in memory.
+        let has_explicit_shares =
+            attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty();
+        let queued = match self.store.insert_queued(
+            thread_id,
+            turn,
+            text,
+            None,
+            !is_person,
+            has_explicit_shares,
+            "steering",
+            unix_now(),
+        ) {
             Ok(queued) => queued,
             Err(err) => {
                 store_failed(log, &err);
@@ -78,8 +107,27 @@ impl Service {
         };
         let steer = self.turns.next_steer;
         self.turns.next_steer += 1;
+        let pre_strip_shares = attached.audits.clone();
+        let saved_share_images = attached.images.clone();
+        let (resolved_images, image_fallback_blocks) =
+            self.resolve_share_images(thread_id, attached.images, &mut attached.audits);
+        let mut prompt_parts: Vec<&str> = Vec::new();
+        if let Some(p) = combined_prompt.as_deref() {
+            prompt_parts.push(p);
+        }
+        for block in &image_fallback_blocks {
+            prompt_parts.push(block.as_str());
+        }
+        let steer_context = (!prompt_parts.is_empty()).then(|| prompt_parts.join("\n\n"));
         if let Some(harness) = self.harness.as_mut() {
-            harness.steer(thread_id, steer, session_id, ambient.prompt.as_deref(), text);
+            harness.steer(
+                thread_id,
+                steer,
+                session_id,
+                steer_context.as_deref(),
+                &resolved_images,
+                text,
+            );
         }
         let had_context = ambient.prompt.is_some();
         let ambient_snapshot = if overlapped && had_context {
@@ -96,6 +144,10 @@ impl Service {
             turn,
             text: text.to_string(),
             context: ambient.record,
+            shares: attached.audits,
+            pre_strip_shares,
+            share_prompt: attached.prompt,
+            share_images: saved_share_images,
             ambient_snapshot,
             had_context,
             stopped: false,
@@ -123,8 +175,10 @@ impl Service {
     }
 
     /// Keeps a message to wait behind the thread's newest turn, and replies
-    /// `queued`. It goes as its own turn once the turns before it end. A
-    /// thread that is free has its queue go now.
+    /// `queued`. It goes as its own turn once the turns before it end. Explicit
+    /// shares are captured at send time and held in memory (never SQLite) under
+    /// the queued item's ID so one-shot grants are consumed immediately and
+    /// remain bound to what the person attached on send (ADR 0044).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn queue_message(
         &mut self,
@@ -133,6 +187,7 @@ impl Service {
         thread_id: &str,
         meta: &ThreadMeta,
         text: &str,
+        shares: &[SendShare],
         wanted: Wanted<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -141,12 +196,23 @@ impl Service {
         if wanted.changes(meta) {
             return error_outcome("working", STEER_CHANGES_MESSAGE);
         }
+        let attached = if !is_person && !shares.is_empty() {
+            if let Err(outcome) = self.validate_send_shares(shares, false) {
+                return outcome;
+            }
+            match self.fetch_attached_shares(thread_id, shares, log) {
+                Ok(attached) => Some(attached),
+                Err(outcome) => return outcome,
+            }
+        } else {
+            None
+        };
         let turn = match self.store.latest_turn(thread_id) {
             Ok(Some((turn, _, _))) => turn,
             Ok(None) => 0,
             Err(err) => return error_outcome("storage-error", &err),
         };
-        let effects = self.queue(Some(peer_id), thread_id, turn, text, !is_person, log);
+        let effects = self.queue(Some(peer_id), thread_id, turn, text, !is_person, attached, log);
         let mut replies = effects.replies.into_iter();
         let reply = replies.next();
         RequestOutcome {
@@ -165,6 +231,9 @@ impl Service {
             thread_id,
             turn,
             stopped,
+            pre_strip_shares,
+            share_prompt,
+            share_images,
             mut queued,
             ..
         } = pending;
@@ -183,12 +252,25 @@ impl Service {
                     .collect(),
             };
         }
+        if !stopped && (share_prompt.is_some() || !share_images.is_empty() || !pre_strip_shares.is_empty()) {
+            self.turns.queued_shares.insert(
+                queued.id.clone(),
+                AttachedSharePayload {
+                    thread_id: thread_id.clone(),
+                    prompt: share_prompt,
+                    images: share_images,
+                    audits: pre_strip_shares,
+                    pending_alias: None,
+                },
+            );
+        }
         queued.state = to.to_string();
         self.announce_queued(peer_id, &thread_id, turn, &queued)
     }
 
     /// Keeps a message behind `turn`, tells who watches the thread, and
     /// answers `peer_id` with `queued`.
+    #[allow(clippy::too_many_arguments)]
     fn queue(
         &mut self,
         peer_id: Option<u64>,
@@ -196,12 +278,22 @@ impl Service {
         turn: u64,
         text: &str,
         from_surface: bool,
+        attached_shares: Option<AttachedSharePayload>,
         log: &mut Log,
     ) -> Effects {
-        let queued = match self
-            .store
-            .insert_queued(thread_id, turn, text, None, from_surface, "queued", unix_now())
-        {
+        let had_shares = attached_shares
+            .as_ref()
+            .is_some_and(|a| a.prompt.is_some() || !a.images.is_empty() || !a.audits.is_empty());
+        let queued = match self.store.insert_queued(
+            thread_id,
+            turn,
+            text,
+            None,
+            from_surface,
+            had_shares,
+            "queued",
+            unix_now(),
+        ) {
             Ok(queued) => queued,
             Err(err) => {
                 store_failed(log, &err);
@@ -218,6 +310,11 @@ impl Service {
                 };
             }
         };
+        if let Some(attached) = attached_shares
+            && (attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty())
+        {
+            self.turns.queued_shares.insert(queued.id.clone(), attached);
+        }
         self.announce_queued(peer_id, thread_id, turn, &queued)
     }
 
@@ -252,9 +349,12 @@ impl Service {
         match self.store.drop_queued(thread_id, turn) {
             Ok(dropped) => dropped
                 .into_iter()
-                .map(|(turn, q)| Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: queued_event_json(thread_id, turn, &q),
+                .map(|(turn, q)| {
+                    self.turns.queued_shares.remove(&q.id);
+                    Broadcast {
+                        thread_id: thread_id.to_string(),
+                        message: queued_event_json(thread_id, turn, &q),
+                    }
                 })
                 .collect(),
             Err(err) => {
@@ -291,6 +391,7 @@ impl Service {
                 return error_outcome("storage-error", &err);
             }
         }
+        self.turns.queued_shares.remove(id);
         queued.state = "removed".to_string();
         RequestOutcome {
             reply: Some(json!({ "reply": "ok" })),
@@ -346,12 +447,31 @@ impl Service {
                 }
             }
             // Compute ambient desktop context freshly at drain time for
-            // messages queued from the Agent's surface.
+            // messages queued from the Agent's surface, while preserving any
+            // explicit send-time Share payload held in memory for this item.
             let is_person = !(queued.from_surface || queued.context.is_some());
+            let queued_share = self.turns.queued_shares.remove(&queued.id);
+            let effective_share = match queued_share.clone() {
+                Some(share) => Some(share),
+                None if queued.had_shares => Some(AttachedSharePayload {
+                    thread_id: thread_id.clone(),
+                    prompt: Some(
+                        "[Note: the share attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or use a share tool if you still need it.]"
+                            .to_string(),
+                    ),
+                    images: Vec::new(),
+                    audits: Vec::new(),
+                    pending_alias: None,
+                }),
+                None => None,
+            };
             let value = json!({ "op": "send", "thread": thread_id, "text": queued.text });
-            let outcome = self.send_message(0, is_person, &value, true, log);
+            let outcome = self.send_message_with_shares(0, is_person, &value, true, effective_share, log);
             if outcome.reply.as_ref().is_none_or(|r| r["reply"] != "sent") {
                 // It waits still, and is tried again at the next pass.
+                if let Some(share) = queued_share {
+                    self.turns.queued_shares.insert(queued.id.clone(), share);
+                }
                 if let Err(err) = self.store.set_queued_state(&thread_id, &queued.id, "going", "queued") {
                     store_failed(log, &err);
                 }
@@ -399,11 +519,15 @@ impl Service {
         // The message still goes to who is watching. The turn's end says
         // that not all of it was saved.
         let context_json = pending.context.as_ref().map(Value::to_string);
+        let shares_json = (!pending.shares.is_empty())
+            .then(|| serde_json::to_string(&pending.shares).ok())
+            .flatten();
         if let Err(err) = self.store.insert_steer(
             &thread_id,
             pending.turn,
             &pending.text,
             context_json.as_deref(),
+            shares_json.as_deref(),
             unix_now(),
         ) {
             self.could_not_save(&thread_id, &err, log);
@@ -416,6 +540,11 @@ impl Service {
         });
         if let Some(context) = pending.context {
             event["context"] = context;
+        }
+        if !pending.shares.is_empty()
+            && let Ok(shares) = serde_json::to_value(&pending.shares)
+        {
+            event["shares"] = shares;
         }
         Effects {
             broadcasts: vec![Broadcast {

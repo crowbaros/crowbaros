@@ -115,6 +115,7 @@ impl State {
             return;
         };
         let output = self.outputs.remove(index);
+        self.shares_display_removed(&output.name);
         self.remove_global(output.global);
         // The frame it was showing never will be.
         let mut by_client: std::collections::HashMap<ClientId, Vec<u32>> = std::collections::HashMap::new();

@@ -30,13 +30,19 @@ impl Service {
                 return error_outcome("storage-error", &e);
             }
             self.flush_pending_session_reset(thread);
+            let mut broadcasts = Vec::new();
+            if archived {
+                broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
+                self.cleanup_thread_shares(thread);
+            }
+            broadcasts.push(Broadcast {
+                thread_id: thread.into(),
+                message: json!({"event":"archived", "thread":thread, "archived":archived}),
+            });
             return RequestOutcome {
                 reply: Some(json!({"reply":"archived", "thread":thread, "archived":archived})),
                 subscribe: None,
-                broadcasts: vec![Broadcast {
-                    thread_id: thread.into(),
-                    message: json!({"event":"archived", "thread":thread, "archived":archived}),
-                }],
+                broadcasts,
             };
         }
         self.save_endings();
@@ -126,6 +132,7 @@ impl Service {
         self.turns.drain_wanted.remove(thread);
         self.turns.pending_session_resets.remove(thread);
         self.turns.purge_desktop_context(thread);
+        self.cleanup_thread_shares(thread);
         self.mcp.forget_thread(thread);
         if let Some(h) = self.harness.as_mut() {
             h.forget_session(thread);

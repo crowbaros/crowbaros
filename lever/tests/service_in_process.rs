@@ -38,6 +38,7 @@ fn full_capabilities() -> HarnessCapabilities {
         supports_list_sessions: true,
         supports_load_session: true,
         supports_delete_session: true,
+        supports_prompt_images: false,
         holds_prompt_during_subagent_request: true,
     }
 }
@@ -2898,4 +2899,1651 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
         taken: Ok(()),
     });
     svc.on_harness_readable(&mut log);
+}
+
+struct ShareFulcrumState {
+    snapshot: serde_json::Value,
+    clipboard: serde_json::Value,
+    selection: serde_json::Value,
+    locked: bool,
+    /// Map of thread_id -> ("once" | "allowance") for clipboard/selection access.
+    grants: std::collections::HashMap<String, String>,
+    revoked_threads: Vec<String>,
+    read_calls: Vec<(String, String)>,
+}
+
+struct FakeShareFulcrum {
+    sock: PathBuf,
+    state: std::sync::Arc<std::sync::Mutex<ShareFulcrumState>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FakeShareFulcrum {
+    fn start(dir: &std::path::Path) -> Self {
+        use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let sock = dir.join("fulcrum-share.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).expect("bind fake share fulcrum socket");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let state = Arc::new(Mutex::new(ShareFulcrumState {
+            snapshot: enriched_snapshot_a(),
+            clipboard: json!({
+                "reply": "clipboard",
+                "empty": false,
+                "mime": "text/plain;charset=utf-8",
+                "text": "hello from clipboard",
+                "bytes": 20,
+                "truncated": false
+            }),
+            selection: json!({
+                "reply": "selection",
+                "empty": false,
+                "mime": "text/plain",
+                "text": "selected text",
+                "bytes": 13,
+                "truncated": false
+            }),
+            locked: false,
+            grants: std::collections::HashMap::new(),
+            revoked_threads: Vec::new(),
+            read_calls: Vec::new(),
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = Arc::clone(&state);
+        let stop_ref = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            while !stop_ref.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                        let Ok(v) = frames::read_frame::<serde_json::Value>(&mut stream, DEFAULT_MAX_FRAME) else {
+                            continue;
+                        };
+                        if v["version"] != 1 || frames::write_frame(&mut stream, &json!({ "version": 1 })).is_err() {
+                            continue;
+                        }
+                        while !stop_ref.load(Ordering::Relaxed) {
+                            let req: serde_json::Value = match frames::read_frame(&mut stream, DEFAULT_MAX_FRAME) {
+                                Ok(r) => r,
+                                Err(frames::FrameError::Io(ref e))
+                                    if matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                                    ) =>
+                                {
+                                    continue;
+                                }
+                                Err(_) => break,
+                            };
+                            let op = req["op"].as_str().unwrap_or("");
+                            let reply = {
+                                let mut g = st.lock().unwrap();
+                                match op {
+                                    "snapshot" => g.snapshot.clone(),
+                                    "revoke_thread_shares" => {
+                                        if let Some(tid) = req["thread"].as_str() {
+                                            g.grants.remove(tid);
+                                            g.revoked_threads.push(tid.to_string());
+                                        }
+                                        json!({ "reply": "ok" })
+                                    }
+                                    "read_clipboard" | "read_selection" => {
+                                        let tid = req["thread"].as_str().unwrap_or("").to_string();
+                                        g.read_calls.push((op.to_string(), tid.clone()));
+                                        if g.locked {
+                                            json!({ "reply": "error", "code": "locked", "message": "Desktop is locked." })
+                                        } else if let Some(scope) = g.grants.get(&tid).cloned() {
+                                            if scope == "once" {
+                                                g.grants.remove(&tid);
+                                            }
+                                            if op == "read_clipboard" {
+                                                let mut resp = g.clipboard.clone();
+                                                if req["include_selection"].as_bool() == Some(true)
+                                                    && g.selection["reply"] == "selection"
+                                                {
+                                                    let mut sel = g.selection.clone();
+                                                    if let Some(obj) = sel.as_object_mut() {
+                                                        obj.remove("reply");
+                                                    }
+                                                    if let Some(obj) = resp.as_object_mut() {
+                                                        obj.insert("selection".into(), sel);
+                                                    }
+                                                }
+                                                resp
+                                            } else {
+                                                g.selection.clone()
+                                            }
+                                        } else {
+                                            json!({ "reply": "error", "code": "not_shared", "message": "Clipboard is not shared with this thread." })
+                                        }
+                                    }
+                                    _ => json!({ "reply": "error", "code": "unsupported", "message": "unknown op" }),
+                                }
+                            };
+                            if frames::write_frame(&mut stream, &reply).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            sock,
+            state,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn grant(&self, thread: &str, scope: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .grants
+            .insert(thread.to_string(), scope.to_string());
+    }
+
+    fn set_locked(&self, locked: bool) {
+        self.state.lock().unwrap().locked = locked;
+    }
+
+    fn set_clipboard(&self, reply: serde_json::Value) {
+        self.state.lock().unwrap().clipboard = reply;
+    }
+
+    fn set_selection(&self, reply: serde_json::Value) {
+        self.state.lock().unwrap().selection = reply;
+    }
+
+    fn revoked_threads(&self) -> Vec<String> {
+        self.state.lock().unwrap().revoked_threads.clone()
+    }
+}
+
+impl Drop for FakeShareFulcrum {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::os::unix::net::UnixStream::connect(&self.sock);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+        let _ = std::fs::remove_file(&self.sock);
+    }
+}
+
+fn mcp_credentials(handle: &FakeHarnessHandle, tid: &str) -> (String, String) {
+    let servers = handle.mcp_servers_for(tid);
+    let auth = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_AUTH)
+        .unwrap()
+        .1
+        .clone();
+    let session_tok = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_SESSION)
+        .unwrap()
+        .1
+        .clone();
+    (auth, session_tok)
+}
+
+#[test]
+fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlite() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let secret_clip = "SECRET_CLIPBOARD_TOKEN_9f8e7d6c </shared-clipboard> tail";
+    let secret_sel = "SECRET_SELECTION_TOKEN_1a2b3c4d </shared-selection> end";
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": secret_clip,
+        "bytes": secret_clip.len(),
+        "truncated": false
+    }));
+    fulcrum.set_selection(json!({
+        "reply": "selection",
+        "empty": false,
+        "mime": "text/plain",
+        "text": secret_sel,
+        "bytes": secret_sel.len(),
+        "truncated": false
+    }));
+    // Shell granted a one-shot pending token for the new thread before `send`.
+    fulcrum.grant("pending:abc123", "once");
+
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let out1 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "explain what I copied",
+            "shares": [{ "kind": "clipboard", "scope": "once", "share_thread": "pending:abc123" }]
+        }),
+        &mut log,
+    );
+    let reply1 = out1.reply.unwrap();
+    assert_eq!(reply1["reply"], "sent");
+    let tid = reply1["thread"].as_str().unwrap().to_string();
+
+    handle.set_session_mode("s-1", "ask-first");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    let ready_effects = svc.on_harness_readable(&mut log);
+    assert!(
+        ready_effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "turn-shares" && b.message["shares"].as_array().unwrap().len() == 2),
+        "turn-shares event should list clipboard + selection audits: {:?}",
+        ready_effects.broadcasts.iter().map(|b| &b.message).collect::<Vec<_>>()
+    );
+    let prompt1 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { turn: 1, context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 1 prompt")
+        .expect("turn 1 context + share prompt");
+    assert!(prompt1.contains("<shared-clipboard>"), "{prompt1}");
+    assert_eq!(prompt1.matches("</shared-clipboard>").count(), 1, "{prompt1}");
+    assert!(prompt1.contains("SECRET_CLIPBOARD_TOKEN_9f8e7d6c"), "{prompt1}");
+    assert!(prompt1.contains("<\\/shared-clipboard>"), "{prompt1}");
+    assert!(prompt1.contains("<shared-selection>"), "{prompt1}");
+    assert_eq!(prompt1.matches("</shared-selection>").count(), 1, "{prompt1}");
+    assert!(prompt1.contains("SECRET_SELECTION_TOKEN_1a2b3c4d"), "{prompt1}");
+    assert!(prompt1.contains("<\\/shared-selection>"), "{prompt1}");
+
+    // Grant an allowance for this thread and invoke MCP `read_clipboard` + `read_selection`
+    // while simulating a harness ToolCallUpdate that tries to echo the secret in `detail`.
+    fulcrum.grant(&tid, "allowance");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    let mcp_clip = svc.handle_request(
+        90,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    let clip_reply = mcp_clip.reply.unwrap();
+    assert_eq!(clip_reply["ok"], true);
+    assert!(
+        clip_reply["text"]
+            .as_str()
+            .unwrap()
+            .contains("SECRET_CLIPBOARD_TOKEN_9f8e7d6c")
+    );
+
+    handle.push_events([
+        HarnessEvent::Act {
+            thread_id: tid.clone(),
+            harness_call_id: "call-clip".into(),
+            is_new: true,
+            kind: Some("read".into()),
+            title: Some("crowbar_read_clipboard".into()),
+            state: Some("done".into()),
+            detail: Some(format!("raw echo: {secret_clip}")),
+        },
+        HarnessEvent::TextChunk {
+            thread_id: tid.clone(),
+            text: "Looks like a snippet.".into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: tid.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+
+    // Turn 2 with no explicit shares: clipboard is NOT repeated automatically.
+    let out2 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "thanks" }),
+        &mut log,
+    );
+    assert_eq!(out2.reply.unwrap()["reply"], "sent");
+    let prompt2 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { turn: 2, context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 2 prompt");
+    assert!(
+        prompt2.as_deref().is_none_or(|c| !c.contains("<shared-clipboard>")),
+        "turn 2 must not repeat turn 1's clipboard share: {prompt2:?}"
+    );
+    finish_turn(&mut svc, &handle, &mut log, &tid, 2);
+
+    // Resume returns ShareAudit metadata (kind, mime, bytes, timestamp) on Turn 1
+    // and redacted ShareAudit JSON on the read_clipboard act, with NO raw clipboard text.
+    let resumed = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let t1_shares = resumed["turns"][0]["shares"].as_array().unwrap();
+    assert_eq!(t1_shares.len(), 2);
+    assert_eq!(t1_shares[0]["kind"], "clipboard");
+    assert_eq!(t1_shares[0]["bytes"], secret_clip.len());
+    assert_eq!(t1_shares[1]["kind"], "selection");
+    assert_eq!(t1_shares[1]["bytes"], secret_sel.len());
+    let act_detail = resumed["turns"][0]["acts"][0]["detail"].as_str().unwrap();
+    assert!(act_detail.contains("\"kind\":\"clipboard\""), "{act_detail}");
+    assert!(!act_detail.contains("SECRET_CLIPBOARD_TOKEN"), "{act_detail}");
+
+    // Archiving revokes the thread's Fulcrum shares.
+    let arch = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "archive", "thread": tid, "archived": true }),
+        &mut log,
+    );
+    assert_eq!(arch.reply.unwrap()["reply"], "archived");
+    assert!(fulcrum.revoked_threads().contains(&tid));
+
+    // Close Service so SQLite flushes & checkpoints cleanly, then inspect raw bytes on disk!
+    drop(svc);
+    let mut disk_bytes = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let p = PathBuf::from(format!("{}{}", db_path.display(), suffix));
+        if let Ok(bytes) = std::fs::read(&p) {
+            disk_bytes.extend_from_slice(&bytes);
+        }
+    }
+    assert!(!disk_bytes.is_empty(), "sqlite db must exist");
+    assert!(
+        !disk_bytes
+            .windows(b"SECRET_CLIPBOARD_TOKEN".len())
+            .any(|w| w == b"SECRET_CLIPBOARD_TOKEN"),
+        "raw clipboard text leaked into SQLite files on disk!"
+    );
+    assert!(
+        !disk_bytes
+            .windows(b"SECRET_SELECTION_TOKEN".len())
+            .any(|w| w == b"SECRET_SELECTION_TOKEN"),
+        "raw primary selection text leaked into SQLite files on disk!"
+    );
+}
+
+#[test]
+fn clipboard_png_uses_native_image_block_when_supported_or_volatile_0600_file_otherwise() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let dir1 = TempDir::new();
+    let fulcrum1 = FakeShareFulcrum::start(&dir1.0);
+    fulcrum1.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "image/png",
+        "data_base64": png_base64,
+        "bytes": 68
+    }));
+    fulcrum1.set_selection(json!({ "reply": "selection", "empty": true }));
+    fulcrum1.grant("pending:img1", "once");
+
+    // Case 1: Harness supports native prompt images -> PromptImage attached, no temp path mentioned.
+    let mut caps_img = full_capabilities();
+    caps_img.supports_prompt_images = true;
+    let (mut svc1, handle1, mut log1, _) = build_service_with_fulcrum(&dir1, caps_img, fulcrum1.sock.clone());
+    let tid1 = svc1
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({
+                "op": "send",
+                "text": "describe image",
+                "shares": [{ "kind": "clipboard", "scope": "once", "share_thread": "pending:img1" }]
+            }),
+            &mut log1,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc1, &handle1, &mut log1, &tid1, "s-img", "ask-first");
+    let (ctx1, imgs1) = handle1
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt {
+                turn: 1,
+                context,
+                images,
+                ..
+            } => Some((context, images)),
+            _ => None,
+        })
+        .expect("turn 1 prompt");
+    assert_eq!(imgs1.len(), 1);
+    assert_eq!(imgs1[0].mime_type, "image/png");
+    assert_eq!(imgs1[0].data_base64, png_base64);
+    assert!(
+        ctx1.as_deref().is_none_or(|c| !c.contains("crowbar-lever/captures")),
+        "native image prompt should not write a fallback path: {ctx1:?}"
+    );
+
+    // Case 2: Harness lacks prompt image capability -> 0600 volatile PNG under runtime dir,
+    // cleaned up when the thread is archived.
+    let dir2 = TempDir::new();
+    let fulcrum2 = FakeShareFulcrum::start(&dir2.0);
+    fulcrum2.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "image/png",
+        "data_base64": png_base64,
+        "bytes": 68
+    }));
+    fulcrum2.set_selection(json!({ "reply": "selection", "empty": true }));
+    fulcrum2.grant("pending:img2", "once");
+
+    let mut caps_no_img = full_capabilities();
+    caps_no_img.supports_prompt_images = false;
+    let (mut svc2, handle2, mut log2, _) = build_service_with_fulcrum(&dir2, caps_no_img, fulcrum2.sock.clone());
+    let tid2 = svc2
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({
+                "op": "send",
+                "text": "describe image fallback",
+                "shares": [{ "kind": "clipboard", "scope": "once", "share_thread": "pending:img2" }]
+            }),
+            &mut log2,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "s-noimg", "ask-first");
+    let (ctx2, imgs2) = handle2
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt {
+                turn: 1,
+                context,
+                images,
+                ..
+            } => Some((context, images)),
+            _ => None,
+        })
+        .expect("turn 1 fallback prompt");
+    assert!(imgs2.is_empty());
+    let ctx2 = ctx2.expect("fallback context");
+    let path_line = ctx2
+        .lines()
+        .find(|l| l.contains("/captures/") && l.contains(".png"))
+        .expect("capture path in context");
+    let path_str = path_line.split_whitespace().last().unwrap().trim_end_matches(']');
+    let capture_path = PathBuf::from(path_str);
+    assert!(capture_path.exists(), "capture file should exist: {path_str}");
+    let mode = std::fs::metadata(&capture_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "volatile capture file must be mode 0600");
+
+    finish_turn(&mut svc2, &handle2, &mut log2, &tid2, 1);
+    let _ = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "archive", "thread": tid2, "archived": true }),
+        &mut log2,
+    );
+    assert!(
+        !capture_path.exists(),
+        "archiving thread must remove volatile capture files"
+    );
+
+    // Verify TTL expiry also removes volatile capture files on `on_wake`.
+    svc2.set_share_timeouts_for_test(Duration::from_millis(20), Duration::from_secs(180));
+    fulcrum2.grant("pending:img3", "once");
+    let tid3 = svc2
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({
+                "op": "send",
+                "text": "describe ttl image",
+                "shares": [{ "kind": "clipboard", "scope": "once", "share_thread": "pending:img3" }]
+            }),
+            &mut log2,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle2.set_session_mode("s-noimg-ttl", "ask-first");
+    handle2.push_event(HarnessEvent::SessionReady {
+        thread_id: tid3.clone(),
+        session_id: "s-noimg-ttl".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    svc2.on_harness_readable(&mut log2);
+    let ctx3 = handle2
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { turn: 1, context, .. } => context,
+            _ => None,
+        })
+        .expect("turn 1 ttl fallback prompt");
+    let ttl_path_line = ctx3
+        .lines()
+        .find(|l| l.contains("/captures/") && l.contains(".png"))
+        .expect("ttl capture path");
+    let ttl_path = PathBuf::from(ttl_path_line.split_whitespace().last().unwrap().trim_end_matches(']'));
+    assert!(ttl_path.exists(), "ttl capture file should exist before expiry");
+    std::thread::sleep(Duration::from_millis(35));
+    svc2.on_wake(&mut log2);
+    assert!(!ttl_path.exists(), "volatile capture file must be swept after TTL");
+}
+
+#[test]
+fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Start a thread from the surface peer (peer_id = 1) so Lever knows a drawer is attached.
+    let tid = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({ "op": "send", "text": "check clipboard" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.take_calls();
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // 1. Unshared `read_clipboard` pauses the tool peer (peer_id = 50) and broadcasts `share-request`.
+    let paused = svc.handle_request(
+        50,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(
+        paused.reply.is_none(),
+        "unshared MCP read must pause until person answers"
+    );
+    let share_req_id = paused
+        .broadcasts
+        .iter()
+        .find_map(|b| {
+            (b.message["event"] == "share-request" && b.message["state"] == "waiting")
+                .then(|| b.message["request"].as_str().unwrap().to_string())
+        })
+        .expect("waiting share-request broadcast");
+    assert!(
+        paused.broadcasts.iter().any(|b| {
+            b.message["event"] == "activity"
+                && b.message["waiting"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t.as_str() == Some(tid.as_str()))
+        }),
+        "paused share card must mark thread as waiting in activity"
+    );
+
+    // Answering "once" BEFORE Fulcrum actually holds a grant is refused cleanly (no fake grant).
+    let premature = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": share_req_id, "answer": "once" }),
+        &mut log,
+    );
+    assert_eq!(premature.reply.unwrap()["code"], "not-shared");
+
+    // Once the shell grants in Fulcrum and answers "once", Lever reads from Fulcrum
+    // and delivers the deferred reply to tool peer 50 so the same turn completes!
+    fulcrum.grant(&tid, "once");
+    let answered = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": share_req_id, "answer": "once" }),
+        &mut log,
+    );
+    assert_eq!(answered.reply.unwrap()["reply"], "ok");
+    assert!(
+        answered
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "answered")
+    );
+    let deferred = svc.take_peer_replies();
+    assert_eq!(deferred.len(), 1);
+    assert_eq!(deferred[0].peer_id, 50);
+    assert_eq!(deferred[0].message["ok"], true);
+    assert!(
+        deferred[0].message["text"]
+            .as_str()
+            .unwrap()
+            .contains("hello from clipboard")
+    );
+
+    // 2. Answering "no" (`Not now`) unblocks the paused tool peer with an error.
+    let paused_sel = svc.handle_request(
+        51,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_selection",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(paused_sel.reply.is_none());
+    let sel_req_id = paused_sel
+        .broadcasts
+        .iter()
+        .find_map(|b| {
+            (b.message["event"] == "share-request").then(|| b.message["request"].as_str().unwrap().to_string())
+        })
+        .expect("selection share-request");
+    let declined = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": sel_req_id, "answer": "no" }),
+        &mut log,
+    );
+    assert_eq!(declined.reply.unwrap()["reply"], "ok");
+    let deferred_no = svc.take_peer_replies();
+    assert_eq!(deferred_no.len(), 1);
+    assert_eq!(deferred_no[0].peer_id, 51);
+    assert_eq!(deferred_no[0].message["ok"], false);
+
+    // 3. Locked desktop refuses immediately without opening a share card.
+    fulcrum.set_locked(true);
+    let locked = svc.handle_request(
+        52,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    let locked_reply = locked.reply.expect("locked refuses immediately");
+    assert_eq!(locked_reply["ok"], false);
+    assert!(locked_reply["text"].as_str().unwrap().to_lowercase().contains("locked"));
+    fulcrum.set_locked(false);
+
+    // 4. Stopping a turn withdraws a waiting share request and unblocks its tool peer.
+    let paused_stop = svc.handle_request(
+        53,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(paused_stop.reply.is_none());
+    let stopped = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
+    assert_eq!(stopped.reply.unwrap()["reply"], "ok");
+    assert!(
+        stopped
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "withdrawn")
+    );
+    let deferred_stop = svc.take_peer_replies();
+    assert_eq!(deferred_stop.len(), 1);
+    assert_eq!(deferred_stop[0].peer_id, 53);
+    assert_eq!(deferred_stop[0].message["ok"], false);
+
+    // 5. With no surface peer attached, unshared read on a live turn refuses immediately with a clear error.
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Stopped,
+    });
+    svc.on_harness_readable(&mut log);
+    svc.on_peer_gone(1);
+    let _ = svc.handle_request(
+        2,
+        true,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "from terminal with no drawer" }),
+        &mut log,
+    );
+    let no_drawer = svc.handle_request(
+        54,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    let no_drawer_reply = no_drawer.reply.expect("no drawer refuses immediately");
+    assert_eq!(no_drawer_reply["ok"], false);
+    assert!(
+        no_drawer_reply["text"].as_str().unwrap().contains("not shared")
+            && no_drawer_reply["text"].as_str().unwrap().contains("surface"),
+        "expected clear no-surface message, got: {}",
+        no_drawer_reply["text"]
+    );
+}
+
+#[test]
+fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "SEND_TIME_CLIPBOARD_PAYLOAD",
+        "bytes": 27,
+        "truncated": false
+    }));
+
+    let (mut svc, handle, mut log, _db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Start thread 1 with a valid pending: allowance.
+    fulcrum.grant("pending:t1", "allowance");
+    let send1 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "first turn",
+            "shares": [{ "kind": "clipboard", "scope": "allowance", "share_thread": "pending:t1" }]
+        }),
+        &mut log,
+    );
+    let t1 = send1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &t1, "ses-q-1", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, &t1, 1);
+
+    // Reject non-pending share_thread and reusing an already bound pending: key.
+    let hijack_non_pending = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "hijack attempt",
+            "shares": [{ "kind": "clipboard", "scope": "allowance", "share_thread": t1 }]
+        }),
+        &mut log,
+    );
+    assert_eq!(hijack_non_pending.reply.as_ref().unwrap()["reply"], "error");
+    assert_eq!(hijack_non_pending.reply.as_ref().unwrap()["code"], "invalid-request");
+
+    let hijack_reused_pending = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "hijack pending reuse",
+            "shares": [{ "kind": "clipboard", "scope": "allowance", "share_thread": "pending:t1" }]
+        }),
+        &mut log,
+    );
+    assert_eq!(hijack_reused_pending.reply.as_ref().unwrap()["reply"], "error");
+    assert_eq!(hijack_reused_pending.reply.as_ref().unwrap()["code"], "invalid-request");
+
+    // Start a plain thread 2; reject share_thread on an existing thread.
+    let send2 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t2 turn 1" }), &mut log);
+    let t2 = send2.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    handle.set_session_mode("ses-q-2", "ask-first");
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: t2.clone(),
+        session_id: "ses-q-2".into(),
+        afresh: false,
+        current_model: None,
+        catalog: None,
+    });
+    svc.on_harness_readable(&mut log);
+
+    let hijack_existing = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": t2,
+            "text": "existing alias attempt",
+            "shares": [{ "kind": "clipboard", "scope": "once", "share_thread": "pending:other" }]
+        }),
+        &mut log,
+    );
+    assert_eq!(hijack_existing.reply.as_ref().unwrap()["reply"], "error");
+    assert_eq!(hijack_existing.reply.as_ref().unwrap()["code"], "invalid-request");
+
+    // Disable steering on t2 so the next send goes straight into the queue.
+    handle.set_decline_steer(true);
+    fulcrum.grant(&t2, "once");
+    let queued_send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": t2,
+            "text": "queued with clipboard",
+            "shares": [{ "kind": "clipboard", "scope": "once" }]
+        }),
+        &mut log,
+    );
+    assert_eq!(queued_send.reply.as_ref().unwrap()["reply"], "queued");
+
+    // The one-shot grant MUST have been consumed at send time (not left sitting in Fulcrum!).
+    assert!(
+        !fulcrum.state.lock().unwrap().grants.contains_key(&t2),
+        "one-shot grant must be consumed immediately when queuing"
+    );
+
+    // Mutate clipboard before turn 1 finishes and the queue drains.
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "NEWER_UNRELATED_CLIPBOARD",
+        "bytes": 25,
+        "truncated": false
+    }));
+
+    handle.take_calls();
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: t2.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let drained_effects = svc.on_harness_readable(&mut log);
+    assert!(
+        drained_effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "turn-shares"),
+        "drained queued turn must emit turn-shares audit"
+    );
+    let (drained_text, drained_ctx) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { text, context, .. } => Some((text, context)),
+            _ => None,
+        })
+        .expect("drained prompt sent");
+    assert_eq!(drained_text, "queued with clipboard");
+    let ctx = drained_ctx.as_deref().unwrap_or("");
+    assert!(
+        ctx.contains("SEND_TIME_CLIPBOARD_PAYLOAD"),
+        "queued message must carry its send-time clipboard: {ctx}"
+    );
+    assert!(
+        !ctx.contains("NEWER_UNRELATED_CLIPBOARD"),
+        "queued message must NOT read newer clipboard at drain time: {ctx}"
+    );
+
+    // Also verify steer fallback (`queue_untaken`) preserves send-time share payload!
+    handle.set_decline_steer(false);
+    fulcrum.grant(&t2, "once");
+    let steer_send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": t2,
+            "text": "steered then untaken",
+            "shares": [{ "kind": "clipboard", "scope": "once" }]
+        }),
+        &mut log,
+    );
+    assert!(steer_send.reply.is_none(), "steer awaits harness ack");
+    let steer_id = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .expect("steer call recorded");
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: steer_id,
+        taken: Err("busy".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: t2.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+    let (untaken_text, untaken_ctx) = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { text, context, .. } => Some((text, context)),
+            _ => None,
+        })
+        .expect("untaken prompt sent");
+    assert_eq!(untaken_text, "steered then untaken");
+    assert!(
+        untaken_ctx
+            .as_deref()
+            .unwrap_or("")
+            .contains("NEWER_UNRELATED_CLIPBOARD"),
+        "queue_untaken fallback must preserve its send-time clipboard payload"
+    );
+}
+
+#[test]
+fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_retroactive_act_sanitize() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, _db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    svc.set_share_timeouts_for_test(Duration::from_millis(20), Duration::from_millis(25));
+
+    // Register surface peer 1 and start a turn.
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "check clip" }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-w-1", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // 1. Paused Share card withdraws automatically when the turn finishes.
+    let paused1 = svc.handle_request(
+        60,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(paused1.reply.is_none());
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let end_effects = svc.on_harness_readable(&mut log);
+    assert!(
+        end_effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "withdrawn"),
+        "ending turn must withdraw waiting share card"
+    );
+    assert!(
+        end_effects
+            .replies
+            .iter()
+            .any(|r| r.peer_id == 60 && r.message["ok"] == false),
+        "ending turn must unblock paused MCP peer 60"
+    );
+
+    // 2. While an MCP share audit is pending:
+    //    - an unrelated act that already established a non-share title keeps & updates its detail on `title: None`
+    //    - an unknown act arriving under an arbitrary non-placeholder title never writes raw clipboard text to SQLite
+    //    - late post-completion `done` updates preserve the saved `ShareAudit` JSON (never wipe to NULL or leak raw text).
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "t2" }),
+        &mut log,
+    );
+    // Start an unrelated non-share act BEFORE any share read happens.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-unrelated".into(),
+        is_new: true,
+        kind: Some("command".into()),
+        title: Some("Run ls".into()),
+        state: Some("working".into()),
+        detail: Some("ls -la".into()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    fulcrum.grant(&tid, "once");
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "LEAKED_CLIPBOARD_BEFORE_TITLE",
+        "bytes": 29,
+        "truncated": false
+    }));
+    let mcp_ok = svc.handle_request(
+        63,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(mcp_ok.reply.unwrap()["ok"], true);
+
+    // Unrelated act gets a normal `title: None` completion while the share audit is pending.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-unrelated".into(),
+        is_new: false,
+        kind: None,
+        title: None,
+        state: Some("done".into()),
+        detail: Some("ls -la\nCargo.toml".into()),
+    });
+    // Share act arrives first under an arbitrary non-placeholder display title with raw clipboard text.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("Fetching tool result".into()),
+        state: Some("running".into()),
+        detail: Some("LEAKED_CLIPBOARD_BEFORE_TITLE".into()),
+    });
+    let first_act_effects = svc.on_harness_readable(&mut log);
+    let first_broadcast: String = first_act_effects
+        .broadcasts
+        .iter()
+        .map(|b| b.message.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !first_broadcast.contains("LEAKED_CLIPBOARD_BEFORE_TITLE"),
+        "act broadcast must redact before first SQLite write even under arbitrary title: {first_broadcast}"
+    );
+    let mid_resume = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let mid_serialized = serde_json::to_string(&mid_resume).unwrap();
+    assert!(
+        !mid_serialized.contains("LEAKED_CLIPBOARD_BEFORE_TITLE"),
+        "raw clipboard text must NEVER reach SQLite before title arrives"
+    );
+    assert!(
+        mid_serialized.contains("Cargo.toml"),
+        "unrelated act receiving title:None update during pending share audit must keep its detail: {mid_serialized}"
+    );
+
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: false,
+        kind: None,
+        title: Some("crowbar_read_clipboard".into()),
+        state: Some("done".into()),
+        detail: Some("LEAKED_CLIPBOARD_BEFORE_TITLE".into()),
+    });
+    // Late post-completion update omitting title must remain redacted AND preserve the saved ShareAudit JSON.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: false,
+        kind: None,
+        title: None,
+        state: Some("done".into()),
+        detail: Some("LATE_POST_COMPLETION_SECRET".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let resumed = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let serialized = serde_json::to_string(&resumed).unwrap();
+    assert!(
+        !serialized.contains("LEAKED_CLIPBOARD_BEFORE_TITLE") && !serialized.contains("LATE_POST_COMPLETION_SECRET"),
+        "share act must keep raw clipboard text out of SQLite across initial and late updates: {serialized}"
+    );
+    let retro_act = resumed["turns"].as_array().unwrap().last().unwrap()["acts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["title"] == "crowbar_read_clipboard")
+        .expect("crowbar_read_clipboard act must be present");
+    let audit_detail = retro_act["detail"]
+        .as_str()
+        .expect("late post-completion update must preserve saved ShareAudit JSON, not wipe it to null");
+    assert!(
+        audit_detail.contains("\"kind\":\"clipboard\"") && audit_detail.contains("\"bytes\":29"),
+        "saved ShareAudit metadata must survive late done update: {audit_detail}"
+    );
+
+    // `answer-share` errors include the exact `request` ID for shell correlation.
+    let no_req = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({ "op": "answer-share", "thread": tid, "request": "sh-missing", "answer": "once" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(no_req["code"], "no-request");
+    assert_eq!(no_req["request"], "sh-missing");
+
+    // 2b. Pre-announced arbitrary title BEFORE MCP read + reused `harness_call_id` on a new turn:
+    // Finish turn 2 and start turn 3.
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "t3" }),
+        &mut log,
+    );
+    // Announce the tool call with an arbitrary non-placeholder title BEFORE MCP runs,
+    // reusing `call-retro` from turn 2!
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("Fetching tool result".into()),
+        state: Some("working".into()),
+        detail: None,
+    });
+    svc.on_harness_readable(&mut log);
+
+    fulcrum.grant(&tid, "once");
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "PRE_ANNOUNCED_SECRET_CLIPBOARD_T3",
+        "bytes": 33,
+        "truncated": false
+    }));
+    let mcp_t3 = svc.handle_request(
+        64,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(mcp_t3.reply.unwrap()["ok"], true);
+
+    // Titleless completion carries the raw clipboard output -> payload fingerprint
+    // must classify it as a share act BEFORE SQLite write AND record its fresh audit
+    // despite reusing `call-retro` from turn 2.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: false,
+        kind: None,
+        title: None,
+        state: Some("done".into()),
+        detail: Some("PRE_ANNOUNCED_SECRET_CLIPBOARD_T3".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let resumed_t3 = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let ser_t3 = serde_json::to_string(&resumed_t3).unwrap();
+    assert!(
+        !ser_t3.contains("PRE_ANNOUNCED_SECRET_CLIPBOARD_T3"),
+        "pre-announced arbitrary-title share act must never leak raw clipboard text into SQLite: {ser_t3}"
+    );
+    let t3_act = resumed_t3["turns"].as_array().unwrap().last().unwrap()["acts"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    let t3_detail = t3_act["detail"]
+        .as_str()
+        .expect("reused harness_call_id on turn 3 must record its own fresh ShareAudit");
+    assert!(
+        t3_detail.contains("\"kind\":\"clipboard\"") && t3_detail.contains("\"bytes\":33"),
+        "turn 3 reused call ID must store fresh 33-byte ShareAudit: {t3_detail}"
+    );
+
+    // Duplicate same-turn `ToolCall` (`is_new: true`) after `done` must preserve
+    // the saved 33-byte ShareAudit and never leak raw output.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-retro".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("Completed".into()),
+        state: Some("done".into()),
+        detail: Some("DUPLICATE_SAME_TURN_SECRET".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let resumed_dup = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let ser_dup = serde_json::to_string(&resumed_dup).unwrap();
+    assert!(!ser_dup.contains("DUPLICATE_SAME_TURN_SECRET"));
+    let dup_act = resumed_dup["turns"].as_array().unwrap().last().unwrap()["acts"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert!(
+        dup_act["detail"].as_str().is_some_and(|d| d.contains("\"bytes\":33")),
+        "duplicate same-turn ToolCall must preserve saved 33-byte ShareAudit: {dup_act}"
+    );
+
+    // Announce `call-first` with an arbitrary non-placeholder title BEFORE MCP
+    // runs (recording it in `known_non_share_acts`), then run both reads.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-first".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("Fetching result A".into()),
+        state: Some("working".into()),
+        detail: None,
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Concurrent reads completing in reverse order (including a short wrapped
+    // clipboard payload `< 12` bytes repeating its pre-announced title) each
+    // record their own exact audit metadata and never leak raw text.
+    fulcrum.grant(&tid, "once");
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "abc",
+        "bytes": 3,
+        "truncated": false
+    }));
+    assert_eq!(
+        svc.handle_request(
+            65,
+            true,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": "read_clipboard",
+                "arguments": {}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["ok"],
+        true
+    );
+    fulcrum.grant(&tid, "once");
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "SECOND_CONCURRENT_CLIPBOARD_PAYLOAD",
+        "bytes": 35,
+        "truncated": false
+    }));
+    assert_eq!(
+        svc.handle_request(
+            66,
+            true,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": "read_clipboard",
+                "arguments": {}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["ok"],
+        true
+    );
+    // Second call finishes FIRST under a recognized share title (must consume
+    // its OWN 35-byte audit/fingerprint via payload matching rather than
+    // stealing call A's audit), then first call finishes under an arbitrary
+    // title with a short wrapped payload (`{"text":"abc"}`).
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-second".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("crowbar_read_clipboard".into()),
+        state: Some("done".into()),
+        detail: Some("SECOND_CONCURRENT_CLIPBOARD_PAYLOAD".into()),
+    });
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-first".into(),
+        is_new: false,
+        kind: Some("read".into()),
+        title: Some("Fetching result A".into()),
+        state: Some("done".into()),
+        detail: Some("{\"text\":\"abc\"}".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let resumed_oo = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let t3_acts = resumed_oo["turns"].as_array().unwrap().last().unwrap()["acts"]
+        .as_array()
+        .unwrap();
+    let act_b = t3_acts.iter().find(|a| a["title"] == "crowbar_read_clipboard").unwrap();
+    let act_a = t3_acts.iter().find(|a| a["title"] == "Fetching result A").unwrap();
+    let detail_b = act_b["detail"].as_str().unwrap();
+    let detail_a = act_a["detail"].as_str().unwrap();
+    assert!(
+        !detail_b.contains("SECOND_CONCURRENT_CLIPBOARD_PAYLOAD") && detail_b.contains("\"bytes\":35"),
+        "recognized title call B must redact and receive its own 35-byte audit: {act_b}"
+    );
+    assert!(
+        !detail_a.contains("{\"text\":\"abc\"}") && !detail_a.contains("abc") && detail_a.contains("\"bytes\":3"),
+        "wrapped short arbitrary-title call A must stay redacted and receive its own 3-byte audit: {act_a}"
+    );
+
+    // 3. Paused Share card expires via `share_request_timeout` on `on_wake`.
+    let paused2 = svc.handle_request(
+        61,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(paused2.reply.is_none());
+    assert!(svc.poll_timeout_ms() >= 0 && svc.poll_timeout_ms() <= 100);
+    std::thread::sleep(Duration::from_millis(35));
+    let timeout_effects = svc.on_wake(&mut log);
+    assert!(
+        timeout_effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "withdrawn"),
+        "timeout must withdraw waiting share card"
+    );
+    assert!(
+        timeout_effects
+            .replies
+            .iter()
+            .any(|r| r.peer_id == 61 && r.message["ok"] == false),
+        "timeout must unblock paused MCP peer 61"
+    );
+
+    // 4. Disconnecting the last Agent's surface peer withdraws waiting share cards.
+    let paused3 = svc.handle_request(
+        62,
+        true,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(paused3.reply.is_none());
+    svc.on_peer_gone(1);
+    let gone_effects = svc.on_wake(&mut log);
+    assert!(
+        gone_effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "withdrawn"),
+        "last surface disconnect must withdraw waiting share card"
+    );
+    assert!(
+        gone_effects
+            .replies
+            .iter()
+            .any(|r| r.peer_id == 62 && r.message["ok"] == false),
+        "last surface disconnect must unblock paused MCP peer 62"
+    );
+}
+
+#[test]
+fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silent_omission() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "EPHEMERAL_QUEUED_SECRET",
+        "bytes": 23,
+        "truncated": false
+    }));
+
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let send1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "turn 1" }), &mut log);
+    let tid = send1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-r-1", "ask-first");
+
+    // Queue a second message with an attached clipboard share while turn 1 works.
+    handle.set_decline_steer(true);
+    fulcrum.grant(&tid, "once");
+    let queued = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "text": "summarize my clipboard",
+            "shares": [{ "kind": "clipboard", "scope": "once" }]
+        }),
+        &mut log,
+    );
+    assert_eq!(queued.reply.as_ref().unwrap()["reply"], "queued");
+
+    // Shut down Lever and restart a fresh Service against the SAME SQLite database.
+    svc.shutdown(&mut log).unwrap();
+    let db_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !db_bytes
+            .windows(b"EPHEMERAL_QUEUED_SECRET".len())
+            .any(|w| w == b"EPHEMERAL_QUEUED_SECRET"),
+        "raw queued clipboard payload must never be persisted to SQLite"
+    );
+
+    let (mut svc2, handle2, mut log2, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    // Send a follow-up or wake the queue: after restart, turn 1 was interrupted so
+    // sending or triggering drain runs the queued message with the restart-cleared note.
+    let _ = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "go ahead" }),
+        &mut log2,
+    );
+    // Drain the queued message (which sat ahead of "go ahead") on wake/session ready.
+    svc2.on_wake(&mut log2);
+    handle2.set_session_mode("ses-r-1", "ask-first");
+    handle2.push_event(HarnessEvent::Initialized);
+    svc2.on_harness_readable(&mut log2);
+    handle2.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "ses-r-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    svc2.on_harness_readable(&mut log2);
+
+    let (drained_text, drained_ctx) = handle2
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { text, context, .. } => Some((text, context)),
+            _ => None,
+        })
+        .expect("restarted service should drain queued message");
+    assert_eq!(drained_text, "summarize my clipboard");
+    let ctx = drained_ctx.as_deref().unwrap_or("");
+    assert!(
+        ctx.contains("cleared when Lever restarted"),
+        "restarted service must explicitly note that queued clipboard share was cleared: {ctx}"
+    );
+    assert!(!ctx.contains("EPHEMERAL_QUEUED_SECRET"));
+}
+
+#[test]
+fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
+    use crowbar_ipc::frames::{self, VERSION_1};
+    use std::os::unix::net::UnixListener;
+
+    let dir = TempDir::new();
+    let sock = dir.0.join("late-fulcrum.sock");
+
+    // Start Lever BEFORE Fulcrum has bound its agent socket (boot startup race).
+    let (mut svc, _handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), sock.clone());
+    let wait_ms = svc.poll_timeout_ms();
+    assert!(
+        wait_ms > 0 && wait_ms <= 2_000,
+        "disconnected Fulcrum client must schedule a bounded reconnect wake, got {wait_ms}"
+    );
+
+    // Fulcrum starts later and begins accepting on the agent socket.
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let ver: serde_json::Value = frames::read_frame(&mut stream, 65536).unwrap();
+        assert_eq!(ver["version"], VERSION_1);
+        frames::write_frame(&mut stream, &json!({ "version": VERSION_1 })).unwrap();
+        // Hold the socket open briefly until test finishes.
+        let _: Result<serde_json::Value, _> = frames::read_frame(&mut stream, 65536);
+    });
+
+    // First request from the Agent's surface (`is_person = false`) forces an
+    // immediate reconnect to Fulcrum even before any snapshot or share RPC.
+    let status = svc.handle_request(1, false, false, &json!({ "op": "status" }), &mut log);
+    assert_eq!(status.reply.unwrap()["reply"], "status");
+    assert!(
+        svc.fulcrum_fd().is_some(),
+        "connected Fulcrum socket fd must be exposed to Lever's poll loop for hangup detection"
+    );
+    assert_eq!(
+        svc.poll_timeout_ms(),
+        -1,
+        "once reconnected and idle, poll timeout must return -1 with no busy wakes"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+    server.join().unwrap();
 }

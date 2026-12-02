@@ -218,7 +218,8 @@ fn parses_every_lever_surface_message() {
         })),
         Some(LeverMessage::Error {
             code: "no-model".into(),
-            message: "No Model is available.".into()
+            message: "No Model is available.".into(),
+            request: None,
         })
     );
 
@@ -629,9 +630,11 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         turn: 1,
         message: "prev".into(),
         context: None,
+        shares: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
+        share_requests: Vec::new(),
         subagents: Vec::new(),
         mode: None,
         answer: "ok".into(),
@@ -646,9 +649,11 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         turn: 2,
         message: "stopped".into(),
         context: None,
+        shares: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
+        share_requests: Vec::new(),
         subagents: Vec::new(),
         mode: None,
         answer: String::new(),
@@ -689,6 +694,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         AgentEvent::Error {
             code: "no-thread".into(),
             message: "There is no thread t-1.".into(),
+            request: None,
         },
         true,
     );
@@ -826,6 +832,7 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
         let _ = late.send(events::Event::Agent(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
+            request: None,
         }));
     });
 
@@ -999,6 +1006,7 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
         let _ = late.send(events::Event::Agent(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
+            request: None,
         }));
     });
 
@@ -1081,6 +1089,7 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
         let _ = late.send(events::Event::Agent(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
+            request: None,
         }));
     });
 
@@ -1123,6 +1132,7 @@ fn run_with_deadline<F>(
         let _ = late.send(events::Event::Agent(AgentEvent::Error {
             code: "test-deadline".into(),
             message: String::new(),
+            request: None,
         }));
     });
     futures::executor::block_on(async {
@@ -1344,7 +1354,7 @@ fn surface_client_reports_error_when_stop_sent_while_disconnected() {
 
     let mut got = None;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
-        if let AgentEvent::Error { code, message } = ev {
+        if let AgentEvent::Error { code, message, .. } = ev {
             got = Some((code, message));
             return true;
         }
@@ -1650,9 +1660,11 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     turn: 1,
                     message: "run".into(),
                     context: None,
+                    shares: Vec::new(),
                     acts: Vec::new(),
                     notes: Vec::new(),
                     requests: Vec::new(),
+                    share_requests: Vec::new(),
                     subagents: Vec::new(),
                     mode: None,
                     answer: "finished".into(),
@@ -1825,9 +1837,11 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     turn: 1,
                     message: "slow work".into(),
                     context: None,
+                    shares: Vec::new(),
                     acts: Vec::new(),
                     notes: Vec::new(),
                     requests: Vec::new(),
+                    share_requests: Vec::new(),
                     subagents: Vec::new(),
                     mode: None,
                     answer: "all done".into(),
@@ -2239,6 +2253,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         AgentEvent::Error {
             code: "no-request".into(),
             message: "No such request.".into(),
+            request: None,
         },
         true,
     );
@@ -2336,9 +2351,11 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     turn: 1,
                     message: "run".into(),
                     context: None,
+                    shares: Vec::new(),
                     acts: Vec::new(),
                     notes: Vec::new(),
                     requests: vec![sample_request("r-1", RequestState::Waiting)],
+                    share_requests: Vec::new(),
                     subagents: Vec::new(),
                     mode: Some("ask-first".into()),
                     answer: String::new(),
@@ -2617,6 +2634,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         AgentEvent::Error {
             code: "no-thread".into(),
             message: String::new(),
+            request: None,
         },
         true,
     );
@@ -2637,6 +2655,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         AgentEvent::Error {
             code: "harness-error".into(),
             message: "boom".into(),
+            request: None,
         },
         true,
     );
@@ -3282,9 +3301,11 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         turn: 1,
         message: String::new(),
         context: None,
+        shares: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
+        share_requests: Vec::new(),
         subagents: Vec::new(),
         mode: None,
         answer: String::new(),
@@ -3543,6 +3564,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         AgentEvent::Error {
             code: "invalid-effort".into(),
             message: "x".into(),
+            request: None,
         },
         true,
     );
@@ -3554,6 +3576,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         AgentEvent::Error {
             code: "invalid-model".into(),
             message: "x".into(),
+            request: None,
         },
         true,
     );
@@ -3705,6 +3728,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         mode: Some("plan".into()),
         model: Some("acme/large".into()),
         effort: Some("high".into()),
+        shares: Vec::new(),
     });
     assert_eq!(
         server.join().unwrap(),
@@ -3813,6 +3837,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         AgentEvent::Error {
             code: "harness-error".into(),
             message: "boom".into(),
+            request: None,
         },
         true,
     );
@@ -4482,7 +4507,8 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
-            context: None
+            context: None,
+            shares: Vec::new(),
         }],
         "it shows where the answer had come to when it was taken"
     );
@@ -4499,7 +4525,8 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
-            context: None
+            context: None,
+            shares: Vec::new(),
         }]
     );
     assert_eq!(

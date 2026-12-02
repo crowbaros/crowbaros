@@ -231,7 +231,7 @@ impl Service {
 
     /// Handles `op: "mcp-call"` from `crowbar-lever mcp-bridge` over Lever's
     /// private tool Unix socket.
-    pub(super) fn handle_mcp_call(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_mcp_call(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
         let mcp_error = |text: &str| RequestOutcome {
             reply: Some(json!({ "reply": "mcp-result", "ok": false, "text": text })),
             subscribe: None,
@@ -387,9 +387,9 @@ impl Service {
                     _ => return mcp_error("desktop_context arguments must be a JSON object."),
                 }
                 let Some(snapshot) = self
-                    .fulcrum_socket
-                    .as_deref()
-                    .and_then(|path| fulcrum::fetch_snapshot(path, fulcrum::SNAPSHOT_TIMEOUT))
+                    .fulcrum
+                    .as_mut()
+                    .and_then(|client| client.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT))
                 else {
                     return mcp_error("Desktop context is not available right now.");
                 };
@@ -416,6 +416,36 @@ impl Service {
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }
+            }
+            mcp::TOOL_READ_CLIPBOARD | mcp::TOOL_READ_SELECTION => {
+                let turn = if is_subagent {
+                    let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
+                        self.turns
+                            .working_subagents
+                            .values()
+                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
+                            .map(|s| s.turn)
+                    }) else {
+                        return mcp_error("Could not identify an active subagent for this tool call.");
+                    };
+                    sub_turn
+                } else {
+                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
+                        return mcp_error(&msg);
+                    }
+                    self.turns
+                        .working_turns
+                        .get(&thread_id)
+                        .map(|active| active.turn)
+                        .unwrap_or(1)
+                };
+                match arguments {
+                    Value::Null => {}
+                    Value::Object(map) if map.is_empty() => {}
+                    Value::Object(_) => return mcp_error(&format!("{tool} takes no arguments.")),
+                    _ => return mcp_error(&format!("{tool} arguments must be a JSON object.")),
+                }
+                self.handle_mcp_share_tool(peer_id, &thread_id, turn, tool)
             }
             other => mcp_error(&format!("Unknown tool: {other}")),
         }

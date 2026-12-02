@@ -324,6 +324,10 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"unlock"}` | Unlocks the desktop. Refused where an unlock authority listens |
 | `{"op":"outputs"}` | Lists each display with its modes. Its reply: `{"reply":"outputs","outputs":[{"name":"HDMI-A-1","identity":"DEL DELL U2723QE ABC1234","width":3840,"height":2160,"refresh":60000,"x":0,"y":0,"scale":150,"modes":[{"width":3840,"height":2160,"refresh":60000}]}]}`. `refresh` is in millihertz and `scale` in 120ths, as fractional scale counts |
 | `{"op":"configure_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":120}` | Sets what it names of a display's mode, place, and scale, and keeps the display's placement for its monitor (`src/layout.rs`). A field it leaves out stays as it is |
+| `{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once"}` | Grants a thread Share (`"once"`) or Allowance (`"allowance"`) for `"clipboard"`, `"window"` (with `"target":"0x..."`), or `"display"` (with `"target":"HDMI-A-1"`). Accepted only while unlocked, with the Agent's surface mapped, and within 5 seconds of real human pointer or keyboard input on the Agent's surface (`src/shares.rs`, ADR 0044) |
+| `{"op":"revoke_share","thread":"t-1","kind":"clipboard"}` | Revokes a matching Share/Allowance for a thread (or all Shares/Allowances for that thread when `"kind"` is omitted) |
+| `{"op":"bind_share","from":"pending:1","thread":"t-1"}` | Moves a human-verified new-thread pending Share/Allowance onto the thread's real ID once Lever creates it |
+| `{"op":"list_shares"}` | Lists all live thread Allowances held in memory (`{"reply":"shares","allowances":[{"thread":"t-1","kind":"clipboard","target":null}]}`) |
 
 Fulcrum also sends the shell events, at any time, which get no reply:
 
@@ -333,6 +337,8 @@ Fulcrum also sends the shell events, at any time, which get no reply:
 | `{"event":"launcher"}` | The person tapped Super alone, for the shell to open or close its launcher |
 | `{"event":"summon","output":"HDMI-A-1","width":2560,"keyboard":false}` | The person pressed Super+Space, the summon gesture. It names the display the pointer is on, with its width on the desktop, in logical units, and says whether the Agent's surface has the keyboard. The shell decides what the gesture does: show the surface, bring the keyboard back to it, or put it away. Not sent while the desktop is locked |
 | `{"event":"locked"}`, `{"event":"unlocked"}` | The desktop locked or unlocked, whoever asked: Super+L and the idle timer lock it too. A connection that asks is sent the event before its reply |
+| `{"event":"shares_changed","allowances":[...]}` | The set of live thread Allowances changed (grant, revoke, bind, pinned window close, display removal, or Agent disconnect) |
+| `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `read_clipboard` or `read_selection` take for a thread, so the shell can highlight the bar mark |
 
 ADR 0032 accepts these messages but the summon gesture's: `summon`,
 `focus_agent`, and `unfocus_agent`. ADR 0035, which is proposed, decides
@@ -387,6 +393,9 @@ events.
 | Request | What it does |
 | --- | --- |
 | `{"op":"snapshot"}` | The desktop context: the workspace that shows, the window with the keyboard (or the one that had it when the Agent's surface took it, while still on the workspace that shows), whether the desktop is locked, the display holding the pointer (`pointer_display`), every window by workspace (with `display`, `mode`, `rect`, and `attention`) except the Agent's surface where that is a window, and every display. Never window contents. Its reply: `{"reply":"snapshot","workspace":1,"active":"0x2","locked":false,"pointer_display":"HDMI-A-1","windows":[{"id":"0x2","app_id":"foot","title":"~","workspace":1,"display":"HDMI-A-1","mode":"floating","rect":{"x":48,"y":48,"width":800,"height":600},"attention":false}],"displays":[{"name":"HDMI-A-1","width":3840,"height":2160,"x":0,"y":0,"scale":150}]}` |
+| `{"op":"read_clipboard","thread":"t-1","include_selection":false}` | Reads the current clipboard (UTF-8 text capped at 64 KiB with truncation metadata, or `image/png` as base64 up to 4 MiB; optionally includes primary selection in the same single-use read). Always refused with `"code":"locked"` while locked, and refused with `"code":"not_shared"` without a matching Share/Allowance for `thread` |
+| `{"op":"read_selection","thread":"t-1"}` | Reads the current primary selection (UTF-8 text capped at 64 KiB). Unlocked by a matching `clipboard` Share/Allowance for `thread`; always refused while locked |
+| `{"op":"revoke_thread_shares","thread":"t-1"}` | Drops any remaining Shares/Allowances for `thread` when Lever archives or deletes it. Disconnecting the Agent socket clears all Shares and Allowances in memory |
 
 ## Layout
 
@@ -408,6 +417,7 @@ events.
 | `src/xdg.rs`, `src/windows.rs` | xdg-shell, and where windows go and what each output shows |
 | `src/layer.rs` | The shell's layer surfaces and the room they reserve |
 | `src/agent.rs` | The summon gesture, and what Fulcrum keeps for the Agent's surface |
+| `src/shares.rs` | Thread-scoped Shares and Allowances (`clipboard`, `window`, `display`), human-input verification, and gated clipboard/selection reads (ADR 0044) |
 | `src/cursor.rs` | The pointer's image |
 | `src/cursor_shape.rs` | Cursor shapes a client names |
 | `src/xcursor.rs` | Cursor images read from the system's XCursor theme |

@@ -117,6 +117,56 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::SharesChanged(allowances) => {
+                let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::SharesChanged(allowances)));
+                if drawer::apply_effects_from_app(model, effects, cx) {
+                    refresh = true;
+                }
+            }
+            Event::ShareTake(take) => {
+                log::info!("SHELL share-take thread={} kind={}", take.thread, take.kind);
+                let (seq, tx, effects) = model.update(cx, |m, _| {
+                    m.share_take_seq = m.share_take_seq.wrapping_add(1);
+                    let effects = m.agent.handle_intent(AgentIntent::ShareTakeHighlight(true));
+                    (m.share_take_seq, m.tx.clone(), effects)
+                });
+                if drawer::apply_effects_from_app(model, effects, cx) {
+                    refresh = true;
+                }
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(Duration::from_millis(1500)).await;
+                    let _ = tx.send(Event::ShareTakeHighlightEnded(seq));
+                })
+                .detach();
+            }
+            Event::ShareTakeHighlightEnded(seq) => {
+                let effects = model.update(cx, |m, _| {
+                    if m.share_take_seq == seq {
+                        m.agent.handle_intent(AgentIntent::ShareTakeHighlight(false))
+                    } else {
+                        Vec::new()
+                    }
+                });
+                if drawer::apply_effects_from_app(model, effects, cx) {
+                    refresh = true;
+                }
+            }
+            Event::ShareGrantFailed {
+                thread,
+                request,
+                message,
+            } => {
+                let effects = model.update(cx, |m, _| {
+                    m.agent.handle_intent(AgentIntent::ShareGrantFailed {
+                        thread,
+                        request,
+                        message,
+                    })
+                });
+                if drawer::apply_effects_from_app(model, effects, cx) {
+                    refresh = true;
+                }
+            }
             Event::Notification(number, message) => notifications::receive(model, number, message, cx),
             Event::NotificationsEnded => notifications::connection_ended(model, cx),
             Event::Unlock(result) => {
@@ -271,6 +321,11 @@ fn main() -> anyhow::Result<()> {
     let watcher = tx.clone();
     let watcher_compositor = compositor.clone();
     std::thread::spawn(move || {
+        if let Ok(allowances) = watcher_compositor.list_shares()
+            && !allowances.is_empty()
+        {
+            let _ = watcher.send(Event::SharesChanged(allowances));
+        }
         let mut last = None;
         loop {
             let snapshot = match watcher_compositor.snapshot() {

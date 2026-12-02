@@ -48,6 +48,7 @@ fn turn(
         mode: mode.map(str::to_string),
         model: model.map(str::to_string),
         effort: None,
+        shares: Vec::new(),
     };
     let reply = lever.request(&req).inspect_err(|error| {
         // Ctrl-C before Lever said the turn began. Leaving stops no turn, and this one may yet begin.
@@ -183,6 +184,8 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::ThreadUpdated { thread, .. }
         | Event::Message { thread, .. }
         | Event::TurnContext { thread, .. }
+        | Event::TurnShares { thread, .. }
+        | Event::ShareRequest { thread, .. }
         | Event::Text { thread, .. }
         | Event::Steered { thread, .. }
         | Event::Queued { thread, .. }

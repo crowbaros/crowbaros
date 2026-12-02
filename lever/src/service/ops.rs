@@ -3,6 +3,7 @@
 
 use super::Service;
 use super::discovery::PendingSend;
+use super::shares::{AttachedSharePayload, parse_send_shares};
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, default_cwd, error_outcome,
@@ -15,6 +16,7 @@ use crate::log::Log;
 use crate::store::NewThread;
 use crate::sys;
 use crate::version::LEVER_VERSION;
+use crowbar_ipc::protocol::SendShare;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -37,6 +39,7 @@ struct ParsedSend<'a> {
     requested_model: Option<&'a str>,
     requested_mode: Option<&'a str>,
     requested_effort: Option<&'a str>,
+    shares: Vec<SendShare>,
 }
 
 /// Resolved target thread state ready to begin a new turn.
@@ -106,13 +109,18 @@ impl Service {
 
         if is_tool {
             return match op {
-                "mcp-call" => self.handle_mcp_call(value, log),
+                "mcp-call" => self.handle_mcp_call(peer_id, value, log),
                 _ => error_outcome("unsupported", "This request is not supported on the tool socket."),
             };
+        }
+        if !is_person {
+            let is_new_surface = self.surface_peers.insert(peer_id);
+            self.maybe_reconnect_fulcrum(is_new_surface);
         }
 
         match op {
             "answer" => self.handle_answer(value, log),
+            "answer-share" => self.handle_answer_share(value),
             "set-mode" => self.handle_set_mode(peer_id, value, log),
             "set-default-mode" => self.handle_set_default_mode(value, log),
             "watch" => {
@@ -246,6 +254,18 @@ impl Service {
                         .turns
                         .iter()
                         .any(|turn| turn.subagents.iter().any(|sub| sub.state == "working"));
+                let mut waiting_shares: Vec<_> = self
+                    .turns
+                    .waiting_shares
+                    .values()
+                    .filter(|w| w.thread_id == thread_id)
+                    .collect();
+                waiting_shares.sort_by(|a, b| a.id.cmp(&b.id));
+                for waiting in waiting_shares {
+                    if let Some(turn) = record.turns.iter_mut().find(|t| t.turn == waiting.turn) {
+                        turn.share_requests.push(waiting.record.clone());
+                    }
+                }
                 RequestOutcome {
                     reply: Some(thread_record_json(&record)),
                     subscribe: Some(thread_id.to_string()),
@@ -316,6 +336,7 @@ impl Service {
                 ));
             }
         };
+        let shares = parse_send_shares(value)?;
         Ok(ParsedSend {
             text,
             requested_thread,
@@ -323,6 +344,7 @@ impl Service {
             requested_model,
             requested_mode,
             requested_effort,
+            shares,
         })
     }
 
@@ -403,7 +425,7 @@ impl Service {
         // A message for a thread with messages waiting waits behind them.
         let steer_pending = !self.turns.working_turns.contains_key(tid) && self.turns.has_pending_steer(tid);
         if !from_queue && (self.has_queued(tid) || steer_pending) {
-            return Err(self.queue_message(peer_id, is_person, tid, &meta, parsed.text, wanted, log));
+            return Err(self.queue_message(peer_id, is_person, tid, &meta, parsed.text, &parsed.shares, wanted, log));
         }
         if busy {
             // A message sent while the person's turn works is taken into that
@@ -419,12 +441,22 @@ impl Service {
                     &session_id,
                     &meta,
                     parsed.text,
+                    &parsed.shares,
                     wanted,
                     log,
                 ));
             }
             if woken.is_none() && self.queueable_turn(tid) {
-                return Err(self.queue_message(peer_id, is_person, tid, &meta, parsed.text, wanted, log));
+                return Err(self.queue_message(
+                    peer_id,
+                    is_person,
+                    tid,
+                    &meta,
+                    parsed.text,
+                    &parsed.shares,
+                    wanted,
+                    log,
+                ));
             }
             return Err(error_outcome("working", "This thread is already working on a turn."));
         }
@@ -473,6 +505,18 @@ impl Service {
         from_queue: bool,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.send_message_with_shares(peer_id, is_person, value, from_queue, None, log)
+    }
+
+    pub(super) fn send_message_with_shares(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        value: &Value,
+        from_queue: bool,
+        queued_share: Option<AttachedSharePayload>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let parsed = match self.parse_send_request(value) {
             Ok(p) => p,
             Err(outcome) => return outcome,
@@ -518,6 +562,23 @@ impl Service {
             return outcome;
         }
 
+        // Validate and fetch explicit Shares before creating a turn in SQLite
+        // so an invalid `share_thread`, locked desktop, or failed Fulcrum read
+        // fails cleanly without starting an unshared turn.
+        let attached = if let Some(pre) = queued_share {
+            pre
+        } else if !is_person && !parsed.shares.is_empty() {
+            if let Err(outcome) = self.validate_send_shares(&parsed.shares, target.new_thread) {
+                return outcome;
+            }
+            match self.fetch_attached_shares(&target.thread_id, &parsed.shares, log) {
+                Ok(attached) => attached,
+                Err(outcome) => return outcome,
+            }
+        } else {
+            AttachedSharePayload::default()
+        };
+
         let now = unix_now();
         let title = initial_title(parsed.text);
 
@@ -532,7 +593,7 @@ impl Service {
         });
         let mut broadcasts = Vec::new();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
-            broadcasts.push(self.end_harness_turn(tid, turn, log));
+            broadcasts.extend(self.end_harness_turn(tid, turn, log));
             // The record must have how that turn ended before the next one
             // begins, as for any turn.
             if self.journal.has_unsaved_turn_ending(tid) {
@@ -604,6 +665,10 @@ impl Service {
         // turn opens a fresh session in the project's folder.
         self.flush_pending_session_reset(&target.thread_id);
 
+        if let Some(alias) = attached.pending_alias {
+            self.turns.pending_share_aliases.insert(target.thread_id.clone(), alias);
+        }
+
         let handoff_pending = handoff_prompt.is_some();
         self.idle_since = None;
         self.turns.working_turns.insert(
@@ -614,6 +679,9 @@ impl Service {
                 from_surface: !is_person,
                 handoff_prompt,
                 handoff_pending,
+                share_prompt: attached.prompt,
+                share_images: attached.images,
+                share_audits: attached.audits,
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
                 desired_model: target.desired_model,
@@ -669,9 +737,9 @@ impl Service {
             return AmbientContext::default();
         }
         let Some(snapshot) = self
-            .fulcrum_socket
-            .as_deref()
-            .and_then(|path| fulcrum::fetch_snapshot(path, fulcrum::SNAPSHOT_TIMEOUT))
+            .fulcrum
+            .as_mut()
+            .and_then(|client| client.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT))
         else {
             return AmbientContext::default();
         };

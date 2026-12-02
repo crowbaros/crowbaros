@@ -26,6 +26,7 @@ impl State {
         self.workspace = workspace;
         log::debug!("workspace shown workspace={workspace}");
         self.workspace_changed();
+        self.shares_agent_surface_check();
     }
 
     /// Moves a window to another workspace. The workspace showing stays.

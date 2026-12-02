@@ -2,13 +2,16 @@
 
 use super::Service;
 use super::catalog::PendingSetModel;
+use super::shares::{AttachedSharePayload, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, UNSAVED_MESSAGE, error_json,
-    error_outcome, store_failed, unix_now,
+    error_outcome, store_failed, turn_shares_event_json, unix_now,
 };
 use crate::fulcrum::DesktopContext;
+use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, ThreadMeta};
+use crowbar_ipc::protocol::ShareAudit;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -55,6 +58,13 @@ pub(super) struct WorkingTurn {
     /// the harness has not yet acknowledged; cleared in SQLite only once the
     /// harness answers or finishes the prompt so an early crash retries it.
     pub(super) handoff_pending: bool,
+    /// Fenced explicit Share content fetched from Fulcrum once on send (held
+    /// in memory only — never persisted to SQLite).
+    pub(super) share_prompt: Option<String>,
+    /// Attached image blocks from explicit Shares (held in memory only).
+    pub(super) share_images: Vec<PromptImage>,
+    /// Lightweight audit metadata for explicit Shares attached to this turn.
+    pub(super) share_audits: Vec<ShareAudit>,
     pub(super) cwd: String,
     pub(super) existing_session_id: Option<String>,
     pub(super) desired_model: Option<String>,
@@ -111,6 +121,17 @@ pub(super) struct PendingSteer {
     pub(super) text: String,
     /// The desktop context delta it carries, as the record keeps it.
     pub(super) context: Option<Value>,
+    /// Lightweight audit metadata for explicit Shares attached to this steer.
+    pub(super) shares: Vec<ShareAudit>,
+    /// Pre-strip audit metadata preserved for `queue_untaken` fallback in case
+    /// volatile capture storage failed on steer dispatch but succeeds on drain.
+    pub(super) pre_strip_shares: Vec<ShareAudit>,
+    /// In-memory share prompt block kept so a steer that falls back to the
+    /// queue retains its exact send-time clipboard/selection payload.
+    pub(super) share_prompt: Option<String>,
+    /// In-memory share images kept so a steer that falls back to the queue
+    /// retains its exact send-time clipboard image payload.
+    pub(super) share_images: Vec<PromptImage>,
     /// Sequenced snapshot to record in `last_sent_desktop_context` once the
     /// harness confirms it took this steer (`None` when unchanged or when
     /// overlapping steers make harness application order uncertain).
@@ -155,6 +176,30 @@ pub(super) struct PendingDelete {
     pub(super) warning: Option<String>,
 }
 
+/// Classification state for a harness tool call identified as a Share read.
+#[derive(Debug, Clone)]
+pub(super) struct ShareActState {
+    pub(super) kind: &'static str,
+    /// Turn number of this act instance so a reused `harness_call_id` on a
+    /// later turn resets cleanly while duplicate same-turn `ToolCall`s keep
+    /// their classification and `audit_consumed` state.
+    pub(super) turn: u64,
+    /// Exact `ShareAudit` bound to this call when matched by payload
+    /// fingerprint before completion, so concurrent out-of-order Share reads
+    /// each record their own metadata.
+    pub(super) pending_audit: Option<ShareAudit>,
+    pub(super) audit_consumed: bool,
+}
+
+/// Queued MCP Share read audit waiting for its ACP act row, paired with a
+/// bounded in-memory payload fingerprint (never persisted to SQLite) so raw
+/// share output arriving under an arbitrary or pre-announced title is still
+/// recognized and sanitized before reaching SQLite.
+pub(super) struct PendingShareAudit {
+    pub(super) audit: ShareAudit,
+    pub(super) fingerprint: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct TurnTracker {
     pub(super) working_turns: HashMap<String, WorkingTurn>,
@@ -162,6 +207,34 @@ pub(super) struct TurnTracker {
     pub(super) working_subagents: HashMap<String, WorkingSubagent>,
     /// Requests that wait, by Lever's request ID.
     pub(super) waiting: HashMap<String, Waiting>,
+    /// Inline Share requests pausing MCP `read_clipboard`/`read_selection` calls.
+    pub(super) waiting_shares: HashMap<String, WaitingShare>,
+    /// In-memory explicit Share payloads attached at send time to queued
+    /// messages (keyed by queued ID). Never persisted to SQLite; cleared on
+    /// drain, unqueue, drop, stop, archive, delete, or Lever restart.
+    pub(super) queued_shares: HashMap<String, AttachedSharePayload>,
+    /// Maps a newly created `thread_id` to its `"pending:..."` Fulcrum share
+    /// key until the shell finishes `bind_share` (or the thread ends).
+    pub(super) pending_share_aliases: HashMap<String, String>,
+    /// Lightweight audit records of recent MCP share reads keyed by
+    /// `(thread_id, kind)` so completed act rows show audit metadata without
+    /// ever storing raw clipboard text in SQLite.
+    pub(super) share_audits: HashMap<(String, String), VecDeque<PendingShareAudit>>,
+    /// Maps `(thread_id, scope_id, harness_call_id)` to Share classification
+    /// (`scope_id` is `""` for root acts and the subagent ID for child acts),
+    /// so late `ToolCallUpdate`s never leak raw output, wipe saved audits, or
+    /// collide between root and subagent call IDs.
+    pub(super) share_act_calls: HashMap<(String, String, String), ShareActState>,
+    /// Acts already seen with a concrete non-share title while no share audit
+    /// was pending (keyed by `(thread_id, scope_id, harness_call_id)` -> `turn`),
+    /// so follow-up `title: None` updates on unrelated acts keep their detail
+    /// even if a share read runs concurrently.
+    pub(super) known_non_share_acts: HashMap<(String, String, String), u64>,
+    /// Bounded in-memory fingerprints of all MCP Share payloads returned during
+    /// the current turn on each thread (cleared on `end_turn` and archive/delete),
+    /// so even after queued audits are consumed, raw clipboard/selection text
+    /// from the same turn cannot leak into SQLite under an arbitrary title.
+    pub(super) turn_share_fingerprints: HashMap<String, Vec<(&'static str, String)>>,
     pub(super) pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
     /// mapped to the last turn number that ran on the pre-move session. The
@@ -210,6 +283,7 @@ impl TurnTracker {
             || !self.working_turns.is_empty()
             || !self.working_subagents.is_empty()
             || !self.waiting.is_empty()
+            || !self.waiting_shares.is_empty()
             || !self.pending_steers.is_empty()
     }
 
@@ -219,6 +293,7 @@ impl TurnTracker {
         self.working_turns.contains_key(thread_id)
             || self.working_subagents.values().any(|s| s.thread_id == thread_id)
             || self.waiting.values().any(|w| w.thread_id == thread_id)
+            || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
             || self.pending_steers.iter().any(|p| p.thread_id == thread_id)
     }
 
@@ -234,6 +309,142 @@ impl TurnTracker {
 
     pub(super) fn has_waiting_request(&self, thread_id: &str) -> bool {
         self.waiting.values().any(|w| w.thread_id == thread_id)
+            || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
+    }
+
+    pub(super) fn record_share_audit(
+        &mut self,
+        thread_id: &str,
+        kind: &str,
+        audit: ShareAudit,
+        payload_text: Option<&str>,
+    ) {
+        let fingerprint = payload_text
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(bounded_share_fingerprint);
+        if let Some(fp) = fingerprint.as_ref() {
+            let static_kind = if kind == "selection" { "selection" } else { "clipboard" };
+            let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
+            if fps.len() >= 16 {
+                fps.remove(0);
+            }
+            fps.push((static_kind, fp.clone()));
+        }
+        let queue = self
+            .share_audits
+            .entry((thread_id.to_string(), kind.to_string()))
+            .or_default();
+        if queue.len() >= 16 {
+            queue.pop_front();
+        }
+        queue.push_back(PendingShareAudit { audit, fingerprint });
+    }
+
+    pub(super) fn has_pending_share_audit(&self, thread_id: &str) -> bool {
+        self.share_audits
+            .iter()
+            .any(|((tid, _), queue)| tid == thread_id && !queue.is_empty())
+    }
+
+    /// Matches `raw_detail` against pending in-memory Share payloads for
+    /// `thread_id` in priority order (exact match -> strong `>= 12` byte match
+    /// -> bounded short-wrapped match) and removes that exact `ShareAudit` from
+    /// the queue so concurrent reads keep accurate audit attribution.
+    pub(super) fn take_matching_share_audit(
+        &mut self,
+        thread_id: &str,
+        preferred_kind: Option<&str>,
+        act_kind: Option<&str>,
+        allow_short_wrapped: bool,
+        raw_detail: &str,
+    ) -> Option<(&'static str, ShareAudit)> {
+        let haystack = raw_detail.trim();
+        if haystack.is_empty() {
+            return None;
+        }
+        let allow_short = allow_short_wrapped && !matches!(act_kind, Some("command" | "edit" | "delete" | "move"));
+        let mut best: Option<(u8, String, usize)> = None;
+        'outer: for ((tid, kind), queue) in &self.share_audits {
+            if tid != thread_id {
+                continue;
+            }
+            if preferred_kind.is_some_and(|pk| pk != kind) {
+                continue;
+            }
+            for (idx, item) in queue.iter().enumerate() {
+                let Some(fp) = item.fingerprint.as_deref() else {
+                    continue;
+                };
+                if let Some(rank) = fingerprint_match_rank(haystack, fp, allow_short)
+                    && best.as_ref().is_none_or(|(best_rank, _, _)| rank < *best_rank)
+                {
+                    best = Some((rank, kind.clone(), idx));
+                    if rank == 0 {
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        let (_, kind_key, idx) = best?;
+        let key = (thread_id.to_string(), kind_key.clone());
+        let pending = self.share_audits.get_mut(&key)?.remove(idx)?;
+        if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
+            self.share_audits.remove(&key);
+        }
+        let static_kind = if kind_key == "selection" {
+            "selection"
+        } else {
+            "clipboard"
+        };
+        Some((static_kind, pending.audit))
+    }
+
+    /// Fallback check against all Share fingerprints returned in the current
+    /// turn on `thread_id` (rank 0 exact and rank 1 `>= 12`-byte matches only,
+    /// so common short words never over-redact unrelated reads for the rest of
+    /// the turn). Used strictly to redact raw detail without consuming another
+    /// read's queued audit.
+    pub(super) fn matches_turn_share_fingerprint(&self, thread_id: &str, raw_detail: &str) -> Option<&'static str> {
+        let haystack = raw_detail.trim();
+        if haystack.is_empty() {
+            return None;
+        }
+        let fps = self.turn_share_fingerprints.get(thread_id)?;
+        let mut best: Option<(u8, &'static str)> = None;
+        for (kind, fp) in fps {
+            if let Some(rank) = fingerprint_match_rank(haystack, fp, false)
+                && best.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank)
+            {
+                best = Some((rank, *kind));
+                if rank == 0 {
+                    break;
+                }
+            }
+        }
+        best.map(|(_, kind)| kind)
+    }
+
+    pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<ShareAudit> {
+        let key = (thread_id.to_string(), kind.to_string());
+        let pending = self.share_audits.get_mut(&key)?.pop_front()?;
+        if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
+            self.share_audits.remove(&key);
+        }
+        Some(pending.audit)
+    }
+
+    pub(super) fn clear_pending_share_audits_for_thread(&mut self, thread_id: &str) {
+        self.share_audits.retain(|(tid, _), _| tid != thread_id);
+        self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
+        self.turn_share_fingerprints.remove(thread_id);
+    }
+
+    pub(super) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
+        self.share_audits.retain(|(tid, _), _| tid != thread_id);
+        self.share_act_calls.retain(|(tid, _, _), _| tid != thread_id);
+        self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
+        self.turn_share_fingerprints.remove(thread_id);
     }
 
     pub(super) fn has_pending_steer(&self, thread_id: &str) -> bool {
@@ -355,7 +566,12 @@ impl TurnTracker {
             .collect();
         working.sort();
         working.dedup();
-        let mut waiting: Vec<String> = self.waiting.values().map(|w| w.thread_id.clone()).collect();
+        let mut waiting: Vec<String> = self
+            .waiting
+            .values()
+            .map(|w| w.thread_id.clone())
+            .chain(self.waiting_shares.values().map(|w| w.thread_id.clone()))
+            .collect();
         waiting.sort();
         waiting.dedup();
         (working, waiting)
@@ -495,7 +711,11 @@ impl Service {
 
     /// Ends a turn the harness began as done: it went quiet, or the person's
     /// message takes it over.
-    pub(super) fn end_harness_turn(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Broadcast {
+    pub(super) fn end_harness_turn(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = self.withdraw_waiting_shares(
+            |w| w.thread_id == thread_id && w.turn == turn,
+            "The turn ended before the share request was answered.",
+        );
         let unsaved = self
             .turns
             .working_turns
@@ -503,16 +723,18 @@ impl Service {
             .is_some_and(|active| active.unsaved);
         if unsaved {
             self.end_turn(thread_id, turn, "failed", Some(UNSAVED_MESSAGE), log);
-            return Broadcast {
+            broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
                 message: json!({ "event": "failed", "thread": thread_id, "turn": turn, "message": UNSAVED_MESSAGE }),
-            };
+            });
+            return broadcasts;
         }
         self.end_turn(thread_id, turn, "done", None, log);
-        Broadcast {
+        broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: json!({ "event": "done", "thread": thread_id, "turn": turn }),
-        }
+        });
+        broadcasts
     }
 
     /// A harness did not end a turn it was asked to stop. The turn ends as
@@ -563,6 +785,10 @@ impl Service {
             |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
             log,
         );
+        broadcasts.extend(self.withdraw_waiting_shares(
+            |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
+            "This turn was stopped.",
+        ));
 
         // Stop drops what waits on the thread, behind the turn it stops or
         // the ones before it, and what the harness has yet to say it took:
@@ -790,7 +1016,17 @@ impl Service {
         else {
             return Vec::new();
         };
-        let (turn, from_surface, message, handoff_prompt, desired_effort, mode) = {
+        let (
+            turn,
+            from_surface,
+            message,
+            handoff_prompt,
+            share_prompt,
+            share_images,
+            share_audits,
+            desired_effort,
+            mode,
+        ) = {
             let Some(active) = self.turns.working_turns.get(thread_id) else {
                 return Vec::new();
             };
@@ -799,6 +1035,9 @@ impl Service {
                 active.from_surface,
                 active.message.clone(),
                 active.handoff_prompt.clone(),
+                active.share_prompt.clone(),
+                active.share_images.clone(),
+                active.share_audits.clone(),
                 active.desired_effort.clone(),
                 active.mode.clone(),
             )
@@ -843,22 +1082,43 @@ impl Service {
         }
 
         self.catalog.pending_effort_threads.remove(thread_id);
-        // Bounded by `fulcrum::SNAPSHOT_TIMEOUT` (200 ms) so a stalled Fulcrum
+        // Bounded by `fulcrum::SNAPSHOT_TIMEOUT` (1 s) so a stalled Fulcrum
         // cannot hold up harness-event dispatch indefinitely.
         let ambient = self.ambient_desktop_context(!from_surface, thread_id, Some(&session_id));
-        let combined_context = match (&handoff_prompt, &ambient.prompt) {
-            (Some(handoff), Some(ctx)) => Some(format!("{handoff}\n\n{ctx}")),
-            (Some(handoff), None) => Some(handoff.clone()),
-            (None, Some(ctx)) => Some(ctx.clone()),
-            (None, None) => None,
-        };
+        let mut share_audits = share_audits;
+        let (resolved_images, image_fallback_blocks) =
+            self.resolve_share_images(thread_id, share_images, &mut share_audits);
+        let mut context_parts = Vec::new();
+        if let Some(handoff) = &handoff_prompt {
+            context_parts.push(handoff.as_str());
+        }
+        if let Some(ctx) = &ambient.prompt {
+            context_parts.push(ctx.as_str());
+        }
+        if let Some(shared) = &share_prompt {
+            context_parts.push(shared.as_str());
+        }
+        for block in &image_fallback_blocks {
+            context_parts.push(block.as_str());
+        }
+        let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
         if let Some(harness) = self.harness.as_mut() {
-            harness.send_prompt(thread_id, turn, &session_id, combined_context.as_deref(), &message);
+            harness.send_prompt(
+                thread_id,
+                turn,
+                &session_id,
+                combined_context.as_deref(),
+                &resolved_images,
+                &message,
+            );
         }
         if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
             active.dispatch = TurnDispatch::PromptInFlight {
                 session_id: session_id.clone(),
             };
+            // Drop in-memory share payload immediately after dispatch.
+            active.share_prompt = None;
+            active.share_images.clear();
         }
         if let Some((seq, snapshot)) = ambient.snapshot {
             self.turns
@@ -879,6 +1139,17 @@ impl Service {
                 }),
             });
         }
+        if !share_audits.is_empty() {
+            if let Ok(encoded) = serde_json::to_string(&share_audits)
+                && let Err(err) = self.store.set_turn_shares(thread_id, turn, &encoded)
+            {
+                self.could_not_save(thread_id, &err, log);
+            }
+            broadcasts.push(Broadcast {
+                thread_id: thread_id.to_string(),
+                message: turn_shares_event_json(thread_id, turn, &share_audits),
+            });
+        }
         broadcasts
     }
 
@@ -894,11 +1165,15 @@ impl Service {
         {
             return Vec::new();
         }
+        let mut broadcasts = self.withdraw_waiting_shares(
+            |w| w.thread_id == thread_id && w.turn == turn,
+            "The turn failed before the share request was answered.",
+        );
         self.turns.working_turns.remove(thread_id);
         self.turns.forget_desktop_context(thread_id);
         self.end_turn(thread_id, turn, "failed", Some(message), log);
         self.refresh_idle_timer();
-        vec![Broadcast {
+        broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: json!({
                 "event": "failed",
@@ -906,7 +1181,8 @@ impl Service {
                 "turn": turn,
                 "message": message,
             }),
-        }]
+        });
+        broadcasts
     }
 
     /// Records how a turn ended. An end the database does not take is kept
@@ -920,6 +1196,11 @@ impl Service {
         error: Option<&str>,
         log: &mut Log,
     ) {
+        // Drop any unconsumed MCP share audits when the turn finishes so a
+        // failed or unreported share call cannot hold detail withholding open
+        // into later turns, while keeping `share_act_calls` intact for late
+        // updates until the thread is archived or deleted.
+        self.turns.clear_pending_share_audits_for_thread(thread_id);
         // What waits behind a turn that ended done or failed goes next. After
         // a Stop or an interruption it waits for the person.
         if matches!(state, "done" | "failed") && self.has_queued(thread_id) {
@@ -1158,6 +1439,9 @@ impl Service {
                 from_surface: false,
                 handoff_prompt: None,
                 handoff_pending: false,
+                share_prompt: None,
+                share_images: Vec::new(),
+                share_audits: Vec::new(),
                 cwd: meta.cwd,
                 existing_session_id: meta.harness_session_id,
                 desired_model: None,
@@ -1198,4 +1482,68 @@ impl Service {
             .flatten()
             .and_then(|m| m.latest_turn)
     }
+}
+
+fn bounded_share_fingerprint(trimmed: &str) -> String {
+    const MAX_FINGERPRINT_BYTES: usize = 4096;
+    if trimmed.len() <= MAX_FINGERPRINT_BYTES {
+        return trimmed.to_string();
+    }
+    let mut end = MAX_FINGERPRINT_BYTES;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    trimmed[..end].to_string()
+}
+
+/// Ranks how strongly `haystack` echoes a Share payload fingerprint (lower is
+/// stronger so exact matches always win over fuzzy substring matches):
+/// - `0`: exact text or exact JSON-escaped text match
+/// - `1`: strong `>= 12` byte substring, prefix (with optional trailing `...`/`…`),
+///   first-line, or JSON-escaped substring match
+/// - `2`: bounded short-wrapped match (`< 12` bytes, at least 3 bytes or
+///   JSON-quoted) on eligible acts
+fn fingerprint_match_rank(haystack: &str, fp: &str, allow_short_wrapped: bool) -> Option<u8> {
+    if haystack == fp {
+        return Some(0);
+    }
+    let json_quoted = serde_json::to_string(fp).ok();
+    let json_escaped = json_quoted
+        .as_deref()
+        .and_then(|q| q.strip_prefix('"').and_then(|s| s.strip_suffix('"')));
+    if json_escaped.is_some_and(|e| haystack == e) {
+        return Some(0);
+    }
+    if fp.len() >= 12 && haystack.contains(fp) {
+        return Some(1);
+    }
+    // Truncated prefix of a longer clipboard payload reported by a harness
+    // (stripping a trailing ASCII `...` or Unicode `…` ellipsis if added).
+    let prefix_candidate = haystack
+        .strip_suffix("...")
+        .or_else(|| haystack.strip_suffix('…'))
+        .unwrap_or(haystack)
+        .trim_end();
+    if prefix_candidate.len() >= 12 && fp.starts_with(prefix_candidate) {
+        return Some(1);
+    }
+    if let Some(first_line) = fp.lines().next().map(str::trim)
+        && first_line.len() >= 12
+        && haystack.contains(first_line)
+    {
+        return Some(1);
+    }
+    if let Some(escaped) = json_escaped
+        && escaped.len() >= 12
+        && haystack.contains(escaped)
+    {
+        return Some(1);
+    }
+    if allow_short_wrapped && fp.len() < 12 && haystack.len() <= fp.len() + 96 {
+        let quoted_match = json_quoted.as_deref().is_some_and(|q| haystack.contains(q));
+        if quoted_match || (fp.len() >= 3 && haystack.contains(fp)) {
+            return Some(2);
+        }
+    }
+    None
 }

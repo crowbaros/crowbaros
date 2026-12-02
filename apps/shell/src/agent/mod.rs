@@ -14,14 +14,15 @@ mod controller_tests;
 mod tests;
 
 pub use controller::{
-    AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, FocusTarget, ThreadAction, display_folder_path,
-    join_project_place, validate_project_form,
+    AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, FocusTarget, ShareGrant,
+    ThreadAction, display_folder_path, join_project_place, validate_project_form,
 };
 pub use state::AgentState;
 pub use transport::{CommandSender, load_picks, save_picks, start_from_env};
 pub use types::{
     Act, ActTone, AgentEvent, AgentViewSnapshot, AnswerPart, ControlBounds, DEFAULT_MODES, DetailLine, Mark, Provider,
-    Request, RequestView, Subagent, SubagentState, Turn, TurnState, act_display_status, format_act_detail,
-    format_context_summary, format_elapsed, fullscreen_mark_overlay_output, mode_name, providers, request_detail_lines,
-    request_view, unix_now,
+    Request, RequestView, ShareAudit, ShareRequest, Subagent, SubagentState, Turn, TurnState, act_display_status,
+    format_act_detail, format_context_summary, format_elapsed, format_share_audit_line, format_shares_summary,
+    fullscreen_mark_overlay_output, mode_name, providers, request_detail_lines, request_view, share_request_view,
+    unix_now,
 };

@@ -287,23 +287,45 @@ ACP today:
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown sessions) and otherwise from
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
-  Lever currently exposes two tools: `make_project(name, place?)` (main thread
+  Lever exposes four tools: `make_project(name, place?)` (main thread
   only; subagents are refused), which creates
   `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
-  existing directory as-is) and ties the calling thread to it, and read-only
+  existing directory as-is) and ties the calling thread to it; read-only
   `desktop_context()`, which returns Fulcrum's full enriched snapshot
   (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
-  displays, `pointer_display`, and `locked`). Main-thread `desktop_context()`
+  displays, `pointer_display`, and `locked`); and Fulcrum-gated `read_clipboard()`
+  and `read_selection()`, which read the clipboard (text capped at 64 KiB or
+  `image/png` as an MCP `image` content block) and primary selection. When
+  Fulcrum reports `not_shared` and the Agent's surface is attached, Lever pauses
+  the tool call and broadcasts an inline `share-request` card (`Share once` /
+  `Allow for this thread` / `Not now`), completing the same turn once the person
+  answers via `answer-share` after the shell grants in Fulcrum (or returning a
+  clear error when locked or no surface is attached). Main-thread `desktop_context()`
   calls update Lever's per-session last-seen desktop context so the next turn
   does not repeat what the harness just read (ADR 0044); live subagent calls
   succeed without altering the parent session's ambient baseline. In Ask first, the harness asks the person before calling
   `make_project` (respecting any explicit rule for `crowbar_make_project` in
-  the person's OpenCode rules), while allowing read-only `crowbar_desktop_context`
+  the person's OpenCode rules), while allowing read-only `crowbar_desktop_context`,
+  `crowbar_read_clipboard`, and `crowbar_read_selection`
   by default unless the person's OpenCode rules say otherwise (top-level rules
   cover Ask first and its General subagent—Explore starts with a blanket deny
   and reads user rules only for shell commands—while rules under a specific
   `agent` entry apply only to that agent); in Full access,
-  both run without a request. Ambient desktop context on messages sent from the
+  all run without a harness permission prompt (while Fulcrum still enforces
+  thread Shares). Explicit clipboard Shares attached on `send` (`shares`) are
+  fetched once from Fulcrum on send — including when a message is queued or
+  steered, so one-shot shares stay bound to send time — wrapping UTF-8 text in
+  escaped untrusted fences and delivering validated PNGs (downscaled by Fulcrum
+  to at most 1920px on the longest edge) as native ACP `ContentBlock::Image`
+  when the harness advertises `prompt_capabilities.image`, or as a `0600`
+  volatile PNG under `$XDG_RUNTIME_DIR/crowbar-lever/captures/` (swept on
+  startup, 15-minute TTL expiry, thread archive/delete, and Lever shutdown)
+  and never repeated automatically on later turns. Raw clipboard and primary
+  selection contents are never persisted to Lever's own SQLite database —
+  turns, steers, and `read_clipboard`/`read_selection` acts store only
+  lightweight `ShareAudit` metadata (`kind`, `mime`, `bytes`, `truncated`,
+  `timestamp`) (individual harnesses may still retain their own session
+  transcripts). Ambient desktop context on messages sent from the
   Agent's surface is tracked per active harness session `(thread_id, harness_session_id)`
   in memory: Turn 1 (and the first turn after a session reset, project handoff,
   harness restart, or Lever restart) sends a lean baseline (workspace, active
@@ -1100,6 +1122,11 @@ A request Lever cannot answer gets one of three outcomes:
   ```json
   {"reply":"error","code":"invalid-request","message":"Expected a JSON object with a string op field."}
   ```
+
+  Errors returned for an `answer-share` request also carry an optional
+  `"request"` string field echoing the share request ID (for example
+  `"sh-01a2b3c4d5e6"`) so the Agent's surface can correlate the failure to that
+  exact Share card regardless of dispatch order.
 
 - A frame that is not JSON gets no reply, and Lever closes the connection. The
   peer connects again and states its version to go on.

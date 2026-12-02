@@ -31,6 +31,7 @@ pub enum RecordedCall {
         turn: u64,
         session_id: String,
         context: Option<String>,
+        images: Vec<crowbar_lever::harness::PromptImage>,
         text: String,
     },
     Steer {
@@ -38,6 +39,7 @@ pub enum RecordedCall {
         steer: u64,
         session_id: String,
         context: Option<String>,
+        images: Vec<crowbar_lever::harness::PromptImage>,
         text: String,
     },
     CancelSession {
@@ -436,6 +438,7 @@ impl Harness for FakeHarness {
             supports_list_sessions: g.initialized && caps.supports_list_sessions,
             supports_load_session: g.initialized && caps.supports_load_session,
             supports_delete_session: g.initialized && caps.supports_delete_session,
+            supports_prompt_images: g.initialized && caps.supports_prompt_images,
             holds_prompt_during_subagent_request: caps.holds_prompt_during_subagent_request,
         }
     }
@@ -573,12 +576,21 @@ impl Harness for FakeHarness {
         self.sync();
     }
 
-    fn send_prompt(&mut self, thread_id: &str, turn: u64, session_id: &str, context: Option<&str>, text: &str) {
+    fn send_prompt(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        session_id: &str,
+        context: Option<&str>,
+        images: &[crowbar_lever::harness::PromptImage],
+        text: &str,
+    ) {
         self.handle.inner.lock().unwrap().calls.push(RecordedCall::SendPrompt {
             thread_id: thread_id.to_string(),
             turn,
             session_id: session_id.to_string(),
             context: context.map(str::to_string),
+            images: images.to_vec(),
             text: text.to_string(),
         });
     }
@@ -588,7 +600,15 @@ impl Harness for FakeHarness {
         g.initialized && g.capabilities.supports_steering && !g.decline_steer
     }
 
-    fn steer(&mut self, thread_id: &str, steer: u64, session_id: &str, context: Option<&str>, text: &str) {
+    fn steer(
+        &mut self,
+        thread_id: &str,
+        steer: u64,
+        session_id: &str,
+        context: Option<&str>,
+        images: &[crowbar_lever::harness::PromptImage],
+        text: &str,
+    ) {
         let mut g = self.handle.inner.lock().unwrap();
         if !g.initialized || !g.capabilities.supports_steering || g.decline_steer {
             return;
@@ -598,6 +618,7 @@ impl Harness for FakeHarness {
             steer,
             session_id: session_id.to_string(),
             context: context.map(str::to_string),
+            images: images.to_vec(),
             text: text.to_string(),
         });
     }

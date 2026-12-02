@@ -37,6 +37,7 @@ nested = []
 [dependencies]
 fulcrum-wire = { path = "wire" }
 fulcrum-sys = { path = "sys" }
+png = "0.18"
 rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process", "rand", "time"] }
 
 [dev-dependencies]

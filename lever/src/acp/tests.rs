@@ -1173,3 +1173,237 @@ fn child_update_with_unknown_type_still_registers_child_and_retired_turn() {
 
     Box::new(harness).kill_tree();
 }
+
+#[test]
+fn history_builder_excludes_assistant_share_blocks_and_retroactively_clears_share_act_detail() {
+    let dialect = OpenCodeAcpDialect::default();
+    let mut hb = HistoryBuilder::new();
+    // Assistant-audience clipboard attachment block replayed before user's real text.
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m1",
+            "content": {
+                "type": "text",
+                "text": "<shared-clipboard>\nSECRET_CLIPBOARD_TOKEN_1\n</shared-clipboard>\n",
+                "annotations": { "audience": ["assistant"] }
+            }
+        }),
+        &dialect,
+    );
+    // Unannotated chunk that still contains an inline share fence (defense-in-depth).
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m1",
+            "content": {
+                "type": "text",
+                "text": "<shared-selection>\nSECRET_SELECTION_TOKEN_2\n</shared-selection>\n\nWhat is this?"
+            }
+        }),
+        &dialect,
+    );
+    // Tool call starts with generic title and raw clipboard output, then a later
+    // update reveals it was `crowbar_read_clipboard`.
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_clip",
+            "title": "Tool",
+            "kind": "read",
+            "status": "in_progress",
+            "rawOutput": "SECRET_CLIPBOARD_OUTPUT_3"
+        }),
+        &dialect,
+    );
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_clip",
+            "title": "crowbar_read_clipboard",
+            "status": "completed",
+            "rawOutput": "SECRET_CLIPBOARD_OUTPUT_3"
+        }),
+        &dialect,
+    );
+
+    let (history, _, _) = hb.finish(None, None);
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.turns[0].message, "What is this?");
+    assert!(!history.turns[0].message.contains("SECRET_CLIPBOARD"));
+    assert!(!history.turns[0].message.contains("SECRET_SELECTION"));
+    assert_eq!(history.turns[0].acts.len(), 1);
+    assert_eq!(
+        history.turns[0].acts[0].detail, None,
+        "retroactive share-tool identification must clear earlier raw detail"
+    );
+}
+
+#[test]
+fn history_builder_strips_share_fence_split_across_multiple_user_chunks() {
+    let dialect = OpenCodeAcpDialect::default();
+    let mut hb = HistoryBuilder::new();
+    // Chunk 1: opening fence only (no closing tag yet).
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m-split",
+            "content": { "type": "text", "text": "<shared-clipboard>\n" }
+        }),
+        &dialect,
+    );
+    // Chunk 2: secret payload without tags.
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m-split",
+            "content": { "type": "text", "text": "SPLIT_CHUNK_SECRET_PAYLOAD\n" }
+        }),
+        &dialect,
+    );
+    // Chunk 3: closing fence followed by the person's real message.
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m-split",
+            "content": { "type": "text", "text": "</shared-clipboard>\n\nSummarize this please." }
+        }),
+        &dialect,
+    );
+
+    let (history, _, _) = hb.finish(None, None);
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.turns[0].message, "Summarize this please.");
+    assert!(
+        !history.turns[0].message.contains("SPLIT_CHUNK_SECRET_PAYLOAD"),
+        "split-chunk share fence must never leave raw payload in imported message"
+    );
+}
+
+#[test]
+fn history_builder_keeps_share_classification_when_replayed_act_is_retitled() {
+    let dialect = OpenCodeAcpDialect::default();
+    let mut hb = HistoryBuilder::new();
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "m-retitle",
+            "content": { "type": "text", "text": "check clipboard" }
+        }),
+        &dialect,
+    );
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_retitle",
+            "title": "crowbar_read_clipboard",
+            "kind": "read",
+            "status": "in_progress"
+        }),
+        &dialect,
+    );
+    // Later update retitles the act to a generic label and carries raw clipboard output.
+    hb.push_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_retitle",
+            "title": "Completed tool",
+            "status": "completed",
+            "rawOutput": "RETITLED_CLIPBOARD_SECRET"
+        }),
+        &dialect,
+    );
+
+    let (history, _, _) = hb.finish(None, None);
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.turns[0].acts.len(), 1);
+    assert_eq!(
+        history.turns[0].acts[0].detail, None,
+        "retitling a recognized share act during history replay must not reintroduce raw detail"
+    );
+}
+
+#[test]
+fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
+    let cfg = HarnessConfig {
+        id: "cat-test".into(),
+        name: "cat-test".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::OpenCodeAcp),
+    };
+    let mut harness = AcpHarness::spawn_with_dialect(
+        &cfg,
+        HarnessLaunchOptions::default(),
+        Box::new(OpenCodeAcpDialect::default()),
+    )
+    .unwrap();
+    assert!(harness.bind_session("t1", "ses-reuse"));
+
+    let mut events = Vec::new();
+    let send_update = |harness: &mut AcpHarness, update: Value, events: &mut Vec<HarnessEvent>| {
+        harness.handle_message(
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "ses-reuse",
+                    "update": update
+                }
+            }),
+            events,
+        );
+    };
+    // Turn 1: `call-1` is `crowbar_read_clipboard` -> detail stripped at ACP layer.
+    send_update(
+        &mut harness,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call-1",
+            "title": "crowbar_read_clipboard",
+            "kind": "read",
+            "status": "completed",
+            "rawOutput": "CLIPBOARD_SECRET"
+        }),
+        &mut events,
+    );
+    assert!(matches!(
+        events.last(),
+        Some(HarnessEvent::Act { harness_call_id, detail: None, .. }) if harness_call_id == "call-1"
+    ));
+
+    // Turn 2: `call-1` is reused for an ordinary non-share tool (`Run ls`).
+    events.clear();
+    send_update(
+        &mut harness,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call-1",
+            "title": "Run ls",
+            "kind": "execute",
+            "status": "in_progress"
+        }),
+        &mut events,
+    );
+    send_update(
+        &mut harness,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call-1",
+            "status": "completed",
+            "rawOutput": "Cargo.toml"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            HarnessEvent::Act { harness_call_id, detail: Some(d), .. }
+                if harness_call_id == "call-1" && d == "Cargo.toml"
+        )),
+        "reusing a prior share call ID for an ordinary tool must preserve its completion output: {events:?}"
+    );
+    Box::new(harness).kill_tree();
+}

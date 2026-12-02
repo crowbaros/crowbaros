@@ -99,6 +99,12 @@ pub fn signal_name(sig: libc::c_int) -> &'static str {
 /// the kernel at `connect(2)`.
 pub use crowbar_ipc::peer_uid;
 
+/// Effective user ID of the current process.
+pub fn current_uid() -> u32 {
+    // SAFETY: `geteuid(2)` has no preconditions and never fails.
+    unsafe { libc::geteuid() }
+}
+
 /// Waits on `fds` until at least one descriptor is ready, `timeout_ms` elapses,
 /// or a signal interrupts.
 pub fn poll(fds: &mut [libc::pollfd], timeout_ms: libc::c_int) -> io::Result<usize> {

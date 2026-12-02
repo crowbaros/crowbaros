@@ -584,6 +584,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             turn: 1,
             message: "run".into(),
             context: None,
+            shares: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -609,6 +610,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 sending: None,
                 subagent: None,
             }],
+            share_requests: Vec::new(),
             mode: None,
             steered: Vec::new(),
             queued: Vec::new(),
@@ -1004,6 +1006,7 @@ fn opening_the_picker_again_asks_again_for_what_could_not_be_had() {
     let _ = ctrl.handle_event(AgentEvent::Error {
         code: "harness".into(),
         message: "The harness did not answer.".into(),
+        request: None,
     });
     assert!(ctrl.state().modes_error.is_some());
     // While the picker stays up it shows what went wrong and asks no more.
@@ -1055,4 +1058,574 @@ fn the_drawer_learns_where_home_is_once_a_connection_so_folders_show_under_it() 
     let _ = away.handle_intent(AgentIntent::DrawerClosed);
     assert_eq!(asks(&away.handle_intent(AgentIntent::DrawerOpened)), 0);
     assert_eq!(away.project().browse_home.as_deref(), Some("/home/crowbar"));
+}
+
+#[test]
+fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click() {
+    use super::controller::{ClipboardShareMode, ShareGrant};
+    use crate::compositor::ShareAllowance;
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+
+    // New thread: picking Clipboard Allowance stages it locally, grants pending key on send,
+    // and binds the Fulcrum allowance to the real thread ID once Lever replies `Sent`.
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleShareMenu));
+    assert!(ctrl.render_snapshot().share_menu_open);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Allowance,
+    )));
+    assert!(!ctrl.render_snapshot().share_menu_open);
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("check what I copied".into()));
+    let send_effects = ctrl.handle_intent(AgentIntent::Enter);
+    let pending_key = send_effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SendWithShare {
+                grant: Some(grant),
+                command: AgentCommand::Send { shares, .. },
+            } => {
+                assert_eq!(grant.kind, "clipboard");
+                assert_eq!(grant.scope, "allowance");
+                assert_eq!(shares.len(), 1);
+                assert_eq!(shares[0].share_thread.as_deref(), Some(grant.thread.as_str()));
+                Some(grant.thread.clone())
+            }
+            _ => None,
+        })
+        .expect("new-thread send with clipboard allowance must emit SendWithShare");
+
+    let sent_effects = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-real".into(),
+        turn: 1,
+    });
+    assert!(sent_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::BindShare { from, thread } if from == &pending_key && thread == "t-real"
+    )));
+
+    // Fulcrum announces the live allowance -> Mark becomes Looking once idle, and active chip shows Allowed.
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-real".into(),
+        turn: 1,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-real".into(),
+        kind: "clipboard".into(),
+        target: None,
+    }]));
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
+
+    // Next send on an already-allowed thread does NOT re-attach clipboard automatically.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("follow up".into()));
+    let next_effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(next_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::SendLeverCommand(AgentCommand::Send { shares, .. }) if shares.is_empty()
+    )));
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-real".into(),
+        turn: 2,
+    });
+
+    // One click on the active chip revokes immediately in Fulcrum.
+    let clear_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ClearClipboardShare));
+    assert!(clear_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+    )));
+
+    // Turning Allowance back ON for an existing thread grants immediately and attaches on the next send only.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    assert_eq!(ctrl.state().mark, Mark::Working);
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-real".into(),
+        turn: 2,
+    });
+    let grant_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Allowance,
+    )));
+    assert!(grant_effects.contains(&AgentEffect::GrantShare(ShareGrant {
+        thread: "t-real".into(),
+        kind: "clipboard".into(),
+        target: None,
+        scope: "allowance".into(),
+    })));
+    assert_eq!(
+        ctrl.current_clipboard_share(),
+        ClipboardShareMode::Allowance,
+        "optimistic pending allowance must be reflected before SharesChanged returns"
+    );
+
+    // An unrelated/stale `SharesChanged([])` arriving before Fulcrum processes
+    // this grant must NOT clear the pending allowance or defeat quick Enter/Clear.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    assert_eq!(
+        ctrl.current_clipboard_share(),
+        ClipboardShareMode::Allowance,
+        "stale empty SharesChanged must not clear an in-flight GrantShare"
+    );
+
+    // Quick Enter BEFORE confirming SharesChanged arrives still attaches the clipboard and
+    // routes Send through the serialized share worker so it waits for GrantShare.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("quick send after allow".into()));
+    let quick_send = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(quick_send.iter().any(|e| matches!(
+        e,
+        AgentEffect::SendWithShare {
+            grant: None,
+            command: AgentCommand::Send { shares, .. },
+        } if shares.len() == 1 && shares[0].scope == "allowance"
+    )));
+
+    // Turning Allowance off BEFORE SharesChanged arrives still emits RevokeShare
+    // (ordered strictly after GrantShare on the serialized worker).
+    let off_before_ack = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ClearClipboardShare));
+    assert!(off_before_ack.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+    )));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+
+    // An existing-thread Once send whose Lever `Send` fails revokes its unused grant.
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-real".into(),
+        turn: 3,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-real".into(),
+        turn: 3,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Once,
+    )));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("will fail".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let err_effects = ctrl.handle_event(AgentEvent::Error {
+        code: "working".into(),
+        message: "already working".into(),
+        request: None,
+    });
+    assert!(err_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+    )));
+
+    // Re-picking Allowance on an already-allowed thread must NOT stick in
+    // `pending_clipboard_allowance` if Fulcrum coalesces the no-op grant.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-real".into(),
+        kind: "clipboard".into(),
+        target: None,
+    }]));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Allowance,
+    )));
+    // Fulcrum sends no SharesChanged (coalesced), then later revokes (SharesChanged([])).
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    assert_eq!(
+        ctrl.current_clipboard_share(),
+        ClipboardShareMode::Off,
+        "re-picking Allowance on an already-allowed thread must not leave a stale pending allowance"
+    );
+
+    // Archiving a thread clears any in-flight `pending_clipboard_allowance` so
+    // it does not leak if the thread is later unarchived/reopened.
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Allowance,
+    )));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
+    let archive_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Archive));
+    assert!(archive_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-real" && kind.is_none() && target.is_none()
+    )));
+    assert_eq!(
+        ctrl.current_clipboard_share(),
+        ClipboardShareMode::Off,
+        "archiving a thread must clear pending_clipboard_allowance"
+    );
+}
+
+#[test]
+fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_failures() {
+    use super::types::{ResumedThread, ShareRequest, Turn, TurnState};
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-clip".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-clip".into(),
+        title: "Clipboard".into(),
+        cwd: "/home/person".into(),
+        model: None,
+        effort: None,
+        mode: Some("ask-first".into()),
+        working: true,
+        turns: vec![Turn {
+            turn: 1,
+            message: "read it".into(),
+            context: None,
+            shares: Vec::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            share_requests: vec![ShareRequest {
+                id: "sh-1".into(),
+                kind: "selection".into(),
+                target: None,
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+                error: None,
+            }],
+            subagents: Vec::new(),
+            mode: Some("ask-first".into()),
+            answer: String::new(),
+            state: TurnState::Working,
+            started: None,
+            ended: None,
+            from_harness: false,
+            steered: Vec::new(),
+            queued: Vec::new(),
+        }],
+    }));
+    assert!(ctrl.state().waiting());
+    assert!(ctrl.state().can_stop());
+
+    // Alt+2 (`Allow for this thread`) emits AnswerShareWithGrant granting clipboard allowance first.
+    let effects = ctrl.handle_intent(AgentIntent::AnswerWaiting(1));
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::AnswerShareWithGrant {
+            grant: Some(g),
+            thread,
+            request,
+            answer,
+        } if g.thread == "t-clip"
+            && g.kind == "clipboard"
+            && g.scope == "allowance"
+            && thread == "t-clip"
+            && request == "sh-1"
+            && answer == "allowance"
+    )));
+
+    // If Fulcrum refuses the grant (e.g. locked), the card clears `sending` and shows the error.
+    let _ = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
+        thread: Some("t-clip".into()),
+        request: Some("sh-1".into()),
+        message: "Desktop is locked.".into(),
+    });
+    let card = &ctrl.state().turns[0].share_requests[0];
+    assert!(card.sending.is_none());
+    assert_eq!(card.error.as_deref(), Some("Desktop is locked."));
+
+    // Answering "no" (`Not now`) sends no Fulcrum grant.
+    let no_effects = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-1".into(),
+        answer: "no".into(),
+    });
+    assert!(no_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::AnswerShareWithGrant {
+            grant: None,
+            request,
+            answer,
+            ..
+        } if request == "sh-1" && answer == "no"
+    )));
+
+    // If Stop/disconnect wins the race and Lever returns `no-request` after the
+    // shell queued a Fulcrum grant for an inline card, the shell revokes it.
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-race".into(),
+            kind: "clipboard".into(),
+            target: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-race".into(),
+        answer: "once".into(),
+    });
+    let race_effects = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "That share request no longer waits.".into(),
+        request: Some("sh-race".into()),
+    });
+    assert!(race_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+    )));
+
+    // Share card clicked FIRST (slow path via Fulcrum worker), permission card
+    // clicked SECOND (fast path directly to Lever): when the permission card's
+    // `no-request` arrives first, OR an unrelated composer `not-shared` arrives,
+    // neither may revoke or remove the Share card's pending grant.
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-second".into(),
+            kind: "clipboard".into(),
+            target: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let _ = ctrl.handle_event(AgentEvent::Request {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: super::types::Request {
+            id: "req-perm".into(),
+            act: None,
+            subagent: None,
+            kind: "shell".into(),
+            title: "Run command".into(),
+            detail: String::new(),
+            path: None,
+            answers: vec![super::types::RequestAnswer {
+                answer: "once".into(),
+                name: "Once".into(),
+            }],
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+        },
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-second".into(),
+        answer: "once".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerRequest {
+        request: "req-perm".into(),
+        answer: "once".into(),
+    });
+    // Permission card error (request: None) arrives BEFORE Share card settles.
+    let perm_err = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "Permission request no longer waits.".into(),
+        request: None,
+    });
+    assert!(
+        !perm_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+        "out-of-order permission card no-request must not revoke a Share card's grant"
+    );
+    // Unrelated composer `not-shared` error (request: None) must NOT remove `sh-second`.
+    let send_err = ctrl.handle_event(AgentEvent::Error {
+        code: "not-shared".into(),
+        message: "Fulcrum has no active clipboard share for this message.".into(),
+        request: None,
+    });
+    assert!(!send_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })));
+    // Now `sh-second` itself fails with its own exact request ID -> MUST revoke!
+    let exact_err = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "That share request no longer waits.".into(),
+        request: Some("sh-second".into()),
+    });
+    assert!(
+        exact_err.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare { thread, kind, target }
+                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+        )),
+        "exact request-id match must still revoke sh-second after unrelated errors"
+    );
+
+    // A correlated error for one Share card (`sh-a`) must clear `sending` ONLY
+    // on `sh-a` (keeping `sh-b` in-flight) AND must NOT revoke clipboard when a
+    // newer Allowance is now active on the same thread.
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-a".into(),
+            kind: "clipboard".into(),
+            target: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-b".into(),
+            kind: "selection".into(),
+            target: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-a".into(),
+        answer: "once".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-b".into(),
+        answer: "allowance".into(),
+    });
+    // Suppose the thread now holds a live clipboard Allowance from `sh-b`.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![crate::compositor::ShareAllowance {
+        thread: "t-clip".into(),
+        kind: "clipboard".into(),
+        target: None,
+    }]));
+    let sh_a_err = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "That share request no longer waits.".into(),
+        request: Some("sh-a".into()),
+    });
+    assert!(
+        !sh_a_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+        "failed earlier card must not revoke a newer active Allowance on the same thread"
+    );
+    let share_reqs = &ctrl.state().turns[0].share_requests;
+    let card_a = share_reqs.iter().find(|r| r.id == "sh-a").unwrap();
+    let card_b = share_reqs.iter().find(|r| r.id == "sh-b").unwrap();
+    assert!(card_a.sending.is_none(), "sh-a must clear sending on its own error");
+    assert!(card_a.error.is_some(), "sh-a must surface its own error");
+    assert_eq!(
+        card_b.sending.as_deref(),
+        Some("allowance"),
+        "sh-a's correlated error must not clear sh-b's sending state"
+    );
+
+    // Settle `sh-b` before starting the next sub-scenario.
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-b".into(),
+            kind: "selection".into(),
+            target: None,
+            state: RequestState::Answered,
+            answer: Some("allowance".into()),
+            sending: None,
+            error: None,
+        },
+    });
+
+    // Conversely, if a Share card (`sh-own`) itself grants an Allowance and
+    // Fulcrum's `SharesChanged` arrives BEFORE Lever returns `no-request` for
+    // `sh-own`, `sh-own`'s cleanup MUST revoke its own orphaned Allowance!
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-own".into(),
+            kind: "clipboard".into(),
+            target: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-own".into(),
+        answer: "allowance".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![crate::compositor::ShareAllowance {
+        thread: "t-clip".into(),
+        kind: "clipboard".into(),
+        target: None,
+    }]));
+    let own_err = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "That share request no longer waits.".into(),
+        request: Some("sh-own".into()),
+    });
+    assert!(
+        own_err.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare { thread, kind, target }
+                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+        )),
+        "a failed Share card must still revoke its own orphaned Allowance even after SharesChanged arrived"
+    );
+
+    // If a newer provisional Allowance (`sh-newer`) suppresses cleanup when an
+    // older card (`sh-older`) fails with `no-request`, and Fulcrum then rejects
+    // `sh-newer` (`ShareGrantFailed`), the controller MUST re-evaluate and
+    // revoke `sh-older`'s orphaned Allowance.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    for id in ["sh-older", "sh-newer"] {
+        let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+            thread: "t-clip".into(),
+            turn: 1,
+            request: ShareRequest {
+                id: id.into(),
+                kind: "clipboard".into(),
+                target: None,
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+                error: None,
+            },
+        });
+    }
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-older".into(),
+        answer: "allowance".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![crate::compositor::ShareAllowance {
+        thread: "t-clip".into(),
+        kind: "clipboard".into(),
+        target: None,
+    }]));
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-newer".into(),
+        answer: "allowance".into(),
+    });
+    // `sh-older` fails while `sh-newer` is still provisional: do not revoke yet.
+    let older_err = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "That share request no longer waits.".into(),
+        request: Some("sh-older".into()),
+    });
+    assert!(
+        !older_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+        "must not revoke while newer provisional card sh-newer is still in flight"
+    );
+    // Even if a stale empty `SharesChanged([])` arrives before `sh-newer` is
+    // rejected, deferred orphan cleanup MUST survive.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    // Fulcrum rejects `sh-newer` -> zero holders remain, so `sh-older`'s orphaned Allowance MUST be revoked.
+    let newer_failed = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
+        thread: Some("t-clip".into()),
+        request: Some("sh-newer".into()),
+        message: "Desktop is locked.".into(),
+    });
+    assert!(
+        newer_failed.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare { thread, kind, target }
+                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+        )),
+        "when a newer provisional Allowance grant is rejected, any deferred orphaned Allowance must be revoked"
+    );
 }

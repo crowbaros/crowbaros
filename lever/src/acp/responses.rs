@@ -249,6 +249,7 @@ impl AcpHarness {
                 self.supports_list_sessions = resp.agent_capabilities.session_capabilities.list.is_some();
                 self.supports_close_session = resp.agent_capabilities.session_capabilities.close.is_some();
                 self.supports_delete_session = resp.agent_capabilities.session_capabilities.delete.is_some();
+                self.supports_prompt_images = resp.agent_capabilities.prompt_capabilities.image;
                 self.supports_steering = self.dialect.steering_supported(resp.meta.as_ref());
                 self.dialect
                     .on_initialize(resp.agent_info.as_ref().map(|info| info.name.as_str()));

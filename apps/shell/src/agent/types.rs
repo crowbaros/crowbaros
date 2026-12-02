@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use crate::compositor;
 pub use crowbar_ipc::protocol::{
     CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Offer, RequestAnswer,
-    SubagentMessage, ThreadSummary, answer_label, mode_name,
+    SendShare, ShareAudit, SubagentMessage, ThreadSummary, answer_label, mode_name,
 };
 #[cfg(test)]
 pub use crowbar_ipc::protocol::{DesktopDisplay, DesktopWindow};
@@ -61,18 +61,43 @@ impl Act {
 
     /// Whether this act is an on-demand `desktop_context` MCP tool call.
     pub fn is_desktop_context(&self) -> bool {
+        self.matches_crowbar_tool("desktop_context")
+    }
+
+    /// Whether this act is a `read_clipboard` MCP tool call.
+    pub fn is_read_clipboard(&self) -> bool {
         let lower = self.title.trim().to_ascii_lowercase();
-        let crowbar_qualified = lower == "mcp__crowbar__desktop_context"
+        self.matches_crowbar_tool("read_clipboard") || lower == "read clipboard" || lower == "reading clipboard"
+    }
+
+    /// Whether this act is a `read_selection` MCP tool call.
+    pub fn is_read_selection(&self) -> bool {
+        let lower = self.title.trim().to_ascii_lowercase();
+        self.matches_crowbar_tool("read_selection")
+            || lower == "read selection"
+            || lower == "reading selection"
+            || lower == "read primary selection"
+            || lower == "reading primary selection"
+    }
+
+    /// Whether this act is a clipboard or primary selection share pull.
+    pub fn is_share_read(&self) -> bool {
+        self.is_read_clipboard() || self.is_read_selection()
+    }
+
+    fn matches_crowbar_tool(&self, tool: &str) -> bool {
+        let lower = self.title.trim().to_ascii_lowercase();
+        let crowbar_qualified = lower == format!("mcp__crowbar__{tool}")
             || lower
                 .strip_prefix("crowbar")
-                .and_then(|rest| rest.strip_suffix("desktop_context"))
+                .and_then(|rest| rest.strip_suffix(tool))
                 .is_some_and(|sep| {
                     !sep.is_empty() && sep.chars().all(|c| matches!(c, '_' | ':' | '/' | '.' | '-' | ' '))
                 });
         match self.kind.as_str() {
-            "other" => lower == "desktop_context" || crowbar_qualified,
+            "other" => lower == tool || crowbar_qualified,
             "read" => crowbar_qualified,
-            _ => false,
+            _ => crowbar_qualified,
         }
     }
 
@@ -80,6 +105,10 @@ impl Act {
     pub fn display_kind_label(&self) -> &'static str {
         if self.is_desktop_context() {
             "Desktop"
+        } else if self.is_read_clipboard() {
+            "Clipboard"
+        } else if self.is_read_selection() {
+            "Selection"
         } else {
             self.kind_label()
         }
@@ -93,19 +122,37 @@ impl Act {
                 ActState::Done => "Checked desktop context".to_string(),
                 ActState::Failed => "Check desktop context".to_string(),
             }
+        } else if self.is_read_clipboard() {
+            match self.state {
+                ActState::Pending | ActState::Working => "Reading clipboard".to_string(),
+                ActState::Done => "Read clipboard".to_string(),
+                ActState::Failed => "Read clipboard".to_string(),
+            }
+        } else if self.is_read_selection() {
+            match self.state {
+                ActState::Pending | ActState::Working => "Reading primary selection".to_string(),
+                ActState::Done => "Read primary selection".to_string(),
+                ActState::Failed => "Read primary selection".to_string(),
+            }
         } else {
             self.title.clone()
         }
     }
 
     /// Human-readable expandable detail for this act. Formats JSON payloads
-    /// returned by `desktop_context` into concise summary lines.
+    /// returned by `desktop_context` or `ShareAudit` into concise summary lines.
+    /// Never renders raw clipboard/selection contents.
     pub fn formatted_detail(&self) -> Option<String> {
         let raw = self.detail.as_deref().map(str::trim).filter(|d| !d.is_empty())?;
         if self.is_desktop_context()
             && let Ok(ctx) = serde_json::from_str::<DesktopContext>(raw)
         {
             return Some(format_context_summary(&ctx).join("\n"));
+        }
+        if self.is_share_read() {
+            return serde_json::from_str::<ShareAudit>(raw)
+                .ok()
+                .map(|audit| format_share_audit_line(&audit));
         }
         Some(raw.to_string())
     }
@@ -249,6 +296,115 @@ pub fn request_view(turn_state: &TurnState, request: &Request) -> RequestView {
     }
 }
 
+/// An inline Share request raised when the Agent asks for an unshared resource
+/// (such as clipboard or primary selection) via MCP.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareRequest {
+    #[serde(rename = "request")]
+    pub id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub state: RequestState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sending: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl ShareRequest {
+    pub fn kind_label(&self) -> &'static str {
+        match self.kind.as_str() {
+            "selection" => "Primary selection",
+            "window" => "Window",
+            "display" => "Display",
+            _ => "Clipboard",
+        }
+    }
+
+    pub fn prompt_copy(&self) -> &'static str {
+        match self.kind.as_str() {
+            "selection" => "The Agent wants to read your primary selection.",
+            "window" => "The Agent wants to read this window.",
+            "display" => "The Agent wants to read this display.",
+            _ => "The Agent wants to read your clipboard.",
+        }
+    }
+
+    pub fn answer_label(answer: &str) -> &'static str {
+        match answer {
+            "once" => "Shared once",
+            "allowance" => "Allowed for this thread",
+            "no" => "Not shared",
+            _ => "Answered",
+        }
+    }
+}
+
+pub fn share_request_view(turn_state: &TurnState, request: &ShareRequest) -> RequestView {
+    match request.state {
+        RequestState::Answered => RequestView::Answered(
+            request
+                .answer
+                .as_deref()
+                .map(ShareRequest::answer_label)
+                .unwrap_or("Answered")
+                .to_string(),
+        ),
+        RequestState::Withdrawn => RequestView::Withdrawn,
+        RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
+        RequestState::Waiting => match &request.sending {
+            Some(answer) => RequestView::Sending(ShareRequest::answer_label(answer).to_string()),
+            None => RequestView::Waiting,
+        },
+    }
+}
+
+/// Concise work-header label for turn-attached shares (e.g. `Shared: Clipboard`).
+pub fn format_shares_summary(shares: &[ShareAudit]) -> Option<String> {
+    if shares.is_empty() {
+        return None;
+    }
+    let mut labels = Vec::new();
+    for audit in shares {
+        let label = match audit.kind.as_str() {
+            "selection" => "Selection",
+            "window" => "Window",
+            "display" => "Display",
+            _ => "Clipboard",
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    Some(format!("Shared: {}", labels.join(", ")))
+}
+
+/// Human-readable audit line for one share take (never contains raw clipboard text).
+pub fn format_share_audit_line(audit: &ShareAudit) -> String {
+    let kind = match audit.kind.as_str() {
+        "selection" => "Primary selection",
+        "window" => "Window",
+        "display" => "Display",
+        _ => "Clipboard",
+    };
+    if audit.mime == "empty" || audit.bytes == 0 {
+        return format!("{kind} · empty");
+    }
+    let size = if audit.bytes >= 1024 {
+        format!("{:.1} KiB", audit.bytes as f64 / 1024.0)
+    } else {
+        format!("{} B", audit.bytes)
+    };
+    let mut line = format!("{kind} · {} · {size}", audit.mime);
+    if audit.truncated {
+        line.push_str(" · truncated");
+    }
+    line
+}
+
 /// One line of a request's detail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetailLine {
@@ -348,12 +504,16 @@ pub struct Turn {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<DesktopContext>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<ShareAudit>,
     #[serde(default)]
     pub acts: Vec<Act>,
     #[serde(default)]
     pub notes: Vec<Note>,
     #[serde(default)]
     pub requests: Vec<Request>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub share_requests: Vec<ShareRequest>,
     #[serde(default)]
     pub subagents: Vec<Subagent>,
     /// The mode the turn began in, when Lever recorded one.
@@ -401,6 +561,8 @@ pub struct Steer {
     pub at: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<DesktopContext>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<ShareAudit>,
 }
 
 /// A piece of a turn's answer as it shows: the answer's own words, or a
@@ -450,6 +612,8 @@ pub enum Mark {
     #[default]
     Idle,
     Working,
+    /// One or more threads hold a live Share Allowance in Fulcrum.
+    Looking,
     /// A request of some thread waits for the person.
     Waiting,
     Done,
@@ -460,6 +624,7 @@ impl Mark {
         match self {
             Mark::Idle => "idle",
             Mark::Working => "working",
+            Mark::Looking => "looking",
             Mark::Waiting => "waiting",
             Mark::Done => "done",
         }
@@ -542,6 +707,7 @@ pub enum LeverMessage {
     Error {
         code: String,
         message: String,
+        request: Option<String>,
     },
     Message {
         thread: String,
@@ -554,6 +720,11 @@ pub enum LeverMessage {
         thread: String,
         turn: u64,
         context: DesktopContext,
+    },
+    TurnShares {
+        thread: String,
+        turn: u64,
+        shares: Vec<ShareAudit>,
     },
     Text {
         thread: String,
@@ -574,6 +745,11 @@ pub enum LeverMessage {
         thread: String,
         turn: u64,
         request: Request,
+    },
+    ShareRequest {
+        thread: String,
+        turn: u64,
+        request: ShareRequest,
     },
     Subagent {
         thread: String,
@@ -715,6 +891,11 @@ pub enum AgentEvent {
         turn: u64,
         context: DesktopContext,
     },
+    TurnShares {
+        thread: String,
+        turn: u64,
+        shares: Vec<ShareAudit>,
+    },
     Text {
         thread: String,
         turn: u64,
@@ -734,6 +915,11 @@ pub enum AgentEvent {
         thread: String,
         turn: u64,
         request: Request,
+    },
+    ShareRequest {
+        thread: String,
+        turn: u64,
+        request: ShareRequest,
     },
     Subagent {
         thread: String,
@@ -818,6 +1004,7 @@ pub enum AgentEvent {
     Error {
         code: String,
         message: String,
+        request: Option<String>,
     },
 }
 
@@ -861,10 +1048,14 @@ impl LeverMessage {
             LeverMessage::TurnContext { thread, turn, context } => {
                 Some(AgentEvent::TurnContext { thread, turn, context })
             }
+            LeverMessage::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
             LeverMessage::Text { thread, turn, text } => Some(AgentEvent::Text { thread, turn, text }),
             LeverMessage::Act { thread, turn, act } => Some(AgentEvent::Act { thread, turn, act }),
             LeverMessage::Note { thread, turn, note } => Some(AgentEvent::Note { thread, turn, note }),
             LeverMessage::Request { thread, turn, request } => Some(AgentEvent::Request { thread, turn, request }),
+            LeverMessage::ShareRequest { thread, turn, request } => {
+                Some(AgentEvent::ShareRequest { thread, turn, request })
+            }
             LeverMessage::Subagent { thread, turn, subagent } => Some(AgentEvent::Subagent { thread, turn, subagent }),
             LeverMessage::SubagentText {
                 thread,
@@ -932,7 +1123,7 @@ impl LeverMessage {
             LeverMessage::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
             LeverMessage::Failed { thread, turn, message } => Some(AgentEvent::Failed { thread, turn, message }),
             LeverMessage::Interrupted { thread, turn } => Some(AgentEvent::Interrupted { thread, turn }),
-            LeverMessage::Error { code, message } => Some(AgentEvent::Error { code, message }),
+            LeverMessage::Error { code, message, request } => Some(AgentEvent::Error { code, message, request }),
             LeverMessage::Ok => None,
         }
     }
@@ -963,6 +1154,7 @@ pub enum AgentCommand {
         mode: Option<String>,
         model: Option<String>,
         effort: Option<String>,
+        shares: Vec<SendShare>,
     },
     SetModel {
         thread: String,
@@ -983,6 +1175,11 @@ pub enum AgentCommand {
         turn: Option<u64>,
     },
     Answer {
+        thread: String,
+        request: String,
+        answer: String,
+    },
+    AnswerShare {
         thread: String,
         request: String,
         answer: String,
