@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+mod agent_input;
 pub mod backend;
 mod client;
 pub mod clipboard;

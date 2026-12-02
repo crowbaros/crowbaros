@@ -232,7 +232,7 @@ impl AgentState {
     pub fn has_allowance(&self, thread: &str, kind: &str, target: Option<&str>) -> bool {
         self.active_allowances
             .iter()
-            .any(|a| a.thread == thread && a.kind == kind && a.target.as_deref() == target)
+            .any(|a| !a.turn_only && a.thread == thread && a.kind == kind && a.target.as_deref() == target)
     }
 
     /// Whether `thread` holds an active clipboard Allowance in Fulcrum.
@@ -252,8 +252,47 @@ impl AgentState {
         self.active_allowances
             .iter()
             .filter_map(|a| {
-                if a.thread == thread
+                if !a.turn_only
+                    && a.thread == thread
                     && matches!(a.kind.as_str(), "window" | "display")
+                    && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
+                {
+                    Some((a.kind.clone(), target.to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// All active use (`use_window` or `use_display`) Allowances held by `thread` in Fulcrum.
+    /// Returns `(kind, target)` pairs in Fulcrum's stable order.
+    pub fn use_allowances(&self, thread: &str) -> Vec<(String, String)> {
+        self.active_allowances
+            .iter()
+            .filter_map(|a| {
+                if !a.turn_only
+                    && a.thread == thread
+                    && matches!(a.kind.as_str(), "use_window" | "use_display")
+                    && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
+                {
+                    Some((a.kind.clone(), target.to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// All live turn-scoped (`once`) use shares (`use_window` or `use_display`)
+    /// held by `thread` in Fulcrum for the active turn.
+    pub fn turn_uses(&self, thread: &str) -> Vec<(String, String)> {
+        self.active_allowances
+            .iter()
+            .filter_map(|a| {
+                if a.turn_only
+                    && a.thread == thread
+                    && matches!(a.kind.as_str(), "use_window" | "use_display")
                     && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
                 {
                     Some((a.kind.clone(), target.to_string()))

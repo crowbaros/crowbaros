@@ -47,13 +47,15 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 20] = [
+pub const SCENES: [&str; 22] = [
     "thread",
     "request",
     "share",
     "share-menu",
     "share-clipboard-menu",
     "share-both",
+    "share-use",
+    "share-use-menu",
     "list",
     "empty",
     "first-run",
@@ -999,11 +1001,13 @@ fn scene(name: &str) -> Scene {
                         thread: "t-share".into(),
                         kind: "window".into(),
                         target: Some("0x2".into()),
+                        turn_only: false,
                     },
                     ShareAllowance {
                         thread: "t-share".into(),
                         kind: "window".into(),
                         target: Some("0x3".into()),
+                        turn_only: false,
                     },
                 ]
             } else {
@@ -1011,6 +1015,7 @@ fn scene(name: &str) -> Scene {
                     thread: "t-share".into(),
                     kind: "window".into(),
                     target: Some("0x2".into()),
+                    turn_only: false,
                 }]
             };
             let mut then = vec![
@@ -1041,6 +1046,125 @@ fn scene(name: &str) -> Scene {
                             12,
                             0,
                         ),
+                    );
+                }
+            }
+            Scene { events, then }
+        }
+        "share-use" | "share-use-menu" => {
+            let mut first = turn(
+                1,
+                "Update the title in Editor and run the checks in Terminal.",
+                "I clicked the Editor heading and typed the updated title.",
+                TurnState::Done,
+                (14, 12),
+            );
+            first.shares = vec![ShareAudit {
+                kind: "use_window".into(),
+                target: Some("0x2".into()),
+                title: Some("notes.md".into()),
+                app_id: Some("com.crowbaros.Editor".into()),
+                width: None,
+                height: None,
+                scale: None,
+                mime: "application/x-crowbar-use".into(),
+                bytes: 0,
+                truncated: false,
+                timestamp: 1_700_000_001,
+            }];
+            first.acts = vec![
+                act(
+                    "use-1",
+                    "input",
+                    "Clicked Editor — notes.md (400, 120)",
+                    ActState::Done,
+                    None,
+                ),
+                act(
+                    "use-2",
+                    "input",
+                    "Typed in Editor — notes.md",
+                    ActState::Done,
+                    Some("Release checklist"),
+                ),
+            ];
+            let mut second = turn(
+                2,
+                "Now run the verification script in Terminal.",
+                "I'll type the command in Terminal once you share its use.",
+                TurnState::Working,
+                (12, 0),
+            );
+            second.context = None;
+            second.share_requests = vec![ShareRequest {
+                id: "sh-use-1".into(),
+                kind: "use_window".into(),
+                target: Some("0x3".into()),
+                label: Some("Terminal — ~/Code/crowbaros".into()),
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+                error: None,
+            }];
+            let editor = Client {
+                address: "0x2".into(),
+                class: "com.crowbaros.Editor".into(),
+                title: "notes.md".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+            };
+            let terminal = Client {
+                address: "0x3".into(),
+                class: "com.crowbaros.Terminal".into(),
+                title: "~/Code/crowbaros".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+            };
+            let files = Client {
+                address: "0x4".into(),
+                class: "com.crowbaros.Files".into(),
+                title: "Projects".into(),
+                workspace: Workspace { id: 2 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+            };
+            let snapshot = Snapshot {
+                workspace: 1,
+                clients: vec![editor.clone(), terminal, files],
+                active: editor,
+                connected: true,
+                locked: false,
+            };
+            let thread = resumed("t-share-use", "Edit notes and run checks", HOME, vec![first, second]);
+            let allowances = vec![ShareAllowance {
+                thread: "t-share-use".into(),
+                kind: "use_window".into(),
+                target: Some("0x2".into()),
+                turn_only: false,
+            }];
+            let mut then = vec![
+                Then::Intent(AgentIntent::DesktopSnapshot {
+                    snapshot,
+                    displays: vec!["Virtual-1".into()],
+                }),
+                Then::Intent(AgentIntent::SharesChanged(allowances)),
+                action(ThreadAction::Acts(1)),
+                action(ThreadAction::Act("use-2".into())),
+            ];
+            if name == "share-use-menu" {
+                then.push(action(ThreadAction::ToggleUseShareMenu));
+            }
+            let mut events = with(thread);
+            for ev in &mut events {
+                if let AgentEvent::Threads { threads: list, .. } = ev {
+                    list.insert(
+                        0,
+                        summary("t-share-use", "Edit notes and run checks", HOME, "waiting", 12, 0),
                     );
                 }
             }

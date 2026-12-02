@@ -81,7 +81,10 @@ impl State {
                     version,
                     ObjectKind::PrimaryDevice,
                 )?;
-                if self.keyboard_client() == Some(client_id) {
+                if let Some(agent_thread) = self.agent_focus_holder_for_client(client_id) {
+                    let src = self.agent_input.threads.get(&agent_thread).and_then(|t| t.primary);
+                    self.offer_primary_source_to_client(client_id, src);
+                } else if self.keyboard_client() == Some(client_id) {
                     self.offer_primary_on(client_id, id.0);
                 }
             }
@@ -140,7 +143,7 @@ impl State {
         client_id: ClientId,
         request: zwp_primary_selection_device_v1::Request,
     ) -> Result<(), ProtocolError> {
-        let zwp_primary_selection_device_v1::Request::SetSelection { source, .. } = request else {
+        let zwp_primary_selection_device_v1::Request::SetSelection { source, serial } = request else {
             return Ok(());
         };
         let new = source.and_then(|source| self.primary_source_of(client_id, source));
@@ -150,11 +153,20 @@ impl State {
             }
             return Ok(());
         }
+        if let Some(thread) = self.agent_thread_for_selection(client_id, serial) {
+            self.set_agent_primary_selection(&thread, new);
+            return Ok(());
+        }
         let old = std::mem::replace(&mut self.primary.selection, new);
         if let Some(old) = old.filter(|old| Some(*old) != new) {
             self.cancel_primary_source(old);
         }
-        if let Some(client_id) = self.keyboard_client() {
+        if let Some(client_id) = self.keyboard_client()
+            && !matches!(
+                self.agent_input.client_keyboard_focus.get(&client_id),
+                Some((_, crate::agent_input::FocusHolder::Agent(_)))
+            )
+        {
             self.offer_primary_selection(client_id);
         }
         Ok(())
@@ -201,9 +213,20 @@ impl State {
         Ok(())
     }
 
-    /// Offers a client the primary selection, or none, on each of its
+    /// Offers a client the person's primary selection, or none, on each of its
     /// primary selection devices.
     pub(crate) fn offer_primary_selection(&mut self, client_id: ClientId) {
+        let source = self
+            .primary
+            .selection
+            .filter(|source| self.primary.sources.contains_key(source));
+        self.offer_primary_source_to_client(client_id, source);
+    }
+
+    /// Offers `source` (or `None` to clear) on each of `client_id`'s primary
+    /// selection devices.
+    pub(crate) fn offer_primary_source_to_client(&mut self, client_id: ClientId, source: Option<PrimarySourceId>) {
+        let source = source.filter(|source| self.primary.sources.contains_key(source));
         let devices: Vec<u32> = self.clients.get(&client_id).map_or(Vec::new(), |client| {
             client
                 .objects
@@ -213,7 +236,7 @@ impl State {
                 .collect()
         });
         for device in devices {
-            self.offer_primary_on(client_id, device);
+            self.offer_specific_primary_on(client_id, device, source);
         }
     }
 
@@ -222,6 +245,10 @@ impl State {
             .primary
             .selection
             .filter(|source| self.primary.sources.contains_key(source));
+        self.offer_specific_primary_on(client_id, device, source);
+    }
+
+    fn offer_specific_primary_on(&mut self, client_id: ClientId, device: u32, source: Option<PrimarySourceId>) {
         let held = self
             .primary
             .offers
@@ -266,7 +293,7 @@ impl State {
         Some(id)
     }
 
-    fn cancel_primary_source(&mut self, source: PrimarySourceId) {
+    pub(crate) fn cancel_primary_source(&mut self, source: PrimarySourceId) {
         let Some(data) = self.primary.sources.get(&source) else {
             return;
         };
@@ -282,9 +309,15 @@ impl State {
         if self.primary.sources.remove(&source).is_none() {
             return;
         }
+        self.forget_agent_primary_source(source);
         if self.primary.selection == Some(source) {
             self.primary.selection = None;
-            if let Some(client_id) = self.keyboard_client() {
+            if let Some(client_id) = self.keyboard_client()
+                && !matches!(
+                    self.agent_input.client_keyboard_focus.get(&client_id),
+                    Some((_, crate::agent_input::FocusHolder::Agent(_)))
+                )
+            {
                 self.offer_primary_selection(client_id);
             }
         }

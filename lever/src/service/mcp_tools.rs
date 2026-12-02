@@ -2,6 +2,7 @@
 //! (`list-dirs`, `make-project`, and `mcp-call`).
 
 use super::Service;
+use super::shares::PendingInputOp;
 use super::turns::TurnDispatch;
 use super::wire::{Broadcast, RequestOutcome, default_cwd, error_outcome, store_failed, unix_now};
 use crate::fulcrum;
@@ -420,7 +421,8 @@ impl Service {
             mcp::TOOL_READ_CLIPBOARD
             | mcp::TOOL_READ_SELECTION
             | mcp::TOOL_CAPTURE_WINDOW
-            | mcp::TOOL_CAPTURE_DISPLAY => {
+            | mcp::TOOL_CAPTURE_DISPLAY
+            | mcp::TOOL_CAPTURE => {
                 let turn = if is_subagent {
                     let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
@@ -452,12 +454,12 @@ impl Service {
                         }
                         None
                     }
-                    mcp::TOOL_CAPTURE_WINDOW => {
+                    mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE => {
                         let Some(map) = arguments.as_object() else {
-                            return mcp_error("capture_window arguments must be a JSON object.");
+                            return mcp_error(&format!("{tool} arguments must be a JSON object."));
                         };
                         if map.keys().any(|k| k != "id") {
-                            return mcp_error("capture_window only accepts the 'id' argument.");
+                            return mcp_error(&format!("{tool} only accepts the 'id' argument."));
                         }
                         let Some(id) = map
                             .get("id")
@@ -465,7 +467,7 @@ impl Service {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                         else {
-                            return mcp_error("capture_window requires a non-empty string 'id' argument.");
+                            return mcp_error(&format!("{tool} requires a non-empty string 'id' argument."));
                         };
                         Some(id.to_string())
                     }
@@ -489,6 +491,41 @@ impl Service {
                     other => return mcp_error(&format!("Unknown share tool: {other}")),
                 };
                 self.handle_mcp_share_tool(peer_id, &thread_id, turn, tool, target)
+            }
+            mcp::TOOL_CLICK
+            | mcp::TOOL_DOUBLE_CLICK
+            | mcp::TOOL_DRAG
+            | mcp::TOOL_SCROLL
+            | mcp::TOOL_TYPE
+            | mcp::TOOL_KEY
+            | mcp::TOOL_WAIT
+            | mcp::TOOL_ZOOM => {
+                let turn = if is_subagent {
+                    let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
+                        self.turns
+                            .working_subagents
+                            .values()
+                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
+                            .map(|s| s.turn)
+                    }) else {
+                        return mcp_error("Could not identify an active subagent for this tool call.");
+                    };
+                    sub_turn
+                } else {
+                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
+                        return mcp_error(&msg);
+                    }
+                    self.turns
+                        .working_turns
+                        .get(&thread_id)
+                        .map(|active| active.turn)
+                        .unwrap_or(1)
+                };
+                let op = match parse_input_tool_args(tool, arguments) {
+                    Ok(op) => op,
+                    Err(msg) => return mcp_error(&msg),
+                };
+                self.handle_mcp_input_tool(peer_id, &thread_id, turn, tool, op)
             }
             other => mcp_error(&format!("Unknown tool: {other}")),
         }
@@ -598,5 +635,177 @@ impl Service {
                 store_failed(log, &err);
             }
         }
+    }
+}
+
+fn parse_input_tool_args(tool: &str, arguments: &Value) -> Result<PendingInputOp, String> {
+    let map = arguments
+        .as_object()
+        .ok_or_else(|| format!("{tool} arguments must be a JSON object."))?;
+    let id = map
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("{tool} requires a non-empty string 'id' argument."))?
+        .to_string();
+
+    let parse_i32 = |key: &str| -> Result<i32, String> {
+        let v = map
+            .get(key)
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("{tool} requires an integer '{key}' argument."))?;
+        i32::try_from(v).map_err(|_| format!("{tool} '{key}' is out of range."))
+    };
+    let parse_opt_i32 = |key: &str, default: i32| -> Result<i32, String> {
+        match map.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(val) => {
+                let v = val
+                    .as_i64()
+                    .ok_or_else(|| format!("{tool} '{key}' must be an integer."))?;
+                i32::try_from(v).map_err(|_| format!("{tool} '{key}' is out of range."))
+            }
+        }
+    };
+    let parse_button = || -> Result<String, String> {
+        match map.get("button") {
+            None | Some(Value::Null) => Ok("left".to_string()),
+            Some(Value::String(s)) if matches!(s.as_str(), "left" | "right" | "middle") => Ok(s.clone()),
+            _ => Err(format!("{tool} 'button' must be 'left', 'right', or 'middle'.")),
+        }
+    };
+    let parse_wait_ms = || -> Result<Option<u64>, String> {
+        match map.get("wait_ms") {
+            None | Some(Value::Null) => Ok(None),
+            Some(val) => {
+                let v = val
+                    .as_u64()
+                    .filter(|&ms| ms <= 5000)
+                    .ok_or_else(|| format!("{tool} 'wait_ms' must be an integer between 0 and 5000."))?;
+                Ok(Some(v))
+            }
+        }
+    };
+    let parse_capture = || -> Result<bool, String> {
+        match map.get("capture") {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            _ => Err(format!("{tool} 'capture' must be a boolean.")),
+        }
+    };
+    let check_allowed = |allowed: &[&str]| -> Result<(), String> {
+        if let Some(extra) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
+            return Err(format!("{tool} does not accept the '{extra}' argument."));
+        }
+        Ok(())
+    };
+
+    match tool {
+        mcp::TOOL_CLICK | mcp::TOOL_DOUBLE_CLICK => {
+            check_allowed(&["id", "x", "y", "button", "wait_ms", "capture"])?;
+            Ok(PendingInputOp::Click {
+                id,
+                x: parse_i32("x")?,
+                y: parse_i32("y")?,
+                button: parse_button()?,
+                count: if tool == mcp::TOOL_DOUBLE_CLICK { 2 } else { 1 },
+                wait_ms: parse_wait_ms()?,
+                capture: parse_capture()?,
+            })
+        }
+        mcp::TOOL_DRAG => {
+            check_allowed(&["id", "from_x", "from_y", "to_x", "to_y", "button", "wait_ms", "capture"])?;
+            Ok(PendingInputOp::Drag {
+                id,
+                from_x: parse_i32("from_x")?,
+                from_y: parse_i32("from_y")?,
+                to_x: parse_i32("to_x")?,
+                to_y: parse_i32("to_y")?,
+                button: parse_button()?,
+                wait_ms: parse_wait_ms()?,
+                capture: parse_capture()?,
+            })
+        }
+        mcp::TOOL_SCROLL => {
+            check_allowed(&["id", "x", "y", "dx", "dy", "wait_ms", "capture"])?;
+            let dx = parse_opt_i32("dx", 0)?;
+            let dy = parse_opt_i32("dy", 0)?;
+            if dx == 0 && dy == 0 {
+                return Err("scroll requires a non-zero 'dx' or 'dy' argument.".to_string());
+            }
+            if !(-100..=100).contains(&dx) || !(-100..=100).contains(&dy) {
+                return Err("scroll 'dx' and 'dy' must be between -100 and 100.".to_string());
+            }
+            Ok(PendingInputOp::Scroll {
+                id,
+                x: parse_i32("x")?,
+                y: parse_i32("y")?,
+                dx,
+                dy,
+                wait_ms: parse_wait_ms()?,
+                capture: parse_capture()?,
+            })
+        }
+        mcp::TOOL_TYPE => {
+            check_allowed(&["id", "text", "wait_ms", "capture"])?;
+            let text = map
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "type requires a non-empty string 'text' argument.".to_string())?
+                .to_string();
+            if text.len() > 2048 {
+                return Err("type 'text' exceeds 2048 bytes per call; split longer text into chunks.".to_string());
+            }
+            Ok(PendingInputOp::Type {
+                id,
+                text,
+                wait_ms: parse_wait_ms()?,
+                capture: parse_capture()?,
+            })
+        }
+        mcp::TOOL_KEY => {
+            check_allowed(&["id", "key", "wait_ms", "capture"])?;
+            let key = map
+                .get("key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "key requires a non-empty string 'key' argument.".to_string())?
+                .to_string();
+            Ok(PendingInputOp::Key {
+                id,
+                key,
+                wait_ms: parse_wait_ms()?,
+                capture: parse_capture()?,
+            })
+        }
+        mcp::TOOL_WAIT => {
+            check_allowed(&["id", "wait_ms", "capture"])?;
+            Ok(PendingInputOp::Wait {
+                id,
+                wait_ms: parse_wait_ms()?,
+                capture: parse_capture()?,
+            })
+        }
+        mcp::TOOL_ZOOM => {
+            check_allowed(&["id", "x", "y", "width", "height"])?;
+            let x = parse_i32("x")?;
+            let y = parse_i32("y")?;
+            let width = parse_i32("width")?;
+            let height = parse_i32("height")?;
+            if x < 0 || y < 0 || width <= 0 || height <= 0 {
+                return Err("zoom requires non-negative 'x'/'y' and positive 'width'/'height'.".to_string());
+            }
+            Ok(PendingInputOp::Zoom {
+                id,
+                x,
+                y,
+                width,
+                height,
+            })
+        }
+        other => Err(format!("Unknown input tool: {other}")),
     }
 }

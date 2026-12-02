@@ -61,13 +61,39 @@ pub struct Summon {
     pub keyboard: bool,
 }
 
-/// One active thread Allowance held in Fulcrum memory (`shares_changed` / `list_shares`).
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// One active thread Allowance or live turn-scoped use share held in Fulcrum
+/// memory (`shares_changed` / `list_shares`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareAllowance {
     pub thread: String,
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// True when this entry came from Fulcrum's `turn_uses` array (a live
+    /// turn-scoped `once` use share that ends when the turn finishes).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub turn_only: bool,
+}
+
+fn parse_shares_message(message: &serde_json::Value) -> Result<Vec<ShareAllowance>, serde_json::Error> {
+    let mut shares: Vec<ShareAllowance> = serde_json::from_value(message["allowances"].clone())?;
+    for s in &mut shares {
+        s.turn_only = false;
+    }
+    if let Some(turn_uses_val) = message.get("turn_uses")
+        && !turn_uses_val.is_null()
+    {
+        let mut turn_uses: Vec<ShareAllowance> = serde_json::from_value(turn_uses_val.clone())?;
+        for u in &mut turn_uses {
+            u.turn_only = true;
+        }
+        shares.extend(turn_uses);
+    }
+    Ok(shares)
 }
 
 /// One live share read served by Fulcrum (`share_take` event).
@@ -159,7 +185,7 @@ pub trait Adapter: Send + Sync {
     ) -> Result<()> {
         bail!("This compositor does not manage thread shares")
     }
-    /// Atomically grants clipboard and/or visual Shares for one thread from a single human press.
+    /// Atomically grants clipboard, visual, and/or use Shares for one thread from a single human press.
     #[allow(clippy::too_many_arguments)]
     fn grant_shares(
         &self,
@@ -170,6 +196,10 @@ pub trait Adapter: Send + Sync {
         _visual_target: Option<&str>,
         _visual_scope: Option<&str>,
         _visual_token: Option<&str>,
+        _use_kind: Option<&str>,
+        _use_target: Option<&str>,
+        _use_scope: Option<&str>,
+        _use_token: Option<&str>,
     ) -> Result<()> {
         bail!("This compositor does not manage thread shares")
     }
@@ -236,7 +266,7 @@ pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
             Ok(snapshot) => Some(Event::Snapshot(snapshot)),
             Err(e) => unread("snapshot", &e),
         },
-        "shares_changed" => match serde_json::from_value::<Vec<ShareAllowance>>(message["allowances"].clone()) {
+        "shares_changed" => match parse_shares_message(message) {
             Ok(allowances) => Some(Event::SharesChanged(allowances)),
             Err(e) => unread("shares_changed", &e),
         },
@@ -716,6 +746,10 @@ impl Adapter for Compositor {
         visual_target: Option<&str>,
         visual_scope: Option<&str>,
         visual_token: Option<&str>,
+        use_kind: Option<&str>,
+        use_target: Option<&str>,
+        use_scope: Option<&str>,
+        use_token: Option<&str>,
     ) -> Result<()> {
         let mut req = serde_json::json!({
             "op": "grant_shares",
@@ -738,6 +772,18 @@ impl Adapter for Compositor {
         }
         if let Some(token) = visual_token {
             req["visual_token"] = serde_json::Value::String(token.to_string());
+        }
+        if let Some(kind) = use_kind {
+            req["use_kind"] = serde_json::Value::String(kind.to_string());
+        }
+        if let Some(target) = use_target {
+            req["use_target"] = serde_json::Value::String(target.to_string());
+        }
+        if let Some(scope) = use_scope {
+            req["use_scope"] = serde_json::Value::String(scope.to_string());
+        }
+        if let Some(token) = use_token {
+            req["use_token"] = serde_json::Value::String(token.to_string());
         }
         self.request(req).map(drop)
     }
@@ -770,7 +816,7 @@ impl Adapter for Compositor {
 
     fn list_shares(&self) -> Result<Vec<ShareAllowance>> {
         let reply = self.request(serde_json::json!({ "op": "list_shares" }))?;
-        Ok(serde_json::from_value(reply["allowances"].clone())?)
+        Ok(parse_shares_message(&reply)?)
     }
 
     fn pump(&self) {
@@ -945,6 +991,10 @@ impl CompositorClient {
         visual_target: Option<&str>,
         visual_scope: Option<&str>,
         visual_token: Option<&str>,
+        use_kind: Option<&str>,
+        use_target: Option<&str>,
+        use_scope: Option<&str>,
+        use_token: Option<&str>,
     ) -> Result<()> {
         self.adapter()?.grant_shares(
             thread,
@@ -954,6 +1004,10 @@ impl CompositorClient {
             visual_target,
             visual_scope,
             visual_token,
+            use_kind,
+            use_target,
+            use_scope,
+            use_token,
         )
     }
 
@@ -1770,6 +1824,29 @@ mod tests {
                 assert_eq!(displays, vec!["DP-1".to_string(), "HDMI-A-1".to_string()]);
             }
             other => panic!("expected Event::Displays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn shares_changed_parses_allowances_and_turn_uses() {
+        let msg = serde_json::json!({
+            "event": "shares_changed",
+            "allowances": [
+                { "thread": "t-1", "kind": "use_window", "target": "0x2" }
+            ],
+            "turn_uses": [
+                { "thread": "t-1", "kind": "use_display", "target": "DP-1" }
+            ]
+        });
+        match shell_event(&msg) {
+            Some(Event::SharesChanged(shares)) => {
+                assert_eq!(shares.len(), 2);
+                assert_eq!(shares[0].kind, "use_window");
+                assert!(!shares[0].turn_only);
+                assert_eq!(shares[1].kind, "use_display");
+                assert!(shares[1].turn_only);
+            }
+            other => panic!("expected Event::SharesChanged, got {other:?}"),
         }
     }
 }

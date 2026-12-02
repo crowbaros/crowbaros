@@ -2915,8 +2915,14 @@ struct ShareFulcrumState {
     grants: std::collections::HashMap<String, String>,
     /// Map of (thread_id, kind, target) -> ("once" | "allowance") for window/display access.
     visual_grants: std::collections::HashMap<(String, String, String), String>,
+    /// Map of (thread_id, window_id) -> ("once" | "allowance") for window use access.
+    use_grants: std::collections::HashMap<(String, String), String>,
+    /// Optional forced error `(code, message)` returned on the next `input_*` op.
+    forced_input_error: Option<(String, String)>,
     revoked_threads: Vec<String>,
+    ended_turns: Vec<String>,
     read_calls: Vec<(String, String)>,
+    input_requests: Vec<serde_json::Value>,
 }
 
 struct FakeShareFulcrum {
@@ -2960,8 +2966,12 @@ impl FakeShareFulcrum {
             locked: false,
             grants: std::collections::HashMap::new(),
             visual_grants: std::collections::HashMap::new(),
+            use_grants: std::collections::HashMap::new(),
+            forced_input_error: None,
             revoked_threads: Vec::new(),
+            ended_turns: Vec::new(),
             read_calls: Vec::new(),
+            input_requests: Vec::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let st = Arc::clone(&state);
@@ -3001,9 +3011,41 @@ impl FakeShareFulcrum {
                                         if let Some(tid) = req["thread"].as_str() {
                                             g.grants.remove(tid);
                                             g.visual_grants.retain(|(t, _, _), _| t != tid);
+                                            g.use_grants.retain(|(t, _), _| t != tid);
                                             g.revoked_threads.push(tid.to_string());
                                         }
                                         json!({ "reply": "ok" })
+                                    }
+                                    "end_turn" => {
+                                        if let Some(tid) = req["thread"].as_str() {
+                                            g.use_grants.retain(|(t, _), scope| !(t == tid && scope == "once"));
+                                            g.ended_turns.push(tid.to_string());
+                                        }
+                                        json!({ "reply": "ok" })
+                                    }
+                                    "input_move" | "input_button" | "input_click" | "input_drag" | "input_scroll"
+                                    | "input_key" | "input_text" | "input_wait" => {
+                                        let tid = req["thread"].as_str().unwrap_or("").to_string();
+                                        let id = req["id"].as_str().unwrap_or("").to_string();
+                                        g.input_requests.push(req.clone());
+                                        if g.locked {
+                                            json!({ "reply": "error", "code": "locked", "message": "the desktop is locked" })
+                                        } else if let Some((code, msg)) = g.forced_input_error.take() {
+                                            json!({ "reply": "error", "code": code, "message": msg })
+                                        } else if g.use_grants.contains_key(&(tid.clone(), id.clone())) {
+                                            let mut resp = json!({ "reply": "input_done", "drawn": true });
+                                            if req["capture"].as_bool() == Some(true)
+                                                && let Some(mut cap) = g.window_captures.get(&id).cloned()
+                                            {
+                                                if let Some(obj) = cap.as_object_mut() {
+                                                    obj.remove("reply");
+                                                }
+                                                resp["capture"] = cap;
+                                            }
+                                            resp
+                                        } else {
+                                            json!({ "reply": "error", "code": "not_shared", "message": "window is not shared for use with this thread" })
+                                        }
                                     }
                                     "capture_window" | "capture_display" => {
                                         let tid = req["thread"].as_str().unwrap_or("").to_string();
@@ -3030,9 +3072,19 @@ impl FakeShareFulcrum {
                                                 }),
                                                 Some(payload) => {
                                                     let key = (tid.clone(), kind.to_string(), target.clone());
-                                                    if let Some(scope) = g.visual_grants.get(&key).cloned() {
+                                                    let has_use = op == "capture_window"
+                                                        && g.use_grants.contains_key(&(tid.clone(), target.clone()));
+                                                    if has_use {
+                                                        if req.get("crop_x").is_some() {
+                                                            g.input_requests.push(req.clone());
+                                                        }
+                                                        payload
+                                                    } else if let Some(scope) = g.visual_grants.get(&key).cloned() {
                                                         if scope == "once" {
                                                             g.visual_grants.remove(&key);
+                                                        }
+                                                        if req.get("crop_x").is_some() {
+                                                            g.input_requests.push(req.clone());
                                                         }
                                                         payload
                                                     } else {
@@ -3112,6 +3164,26 @@ impl FakeShareFulcrum {
             (thread.to_string(), kind.to_string(), target.to_string()),
             scope.to_string(),
         );
+    }
+
+    fn grant_use(&self, thread: &str, window_id: &str, scope: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .use_grants
+            .insert((thread.to_string(), window_id.to_string()), scope.to_string());
+    }
+
+    fn force_next_input_error(&self, code: &str, message: &str) {
+        self.state.lock().unwrap().forced_input_error = Some((code.to_string(), message.to_string()));
+    }
+
+    fn input_requests(&self) -> Vec<serde_json::Value> {
+        self.state.lock().unwrap().input_requests.clone()
+    }
+
+    fn ended_turns(&self) -> Vec<String> {
+        self.state.lock().unwrap().ended_turns.clone()
     }
 
     fn set_window_capture(&self, id: &str, reply: serde_json::Value) {
@@ -5792,6 +5864,387 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
         fulcrum.revoked_threads().contains(&"pending:r4-alias".to_string()),
         "archive must still revoke unbound pending alias after a direct read on real thread ID"
     );
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_and_end_turn() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+    // Window 0x1 is 800x600 logical but captured at 1.5x (1200x900 pixels).
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "foot",
+            "title": "shell",
+            "width": 1200,
+            "height": 900,
+            "logical_width": 800,
+            "logical_height": 600,
+            "scale": 180,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": png_base64
+        }),
+    );
+
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Start a thread with a turn-scoped `use_window` share attached at send time.
+    fulcrum.grant_use("pending:use-1", "0x1", "once");
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "click and type in foot",
+            "shares": [{ "kind": "use_window", "scope": "once", "target": "0x1", "share_thread": "pending:use-1" }]
+        }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    fulcrum.grant_use(&tid, "0x1", "once");
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-use-1", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // 1. Capture window 0x1 via the unified `capture` tool (authorized by the live use share).
+    let cap = svc.handle_request(
+        80,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    let cap_reply = cap.reply.expect("capture reply");
+    assert_eq!(cap_reply["ok"], true, "{cap_reply}");
+
+    // 2. Click at (600, 450) in 1200x900 capture pixels -> maps to (400, 300) logical.
+    let click = svc.handle_request(
+        81,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "click",
+            "arguments": { "id": "0x1", "x": 600, "y": 450, "button": "left" }
+        }),
+        &mut log,
+    );
+    assert_eq!(click.reply.unwrap()["ok"], true);
+    assert!(
+        click
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "act" && b.message["kind"] == "input"),
+        "click must broadcast an input act"
+    );
+
+    // 3. Double click, drag, scroll, type, key, wait (with capture), and zoom.
+    for (peer_id, tool, args) in [
+        (82, "double_click", json!({ "id": "0x1", "x": 300, "y": 150 })),
+        (
+            83,
+            "drag",
+            json!({ "id": "0x1", "from_x": 150, "from_y": 150, "to_x": 450, "to_y": 300 }),
+        ),
+        (
+            84,
+            "scroll",
+            json!({ "id": "0x1", "x": 600, "y": 450, "dx": 0, "dy": -3 }),
+        ),
+        (85, "type", json!({ "id": "0x1", "text": "echo crowbar-hands" })),
+        (86, "key", json!({ "id": "0x1", "key": "Ctrl+Return" })),
+        (87, "wait", json!({ "id": "0x1", "wait_ms": 50, "capture": true })),
+        (
+            88,
+            "zoom",
+            json!({ "id": "0x1", "x": 300, "y": 150, "width": 300, "height": 300 }),
+        ),
+    ] {
+        let out = svc.handle_request(
+            peer_id,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": tool,
+                "arguments": args
+            }),
+            &mut log,
+        );
+        let reply = out.reply.unwrap_or_else(|| panic!("tool {tool} missing reply"));
+        assert_eq!(reply["ok"], true, "tool {tool} failed: {reply}");
+        if tool == "wait" || tool == "zoom" {
+            assert_eq!(
+                reply["image"]["mime_type"], "image/png",
+                "tool {tool} should return a PNG image block: {reply}"
+            );
+        }
+    }
+
+    // Verify mapped logical coordinates sent to Fulcrum.
+    let reqs = fulcrum.input_requests();
+    assert_eq!(reqs[0]["op"], "input_click");
+    assert_eq!(reqs[0]["x"], 400);
+    assert_eq!(reqs[0]["y"], 300);
+    assert_eq!(reqs[0]["count"], 1);
+
+    assert_eq!(reqs[1]["op"], "input_click");
+    assert_eq!(reqs[1]["x"], 200);
+    assert_eq!(reqs[1]["y"], 100);
+    assert_eq!(reqs[1]["count"], 2);
+
+    assert_eq!(reqs[2]["op"], "input_drag");
+    assert_eq!(reqs[2]["from_x"], 100);
+    assert_eq!(reqs[2]["from_y"], 100);
+    assert_eq!(reqs[2]["to_x"], 300);
+    assert_eq!(reqs[2]["to_y"], 200);
+
+    assert_eq!(reqs[3]["op"], "input_scroll");
+    assert_eq!(reqs[3]["x"], 400);
+    assert_eq!(reqs[3]["y"], 300);
+    assert_eq!(reqs[3]["dy"], -3);
+
+    assert_eq!(reqs[4]["op"], "input_text");
+    assert_eq!(reqs[4]["text"], "echo crowbar-hands");
+
+    assert_eq!(reqs[5]["op"], "input_key");
+    assert_eq!(reqs[5]["key"], "Ctrl+Return");
+
+    assert_eq!(reqs[6]["op"], "input_wait");
+    assert_eq!(reqs[6]["wait_ms"], 50);
+    assert_eq!(reqs[6]["capture"], true);
+
+    assert_eq!(reqs[7]["op"], "capture_window");
+    assert_eq!(reqs[7]["crop_x"], 200);
+    assert_eq!(reqs[7]["crop_y"], 100);
+    assert_eq!(reqs[7]["crop_w"], 200);
+    assert_eq!(reqs[7]["crop_h"], 200);
+
+    // 4. Refusal codes become clear, actionable tool errors.
+    for (peer_id, code, expected_substr) in [
+        (89, "in_use", "Another thread"),
+        (90, "not_visible", "not on the visible workspace"),
+        (91, "not_found", "no longer open"),
+        (94, "invalid_request", "invalid input"),
+    ] {
+        fulcrum.force_next_input_error(code, "forced");
+        let err_out = svc.handle_request(
+            peer_id,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": "click",
+                "arguments": { "id": "0x1", "x": 100, "y": 100 }
+            }),
+            &mut log,
+        );
+        let reply = err_out.reply.unwrap();
+        assert_eq!(reply["ok"], false, "code {code} must return error: {reply}");
+        let msg = reply["text"].as_str().unwrap_or("");
+        assert!(
+            msg.to_lowercase().contains(&expected_substr.to_lowercase()),
+            "code {code} error should mention {expected_substr:?}, got {msg:?}"
+        );
+    }
+
+    // 5. Locked desktop returns clear locked error without pausing for a share card.
+    fulcrum.set_locked(true);
+    let locked_out = svc.handle_request(
+        95,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "type",
+            "arguments": { "id": "0x1", "text": "blocked" }
+        }),
+        &mut log,
+    );
+    let locked_reply = locked_out.reply.unwrap();
+    assert_eq!(locked_reply["ok"], false);
+    assert!(
+        locked_reply["text"].as_str().unwrap_or("").contains("locked"),
+        "{locked_reply}"
+    );
+    fulcrum.set_locked(false);
+
+    // 6. Calling an input tool on an unshared window (`0x2`) pauses on a `use_window` share card,
+    //    and answering `"once"` replays the click once Fulcrum holds the grant.
+    let paused = svc.handle_request(
+        96,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "click",
+            "arguments": { "id": "0x2", "x": 50, "y": 50 }
+        }),
+        &mut log,
+    );
+    assert!(
+        paused.reply.is_none(),
+        "unshared click must pause for inline share card"
+    );
+    let share_req = paused
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .expect("share-request broadcast");
+    assert_eq!(share_req.message["kind"], "use_window");
+    assert_eq!(share_req.message["target"], "0x2");
+    let req_id = share_req.message["request"].as_str().unwrap().to_string();
+
+    // Shell grants use in Fulcrum and sends answer-share "once".
+    fulcrum.grant_use(&tid, "0x2", "once");
+    let answered = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "answer-share",
+            "thread": tid,
+            "request": req_id,
+            "answer": "once"
+        }),
+        &mut log,
+    );
+    assert_eq!(answered.reply.unwrap()["reply"], "ok");
+    let deferred_yes = svc.take_peer_replies();
+    let resumed_click = deferred_yes
+        .iter()
+        .find(|p| p.peer_id == 96)
+        .expect("replayed click reply to MCP peer 96");
+    assert_eq!(resumed_click.message["ok"], true, "{:?}", resumed_click.message);
+
+    // Answering "no" on another unshared window returns a clear refusal error.
+    let paused_no = svc.handle_request(
+        97,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "type",
+            "arguments": { "id": "0x3", "text": "nope" }
+        }),
+        &mut log,
+    );
+    assert!(paused_no.reply.is_none());
+    let req_id_no = paused_no
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .unwrap()
+        .message["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let answered_no = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": req_id_no, "answer": "no" }),
+        &mut log,
+    );
+    assert_eq!(answered_no.reply.unwrap()["reply"], "ok");
+    let deferred_no = svc.take_peer_replies();
+    let declined_reply = deferred_no
+        .iter()
+        .find(|p| p.peer_id == 97)
+        .expect("declined reply to peer 97");
+    assert_eq!(declined_reply.message["ok"], false);
+    assert!(
+        declined_reply.message["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("chose not to share"),
+        "{:?}",
+        declined_reply.message
+    );
+
+    // Duplicate ACP ToolCall + ToolCallUpdate echoed by the harness for an input
+    // tool must be suppressed so the work list does not show duplicate rows.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-dup-type".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_type".into()),
+        state: Some("working".into()),
+        detail: None,
+    });
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-dup-type".into(),
+        is_new: false,
+        kind: None,
+        title: None,
+        state: Some("done".into()),
+        detail: Some("Typed 18 characters.".into()),
+    });
+    let dup_eff = svc.on_harness_readable(&mut log);
+    let dup_msgs: Vec<_> = dup_eff.broadcasts.iter().map(|b| &b.message).collect();
+    assert!(
+        !dup_msgs.iter().any(|m| m["event"] == "act"),
+        "duplicate harness ToolCall for crowbar_type must be suppressed: {dup_msgs:?}"
+    );
+
+    // 7. Ending the turn notifies Fulcrum via `end_turn` (so turn-scoped `once` use shares end).
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    assert!(
+        fulcrum.ended_turns().contains(&tid),
+        "ending a turn must call Fulcrum end_turn for {tid}, got {:?}",
+        fulcrum.ended_turns()
+    );
+
+    // 8. SQLite thread record preserves every input act AND the exact typed text.
+    let resumed = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let acts = resumed["turns"][0]["acts"].as_array().expect("recorded acts");
+    assert!(
+        acts.iter().any(|a| {
+            a["kind"] == "input" && a["detail"].as_str().is_some_and(|d| d.contains("echo crowbar-hands"))
+        }),
+        "recorded acts must include the exact typed text: {acts:?}"
+    );
+    assert!(
+        acts.iter()
+            .any(|a| a["kind"] == "input" && a["title"].as_str().unwrap_or("").contains("Clicked foot")),
+        "recorded acts must include click act: {acts:?}"
+    );
+    // Ensure no raw PNG base64 leaked into any recorded act detail.
+    for act in acts {
+        if let Some(d) = act["detail"].as_str() {
+            assert!(!d.contains(png_base64), "raw PNG base64 leaked into act detail: {d}");
+        }
+    }
 
     svc.shutdown(&mut log).unwrap();
 }

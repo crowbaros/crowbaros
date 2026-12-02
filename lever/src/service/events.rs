@@ -932,6 +932,20 @@ impl Service {
             return Effects::default();
         };
         self.mark_handoff_delivered(thread_id, log);
+        let call_key = (thread_id.to_string(), harness_call_id.to_string());
+        if title.is_some_and(crate::fulcrum::is_input_tool_title) {
+            self.turns.suppressed_input_act_calls.insert(call_key);
+            return Effects {
+                broadcasts,
+                replies: Vec::new(),
+            };
+        }
+        if self.turns.suppressed_input_act_calls.contains(&call_key) {
+            return Effects {
+                broadcasts,
+                replies: Vec::new(),
+            };
+        }
         let (safe_detail, is_share) =
             self.sanitize_share_act_detail(thread_id, "", turn, harness_call_id, is_new, kind, title, state, detail);
         let patch = ActPatch {

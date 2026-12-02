@@ -59,6 +59,7 @@ impl AssetSource for Assets {
             "folder" => include_bytes!("../assets/folder.svg"),
             "folder-plus" => include_bytes!("../assets/folder-plus.svg"),
             "alert" => include_bytes!("../assets/alert.svg"),
+            "pointer" => include_bytes!("../assets/pointer.svg"),
             "mark-micro" => include_bytes!("../assets/mark-micro.png"),
             "mark-dark" => include_bytes!("../assets/mark-dark.png"),
             "mark-frost" => include_bytes!("../assets/mark-frost.png"),

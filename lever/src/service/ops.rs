@@ -674,6 +674,9 @@ impl Service {
 
         let handoff_pending = handoff_prompt.is_some();
         self.idle_since = None;
+        if !is_person || !attached.audits.is_empty() {
+            self.turns.fulcrum_turn_active.insert(target.thread_id.clone());
+        }
         self.turns.working_turns.insert(
             target.thread_id.clone(),
             WorkingTurn {
