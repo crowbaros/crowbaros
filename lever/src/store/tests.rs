@@ -568,3 +568,104 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     store.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
+    use crate::harness::{ImportedAct, ImportedSubagent, ImportedTurn};
+
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-png-redact-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.db");
+
+    let store = Store::open(&db, 100).unwrap();
+    store
+        .create_discovered_thread(
+            "t-imp",
+            "Thread",
+            "/tmp/work",
+            Some("OpenCode"),
+            "ses-imp-1",
+            STARTING_MODE,
+            90,
+            95,
+        )
+        .unwrap();
+    let history = SessionHistory {
+        title: None,
+        turns: vec![ImportedTurn {
+            message: format!("see data:image/png;base64,{png_b64}"),
+            answer: format!("echoed {png_b64} done"),
+            acts: vec![ImportedAct {
+                harness_call_id: "call-img".to_string(),
+                kind: "other".to_string(),
+                title: "custom_echo".to_string(),
+                state: "done".to_string(),
+                detail: Some(format!("payload={png_b64}")),
+            }],
+            notes: vec![(format!(r#"{{"img":"{png_b64}"}}"#), format!("note {png_b64}"))],
+            subagents: vec![ImportedSubagent {
+                harness_session_id: "ses-sub-img".to_string(),
+                title: "Helper".to_string(),
+                state: "done".to_string(),
+                error: None,
+                prompt: Some(format!("inspect {png_b64}")),
+            }],
+            origin: None,
+        }],
+        model: None,
+        effort: None,
+    };
+    store.import_thread_history("t-imp", &history, None, 105).unwrap();
+
+    // Direct upsert_act with a raw base64 PNG payload is also redacted, while
+    // a short prose mention of the magic string ("iVBORw0KGgo") is preserved.
+    store
+        .upsert_act(
+            &ActPatch {
+                thread_id: "t-imp",
+                turn_number: 1,
+                harness_call_id: "call-live-echo",
+                is_new: true,
+                kind: Some("command"),
+                title: Some("echo"),
+                state: Some("done"),
+                detail: Some(&format!("leaked {png_b64}")),
+                replace_detail: false,
+            },
+            110,
+        )
+        .unwrap();
+    let (_, short_act) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: "t-imp",
+                turn_number: 1,
+                harness_call_id: "call-short-mention",
+                is_new: true,
+                kind: Some("read"),
+                title: Some("docs"),
+                state: Some("done"),
+                detail: Some("PNG magic in base64 starts with iVBORw0KGgo"),
+                replace_detail: false,
+            },
+            111,
+        )
+        .unwrap();
+    assert_eq!(
+        short_act.detail.as_deref(),
+        Some("PNG magic in base64 starts with iVBORw0KGgo")
+    );
+
+    store.close().unwrap();
+    let db_bytes = std::fs::read(&db).unwrap();
+    assert!(
+        !db_bytes.windows(png_b64.len()).any(|w| w == png_b64.as_bytes()),
+        "SQLite must never store raw base64 PNG payloads from live acts or history import"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

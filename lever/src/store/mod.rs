@@ -20,9 +20,95 @@ pub use records::*;
 use crate::harness::STARTING_MODE;
 use crate::sys;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::borrow::Cow;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+/// Minimum base64 characters starting with the PNG signature `iVBORw0KGgo`
+/// treated as an encoded PNG payload (the smallest valid 1x1 PNG is 67 bytes
+/// = 92 base64 chars; 48 chars catches even partial PNG payloads without
+/// false-positiving on short mentions of the magic string).
+const MIN_BASE64_PNG_RUN: usize = 48;
+const PNG_BASE64_MAGIC: &str = "iVBORw0KGgo";
+
+fn is_base64_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
+}
+
+/// Returns whether `text` contains a base64-encoded PNG image payload.
+pub fn contains_base64_png_payload(text: &str) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(PNG_BASE64_MAGIC) {
+        let start = offset + rel;
+        let mut count = 0usize;
+        for &b in &text.as_bytes()[start..] {
+            if is_base64_char(b) {
+                count += 1;
+                if count >= MIN_BASE64_PNG_RUN {
+                    return true;
+                }
+            } else if matches!(b, b'\r' | b'\n') {
+                continue;
+            } else {
+                break;
+            }
+        }
+        offset = start + PNG_BASE64_MAGIC.len();
+    }
+    false
+}
+
+/// Redacts an act detail at the SQLite persistence boundary if it contains a
+/// raw base64 PNG image payload (ADR 0044: SQLite never stores image payloads).
+pub(super) fn sanitize_act_detail_for_storage(detail: Option<&str>) -> Option<String> {
+    detail.filter(|d| !contains_base64_png_payload(d)).map(str::to_string)
+}
+
+/// Replaces any embedded base64 PNG payloads (including `data:image/png;base64,`
+/// URIs) with a short placeholder before storing imported history text.
+pub fn strip_base64_png_payloads(text: &str) -> Cow<'_, str> {
+    if !contains_base64_png_payload(text) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let bytes = text.as_bytes();
+    while let Some(rel) = text[cursor..].find(PNG_BASE64_MAGIC) {
+        let magic_start = cursor + rel;
+        let mut end = magic_start;
+        let mut b64_count = 0usize;
+        while end < bytes.len() {
+            let b = bytes[end];
+            if is_base64_char(b) {
+                b64_count += 1;
+                end += 1;
+            } else if matches!(b, b'\r' | b'\n') {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        if b64_count >= MIN_BASE64_PNG_RUN {
+            // Also strip an immediately preceding `data:image/png;base64,` prefix if present.
+            let prefix = "data:image/png;base64,";
+            let replace_start = if text[cursor..magic_start].to_ascii_lowercase().ends_with(prefix) {
+                magic_start - prefix.len()
+            } else {
+                magic_start
+            };
+            out.push_str(&text[cursor..replace_start]);
+            out.push_str("[PNG image omitted]");
+            cursor = end;
+        } else {
+            let next = magic_start + PNG_BASE64_MAGIC.len();
+            out.push_str(&text[cursor..next]);
+            cursor = next;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    Cow::Owned(out)
+}
 
 pub struct Store {
     pub(super) path: PathBuf,

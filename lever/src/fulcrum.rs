@@ -648,18 +648,30 @@ impl FulcrumClient {
         &mut self,
         thread: &str,
         include_selection: bool,
+        token: Option<&str>,
         timeout: Duration,
     ) -> Result<ClipboardRead, FulcrumError> {
         let mut req = json!({ "op": "read_clipboard", "thread": thread });
         if include_selection {
             req["include_selection"] = json!(true);
         }
+        if let Some(tok) = token.filter(|s| !s.is_empty()) {
+            req["token"] = json!(tok);
+        }
         let reply = self.exchange(&req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_clipboard_reply(&reply)
     }
 
-    pub fn read_selection(&mut self, thread: &str, timeout: Duration) -> Result<SelectionPayload, FulcrumError> {
-        let req = json!({ "op": "read_selection", "thread": thread });
+    pub fn read_selection(
+        &mut self,
+        thread: &str,
+        token: Option<&str>,
+        timeout: Duration,
+    ) -> Result<SelectionPayload, FulcrumError> {
+        let mut req = json!({ "op": "read_selection", "thread": thread });
+        if let Some(tok) = token.filter(|s| !s.is_empty()) {
+            req["token"] = json!(tok);
+        }
         let reply = self.exchange(&req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_selection_reply(&reply)
     }
@@ -668,9 +680,13 @@ impl FulcrumClient {
         &mut self,
         thread: &str,
         id: &str,
+        token: Option<&str>,
         timeout: Duration,
     ) -> Result<CapturePayload, FulcrumError> {
-        let req = json!({ "op": "capture_window", "thread": thread, "id": id });
+        let mut req = json!({ "op": "capture_window", "thread": thread, "id": id });
+        if let Some(tok) = token.filter(|s| !s.is_empty()) {
+            req["token"] = json!(tok);
+        }
         let reply = self.exchange(&req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_capture_reply(&reply)
     }
@@ -679,9 +695,13 @@ impl FulcrumClient {
         &mut self,
         thread: &str,
         name: &str,
+        token: Option<&str>,
         timeout: Duration,
     ) -> Result<CapturePayload, FulcrumError> {
-        let req = json!({ "op": "capture_display", "thread": thread, "name": name });
+        let mut req = json!({ "op": "capture_display", "thread": thread, "name": name });
+        if let Some(tok) = token.filter(|s| !s.is_empty()) {
+            req["token"] = json!(tok);
+        }
         let reply = self.exchange(&req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_capture_reply(&reply)
     }
@@ -717,7 +737,7 @@ fn parse_fulcrum_error(reply: &Value) -> Option<FulcrumError> {
     Some(match code {
         "locked" => FulcrumError::Locked,
         "not_shared" => FulcrumError::NotShared,
-        "not_found" => FulcrumError::NotFound(msg.to_string()),
+        "not_found" | "not_visible" => FulcrumError::NotFound(msg.to_string()),
         _ => FulcrumError::Unavailable(msg.to_string()),
     })
 }
@@ -1640,7 +1660,7 @@ mod tests {
         assert!(client.fetch_snapshot(Duration::from_millis(40)).is_none());
         // Next request drains the late snapshot reply and succeeds on the SAME socket!
         let clip = client
-            .read_clipboard("t-1", false, Duration::from_secs(2))
+            .read_clipboard("t-1", false, None, Duration::from_secs(2))
             .expect("clipboard read should succeed on the same connection");
         assert_eq!(
             clip.clipboard,

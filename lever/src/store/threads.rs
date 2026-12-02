@@ -365,6 +365,8 @@ impl Store {
 
             for (idx, turn) in history.turns.iter().enumerate() {
                 let turn_number = (idx + 1) as i64;
+                let safe_message = super::strip_base64_png_payloads(&turn.message);
+                let safe_answer = super::strip_base64_png_payloads(&turn.answer);
                 self.conn
                     .execute(
                         "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, origin, created_at, ended_at) \
@@ -372,8 +374,8 @@ impl Store {
                         params![
                             thread_id,
                             turn_number,
-                            turn.message,
-                            turn.answer,
+                            safe_message.as_ref(),
+                            safe_answer.as_ref(),
                             turn.origin.as_deref(),
                             created_at,
                             turn_time,
@@ -384,6 +386,7 @@ impl Store {
                 for act in &turn.acts {
                     act_seq += 1;
                     let act_id = format!("act-{}", sys::random_hex(6));
+                    let safe_detail = super::sanitize_act_detail_for_storage(act.detail.as_deref());
                     self.conn
                         .execute(
                             "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq) \
@@ -396,7 +399,7 @@ impl Store {
                                 act.kind,
                                 act.title,
                                 act.state,
-                                act.detail.as_deref(),
+                                safe_detail.as_deref(),
                                 act_seq,
                             ],
                         )
@@ -406,11 +409,20 @@ impl Store {
                 for (raw_json, plain_text) in &turn.notes {
                     note_seq += 1;
                     let note_id = format!("note-{}", sys::random_hex(6));
+                    let safe_raw = super::strip_base64_png_payloads(raw_json);
+                    let safe_plain = super::strip_base64_png_payloads(plain_text);
                     self.conn
                         .execute(
                             "INSERT INTO notes (id, thread_id, turn_number, raw_json, plain_text, after_turn, seq) \
                              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
-                            params![note_id, thread_id, turn_number, raw_json, plain_text, note_seq],
+                            params![
+                                note_id,
+                                thread_id,
+                                turn_number,
+                                safe_raw.as_ref(),
+                                safe_plain.as_ref(),
+                                note_seq
+                            ],
                         )
                         .map_err(|e| format!("could not insert imported note: {e}"))?;
                 }
@@ -440,10 +452,11 @@ impl Store {
                     if inserted > 0
                         && let Some(prompt) = sub.prompt.as_deref().filter(|p| !p.is_empty())
                     {
+                        let safe_prompt = super::strip_base64_png_payloads(prompt);
                         self.conn
                             .execute(
                                 "INSERT INTO subagent_messages (subagent_id, role, text, seq) VALUES (?1, 'prompt', ?2, 1)",
-                                params![sub_id, prompt],
+                                params![sub_id, safe_prompt.as_ref()],
                             )
                             .map_err(|e| format!("could not insert imported subagent prompt: {e}"))?;
                     }
@@ -624,6 +637,18 @@ impl Store {
             )
             .map_err(|e| format!("could not archive thread: {e}"))?;
         Ok(())
+    }
+
+    /// Returns `true` if `thread` is archived or no longer exists.
+    pub fn is_thread_archived(&self, thread: &str) -> Result<bool, String> {
+        let archived: Option<bool> = self
+            .conn
+            .query_row("SELECT archived FROM threads WHERE id = ?1", params![thread], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| format!("could not read archived state: {e}"))?;
+        Ok(archived.unwrap_or(true))
     }
 
     /// Deletes a thread, and remembers its harness session and its

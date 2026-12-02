@@ -149,17 +149,27 @@ pub trait Adapter: Send + Sync {
         bail!("This compositor does not configure power settings")
     }
     /// Grants a human-verified Share (`once` or `allowance`) for a thread in Fulcrum.
-    fn grant_share(&self, _thread: &str, _kind: &str, _target: Option<&str>, _scope: &str) -> Result<()> {
+    fn grant_share(
+        &self,
+        _thread: &str,
+        _kind: &str,
+        _target: Option<&str>,
+        _scope: &str,
+        _token: Option<&str>,
+    ) -> Result<()> {
         bail!("This compositor does not manage thread shares")
     }
     /// Atomically grants clipboard and/or visual Shares for one thread from a single human press.
+    #[allow(clippy::too_many_arguments)]
     fn grant_shares(
         &self,
         _thread: &str,
         _clipboard_scope: Option<&str>,
+        _clipboard_token: Option<&str>,
         _visual_kind: Option<&str>,
         _visual_target: Option<&str>,
         _visual_scope: Option<&str>,
+        _visual_token: Option<&str>,
     ) -> Result<()> {
         bail!("This compositor does not manage thread shares")
     }
@@ -663,7 +673,14 @@ impl Adapter for Compositor {
         self.request(request).map(drop)
     }
 
-    fn grant_share(&self, thread: &str, kind: &str, target: Option<&str>, scope: &str) -> Result<()> {
+    fn grant_share(
+        &self,
+        thread: &str,
+        kind: &str,
+        target: Option<&str>,
+        scope: &str,
+        token: Option<&str>,
+    ) -> Result<()> {
         let mut req = serde_json::json!({
             "op": "grant_share",
             "thread": thread,
@@ -673,6 +690,9 @@ impl Adapter for Compositor {
         if let Some(target) = target {
             req["target"] = serde_json::Value::String(target.to_string());
         }
+        if let Some(token) = token {
+            req["token"] = serde_json::Value::String(token.to_string());
+        }
         self.request(req).map(drop)
     }
 
@@ -680,9 +700,11 @@ impl Adapter for Compositor {
         &self,
         thread: &str,
         clipboard_scope: Option<&str>,
+        clipboard_token: Option<&str>,
         visual_kind: Option<&str>,
         visual_target: Option<&str>,
         visual_scope: Option<&str>,
+        visual_token: Option<&str>,
     ) -> Result<()> {
         let mut req = serde_json::json!({
             "op": "grant_shares",
@@ -690,6 +712,9 @@ impl Adapter for Compositor {
         });
         if let Some(scope) = clipboard_scope {
             req["clipboard_scope"] = serde_json::Value::String(scope.to_string());
+        }
+        if let Some(token) = clipboard_token {
+            req["clipboard_token"] = serde_json::Value::String(token.to_string());
         }
         if let Some(kind) = visual_kind {
             req["visual_kind"] = serde_json::Value::String(kind.to_string());
@@ -699,6 +724,9 @@ impl Adapter for Compositor {
         }
         if let Some(scope) = visual_scope {
             req["visual_scope"] = serde_json::Value::String(scope.to_string());
+        }
+        if let Some(token) = visual_token {
+            req["visual_token"] = serde_json::Value::String(token.to_string());
         }
         self.request(req).map(drop)
     }
@@ -882,20 +910,37 @@ impl CompositorClient {
         self.adapter()?.launching()
     }
 
-    pub fn grant_share(&self, thread: &str, kind: &str, target: Option<&str>, scope: &str) -> Result<()> {
-        self.adapter()?.grant_share(thread, kind, target, scope)
+    pub fn grant_share(
+        &self,
+        thread: &str,
+        kind: &str,
+        target: Option<&str>,
+        scope: &str,
+        token: Option<&str>,
+    ) -> Result<()> {
+        self.adapter()?.grant_share(thread, kind, target, scope, token)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn grant_shares(
         &self,
         thread: &str,
         clipboard_scope: Option<&str>,
+        clipboard_token: Option<&str>,
         visual_kind: Option<&str>,
         visual_target: Option<&str>,
         visual_scope: Option<&str>,
+        visual_token: Option<&str>,
     ) -> Result<()> {
-        self.adapter()?
-            .grant_shares(thread, clipboard_scope, visual_kind, visual_target, visual_scope)
+        self.adapter()?.grant_shares(
+            thread,
+            clipboard_scope,
+            clipboard_token,
+            visual_kind,
+            visual_target,
+            visual_scope,
+            visual_token,
+        )
     }
 
     /// Connected display names reported by the compositor, when supported.

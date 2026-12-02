@@ -184,6 +184,10 @@ pub struct SendShare {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_thread: Option<String>,
+    /// Optional single-use grant token binding a `"once"` Share to this exact
+    /// send so a competing call on the same `(thread, target)` cannot consume it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 /// An inline Share request shown in the drawer when an MCP tool call needs a

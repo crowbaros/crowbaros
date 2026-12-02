@@ -402,19 +402,19 @@ impl State {
                     .map(|()| self.agent_snapshot_reply())
                     .unwrap_or_else(|message| error_reply(&message)),
             ),
-            "read_clipboard" => match only(&["thread", "include_selection"]) {
+            "read_clipboard" => match only(&["thread", "include_selection", "token"]) {
                 Ok(()) => self.agent_read_clipboard(id, &parsed),
                 Err(message) => Some(error_reply(&message)),
             },
-            "read_selection" => match only(&["thread"]) {
+            "read_selection" => match only(&["thread", "token"]) {
                 Ok(()) => self.agent_read_selection(id, &parsed),
                 Err(message) => Some(error_reply(&message)),
             },
-            "capture_window" => Some(match only(&["thread", "id"]) {
+            "capture_window" => Some(match only(&["thread", "id", "token"]) {
                 Ok(()) => self.agent_capture_window(id, &parsed),
                 Err(message) => error_reply(&message),
             }),
-            "capture_display" => Some(match only(&["thread", "name"]) {
+            "capture_display" => Some(match only(&["thread", "name", "token"]) {
                 Ok(()) => self.agent_capture_display(id, &parsed),
                 Err(message) => error_reply(&message),
             }),
@@ -773,16 +773,18 @@ impl State {
             "unfocus_agent" => only(&[], &request)
                 .and_then(|()| self.unfocus_agent())
                 .map(|()| ok_reply()),
-            "grant_share" => only(&["thread", "kind", "scope", "target"], &request)
+            "grant_share" => only(&["thread", "kind", "scope", "target", "token"], &request)
                 .and_then(|()| self.control_grant_share(&request))
                 .map(|()| ok_reply()),
             "grant_shares" => only(
                 &[
                     "thread",
                     "clipboard_scope",
+                    "clipboard_token",
                     "visual_kind",
                     "visual_target",
                     "visual_scope",
+                    "visual_token",
                 ],
                 &request,
             )

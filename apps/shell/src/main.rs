@@ -361,13 +361,15 @@ fn main() -> anyhow::Result<()> {
                 }
                 Err(_) => compositor::Snapshot::default(),
             };
-            if last.as_ref() != Some(&snapshot) {
+            let snapshot_changed = last.as_ref() != Some(&snapshot);
+            if snapshot_changed {
                 last = Some(snapshot.clone());
                 if watcher.send(Event::Snapshot(snapshot)).is_err() {
                     break;
                 }
             }
-            if let Some(displays) = watcher_compositor.display_names()
+            if (snapshot_changed || last_displays.is_none())
+                && let Some(displays) = watcher_compositor.display_names()
                 && last_displays.as_ref() != Some(&displays)
             {
                 last_displays = Some(displays.clone());

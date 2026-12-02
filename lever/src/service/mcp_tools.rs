@@ -486,7 +486,7 @@ impl Service {
                         };
                         Some(name.to_string())
                     }
-                    _ => unreachable!(),
+                    other => return mcp_error(&format!("Unknown share tool: {other}")),
                 };
                 self.handle_mcp_share_tool(peer_id, &thread_id, turn, tool, target)
             }

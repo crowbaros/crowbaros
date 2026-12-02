@@ -284,15 +284,17 @@ impl Store {
                 .map_err(|e| format!("could not query act: {e}"))?
         };
 
+        let safe_detail = super::sanitize_act_detail_for_storage(patch.detail);
+        let redact_existing = patch.detail.is_some_and(super::contains_base64_png_payload);
         let (recorded_turn, record) =
             if let Some((id, orig_turn, cur_kind, cur_title, cur_state, cur_detail)) = existing {
                 let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
                 let new_title = patch.title.map(str::to_string).unwrap_or(cur_title);
                 let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
-                let new_detail = if patch.replace_detail {
-                    patch.detail.map(str::to_string)
+                let new_detail = if patch.replace_detail || redact_existing {
+                    safe_detail
                 } else {
-                    patch.detail.map(str::to_string).or(cur_detail)
+                    safe_detail.or(cur_detail)
                 };
                 self.conn
                     .execute(
@@ -323,7 +325,7 @@ impl Store {
                 let new_kind = patch.kind.unwrap_or("other").to_string();
                 let new_title = patch.title.unwrap_or("Act").to_string();
                 let new_state = patch.state.unwrap_or("pending").to_string();
-                let new_detail = patch.detail.map(str::to_string);
+                let new_detail = safe_detail;
                 self.conn
                 .execute(
                     "INSERT INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq) \

@@ -388,11 +388,22 @@ impl ShareRequest {
         }
     }
 
+    #[cfg(test)]
     pub fn prompt_copy(&self) -> String {
+        self.prompt_copy_with_label(None)
+    }
+
+    /// Renders the inline Share card prompt, preferring a shell-resolved
+    /// `trusted_label` from Fulcrum's control snapshot over Lever's `label`.
+    pub fn prompt_copy_with_label(&self, trusted_label: Option<&str>) -> String {
+        let effective_label = trusted_label
+            .or(self.label.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         match self.kind.as_str() {
             "selection" => "The Agent wants to read your primary selection.".to_string(),
             "window" => {
-                if let Some(label) = self.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(label) = effective_label {
                     format!("The Agent wants to capture {label}.")
                 } else if let Some(target) = self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     format!("The Agent wants to capture window {target}.")
@@ -401,12 +412,8 @@ impl ShareRequest {
                 }
             }
             "display" => {
-                if let Some(name) = self
-                    .label
-                    .as_deref()
-                    .or(self.target.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                if let Some(name) =
+                    effective_label.or_else(|| self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()))
                 {
                     format!("The Agent wants to capture display {name}.")
                 } else {

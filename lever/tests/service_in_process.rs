@@ -5066,3 +5066,226 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     );
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fallback_png() {
+    let window_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let attached_b64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    // 1. Echo of BOTH an MCP capture (after its recognized act consumed the pending audit)
+    //    AND a turn-attached image in unrelated subsequent acts must NEVER enter SQLite.
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 1280,
+            "height": 800,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": attached_b64
+        }),
+    );
+    let mut caps = full_capabilities();
+    caps.supports_prompt_images = true;
+    let (mut svc, handle, mut log, db_path) = build_service_with_fulcrum(&dir, caps, fulcrum.sock.clone());
+
+    fulcrum.grant_visual("pending:echo-1", "window", "0x1", "allowance");
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "inspect this",
+            "shares": [{ "kind": "window", "scope": "allowance", "target": "0x1", "share_thread": "pending:echo-1" }]
+        }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-echo-1", "ask-first");
+
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    // Now perform an MCP capture with a distinct payload and consume its recognized audit.
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 1280,
+            "height": 800,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": window_b64
+        }),
+    );
+    fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
+    let cap_out = svc.handle_request(
+        70,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(cap_out.reply.unwrap()["ok"], true);
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "cap-consumed".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some("Captured window".into()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Later unrelated acts attempt to echo BOTH the MCP capture (audit already consumed!)
+    // AND the turn-attached image (never entered share_audits queue!).
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "late-echo-mcp".into(),
+        is_new: true,
+        kind: Some("command".into()),
+        title: Some("Run inspect".into()),
+        state: Some("done".into()),
+        detail: Some(format!("echoed mcp={window_b64}")),
+    });
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "late-echo-attached".into(),
+        is_new: true,
+        kind: Some("command".into()),
+        title: Some("Run dump".into()),
+        state: Some("done".into()),
+        detail: Some(format!("echoed attached={attached_b64}")),
+    });
+    svc.on_harness_readable(&mut log);
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    let db_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !db_bytes.windows(b"iVBORw0KGgo".len()).any(|w| w == b"iVBORw0KGgo"),
+        "SQLite must never persist echoed base64 PNGs after audit consumption or from attached images"
+    );
+    svc.shutdown(&mut log).unwrap();
+
+    // 2. Archiving a thread during harness setup (before prompt dispatch) must NOT
+    //    write a late volatile fallback PNG after cleanup_thread_shares ran.
+    let dir2 = TempDir::new();
+    let fulcrum2 = FakeShareFulcrum::start(&dir2.0);
+    fulcrum2.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 640,
+            "height": 480,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": window_b64
+        }),
+    );
+    let mut caps_no_img = full_capabilities();
+    caps_no_img.supports_prompt_images = false;
+    let (mut svc2, handle2, mut log2, _db2) = build_service_with_fulcrum(&dir2, caps_no_img, fulcrum2.sock.clone());
+
+    fulcrum2.grant_visual("pending:arch-1", "window", "0x1", "once");
+    let send_arch = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "archive during setup",
+            "shares": [{ "kind": "window", "scope": "once", "target": "0x1", "share_thread": "pending:arch-1" }]
+        }),
+        &mut log2,
+    );
+    let tid2 = send_arch.reply.unwrap()["thread"].as_str().unwrap().to_string();
+
+    // Archive BEFORE harness initialization / session setup completes!
+    let arch_out = svc2.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid2 }), &mut log2);
+    assert_eq!(arch_out.reply.unwrap()["reply"], "archived");
+
+    // Now finish harness setup so prompt dispatch runs.
+    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "ses-arch-1", "ask-first");
+    let prompt_calls = handle2.take_calls();
+    let saw_saved_path = prompt_calls.iter().any(|c| match c {
+        RecordedCall::SendPrompt { context, .. } => context.as_deref().is_some_and(|ctx| ctx.contains("saved at ")),
+        _ => false,
+    });
+    assert!(
+        !saw_saved_path,
+        "archiving during harness setup must clear buffered share images so no late fallback PNG is written"
+    );
+
+    // Also verify archiving while a steer carrying an attached image is in flight
+    // clears its buffered share image so an untaken steer never re-queues or writes it.
+    let _ = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "archive", "thread": tid2, "archived": false }),
+        &mut log2,
+    );
+    fulcrum2.grant_visual(&tid2, "window", "0x1", "once");
+    let steer_out = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": tid2,
+            "text": "steer with image",
+            "shares": [{ "kind": "window", "scope": "once", "target": "0x1" }]
+        }),
+        &mut log2,
+    );
+    assert!(steer_out.reply.is_none(), "steer waits for harness reply");
+    let steer_id = handle2
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .expect("steer dispatched");
+    let _ = svc2.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid2 }), &mut log2);
+    handle2.push_event(HarnessEvent::SteerAnswered {
+        steer: steer_id,
+        taken: Err("declined".into()),
+    });
+    svc2.on_harness_readable(&mut log2);
+    finish_turn(&mut svc2, &handle2, &mut log2, &tid2, 1);
+    let after_calls = handle2.take_calls();
+    let saw_late_steer_file = after_calls.iter().any(|c| match c {
+        RecordedCall::SendPrompt { context, .. } => context.as_deref().is_some_and(|ctx| ctx.contains("saved at ")),
+        _ => false,
+    });
+    assert!(
+        !saw_late_steer_file,
+        "untaken steer after archive must not re-queue or write a fallback PNG"
+    );
+    svc2.shutdown(&mut log2).unwrap();
+}

@@ -429,6 +429,40 @@ impl TurnTracker {
         best.map(|(_, kind)| kind)
     }
 
+    pub(super) fn record_turn_share_fingerprint(&mut self, thread_id: &str, kind: &str, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let fp = bounded_share_fingerprint(trimmed);
+        let static_kind = static_share_kind(kind);
+        let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
+        if fps.len() >= 16 {
+            fps.remove(0);
+        }
+        fps.push((static_kind, fp));
+    }
+
+    pub(super) fn take_pending_image_share_audit(&mut self, thread_id: &str) -> Option<(&'static str, ShareAudit)> {
+        let key = self.share_audits.iter().find_map(|((tid, kind), queue)| {
+            (tid == thread_id && queue.front().is_some_and(|p| p.audit.mime.starts_with("image/")))
+                .then(|| (tid.clone(), kind.clone()))
+        })?;
+        let pending = self.share_audits.get_mut(&key)?.pop_front()?;
+        if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
+            self.share_audits.remove(&key);
+        }
+        Some((static_share_kind(&key.1), pending.audit))
+    }
+
+    pub(super) fn latest_desktop_context_for_thread(&self, thread_id: &str) -> Option<&DesktopContext> {
+        self.last_sent_desktop_context
+            .iter()
+            .filter(|((tid, _), _)| tid == thread_id)
+            .max_by_key(|(_, (seq, _))| *seq)
+            .map(|(_, (_, snap))| snap)
+    }
+
     pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<ShareAudit> {
         let key = (thread_id.to_string(), kind.to_string());
         let pending = self.share_audits.get_mut(&key)?.pop_front()?;

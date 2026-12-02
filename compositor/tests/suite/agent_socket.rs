@@ -1302,3 +1302,212 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
 
     drop(green_app);
 }
+
+#[test]
+fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_bounded_geometry() {
+    use crowbar_compositor::{CAPTURE_OUTLINE_INNER, FRAME_FOCUSED, InputSource};
+    use fulcrum_wire::protocol::{wayland::wl_surface, xdg_shell::xdg_surface};
+    const KEY_ENTER: u32 = 28;
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    // Open a window and a fullscreen-sized Agent drawer overlay right over it.
+    let (mut app, win) = open_colored_window(
+        &compositor,
+        "com.crowbaros.Editor",
+        "overlay-check.md",
+        (300, 200),
+        0xffff_3030,
+    );
+    // Also open a popped-out Agent window and confirm capturing it by ID returns not_found.
+    let mut agent_win_shell = compositor.shell();
+    let popped_agent = agent_win_shell
+        .open_toplevel("Agent", AGENT_APP_ID, (220, 160), 0xffaa_00ff)
+        .unwrap();
+    agent_win_shell.roundtrip().unwrap();
+    let popped_agent_id = format!("0x{:x}", popped_agent.surface);
+    let cap_agent_win = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-1","id":"{popped_agent_id}"}}"#
+    ));
+    assert!(
+        cap_agent_win.contains(r#""code":"not_found""#),
+        "popped-out Agent window must return not_found: {cap_agent_win}"
+    );
+
+    // Full-screen overlay drawer covers the entire output (including the window behind it).
+    let mut drawer_shell = compositor.shell();
+    drawer_shell.listen_to_keyboard().unwrap();
+    let _drawer = drawer_shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: AGENT_NAMESPACE,
+                size: (0, 0),
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                exclusive_zone: -1,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_1018,
+        )
+        .unwrap();
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    drawer_shell.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = extract_json_str(&snap, "id").to_string();
+
+    let human_key = || {
+        compositor.with(|state| {
+            state.handle_key_from(InputSource::Human, KEY_ENTER, true, 1);
+            state.handle_key_from(InputSource::Human, KEY_ENTER, false, 2);
+        });
+    };
+
+    // Token-bound one-shot grant: competing untokened or wrong-token capture cannot steal it.
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-tok","kind":"window","scope":"once","target":"{win_id}","token":"tok-1"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let stolen_none = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}"}}"#
+    ));
+    assert!(
+        stolen_none.contains(r#""code":"not_shared""#),
+        "untokened call must not steal token-bound once grant: {stolen_none}"
+    );
+    let stolen_wrong = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}","token":"tok-wrong"}}"#
+    ));
+    assert!(
+        stolen_wrong.contains(r#""code":"not_shared""#),
+        "wrong token must not steal token-bound once grant: {stolen_wrong}"
+    );
+    let matched = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}","token":"tok-1"}}"#
+    ));
+    assert!(
+        matched.contains(r#""reply":"capture""#),
+        "matching token must succeed: {matched}"
+    );
+    // Live frame MUST show the capture outline ABOVE the overlay drawer!
+    let live = compositor.with(|state| {
+        let out = state.outputs()[0].number;
+        state.render_output(out).unwrap()
+    });
+    assert!(
+        live.pixels.contains(&FRAME_FOCUSED),
+        "window capture outline must render above OVERLAY layers so the drawer cannot hide it"
+    );
+    assert!(
+        live.pixels.contains(&CAPTURE_OUTLINE_INNER),
+        "window capture outline must render its distinct inner highlight ring above OVERLAY layers"
+    );
+
+    // Capturing a window on another (hidden) workspace is refused with not_visible so no invisible take happens.
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-ws","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let hidden_ws = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
+    assert!(
+        hidden_ws.contains(r#""code":"not_visible""#),
+        "capturing a window on another workspace must return not_visible: {hidden_ws}"
+    );
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
+        r#"{"reply":"ok"}"#
+    );
+
+    // Oversized client window geometry (20000x10000) is bounded to 1920x960 BEFORE rendering.
+    app.request(
+        win.xdg_surface,
+        xdg_surface::Request::SetWindowGeometry {
+            x: 0,
+            y: 0,
+            width: 20_000,
+            height: 10_000,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    let huge_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
+    assert!(
+        huge_cap.contains(r#""reply":"capture""#),
+        "oversized window geometry capture must succeed cleanly: {huge_cap}"
+    );
+    let huge_png = decode_base64_for_test(extract_json_str(&huge_cap, "data_base64"));
+    let (hw, hh, _) = decode_png_rgba(&huge_png);
+    assert_eq!(
+        (hw, hh),
+        (1920, 960),
+        "oversized 20000x10000 window geometry must bound to 1920x960 before rendering"
+    );
+
+    // Fractional output scale (1.5x = 180) scales window capture cleanly and reports scale=180.
+    app.request(
+        win.xdg_surface,
+        xdg_surface::Request::SetWindowGeometry {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    compositor.with(|state| {
+        let out = state.outputs()[0].number;
+        state.set_output_scale(out, 180).unwrap();
+    });
+    let scaled_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
+    assert!(scaled_cap.contains(r#""scale":180"#), "{scaled_cap}");
+    let scaled_png = decode_base64_for_test(extract_json_str(&scaled_cap, "data_base64"));
+    let (sw, sh, _) = decode_png_rgba(&scaled_png);
+    assert_eq!(
+        (sw, sh),
+        (450, 300),
+        "300x200 window at 1.5x scale must capture at 450x300"
+    );
+
+    // Removing a pinned display auto-revokes its Display Allowance.
+    let extra_output = compositor.with(|state| state.add_output("EXT-1", (1280, 720), 60_000));
+    human_key();
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"grant_share","thread":"t-disp","kind":"display","scope":"allowance","target":"EXT-1"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let before_remove = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(before_remove.contains(r#""target":"EXT-1""#), "{before_remove}");
+    compositor.with(move |state| state.remove_output(extra_output));
+    let after_remove = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(
+        !after_remove.contains(r#""target":"EXT-1""#),
+        "unplugging pinned display must auto-revoke its Display Allowance: {after_remove}"
+    );
+}

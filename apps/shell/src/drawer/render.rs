@@ -111,6 +111,53 @@ fn control_id(action: &ThreadAction) -> String {
             ..
         } => "share-window-allowance".into(),
         ThreadAction::ClearVisualShare => "share-window-off".into(),
+        ThreadAction::RevokeVisualAllowance(VisualShareTarget::Window(id)) => {
+            format!("share-revoke:window:{id}")
+        }
+        ThreadAction::RevokeVisualAllowance(VisualShareTarget::Display(name)) => {
+            format!("share-revoke:display:{name}")
+        }
+    }
+}
+
+fn normalize_window_id(id: &str) -> String {
+    let trimmed = id.trim();
+    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
+        && let Ok(num) = u64::from_str_radix(hex, 16)
+    {
+        return format!("0x{num:x}");
+    }
+    trimmed.to_string()
+}
+
+/// Resolves a trusted target label for an inline visual Share card from the
+/// shell's own Fulcrum control snapshot, falling back to `None` (which lets
+/// `ShareRequest::prompt_copy_with_label` fall back to Lever's label).
+fn trusted_share_request_label(controller: &AgentRenderSnapshot, req: &agent::ShareRequest) -> Option<String> {
+    let target = req.target.as_deref()?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    match req.kind.as_str() {
+        "window" => {
+            let norm = normalize_window_id(target);
+            let w = controller
+                .shareable_windows
+                .iter()
+                .find(|w| normalize_window_id(&w.id) == norm)?;
+            let short = w.short_label();
+            if let Some(detail) = w.detail_label() {
+                Some(format!("{short} — {detail}"))
+            } else {
+                Some(short)
+            }
+        }
+        "display" => controller
+            .shareable_displays
+            .iter()
+            .find(|d| d.as_str() == target)
+            .cloned(),
+        _ => None,
     }
 }
 
@@ -578,6 +625,7 @@ impl AgentSurface {
 
     fn share_request_card(
         &self,
+        controller: &AgentRenderSnapshot,
         turn_state: &agent::TurnState,
         req: &agent::ShareRequest,
         hinted: bool,
@@ -643,13 +691,14 @@ impl AgentSurface {
                     .child(status),
             );
         }
+        let trusted_label = trusted_share_request_label(controller, req);
         card = card.child(header).child(
             div()
                 .w_full()
                 .text_size(px(style::UI))
                 .line_height(px(20.))
                 .text_color(rgb(p.text))
-                .child(req.prompt_copy()),
+                .child(req.prompt_copy_with_label(trusted_label.as_deref())),
         );
         if let Some(err) = req.error.as_deref() {
             card = card.child(
@@ -1611,8 +1660,17 @@ impl AgentSurface {
                     VisualShareTarget::Display(_) => "display",
                 };
                 let target_label = Self::visual_target_chip_label(controller, target);
+                let extra_allowances = if allowance {
+                    controller.visual_allowances.len().saturating_sub(1)
+                } else {
+                    0
+                };
                 let suffix = if allowance { "Allowed" } else { "Once" };
-                let chip_label = format!("{target_label}  ·  {suffix}");
+                let chip_label = if extra_allowances > 0 {
+                    format!("{target_label} +{extra_allowances}  ·  {suffix}")
+                } else {
+                    format!("{target_label}  ·  {suffix}")
+                };
                 Some(
                     div()
                         .flex_none()
@@ -1933,18 +1991,23 @@ impl AgentSurface {
                     cx,
                 ));
         } else {
+            let empty_msg = if controller.shareable_windows.is_empty() && controller.shareable_displays.is_empty() {
+                "No windows or displays available to capture."
+            } else {
+                "Pick a window or display below to share."
+            };
             panel = panel.child(
                 div()
                     .px(px(8.))
                     .py(px(6.))
                     .text_size(px(style::SMALL))
                     .text_color(rgb(p.muted))
-                    .child("No windows or displays available to capture."),
+                    .child(empty_msg),
             );
         }
 
         if !controller.shareable_windows.is_empty() || !controller.shareable_displays.is_empty() {
-            let mut list = div()
+            let list_section = div()
                 .mx(px(2.))
                 .mt(px(3.))
                 .pt(px(5.))
@@ -1963,18 +2026,31 @@ impl AgentSurface {
                         .child("Switch target"),
                 );
 
+            let mut scroll_rows = div()
+                .id("share-target-list")
+                .max_h(px(220.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(1.));
+
             for (idx, w) in controller.shareable_windows.iter().enumerate() {
                 let target = VisualShareTarget::Window(w.id.clone());
                 let is_selected = selected.as_ref() == Some(&target);
+                let is_allowed = controller.visual_allowances.contains(&target);
                 let is_active = controller.active_window_id.as_deref() == Some(w.id.as_str());
-                let action_click = ThreadAction::SelectVisualTarget(target);
+                let action_click = ThreadAction::SelectVisualTarget(target.clone());
                 let action_enter = action_click.clone();
                 let control = control_id(&action_click);
                 let row_id = SharedString::from(format!("share-target-win-{idx}"));
+                let revoke_id = SharedString::from(format!("share-target-win-revoke-{idx}"));
+                let revoke_action_click = ThreadAction::RevokeVisualAllowance(target.clone());
+                let revoke_action_enter = revoke_action_click.clone();
+                let revoke_control = control_id(&revoke_action_click);
                 let short = w.short_label();
                 let detail = w.detail_label();
                 let ws_badge = format!("W{}", w.workspace);
-                list = list.child(
+                scroll_rows = scroll_rows.child(
                     div()
                         .id(row_id)
                         .relative()
@@ -2002,14 +2078,14 @@ impl AgentSurface {
                                 .gap(px(6.))
                                 .child(div().flex_none().child(icon(
                                     "application",
-                                    if is_selected { p.accent } else { p.muted },
+                                    if is_selected || is_allowed { p.accent } else { p.muted },
                                     13.,
                                 )))
                                 .child(
                                     div()
                                         .flex_none()
                                         .text_size(px(style::SMALL))
-                                        .font_weight(if is_selected {
+                                        .font_weight(if is_selected || is_allowed {
                                             FontWeight::SEMIBOLD
                                         } else {
                                             FontWeight::MEDIUM
@@ -2036,7 +2112,37 @@ impl AgentSurface {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .when(is_active, |row| {
+                                .when(is_allowed, |row| {
+                                    row.child(
+                                        div()
+                                            .text_size(px(style::META))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.accent))
+                                            .child("Allowed"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(revoke_id.clone())
+                                            .relative()
+                                            .tab_index(0)
+                                            .px(px(3.))
+                                            .py(px(2.))
+                                            .rounded(px(style::RADIUS_S))
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.75))
+                                            .child(icon("close", p.muted, 11.))
+                                            .child(tracked(&self.frame, revoke_control.clone(), false))
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                cx.stop_propagation();
+                                                this.action(revoke_action_click.clone(), w, cx);
+                                            }))
+                                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                                cx.stop_propagation();
+                                                this.action(revoke_action_enter.clone(), w, cx);
+                                            })),
+                                    )
+                                })
+                                .when(is_active && !is_allowed, |row| {
                                     row.child(
                                         div()
                                             .text_size(px(style::META))
@@ -2067,12 +2173,17 @@ impl AgentSurface {
             for (idx, display) in controller.shareable_displays.iter().enumerate() {
                 let target = VisualShareTarget::Display(display.clone());
                 let is_selected = selected.as_ref() == Some(&target);
-                let action_click = ThreadAction::SelectVisualTarget(target);
+                let is_allowed = controller.visual_allowances.contains(&target);
+                let action_click = ThreadAction::SelectVisualTarget(target.clone());
                 let action_enter = action_click.clone();
                 let control = control_id(&action_click);
                 let row_id = SharedString::from(format!("share-target-disp-{idx}"));
+                let revoke_id = SharedString::from(format!("share-target-disp-revoke-{idx}"));
+                let revoke_action_click = ThreadAction::RevokeVisualAllowance(target);
+                let revoke_action_enter = revoke_action_click.clone();
+                let revoke_control = control_id(&revoke_action_click);
                 let name = display.clone();
-                list = list.child(
+                scroll_rows = scroll_rows.child(
                     div()
                         .id(row_id)
                         .relative()
@@ -2100,13 +2211,13 @@ impl AgentSurface {
                                 .gap(px(6.))
                                 .child(div().flex_none().child(icon(
                                     "display",
-                                    if is_selected { p.accent } else { p.muted },
+                                    if is_selected || is_allowed { p.accent } else { p.muted },
                                     13.,
                                 )))
                                 .child(
                                     div()
                                         .text_size(px(style::SMALL))
-                                        .font_weight(if is_selected {
+                                        .font_weight(if is_selected || is_allowed {
                                             FontWeight::SEMIBOLD
                                         } else {
                                             FontWeight::MEDIUM
@@ -2121,7 +2232,44 @@ impl AgentSurface {
                                         .child("Whole display"),
                                 ),
                         )
-                        .when(is_selected, |row| row.child(icon("check", p.accent, 13.)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .when(is_allowed, |row| {
+                                    row.child(
+                                        div()
+                                            .text_size(px(style::META))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.accent))
+                                            .child("Allowed"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(revoke_id.clone())
+                                            .relative()
+                                            .tab_index(0)
+                                            .px(px(3.))
+                                            .py(px(2.))
+                                            .rounded(px(style::RADIUS_S))
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.75))
+                                            .child(icon("close", p.muted, 11.))
+                                            .child(tracked(&self.frame, revoke_control.clone(), false))
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                cx.stop_propagation();
+                                                this.action(revoke_action_click.clone(), w, cx);
+                                            }))
+                                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                                cx.stop_propagation();
+                                                this.action(revoke_action_enter.clone(), w, cx);
+                                            })),
+                                    )
+                                })
+                                .when(is_selected, |row| row.child(icon("check", p.accent, 13.))),
+                        )
                         .child(tracked(&self.frame, control, false))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.action(action_click.clone(), w, cx);
@@ -2133,7 +2281,7 @@ impl AgentSurface {
                 );
             }
 
-            panel = panel.child(list);
+            panel = panel.child(list_section.child(scroll_rows));
         }
 
         panel.child(
@@ -4676,11 +4824,11 @@ impl AgentSurface {
         let share_waits =
             |req: &agent::ShareRequest| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting;
         for req in turn.share_requests.iter().filter(|req| !share_waits(req)) {
-            turn_col = turn_col.child(self.share_request_card(&turn.state, req, false, p, cx));
+            turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, false, p, cx));
         }
         for req in turn.share_requests.iter().filter(|req| share_waits(req)) {
             let hinted = first_waiting == Some(req.id.as_str());
-            turn_col = turn_col.child(self.share_request_card(&turn.state, req, hinted, p, cx));
+            turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, hinted, p, cx));
         }
         let ended = match &turn.state {
             agent::TurnState::Stopped if acts.is_none() => Some("Stopped."),

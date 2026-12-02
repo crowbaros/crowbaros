@@ -65,7 +65,7 @@ mod xdg;
 mod xdg_foreign;
 
 pub use output::{OUTPUT_VERSION, Output};
-pub use scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
+pub use scene::{CAPTURE_OUTLINE_INNER, FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 pub use seat::{REPEAT, SEAT_VERSION};
 pub use shares::InputSource;
 pub use shm::MAX_POOL_SIZE;

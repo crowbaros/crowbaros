@@ -243,16 +243,25 @@ impl AgentState {
     /// Active visual (`window` or `display`) Allowance held by `thread` in Fulcrum, if any.
     /// Returns `(kind, target)`.
     pub fn visual_allowance(&self, thread: &str) -> Option<(String, String)> {
-        self.active_allowances.iter().find_map(|a| {
-            if a.thread == thread
-                && matches!(a.kind.as_str(), "window" | "display")
-                && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
-            {
-                Some((a.kind.clone(), target.to_string()))
-            } else {
-                None
-            }
-        })
+        self.visual_allowances(thread).into_iter().next()
+    }
+
+    /// All active visual (`window` or `display`) Allowances held by `thread` in Fulcrum.
+    /// Returns `(kind, target)` pairs in Fulcrum's stable order.
+    pub fn visual_allowances(&self, thread: &str) -> Vec<(String, String)> {
+        self.active_allowances
+            .iter()
+            .filter_map(|a| {
+                if a.thread == thread
+                    && matches!(a.kind.as_str(), "window" | "display")
+                    && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
+                {
+                    Some((a.kind.clone(), target.to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     /// Whether any thread currently holds a live Allowance in Fulcrum.

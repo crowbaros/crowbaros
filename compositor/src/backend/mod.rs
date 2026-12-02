@@ -46,17 +46,11 @@ pub trait Backend {
         Err("this backend shows each output in one mode".into())
     }
 
-    /// Renders an offscreen window capture using this backend's GPU renderer
-    /// when available, so dma-buf surfaces capture cleanly. Returns `None` to
-    /// fall back to the CPU renderer.
-    fn capture_window_gpu(&mut self, _state: &State, _surface: u64) -> Option<crate::image::Image> {
-        None
-    }
-
-    /// Renders an offscreen display capture using this backend's GPU renderer
-    /// when available, so dma-buf surfaces capture cleanly. Returns `None` to
-    /// fall back to the CPU renderer.
-    fn capture_display_gpu(&mut self, _state: &State, _output: u64) -> Option<crate::image::Image> {
+    /// Renders an offscreen capture scene using this backend's GPU renderer
+    /// when available, so dma-buf surfaces capture cleanly. Returns `None` if
+    /// no GPU renderer is active or rendering fails.
+    #[doc(hidden)]
+    fn capture_scene_gpu(&mut self, _state: &State, _scene: &crate::scene::Scene) -> Option<crate::image::Image> {
         None
     }
 }

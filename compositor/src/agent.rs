@@ -22,6 +22,11 @@ pub const AGENT_APP_ID: &str = "com.crowbaros.Agent";
 /// window.
 pub const MARK_NAMESPACE: &str = "crowbaros-mark";
 
+/// The namespace (and prefix) of any ask-card layer surface omitted from visual
+/// captures alongside the Agent's surface and mark overlay (ADR 0044).
+pub const ASK_NAMESPACE: &str = "crowbaros-ask";
+pub const ASK_NAMESPACE_PREFIX: &str = "crowbaros-ask-";
+
 /// What the compositor keeps for the Agent's surface. None of it is the
 /// surface's own state, which is the shell's.
 #[derive(Debug, Default)]

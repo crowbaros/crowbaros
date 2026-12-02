@@ -1156,6 +1156,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         kind: "clipboard".into(),
         target: None,
         scope: "allowance".into(),
+        token: None,
     })));
     assert_eq!(
         ctrl.current_clipboard_share(),
@@ -1806,6 +1807,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
         kind: "display".into(),
         target: Some("Virtual-1".into()),
         scope: "allowance".into(),
+        token: None,
     })));
     assert_eq!(
         ctrl.current_visual_share(),
@@ -1949,8 +1951,144 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             && g.kind == "display"
             && g.target.as_deref() == Some("Virtual-1")
             && g.scope == "once"
+            && g.token.as_deref() == Some("sh-disp")
             && thread == "t-cap"
             && request == "sh-disp"
             && answer == "once"
+    )));
+}
+
+#[test]
+fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_gap() {
+    use super::controller::{ClipboardShareMode, ShareScope, VisualShareMode, VisualShareTarget};
+    use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
+
+    let make_client = |id: &str, class: &str, title: &str, ws: i32| Client {
+        address: id.into(),
+        class: class.into(),
+        title: title.into(),
+        workspace: Workspace { id: ws },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+    };
+    let editor_w1 = make_client("0x2", "com.crowbaros.Editor", "notes.md", 1);
+    let term_w1 = make_client("0x3", "com.crowbaros.Terminal", "shell", 1);
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+
+    // Workspace 1 has Editor active.
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor_w1.clone(), term_w1.clone()],
+            active: editor_w1.clone(),
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+    assert_eq!(
+        ctrl.default_visual_target(),
+        Some(VisualShareTarget::Window("0x2".into()))
+    );
+
+    // Switching to empty workspace 2 while drawer keeps keyboard focus (`active: default`)
+    // MUST NOT default to stale window `0x2` on workspace 1 or silently fall back to display `Virtual-1`.
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 2,
+            clients: vec![editor_w1.clone(), term_w1.clone()],
+            active: Client::default(),
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+    assert_eq!(
+        ctrl.default_visual_target(),
+        None,
+        "empty workspace must require explicit target selection rather than stale window or whole display"
+    );
+
+    // Back on workspace 1: start a new thread with Clipboard Allowance + Window Allowance.
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor_w1, term_w1],
+            active: Client::default(),
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
+        ClipboardShareMode::Allowance,
+    )));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickVisualShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Allowance,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("start with allowances".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+
+    // Immediately after Sent (before BindShare/SharesChanged finishes), both allowances
+    // stay visible (no Off flicker) and can be revoked immediately!
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-multi".into(),
+        turn: 1,
+    });
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
+    assert_eq!(
+        ctrl.current_visual_share(),
+        VisualShareMode::Allowance(VisualShareTarget::Window("0x2".into()))
+    );
+    let early_revoke = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ClearClipboardShare));
+    assert!(early_revoke.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-multi" && kind.as_deref() == Some("clipboard") && target.is_none()
+    )));
+
+    // Fulcrum reports TWO active visual allowances on `t-multi` (e.g. composer pin `0x2` + card grant `0x3`).
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![
+        ShareAllowance {
+            thread: "t-multi".into(),
+            kind: "window".into(),
+            target: Some("0x2".into()),
+        },
+        ShareAllowance {
+            thread: "t-multi".into(),
+            kind: "window".into(),
+            target: Some("0x3".into()),
+        },
+    ]));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(
+        snap.visual_allowances,
+        vec![
+            VisualShareTarget::Window("0x2".into()),
+            VisualShareTarget::Window("0x3".into()),
+        ],
+        "render snapshot must expose every active visual allowance on the thread"
+    );
+
+    // Revoking ONLY `0x3` leaves `0x2` untouched and emits RevokeShare for `0x3` alone.
+    let single_revoke = ctrl.handle_intent(AgentIntent::Action(ThreadAction::RevokeVisualAllowance(
+        VisualShareTarget::Window("0x3".into()),
+    )));
+    assert_eq!(
+        single_revoke
+            .iter()
+            .filter(|e| matches!(e, AgentEffect::RevokeShare { .. }))
+            .count(),
+        1
+    );
+    assert!(single_revoke.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target }
+            if thread == "t-multi" && kind.as_deref() == Some("window") && target.as_deref() == Some("0x3")
     )));
 }

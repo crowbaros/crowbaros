@@ -1083,16 +1083,9 @@ impl Backend for Tty {
         Ok(())
     }
 
-    fn capture_window_gpu(&mut self, state: &State, surface: u64) -> Option<crate::image::Image> {
+    fn capture_scene_gpu(&mut self, state: &State, scene: &crate::scene::Scene) -> Option<crate::image::Image> {
         let gpu = self.gpu.as_mut()?;
-        let (scene, _) = state.window_capture_scene(surface)?;
-        gpu.renderer.draw_to_image(state, &scene).ok()
-    }
-
-    fn capture_display_gpu(&mut self, state: &State, output: u64) -> Option<crate::image::Image> {
-        let gpu = self.gpu.as_mut()?;
-        let scene = state.display_capture_scene(output)?;
-        gpu.renderer.draw_to_image(state, &scene).ok()
+        gpu.renderer.draw_to_image(state, scene).ok()
     }
 
     fn ready(&mut self, state: &mut State, source: u64) {
