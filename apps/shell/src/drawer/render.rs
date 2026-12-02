@@ -392,7 +392,8 @@ impl AgentSurface {
         div()
             .id(SharedString::from(control.clone()))
             .relative()
-            .flex_none()
+            .max_w_full()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(4.))
@@ -404,7 +405,7 @@ impl AgentSurface {
             .text_color(rgb(color))
             .cursor_pointer()
             .hover(move |s| s.text_color(rgb(p.text)))
-            .child(div().flex_none().child(label))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label))
             .child(
                 div()
                     .flex_none()
@@ -741,7 +742,7 @@ impl AgentSurface {
             );
         }
         if waiting {
-            let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
+            let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(4.));
             for (i, (answer_key, label)) in choices.iter().enumerate() {
                 let id = format!("share-answer:{}:{answer_key}", req.id);
                 let primary = i == 0;
@@ -758,12 +759,12 @@ impl AgentSurface {
                         .flex_none()
                         .tab_index(0)
                         .h(px(30.))
-                        .px(px(if ghost { 8. } else { 10. }))
+                        .px(px(if ghost { 6. } else { 8. }))
                         .rounded(px(style::RADIUS_S))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .gap(px(5.))
+                        .gap(px(4.))
                         .text_size(px(style::SMALL))
                         .font_weight(if ghost {
                             FontWeight::MEDIUM
@@ -1866,14 +1867,14 @@ impl AgentSurface {
                 })
                 .when(!live, |d| d.opacity(0.5))
                 .focus(move |s| s.border_color(rgb(p.focus)))
-                .child(icon(icon_name, icon_color, 15.))
+                .child(icon(icon_name, icon_color, 14.))
                 .when(allowed && !open, |d| {
                     d.child(
                         div()
                             .absolute()
-                            .top(px(4.))
-                            .right(px(4.))
-                            .size(px(5.))
+                            .top(px(2.))
+                            .right(px(2.))
+                            .size(px(4.5))
                             .rounded_full()
                             .bg(rgb(ink)),
                     )
