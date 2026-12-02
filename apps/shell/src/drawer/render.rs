@@ -1956,27 +1956,8 @@ impl AgentSurface {
 
     /// Footer key hint bar shared by both Share popovers, with clear weight and
     /// colour separation between keycaps and actions.
-    fn share_menu_footer(action_verb: &'static str, p: Palette) -> Div {
-        let hint = |key: &'static str, verb: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .child(
-                    div()
-                        .px(px(4.))
-                        .py(px(1.))
-                        .rounded(px(4.))
-                        .bg(rgb(style::mix(p.elevated(), p.line, 0.35)))
-                        .font_family("IBM Plex Mono")
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.text))
-                        .child(key),
-                )
-                .child(div().text_size(px(style::META)).text_color(rgb(p.muted)).child(verb))
-        };
-        div()
+    fn share_menu_footer(hints: &[(&'static str, &'static str)], p: Palette) -> Div {
+        let mut bar = div()
             .mx(px(2.))
             .mt(px(4.))
             .px(px(6.))
@@ -1986,10 +1967,31 @@ impl AgentSurface {
             .border_color(rgb(style::hairline(p)))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .child(hint("↑↓", "move"))
-            .child(hint("Enter", action_verb))
-            .child(hint("Esc", "close"))
+            .flex_wrap()
+            .gap_x(px(10.))
+            .gap_y(px(4.));
+        for &(key, verb) in hints {
+            bar = bar.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .px(px(4.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(rgb(style::mix(p.elevated(), p.line, 0.35)))
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text))
+                            .child(key),
+                    )
+                    .child(div().text_size(px(style::META)).text_color(rgb(p.muted)).child(verb)),
+            );
+        }
+        bar
     }
 
     /// Compact 2-choice popover opened by the composer's Clipboard Share control.
@@ -1997,6 +1999,7 @@ impl AgentSurface {
         let ink = style::accent_ink(p);
         let highlighted = self.share_menu_row.min(1);
         let active_mode = controller.clipboard_share;
+        let border = style::mix(p.line, p.text, if p.is_dark() { 0.16 } else { 0.14 });
 
         let row = |idx: usize,
                    id: &'static str,
@@ -2006,24 +2009,9 @@ impl AgentSurface {
                    cx: &mut Context<Self>| {
             let is_highlighted = highlighted == idx;
             let is_active = active_mode == mode;
-            let is_allowance = mode == ClipboardShareMode::Allowance;
             let action_click = ThreadAction::PickClipboardShare(mode);
             let action_enter = ThreadAction::PickClipboardShare(mode);
             let control = control_id(&action_click);
-            let marker = if is_allowance {
-                div()
-                    .flex_none()
-                    .size(px(7.))
-                    .rounded_full()
-                    .bg(rgb(if is_active || is_highlighted { ink } else { p.muted }))
-            } else {
-                div()
-                    .flex_none()
-                    .size(px(8.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(if is_active || is_highlighted { ink } else { p.muted }))
-            };
 
             div()
                 .id(id)
@@ -2061,15 +2049,10 @@ impl AgentSurface {
                                     transparent_black()
                                 }),
                         )
-                        .child(marker)
                         .child(
                             div()
                                 .text_size(px(style::UI))
-                                .font_weight(if is_active || is_highlighted {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.text))
                                 .child(label),
                         ),
@@ -2099,7 +2082,7 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_L))
             .bg(rgb(p.elevated()))
             .border_1()
-            .border_color(rgb(p.line))
+            .border_color(rgb(border))
             .shadow(style::popover_shadow(p))
             .flex()
             .flex_col()
@@ -2108,38 +2091,50 @@ impl AgentSurface {
                 div()
                     .px(px(8.))
                     .pt(px(3.))
-                    .pb(px(4.))
+                    .pb(px(5.))
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(style::UI))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text))
+                                    .child("Share clipboard"),
+                            )
+                            .when(active_mode != ClipboardShareMode::Off, |h| {
+                                h.child(
+                                    div()
+                                        .id("share-clipboard-menu-stop")
+                                        .relative()
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(style::RADIUS_S))
+                                        .cursor_pointer()
+                                        .text_size(px(style::META))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.muted))
+                                        .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(style::hover_fill(p))))
+                                        .child("Stop sharing")
+                                        .child(tracked(&self.frame, "share-clipboard-off".into(), false))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.action(ThreadAction::ClearClipboardShare, w, cx);
+                                        })),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .text_size(px(style::META))
-                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.muted))
-                            .child("Share clipboard"),
-                    )
-                    .when(active_mode != ClipboardShareMode::Off, |h| {
-                        h.child(
-                            div()
-                                .id("share-clipboard-menu-stop")
-                                .relative()
-                                .px(px(6.))
-                                .py(px(2.))
-                                .rounded(px(style::RADIUS_S))
-                                .cursor_pointer()
-                                .text_size(px(style::META))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.muted))
-                                .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(style::hover_fill(p))))
-                                .child("Stop sharing")
-                                .child(tracked(&self.frame, "share-clipboard-off".into(), false))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.action(ThreadAction::ClearClipboardShare, w, cx);
-                                })),
-                        )
-                    }),
+                            .child("Includes your clipboard and highlighted selection"),
+                    ),
             )
             .child(row(
                 0,
@@ -2152,12 +2147,35 @@ impl AgentSurface {
             .child(row(
                 1,
                 "share-menu-allowance",
-                "Allow for this thread",
+                "Allow in thread",
                 "Until switched off",
                 ClipboardShareMode::Allowance,
                 cx,
             ))
-            .child(Self::share_menu_footer("pick", p))
+            .child(Self::share_menu_footer(
+                &[("↑↓", "move"), ("Enter", "pick"), ("Esc", "close")],
+                p,
+            ))
+    }
+
+    /// Targets currently requested by a waiting inline Share card in this thread.
+    fn waiting_visual_request_targets(controller: &AgentRenderSnapshot) -> Vec<VisualShareTarget> {
+        let mut out = Vec::new();
+        for turn in &controller.state.turns {
+            for req in &turn.share_requests {
+                if agent::share_request_view(&turn.state, req) != agent::RequestView::Waiting {
+                    continue;
+                }
+                if let Some(target) = req.target.as_deref() {
+                    match req.kind.as_str() {
+                        "window" => out.push(VisualShareTarget::Window(normalize_window_id(target))),
+                        "display" => out.push(VisualShareTarget::Display(target.to_string())),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Unified single-list Window & Display Share popover: every capturable target
@@ -2165,17 +2183,18 @@ impl AgentSurface {
     /// `Allowed ×`), with off-workspace windows clearly separated and explained.
     fn visual_share_menu_panel(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Div {
         let ink = style::accent_ink(p);
-        let capturable_count = controller
-            .shareable_windows
-            .iter()
-            .filter(|w| w.workspace == controller.active_workspace)
-            .count()
-            + controller.shareable_displays.len();
+        let border = style::mix(p.line, p.text, if p.is_dark() { 0.16 } else { 0.14 });
+        let capturable_targets = Self::visual_share_capturable_targets(controller);
+        let capturable_count = capturable_targets.len();
         let highlighted = if capturable_count == 0 {
             usize::MAX
         } else {
             self.share_menu_row.min(capturable_count - 1)
         };
+        let highlighted_is_allowed = capturable_targets
+            .get(highlighted)
+            .is_some_and(|t| controller.visual_allowances.contains(t));
+        let requested_targets = Self::waiting_visual_request_targets(controller);
 
         let active_windows: Vec<_> = controller
             .shareable_windows
@@ -2194,7 +2213,7 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_L))
             .bg(rgb(p.elevated()))
             .border_1()
-            .border_color(rgb(p.line))
+            .border_color(rgb(border))
             .shadow(style::popover_shadow(p))
             .flex()
             .flex_col()
@@ -2204,9 +2223,9 @@ impl AgentSurface {
                     .px(px(8.))
                     .pt(px(3.))
                     .pb(px(4.))
-                    .text_size(px(style::META))
+                    .text_size(px(style::UI))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
+                    .text_color(rgb(p.text))
                     .child("Share window or display"),
             );
 
@@ -2219,7 +2238,7 @@ impl AgentSurface {
                     .text_color(rgb(p.muted))
                     .child("No windows or displays available to capture."),
             );
-            return panel.child(Self::share_menu_footer("share", p));
+            return panel.child(Self::share_menu_footer(&[("Esc", "close")], p));
         }
 
         let mut scroll_rows = div()
@@ -2240,6 +2259,7 @@ impl AgentSurface {
                                     target: VisualShareTarget,
                                     is_allowed: bool,
                                     is_once: bool,
+                                    is_requested: bool,
                                     is_highlighted: bool,
                                     cx: &mut Context<Self>| {
             let select_click = ThreadAction::SelectVisualTarget(target.clone());
@@ -2310,14 +2330,14 @@ impl AgentSurface {
                         )
                         .child(div().flex_none().child(icon(
                             kind_icon,
-                            if is_allowed || is_once { ink } else { p.muted },
+                            if is_allowed { ink } else { p.muted },
                             14.,
                         )))
                         .child(
                             div()
                                 .flex_none()
                                 .text_size(px(style::SMALL))
-                                .font_weight(if is_allowed || is_highlighted {
+                                .font_weight(if is_allowed {
                                     FontWeight::SEMIBOLD
                                 } else {
                                     FontWeight::MEDIUM
@@ -2335,6 +2355,20 @@ impl AgentSurface {
                                     .text_size(px(style::SMALL))
                                     .text_color(rgb(p.muted))
                                     .child(detail),
+                            )
+                        })
+                        .when(is_requested && !is_allowed, |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(rgb(style::mix(p.elevated(), p.warning(), 0.16)))
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.warning()))
+                                    .child("Requested"),
                             )
                         }),
                 )
@@ -2366,7 +2400,7 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-revoke")))
                                         .relative()
                                         .tab_index(0)
-                                        .size(px(24.))
+                                        .size(px(style::CONTROL))
                                         .rounded(px(style::RADIUS_S))
                                         .flex()
                                         .items_center()
@@ -2401,23 +2435,18 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-upgrade-allow")))
                                         .relative()
                                         .tab_index(0)
-                                        .h(px(22.))
-                                        .px(px(7.))
+                                        .h(px(24.))
+                                        .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
-                                        .bg(rgb(style::mix(
-                                            p.elevated(),
-                                            ink,
-                                            if p.is_dark() { 0.16 } else { 0.10 },
-                                        )))
                                         .border_1()
-                                        .border_color(rgb(style::mix(p.elevated(), ink, 0.35)))
+                                        .border_color(rgb(p.line))
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
                                         .text_size(px(style::META))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(ink))
-                                        .hover(|s| s.opacity(0.88))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text))
+                                        .hover(move |s| s.bg(rgb(p.surface)))
                                         .child("Allow")
                                         .child(tracked(&self.frame, allow_control.clone(), false))
                                         .on_click(cx.listener(move |this, _, w, cx| {
@@ -2430,7 +2459,7 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-clear-once")))
                                         .relative()
                                         .tab_index(0)
-                                        .size(px(24.))
+                                        .size(px(style::CONTROL))
                                         .rounded(px(style::RADIUS_S))
                                         .flex()
                                         .items_center()
@@ -2452,18 +2481,23 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-once-{nav_idx}")))
                                         .relative()
                                         .tab_index(0)
-                                        .h(px(22.))
-                                        .px(px(7.))
+                                        .h(px(24.))
+                                        .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
+                                        .bg(rgb(style::mix(
+                                            p.elevated(),
+                                            ink,
+                                            if p.is_dark() { 0.16 } else { 0.10 },
+                                        )))
                                         .border_1()
-                                        .border_color(rgb(p.line))
+                                        .border_color(rgb(style::mix(p.elevated(), ink, 0.38)))
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
                                         .text_size(px(style::META))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.text))
-                                        .hover(move |s| s.bg(rgb(p.surface)))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(ink))
+                                        .hover(|s| s.opacity(0.88))
                                         .focus(move |s| s.border_color(rgb(p.focus)))
                                         .child("Once")
                                         .child(tracked(&self.frame, once_control.clone(), false))
@@ -2481,23 +2515,18 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-allow-{nav_idx}")))
                                         .relative()
                                         .tab_index(0)
-                                        .h(px(22.))
-                                        .px(px(7.))
+                                        .h(px(24.))
+                                        .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
-                                        .bg(rgb(style::mix(
-                                            p.elevated(),
-                                            ink,
-                                            if p.is_dark() { 0.16 } else { 0.10 },
-                                        )))
                                         .border_1()
-                                        .border_color(rgb(style::mix(p.elevated(), ink, 0.35)))
+                                        .border_color(rgb(p.line))
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
                                         .text_size(px(style::META))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(ink))
-                                        .hover(|s| s.opacity(0.88))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text))
+                                        .hover(move |s| s.bg(rgb(p.surface)))
                                         .focus(move |s| s.border_color(rgb(p.focus)))
                                         .child("Allow")
                                         .child(tracked(&self.frame, allow_control.clone(), false))
@@ -2535,6 +2564,8 @@ impl AgentSurface {
                 let is_allowed = controller.visual_allowances.contains(&target);
                 let is_once = matches!(&controller.visual_share, VisualShareMode::Once(t) if *t == target);
                 let is_active = controller.active_window_id.as_deref() == Some(w.id.as_str());
+                let norm_target = VisualShareTarget::Window(normalize_window_id(&w.id));
+                let is_requested = requested_targets.contains(&norm_target);
                 let is_highlighted = highlighted == nav_idx;
                 let detail = match (w.detail_label(), is_active && !is_allowed && !is_once) {
                     (Some(d), true) => Some(format!("{d} · Active")),
@@ -2551,6 +2582,7 @@ impl AgentSurface {
                     target,
                     is_allowed,
                     is_once,
+                    is_requested,
                     is_highlighted,
                     cx,
                 );
@@ -2582,6 +2614,7 @@ impl AgentSurface {
                 let target = VisualShareTarget::Display(display.clone());
                 let is_allowed = controller.visual_allowances.contains(&target);
                 let is_once = matches!(&controller.visual_share, VisualShareMode::Once(t) if *t == target);
+                let is_requested = requested_targets.contains(&target);
                 let is_highlighted = highlighted == nav_idx;
                 let row = build_capturable_row(
                     nav_idx,
@@ -2592,6 +2625,7 @@ impl AgentSurface {
                     target,
                     is_allowed,
                     is_once,
+                    is_requested,
                     is_highlighted,
                     cx,
                 );
@@ -2615,23 +2649,10 @@ impl AgentSurface {
                     div()
                         .px(px(6.))
                         .pb(px(2.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(style::META))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.muted))
-                                .child("Other workspaces"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(style::META))
-                                .text_color(rgb(p.muted))
-                                .child("Switch workspace to share"),
-                        ),
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted))
+                        .child("Other workspaces"),
                 );
             for (idx, w) in other_windows.iter().enumerate() {
                 let short = w.short_label();
@@ -2642,7 +2663,7 @@ impl AgentSurface {
                         .w_full()
                         .pl(px(15.))
                         .pr(px(8.))
-                        .py(px(5.))
+                        .py(px(4.))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -2685,11 +2706,32 @@ impl AgentSurface {
                         ),
                 );
             }
+            section = section.child(
+                div()
+                    .pl(px(15.))
+                    .pr(px(8.))
+                    .pt(px(2.))
+                    .pb(px(1.))
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child("Switch to that workspace to share its windows."),
+            );
             scroll_rows = scroll_rows.child(section);
         }
 
+        let footer_hints: &[(&str, &str)] = if highlighted_is_allowed {
+            &[("↑↓", "move"), ("Enter", "revoke"), ("Esc", "close")]
+        } else {
+            &[
+                ("↑↓", "move"),
+                ("Enter", "once"),
+                ("Shift+Enter", "allow"),
+                ("Esc", "close"),
+            ]
+        };
+
         panel = panel.child(scroll_rows);
-        panel.child(Self::share_menu_footer("share", p))
+        panel.child(Self::share_menu_footer(footer_hints, p))
     }
 
     /// The picker over the message box: the providers, the Models of the one
@@ -5417,11 +5459,13 @@ impl AgentSurface {
                         .rounded(px(style::RADIUS_L))
                         .bg(rgb(field_fill(p)))
                         .border_1()
-                        .border_color(rgb(if focused && self.reachable && !state.waiting() {
-                            style::mix(p.line, p.focus, 0.55)
-                        } else {
-                            p.line
-                        }))
+                        .border_color(rgb(
+                            if focused && self.reachable && !state.waiting() && !self.picker_open && controller.share_menu.is_none() {
+                                style::mix(p.line, p.focus, 0.55)
+                            } else {
+                                p.line
+                            },
+                        ))
                         .flex()
                         .flex_col()
                         .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
@@ -5473,8 +5517,8 @@ impl AgentSurface {
         true
     }
 
-    /// Activates the highlighted row in the open Share popover (`Enter` / `Tab`).
-    fn activate_share_menu_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Activates the highlighted row in the open Share popover (`Enter` / `Shift+Enter`).
+    fn activate_share_menu_row(&mut self, allow: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.picker_open {
             return false;
         }
@@ -5497,7 +5541,7 @@ impl AgentSurface {
                     } else {
                         ThreadAction::PickVisualShare {
                             target: target.clone(),
-                            scope: ShareScope::Once,
+                            scope: if allow { ShareScope::Allowance } else { ShareScope::Once },
                         }
                     };
                     self.action(action, window, cx);
@@ -5992,6 +6036,7 @@ impl Render for AgentSurface {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
+                            .when(controller.share_menu.is_some() && !self.picker_open, |d| d.opacity(0.62))
                             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
                             .child(body),
                     )
@@ -6137,7 +6182,7 @@ impl Render for AgentSurface {
                 this.dispatch_intent(AgentIntent::StepProvider(1), w, cx);
             }))
             .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
-                if !this.activate_share_menu_row(w, cx) {
+                if !this.activate_share_menu_row(false, w, cx) {
                     this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
                 }
             }))
@@ -6228,6 +6273,15 @@ impl Render for AgentSurface {
                     return;
                 }
                 if key == "enter"
+                    && event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform
+                    && !event.is_held
+                    && this.activate_share_menu_row(true, w, cx)
+                {
+                    cx.stop_propagation();
+                } else if key == "enter"
                     && should_take_composer_enter(
                         false,
                         &event.keystroke.modifiers,
@@ -6236,7 +6290,7 @@ impl Render for AgentSurface {
                 {
                     cx.stop_propagation();
                     if should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true)
-                        && !this.activate_share_menu_row(w, cx)
+                        && !this.activate_share_menu_row(false, w, cx)
                     {
                         this.dispatch_intent(AgentIntent::Enter, w, cx);
                     }

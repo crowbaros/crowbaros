@@ -95,14 +95,39 @@ pub(crate) fn accent_ink(p: Palette) -> u32 {
     if p.is_dark() { p.accent } else { p.focus }
 }
 
-/// Soft elevation shadow separating floating popovers from the thread and composer.
+/// Layered elevation shadow separating floating popovers from the thread and composer.
 pub(crate) fn popover_shadow(p: Palette) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0., 0., 0., if p.is_dark() { 0.42 } else { 0.12 }),
-        offset: point(px(0.), px(8.)),
-        blur_radius: px(24.),
-        spread_radius: px(-2.),
-    }]
+    if p.is_dark() {
+        vec![
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.55),
+                offset: point(px(0.), px(12.)),
+                blur_radius: px(28.),
+                spread_radius: px(-2.),
+            },
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.35),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(6.),
+                spread_radius: px(0.),
+            },
+        ]
+    } else {
+        vec![
+            BoxShadow {
+                color: hsla(0.58, 0.25, 0.12, 0.16),
+                offset: point(px(0.), px(10.)),
+                blur_radius: px(26.),
+                spread_radius: px(-2.),
+            },
+            BoxShadow {
+                color: hsla(0.58, 0.25, 0.12, 0.08),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(6.),
+                spread_radius: px(0.),
+            },
+        ]
+    }
 }
 
 /// The drawer's face for words: Manrope as it is written, with no letters
