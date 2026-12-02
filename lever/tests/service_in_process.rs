@@ -5592,3 +5592,203 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
 
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_retention() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let shared_prefix = format!("iVBORw0KGgo{}", "B".repeat(4200));
+    let png_w1 = format!("{shared_prefix}WIN1TAIL====");
+    let png_w2 = format!("{shared_prefix}WIN2TAIL====");
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "one.md",
+            "width": 640,
+            "height": 480,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 3200,
+            "data_base64": png_w1
+        }),
+    );
+    fulcrum.set_window_capture(
+        "0x2",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x2",
+            "app_id": "com.crowbaros.Terminal",
+            "title": "two.sh",
+            "width": 640,
+            "height": 480,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 3200,
+            "data_base64": png_w2
+        }),
+    );
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Start thread with a pending allowance alias that has NOT been bound yet.
+    fulcrum.grant_visual("pending:r4-alias", "window", "0x1", "allowance");
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "check windows",
+            "shares": [{ "kind": "window", "scope": "allowance", "target": "0x1", "share_thread": "pending:r4-alias" }]
+        }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-r4", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // Grant a separate one-shot window capture directly on `tid` while `pending:r4-alias`
+    // is still unbound: succeeding on `tid` must NOT drop `pending:r4-alias`!
+    fulcrum.grant_visual(&tid, "window", "0x2", "once");
+    let cap_w1 = svc.handle_request(
+        90,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(cap_w1.reply.unwrap()["ok"], true);
+    let cap_w2 = svc.handle_request(
+        91,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x2" }
+        }),
+        &mut log,
+    );
+    assert_eq!(cap_w2.reply.unwrap()["ok"], true);
+
+    // 1. Recognized `crowbar_capture_window` act with an ambiguous truncated prefix
+    //    shared by BOTH pending `0x1` and `0x2` window captures MUST NOT fall back
+    //    to FIFO and steal `0x1`'s audit.
+    let truncated_shared = &shared_prefix[..200];
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-recog-ambig".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(truncated_shared.to_string()),
+    });
+    let ambig_eff = svc.on_harness_readable(&mut log);
+    let ambig_act = ambig_eff
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "act")
+        .expect("recognized ambig act");
+    assert!(
+        ambig_act.message["detail"].is_null(),
+        "recognized act with ambiguous payload must not guess via FIFO, got {:?}",
+        ambig_act.message["detail"]
+    );
+
+    // Both `0x1` and `0x2` audits remain intact and match accurately by full digest.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-w2-exact".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(png_w2.clone()),
+    });
+    let w2_eff = svc.on_harness_readable(&mut log);
+    let w2_detail = w2_eff
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "act")
+        .and_then(|b| b.message["detail"].as_str())
+        .unwrap_or("");
+    assert!(
+        w2_detail.contains("0x2") && !w2_detail.contains("0x1"),
+        "expected exact 0x2 audit after ambiguous act skipped FIFO, got {w2_detail:?}"
+    );
+    // Drain 0x1's audit too.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-w1-exact".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(png_w1.clone()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    // 2. Two identical captures of the SAME window (`0x1` twice) echoed under an
+    //    opaque title must NOT cancel each other out as ambiguous — the oldest
+    //    matching audit is recorded.
+    for id in [92, 93] {
+        let out = svc.handle_request(
+            id,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": "capture_window",
+                "arguments": { "id": "0x1" }
+            }),
+            &mut log,
+        );
+        assert_eq!(out.reply.unwrap()["ok"], true);
+    }
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-identical-1".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("opaque_identical".into()),
+        state: Some("done".into()),
+        detail: Some(png_w1.clone()),
+    });
+    let ident_eff = svc.on_harness_readable(&mut log);
+    let ident_detail = ident_eff
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "act")
+        .and_then(|b| b.message["detail"].as_str())
+        .unwrap_or("");
+    assert!(
+        ident_detail.contains("0x1"),
+        "two identical captures of 0x1 must still record 0x1's audit, got {ident_detail:?}"
+    );
+
+    // 3. Archiving `tid` must STILL revoke `pending:r4-alias` in Fulcrum even
+    //    though an independent one-shot read succeeded directly on `tid` earlier.
+    let arch = svc.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid }), &mut log);
+    assert_eq!(arch.reply.unwrap()["reply"], "archived");
+    assert!(
+        fulcrum.revoked_threads().contains(&"pending:r4-alias".to_string()),
+        "archive must still revoke unbound pending alias after a direct read on real thread ID"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+}

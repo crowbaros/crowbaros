@@ -3,7 +3,7 @@
 //! (ADR 0044).
 
 use super::Service;
-use super::turns::ShareActState;
+use super::turns::{ShareActState, ShareAuditMatch};
 use super::wire::{
     Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, share_request_event_json, to_wire,
     unix_now,
@@ -702,63 +702,47 @@ impl Service {
         let now = unix_now();
         match tool {
             mcp::TOOL_READ_CLIPBOARD => {
-                let (res, bound) = match client.read_clipboard(thread_id, false, token, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => (Ok(ok), true),
-                    Err(FulcrumError::NotShared) if alias.is_some() => (
-                        client.read_clipboard(alias.as_deref().unwrap(), false, token, fulcrum::SHARE_READ_TIMEOUT),
-                        false,
-                    ),
-                    other => (other, false),
-                };
-                if bound && alias.is_some() {
-                    self.turns.pending_share_aliases.remove(thread_id);
-                }
-                Ok(format_mcp_clipboard(res?.clipboard, now))
+                let res = match client.read_clipboard(thread_id, false, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => Ok(ok),
+                    Err(FulcrumError::NotShared) if alias.is_some() => {
+                        client.read_clipboard(alias.as_deref().unwrap(), false, token, fulcrum::SHARE_READ_TIMEOUT)
+                    }
+                    other => other,
+                }?;
+                Ok(format_mcp_clipboard(res.clipboard, now))
             }
             mcp::TOOL_READ_SELECTION => {
-                let (res, bound) = match client.read_selection(thread_id, token, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => (Ok(ok), true),
-                    Err(FulcrumError::NotShared) if alias.is_some() => (
-                        client.read_selection(alias.as_deref().unwrap(), token, fulcrum::SHARE_READ_TIMEOUT),
-                        false,
-                    ),
-                    other => (other, false),
-                };
-                if bound && alias.is_some() {
-                    self.turns.pending_share_aliases.remove(thread_id);
-                }
-                let (text, audit) = format_mcp_selection(res?, now);
+                let res = match client.read_selection(thread_id, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => Ok(ok),
+                    Err(FulcrumError::NotShared) if alias.is_some() => {
+                        client.read_selection(alias.as_deref().unwrap(), token, fulcrum::SHARE_READ_TIMEOUT)
+                    }
+                    other => other,
+                }?;
+                let (text, audit) = format_mcp_selection(res, now);
                 Ok((text, None, audit))
             }
             mcp::TOOL_CAPTURE_WINDOW => {
                 let id = target.ok_or_else(|| FulcrumError::Unavailable("Missing window ID.".to_string()))?;
-                let (res, bound) = match client.capture_window(thread_id, id, token, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => (Ok(ok), true),
-                    Err(FulcrumError::NotShared) if alias.is_some() => (
-                        client.capture_window(alias.as_deref().unwrap(), id, token, fulcrum::SHARE_READ_TIMEOUT),
-                        false,
-                    ),
-                    other => (other, false),
-                };
-                if bound && alias.is_some() {
-                    self.turns.pending_share_aliases.remove(thread_id);
-                }
-                Ok(format_mcp_capture(res?, now))
+                let res = match client.capture_window(thread_id, id, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => Ok(ok),
+                    Err(FulcrumError::NotShared) if alias.is_some() => {
+                        client.capture_window(alias.as_deref().unwrap(), id, token, fulcrum::SHARE_READ_TIMEOUT)
+                    }
+                    other => other,
+                }?;
+                Ok(format_mcp_capture(res, now))
             }
             mcp::TOOL_CAPTURE_DISPLAY => {
                 let name = target.ok_or_else(|| FulcrumError::Unavailable("Missing display name.".to_string()))?;
-                let (res, bound) = match client.capture_display(thread_id, name, token, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => (Ok(ok), true),
-                    Err(FulcrumError::NotShared) if alias.is_some() => (
-                        client.capture_display(alias.as_deref().unwrap(), name, token, fulcrum::SHARE_READ_TIMEOUT),
-                        false,
-                    ),
-                    other => (other, false),
-                };
-                if bound && alias.is_some() {
-                    self.turns.pending_share_aliases.remove(thread_id);
-                }
-                Ok(format_mcp_capture(res?, now))
+                let res = match client.capture_display(thread_id, name, token, fulcrum::SHARE_READ_TIMEOUT) {
+                    Ok(ok) => Ok(ok),
+                    Err(FulcrumError::NotShared) if alias.is_some() => {
+                        client.capture_display(alias.as_deref().unwrap(), name, token, fulcrum::SHARE_READ_TIMEOUT)
+                    }
+                    other => other,
+                }?;
+                Ok(format_mcp_capture(res, now))
             }
             other => Err(FulcrumError::Unavailable(format!("Unknown share tool: {other}"))),
         }
@@ -1245,6 +1229,7 @@ impl Service {
             .and_then(fulcrum::share_tool_kind)
             .or_else(|| self.turns.share_act_calls.get(&call_key).map(|s| s.kind));
         let mut matched_audit = None;
+        let mut ambiguous_audit = false;
         let mut fingerprint_only_redaction = false;
         let detected = if let Some(kind) = title_or_prior_kind {
             // Even for a title-recognized Share act, match its own payload first
@@ -1255,36 +1240,48 @@ impl Service {
                 .share_act_calls
                 .get(&call_key)
                 .is_none_or(|s| !s.audit_consumed && s.pending_audit.is_none());
-            if needs_audit
-                && let Some(d) = raw_detail
-                && let Some((_, audit)) = self
+            if needs_audit && let Some(d) = raw_detail {
+                match self
                     .turns
                     .take_matching_share_audit(thread_id, Some(kind), act_kind, true, d)
-            {
-                matched_audit = Some(audit);
+                {
+                    ShareAuditMatch::Matched(_, audit) => matched_audit = Some(audit),
+                    ShareAuditMatch::Ambiguous => ambiguous_audit = true,
+                    ShareAuditMatch::None => {}
+                }
             }
             Some(kind)
         } else if let Some(d) = raw_detail {
-            if let Some((kind, audit)) = self.turns.take_matching_share_audit(thread_id, None, act_kind, true, d) {
-                matched_audit = Some(audit);
-                Some(kind)
-            } else if let Some(kind) = self.turns.matches_turn_share_fingerprint(thread_id, d) {
-                // Retained turn-wide fingerprint match redacts raw detail
-                // without consuming a queued audit belonging to another read.
-                fingerprint_only_redaction = true;
-                Some(kind)
-            } else if crate::store::contains_base64_png_payload(d) {
-                // Unconditional SQLite privacy guard: never persist echoed
-                // base64 PNG payloads, even after audits have been consumed.
-                if let Some((kind, audit)) = self.turns.take_pending_image_share_audit(thread_id) {
+            match self.turns.take_matching_share_audit(thread_id, None, act_kind, true, d) {
+                ShareAuditMatch::Matched(kind, audit) => {
                     matched_audit = Some(audit);
                     Some(kind)
-                } else {
+                }
+                ShareAuditMatch::Ambiguous => {
+                    ambiguous_audit = true;
                     fingerprint_only_redaction = true;
                     Some("window")
                 }
-            } else {
-                None
+                ShareAuditMatch::None => {
+                    if let Some(kind) = self.turns.matches_turn_share_fingerprint(thread_id, d) {
+                        // Retained turn-wide fingerprint match redacts raw detail
+                        // without consuming a queued audit belonging to another read.
+                        fingerprint_only_redaction = true;
+                        Some(kind)
+                    } else if crate::store::contains_base64_png_payload(d) {
+                        // Unconditional SQLite privacy guard: never persist echoed
+                        // base64 PNG payloads, even after audits have been consumed.
+                        if let Some((kind, audit)) = self.turns.take_pending_image_share_audit(thread_id) {
+                            matched_audit = Some(audit);
+                            Some(kind)
+                        } else {
+                            fingerprint_only_redaction = true;
+                            Some("window")
+                        }
+                    } else {
+                        None
+                    }
+                }
             }
         } else {
             None
@@ -1315,11 +1312,15 @@ impl Service {
             kind,
             turn,
             pending_audit: None,
+            ambiguous_audit,
             audit_consumed: fingerprint_only_redaction,
         });
         entry.kind = kind;
         if let Some(audit) = matched_audit {
             entry.pending_audit = Some(audit);
+            entry.ambiguous_audit = false;
+        } else if ambiguous_audit {
+            entry.ambiguous_audit = true;
         }
         if entry.audit_consumed {
             // Preserve any already-saved `ShareAudit` row (or redact a
@@ -1328,10 +1329,12 @@ impl Service {
         }
         if state == Some("done") {
             entry.audit_consumed = true;
-            let audit = entry
-                .pending_audit
-                .take()
-                .or_else(|| self.turns.take_share_audit(thread_id, kind));
+            let is_ambiguous = entry.ambiguous_audit;
+            let audit = entry.pending_audit.take().or_else(|| {
+                (!is_ambiguous)
+                    .then(|| self.turns.take_share_audit(thread_id, kind))
+                    .flatten()
+            });
             let detail = audit.and_then(|a| serde_json::to_string(&a).ok());
             (detail, true)
         } else {

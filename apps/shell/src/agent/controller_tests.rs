@@ -2377,4 +2377,38 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
             ..
         } if grants.len() == 1 && grants[0].target.as_deref() == Some("0x2")
     )));
+
+    // 3. If a new-thread `BindShare` fails after `Sent`, `ShareGrantFailed` with
+    //    `kind: None` clears the optimistic pending visual/clipboard allowance cleanly.
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-w1".into(),
+        turn: 1,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickVisualShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Allowance,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("bind fail test".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-bind-fail".into(),
+        turn: 1,
+    });
+    assert_eq!(
+        ctrl.current_visual_share(),
+        VisualShareMode::Allowance(VisualShareTarget::Window("0x2".into()))
+    );
+    let _ = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
+        thread: Some("t-bind-fail".into()),
+        request: None,
+        kind: None,
+        target: None,
+        message: "Could not keep share allowance: bind failed".into(),
+    });
+    assert_eq!(
+        ctrl.current_visual_share(),
+        VisualShareMode::Off,
+        "failed BindShare must clear optimistic pending allowance"
+    );
 }

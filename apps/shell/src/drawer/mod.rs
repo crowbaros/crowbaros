@@ -431,11 +431,21 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             false
         }
         ShellEffect::BindShare { from, thread } => {
-            let compositor = model.read(cx).compositor.clone();
+            let (compositor, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.tx.clone())
+            };
             enqueue_share_work(move || {
                 if let Err(err) = compositor.bind_share(&from, &thread) {
                     log::warn!("Bind share failed: {err}; revoking pending share key");
                     let _ = compositor.revoke_share(&from, None, None, None);
+                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        thread: Some(thread),
+                        request: None,
+                        kind: None,
+                        target: None,
+                        message: format!("Could not keep share allowance: {err}"),
+                    });
                 }
             });
             false

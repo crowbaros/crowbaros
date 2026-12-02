@@ -865,6 +865,46 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         )
         .unwrap();
 
+    // Also verify literal `\n`-escaped PNGs inside act titles, live thread title
+    // updates, and discovered thread titles/updates are all redacted.
+    let png_lit_escaped =
+        r"iVBORw0KGgoAAAANSUhEUg\nAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let (_, esc_act) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_call_id: "call-lit-escaped-title",
+                is_new: true,
+                kind: Some("other"),
+                title: Some(&format!("tool {png_lit_escaped}")),
+                state: Some("done"),
+                detail: None,
+                replace_detail: false,
+            },
+            108,
+        )
+        .unwrap();
+    assert!(!esc_act.title.contains(unique_tail));
+    store
+        .update_thread_title(tid, &format!("live-title {png_lit_escaped}"), 109)
+        .unwrap();
+    store
+        .create_discovered_thread(
+            "t-r3-disc",
+            &format!("disc-title {png_lit_escaped}"),
+            "/tmp",
+            Some("OpenCode"),
+            "hs-disc-r3",
+            STARTING_MODE,
+            110,
+            110,
+        )
+        .unwrap();
+    store
+        .update_discovered_thread("t-r3-disc", Some(&format!("disc-upd {png_lit_escaped}")), 111)
+        .unwrap();
+
     store.close().unwrap();
     let db_bytes = std::fs::read(&db).unwrap();
     assert!(

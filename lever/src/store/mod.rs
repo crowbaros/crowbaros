@@ -36,21 +36,43 @@ fn is_base64_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
 }
 
+/// Steps past one base64 character, raw CR/LF wrap, or JSON-escaped wrap/slash
+/// (`\n`, `\r`, `\/`, `\\n`, `\\r`) starting at `bytes[i]`. Returns
+/// `(bytes_consumed, base64_chars_added)`.
+fn base64_scan_step(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
+    let b = bytes[i];
+    if is_base64_char(b) {
+        return Some((1, 1));
+    }
+    if matches!(b, b'\r' | b'\n') {
+        return Some((1, 0));
+    }
+    if b == b'\\' && i + 1 < bytes.len() {
+        match bytes[i + 1] {
+            b'n' | b'r' => return Some((2, 0)),
+            b'/' => return Some((2, 1)),
+            b'\\' if i + 2 < bytes.len() && matches!(bytes[i + 2], b'n' | b'r') => return Some((3, 0)),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn contains_base64_png_plain(text: &str) -> bool {
+    let bytes = text.as_bytes();
     let mut offset = 0;
     while let Some(rel) = text[offset..].find(PNG_BASE64_MAGIC) {
         let start = offset + rel;
+        let mut idx = start;
         let mut count = 0usize;
-        for &b in &text.as_bytes()[start..] {
-            if is_base64_char(b) {
-                count += 1;
-                if count >= MIN_BASE64_PNG_RUN {
-                    return true;
-                }
-            } else if matches!(b, b'\r' | b'\n') {
-                continue;
-            } else {
+        while idx < bytes.len() {
+            let Some((step, b64_added)) = base64_scan_step(bytes, idx) else {
                 break;
+            };
+            idx += step;
+            count += b64_added;
+            if count >= MIN_BASE64_PNG_RUN {
+                return true;
             }
         }
         offset = start + PNG_BASE64_MAGIC.len();
@@ -161,15 +183,11 @@ pub fn strip_base64_png_payloads(text: &str) -> Cow<'_, str> {
         let mut end = magic_start;
         let mut b64_count = 0usize;
         while end < bytes.len() {
-            let b = bytes[end];
-            if is_base64_char(b) {
-                b64_count += 1;
-                end += 1;
-            } else if matches!(b, b'\r' | b'\n') {
-                end += 1;
-            } else {
+            let Some((step, b64_added)) = base64_scan_step(bytes, end) else {
                 break;
-            }
+            };
+            end += step;
+            b64_count += b64_added;
         }
         if b64_count >= MIN_BASE64_PNG_RUN {
             // Also strip an immediately preceding `data:image/png;base64,` prefix if present.

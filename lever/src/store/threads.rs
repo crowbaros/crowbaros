@@ -298,12 +298,22 @@ impl Store {
         created: i64,
         updated: i64,
     ) -> Result<(), String> {
+        let safe_title = super::strip_base64_png_payloads(title);
         self.all_or_none("create discovered thread", || {
             self.conn
                 .execute(
                     "INSERT INTO threads (id, title, cwd, harness_name, harness_session_id, mode, needs_history, created_at, updated_at) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
-                    params![id, title, cwd, harness_name, harness_session_id, mode, created, updated],
+                    params![
+                        id,
+                        safe_title.as_ref(),
+                        cwd,
+                        harness_name,
+                        harness_session_id,
+                        mode,
+                        created,
+                        updated
+                    ],
                 )
                 .map_err(|e| format!("could not create discovered thread: {e}"))?;
             self.forget_quiet_session(harness_session_id)
@@ -314,6 +324,7 @@ impl Store {
     /// newer metadata arrives from the harness store. Returns `true` if the row
     /// changed.
     pub fn update_discovered_thread(&self, thread_id: &str, title: Option<&str>, updated: i64) -> Result<bool, String> {
+        let safe_title = title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let changed = self
             .conn
             .execute(
@@ -321,7 +332,7 @@ impl Store {
                  SET title = COALESCE(?1, title), updated_at = MAX(updated_at, ?2) \
                  WHERE id = ?3 AND needs_history = 1 \
                    AND ((?1 IS NOT NULL AND title <> ?1) OR updated_at < ?2)",
-                params![title, updated, thread_id],
+                params![safe_title.as_deref(), updated, thread_id],
             )
             .map_err(|e| format!("could not update discovered thread: {e}"))?;
         Ok(changed > 0)
@@ -579,10 +590,11 @@ impl Store {
     }
 
     pub fn update_thread_title(&self, thread_id: &str, title: &str, now: i64) -> Result<(), String> {
+        let safe_title = super::strip_base64_png_payloads(title);
         self.conn
             .execute(
                 "UPDATE threads SET title = ?1, updated_at = ?2 WHERE id = ?3",
-                params![title, now, thread_id],
+                params![safe_title.as_ref(), now, thread_id],
             )
             .map_err(|e| format!("could not update thread title: {e}"))?;
         Ok(())

@@ -187,7 +187,17 @@ pub(super) struct ShareActState {
     /// fingerprint before completion, so concurrent out-of-order Share reads
     /// each record their own metadata.
     pub(super) pending_audit: Option<ShareAudit>,
+    /// True when this act's payload matched multiple distinct pending captures
+    /// ambiguously so completion must not guess via FIFO fallback.
+    pub(super) ambiguous_audit: bool,
     pub(super) audit_consumed: bool,
+}
+
+/// Result of matching a harness act's `raw_detail` against queued Share audits.
+pub(super) enum ShareAuditMatch {
+    Matched(&'static str, ShareAudit),
+    Ambiguous,
+    None,
 }
 
 /// Queued MCP Share read audit waiting for its ACP act row, paired with a
@@ -404,8 +414,10 @@ impl TurnTracker {
     /// `thread_id` in priority order (exact text or full image SHA-256 digest
     /// -> strong `>= 12`-byte text / `>= 64`-byte image prefix match -> bounded
     /// short-wrapped match) and removes that exact `ShareAudit` from the queue.
-    /// Ambiguous ties across distinct pending audits return `None` so one
-    /// capture is never misattributed to another.
+    /// Ambiguous ties across distinct pending audits return
+    /// [`ShareAuditMatch::Ambiguous`] so one capture is never misattributed to
+    /// another; ties across identical repeated captures of the same target take
+    /// the oldest queued audit.
     pub(super) fn take_matching_share_audit(
         &mut self,
         thread_id: &str,
@@ -413,10 +425,10 @@ impl TurnTracker {
         act_kind: Option<&str>,
         allow_short_wrapped: bool,
         raw_detail: &str,
-    ) -> Option<(&'static str, ShareAudit)> {
+    ) -> ShareAuditMatch {
         let haystack = raw_detail.trim();
         if haystack.is_empty() {
-            return None;
+            return ShareAuditMatch::None;
         }
         let allow_short = allow_short_wrapped && !matches!(act_kind, Some("command" | "edit" | "delete" | "move"));
         let extracted_pngs: Vec<(String, [u8; 32])> = extract_base64_png_runs(haystack)
@@ -471,8 +483,22 @@ impl TurnTracker {
                             best = Some((rank, kind.clone(), idx));
                             ambiguous = false;
                         }
-                        Some((best_rank, _, _)) if rank == *best_rank => {
-                            ambiguous = true;
+                        Some((best_rank, best_kind, best_idx)) if rank == *best_rank => {
+                            let same_identical_capture = rank == 0
+                                && best_kind == kind
+                                && item.image_digest.is_some()
+                                && self
+                                    .share_audits
+                                    .get(&(thread_id.to_string(), best_kind.clone()))
+                                    .and_then(|q| q.get(*best_idx))
+                                    .is_some_and(|prev| {
+                                        prev.image_digest == item.image_digest
+                                            && prev.audit.target == item.audit.target
+                                            && prev.audit.title == item.audit.title
+                                    });
+                            if !same_identical_capture {
+                                ambiguous = true;
+                            }
                         }
                         _ => {}
                     }
@@ -480,16 +506,20 @@ impl TurnTracker {
             }
         }
         if ambiguous {
-            return None;
+            return ShareAuditMatch::Ambiguous;
         }
-        let (_, kind_key, idx) = best?;
+        let Some((_, kind_key, idx)) = best else {
+            return ShareAuditMatch::None;
+        };
         let key = (thread_id.to_string(), kind_key.clone());
-        let pending = self.share_audits.get_mut(&key)?.remove(idx)?;
+        let Some(pending) = self.share_audits.get_mut(&key).and_then(|q| q.remove(idx)) else {
+            return ShareAuditMatch::None;
+        };
         if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
             self.share_audits.remove(&key);
         }
         let static_kind = static_share_kind(&kind_key);
-        Some((static_kind, pending.audit))
+        ShareAuditMatch::Matched(static_kind, pending.audit)
     }
 
     /// Fallback check against all Share fingerprints returned in the current
@@ -1878,4 +1908,22 @@ fn sha256_bytes(data: &[u8]) -> [u8; 32] {
         out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sha256_bytes;
+
+    #[test]
+    fn sha256_matches_fips_180_4_vectors() {
+        let hex = |bytes: [u8; 32]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(
+            hex(sha256_bytes(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            hex(sha256_bytes(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 }
