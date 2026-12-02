@@ -1426,7 +1426,6 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(4.))
-            .ml(px(-4.))
             .when(!live, |row| row.opacity(0.6))
             .child(
                 chip("agent-picker-model", "picker")
@@ -1461,155 +1460,325 @@ impl AgentSurface {
             })
     }
 
-    /// Composer Share strip carrying the Clipboard and Window/Display Share chips
-    /// right alongside each other at thread start and mid-thread.
-    fn share_controls_row(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        let clip = self.share_control(controller, p, cx)?;
-        let visual = self.visual_share_control(controller, p, cx)?;
-        Some(
-            div()
-                .w_full()
-                .px(px(12.))
-                .pt(px(2.))
-                .pb(px(6.))
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap(px(6.))
-                .child(clip)
-                .child(visual),
-        )
+    /// Concise display name for a visual share target (`Editor`, `Virtual-1`),
+    /// without a redundant `Window:` / `Display:` prefix because the chip's icon
+    /// already communicates the kind.
+    fn visual_target_short_label(controller: &AgentRenderSnapshot, target: &VisualShareTarget) -> String {
+        match target {
+            VisualShareTarget::Window(id) => controller
+                .shareable_windows
+                .iter()
+                .find(|w| w.id == *id)
+                .map(|w| w.short_label())
+                .unwrap_or_else(|| id.clone()),
+            VisualShareTarget::Display(name) => name.clone(),
+        }
     }
 
-    /// Composer clipboard Share chip: opens the compact 2-choice Share popover
-    /// when inactive, or switches off an active one-shot / thread Allowance in
-    /// one click (or Enter).
-    fn share_control(
+    /// Unified split-pill chip for an active Share (Clipboard, Window, or Display)
+    /// rendered in the top strip of the composer. Left side opens the matching
+    /// Share popover; right `×` segment revokes that exact Share in one click.
+    #[allow(clippy::too_many_arguments)]
+    fn active_share_chip(
         &self,
-        controller: &AgentRenderSnapshot,
+        chip_id: SharedString,
+        clear_id: SharedString,
+        kind_icon: &'static str,
+        label: String,
+        allowance: bool,
+        menu_open: bool,
+        live: bool,
+        open_action: ThreadAction,
+        clear_action: ThreadAction,
+        open_control: String,
+        clear_control: String,
         p: Palette,
         cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Div {
+        let ink = style::accent_ink(p);
+        let bg = if allowance {
+            style::mix(field_fill(p), ink, if p.is_dark() { 0.14 } else { 0.09 })
+        } else {
+            field_fill(p)
+        };
+        let border = if menu_open {
+            ink
+        } else if allowance {
+            style::mix(field_fill(p), ink, if p.is_dark() { 0.50 } else { 0.40 })
+        } else {
+            p.line
+        };
+        let divider = if allowance {
+            style::mix(bg, border, 0.45)
+        } else {
+            style::hairline(p)
+        };
+        let scope_text = if allowance { "Allowed" } else { "Once" };
+        let open_click = open_action.clone();
+        let open_enter = open_action;
+        let clear_click = clear_action.clone();
+        let clear_enter = clear_action;
+
+        div()
+            .flex_none()
+            .h(px(24.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(rgb(border))
+            .bg(rgb(bg))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id(chip_id)
+                    .relative()
+                    .h_full()
+                    .pl(px(7.))
+                    .pr(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .tab_index(0)
+                    .when(live, |d| d.cursor_pointer())
+                    .hover(|s| s.opacity(0.88))
+                    .when(allowance, |d| {
+                        d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(ink)))
+                    })
+                    .child(div().flex_none().child(icon(
+                        kind_icon,
+                        if allowance { ink } else { p.muted },
+                        12.,
+                    )))
+                    .child(
+                        div()
+                            .max_w(px(140.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_size(px(style::SMALL))
+                            .font_weight(if allowance {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(rgb(p.text))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(style::META))
+                            .font_weight(if allowance {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if allowance { ink } else { p.muted }))
+                            .child(format!("·  {scope_text}")),
+                    )
+                    .child(tracked(&self.frame, open_control, false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if live {
+                            this.close_picker(true, w, cx);
+                            this.action(open_click.clone(), w, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        if live {
+                            this.close_picker(true, w, cx);
+                            this.action(open_enter.clone(), w, cx);
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .id(clear_id)
+                    .relative()
+                    .flex_none()
+                    .w(px(22.))
+                    .h_full()
+                    .border_l_1()
+                    .border_color(rgb(divider))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .child(icon("close", p.muted, 11.))
+                    .child(tracked(&self.frame, clear_control, false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.action(clear_click.clone(), w, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.action(clear_enter.clone(), w, cx);
+                    })),
+            )
+    }
+
+    /// Top strip inside the composer showing active Shares (only rendered when
+    /// at least one Share is active, keeping the idle composer to a single row).
+    fn active_shares_strip(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let state = &controller.state;
         let live = match settings_line(state.configured, state.no_harness, state.connected) {
             SettingsLine::Controls { live } => live,
             SettingsLine::Nothing | SettingsLine::Status => return None,
         };
-        let fill = style::mix(field_fill(p), p.text, 0.08);
+        let mut chips: Vec<Div> = Vec::new();
+
+        // Active Clipboard Share
         match controller.clipboard_share {
-            ClipboardShareMode::Off => {
-                let open = controller.share_menu == Some(ShareMenuKind::Clipboard);
-                Some(
-                    div()
-                        .id("agent-share-clipboard")
-                        .relative()
-                        .flex_none()
-                        .h(px(24.))
-                        .px(px(7.))
-                        .rounded(px(style::RADIUS_S))
-                        .border_1()
-                        .border_color(if open { rgb(p.focus).into() } else { transparent_black() })
-                        .bg(rgb(fill))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .tab_index(0)
-                        .when(live, |d| d.cursor_pointer())
-                        .when(!live, |d| d.opacity(0.6))
-                        .text_size(px(style::SMALL))
-                        .text_color(rgb(if open { p.text } else { p.muted }))
-                        .hover(move |s| s.text_color(rgb(p.text)))
-                        .focus(move |s| s.border_color(rgb(p.focus)))
-                        .child(icon("clipboard", if open { p.text } else { p.muted }, 12.))
-                        .child("Clipboard")
-                        .child(tracked(&self.frame, "share-clipboard".into(), false))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if live {
-                                this.close_picker(true, w, cx);
-                                this.action(ThreadAction::ToggleShareMenu, w, cx);
-                            }
-                        }))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            if live {
-                                this.close_picker(true, w, cx);
-                                this.action(ThreadAction::ToggleShareMenu, w, cx);
-                            }
-                        })),
-                )
-            }
+            ClipboardShareMode::Off => {}
             ClipboardShareMode::Once | ClipboardShareMode::Allowance => {
                 let allowance = controller.clipboard_share == ClipboardShareMode::Allowance;
-                let bg = style::mix(field_fill(p), if allowance { p.accent } else { p.focus }, 0.16);
-                let border = if allowance { p.accent } else { p.focus };
-                let ink = p.text;
-                let label = if allowance {
-                    "Clipboard  ·  Allowed"
-                } else {
-                    "Clipboard  ·  Once"
+                chips.push(self.active_share_chip(
+                    "agent-share-clipboard-active".into(),
+                    "agent-share-clipboard-clear".into(),
+                    "clipboard",
+                    "Clipboard".into(),
+                    allowance,
+                    controller.share_menu == Some(ShareMenuKind::Clipboard),
+                    live,
+                    ThreadAction::ToggleShareMenu,
+                    ThreadAction::ClearClipboardShare,
+                    "share-clipboard-active".into(),
+                    "share-clipboard-off".into(),
+                    p,
+                    cx,
+                ));
+            }
+        }
+
+        // Active Visual Allowances: one chip per allowance up to 2; collapse at 3+.
+        let visual_open = controller.share_menu == Some(ShareMenuKind::Visual);
+        if controller.visual_allowances.len() >= 3 {
+            let all_windows = controller
+                .visual_allowances
+                .iter()
+                .all(|t| matches!(t, VisualShareTarget::Window(_)));
+            let noun = if all_windows { "windows" } else { "screens" };
+            chips.push(self.active_share_chip(
+                "agent-share-window-active".into(),
+                "agent-share-window-clear".into(),
+                "application",
+                format!("{} {noun}", controller.visual_allowances.len()),
+                true,
+                visual_open,
+                live,
+                ThreadAction::ToggleVisualShareMenu,
+                ThreadAction::ClearVisualShare,
+                "share-window-active".into(),
+                "share-window-off".into(),
+                p,
+                cx,
+            ));
+        } else if !controller.visual_allowances.is_empty() {
+            for (idx, target) in controller.visual_allowances.iter().enumerate() {
+                let kind_icon = match target {
+                    VisualShareTarget::Window(_) => "application",
+                    VisualShareTarget::Display(_) => "display",
                 };
-                Some(
-                    div()
-                        .id("agent-share-clipboard-active")
-                        .relative()
-                        .flex_none()
-                        .h(px(24.))
-                        .px(px(7.))
-                        .rounded(px(style::RADIUS_S))
-                        .border_1()
-                        .border_color(rgb(border))
-                        .bg(rgb(bg))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .text_size(px(style::SMALL))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(ink))
-                        .hover(|s| s.opacity(0.9))
-                        .focus(move |s| s.border_color(rgb(p.text)))
-                        .when(allowance, |d| {
-                            d.child(div().size(px(6.)).rounded_full().bg(rgb(p.accent)))
-                        })
-                        .when(!allowance, |d| d.child(icon("clipboard", p.focus, 12.)))
-                        .child(label)
-                        .child(div().flex_none().child(icon("close", p.muted, 11.)))
-                        .child(tracked(&self.frame, "share-clipboard-off".into(), false))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.action(ThreadAction::ClearClipboardShare, w, cx);
-                        }))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            this.action(ThreadAction::ClearClipboardShare, w, cx);
-                        })),
-                )
+                let label = Self::visual_target_short_label(controller, target);
+                let revoke = ThreadAction::RevokeVisualAllowance(target.clone());
+                let clear_control = if controller.visual_allowances.len() == 1 {
+                    "share-window-off".to_string()
+                } else {
+                    control_id(&revoke)
+                };
+                chips.push(self.active_share_chip(
+                    SharedString::from(format!("agent-share-window-active-{idx}")),
+                    SharedString::from(format!("agent-share-window-clear-{idx}")),
+                    kind_icon,
+                    label,
+                    true,
+                    visual_open,
+                    live,
+                    ThreadAction::ToggleVisualShareMenu,
+                    revoke,
+                    if idx == 0 {
+                        "share-window-active".into()
+                    } else {
+                        format!("share-window-active-{idx}")
+                    },
+                    clear_control,
+                    p,
+                    cx,
+                ));
             }
+        } else if let VisualShareMode::Once(target) | VisualShareMode::Allowance(target) = &controller.visual_share {
+            let allowance = controller.visual_share.is_allowance();
+            let kind_icon = match target {
+                VisualShareTarget::Window(_) => "application",
+                VisualShareTarget::Display(_) => "display",
+            };
+            let label = Self::visual_target_short_label(controller, target);
+            chips.push(self.active_share_chip(
+                "agent-share-window-active".into(),
+                "agent-share-window-clear".into(),
+                kind_icon,
+                label,
+                allowance,
+                visual_open,
+                live,
+                ThreadAction::ToggleVisualShareMenu,
+                ThreadAction::ClearVisualShare,
+                "share-window-active".into(),
+                "share-window-off".into(),
+                p,
+                cx,
+            ));
         }
+
+        // If a one-shot visual share is also staged while allowances exist, show it too.
+        if !controller.visual_allowances.is_empty()
+            && let VisualShareMode::Once(target) = &controller.visual_share
+        {
+            let kind_icon = match target {
+                VisualShareTarget::Window(_) => "application",
+                VisualShareTarget::Display(_) => "display",
+            };
+            let label = Self::visual_target_short_label(controller, target);
+            chips.push(self.active_share_chip(
+                "agent-share-window-once-active".into(),
+                "agent-share-window-once-clear".into(),
+                kind_icon,
+                label,
+                false,
+                visual_open,
+                live,
+                ThreadAction::ToggleVisualShareMenu,
+                ThreadAction::ClearVisualShare,
+                "share-window-once-active".into(),
+                "share-window-off".into(),
+                p,
+                cx,
+            ));
+        }
+
+        if chips.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .w_full()
+                .px(px(12.))
+                .pt(px(8.))
+                .pb(px(7.))
+                .border_b_1()
+                .border_color(rgb(style::hairline(p)))
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(chips),
+        )
     }
 
-    /// Resolves a pinned [`VisualShareTarget`] into a concise chip label
-    /// (`Window: Editor` or `Display: Virtual-1`).
-    fn visual_target_chip_label(controller: &AgentRenderSnapshot, target: &VisualShareTarget) -> String {
-        match target {
-            VisualShareTarget::Window(id) => {
-                let name = controller
-                    .shareable_windows
-                    .iter()
-                    .find(|w| w.id == *id)
-                    .map(|w| w.short_label())
-                    .unwrap_or_else(|| id.clone());
-                format!("Window: {name}")
-            }
-            VisualShareTarget::Display(name) => format!("Display: {name}"),
-        }
-    }
-
-    /// Composer Window/Display Share chip: opens the Window/Display switcher
-    /// popover when inactive (defaulting to the active window behind the
-    /// Agent's surface), or displays the pinned target (`Window: Editor`) with
-    /// quick switching and one-click toggle off.
-    fn visual_share_control(
+    /// Quiet icon-only Share triggers sitting inline on the composer's single
+    /// bottom toolbar right beside Send/Stop (no stacked pill row when idle).
+    fn share_trigger_buttons(
         &self,
         controller: &AgentRenderSnapshot,
         p: Palette,
@@ -1620,159 +1789,126 @@ impl AgentSurface {
             SettingsLine::Controls { live } => live,
             SettingsLine::Nothing | SettingsLine::Status => return None,
         };
-        let fill = style::mix(field_fill(p), p.text, 0.08);
-        let open = controller.share_menu == Some(ShareMenuKind::Visual);
-        match &controller.visual_share {
-            VisualShareMode::Off => Some(
-                div().flex_none().child(
+        let ink = style::accent_ink(p);
+        let clip_open = controller.share_menu == Some(ShareMenuKind::Clipboard);
+        let clip_active = controller.clipboard_share != ClipboardShareMode::Off;
+        let clip_allowed = controller.clipboard_share == ClipboardShareMode::Allowance;
+
+        let win_open = controller.share_menu == Some(ShareMenuKind::Visual);
+        let win_active = controller.visual_share != VisualShareMode::Off || !controller.visual_allowances.is_empty();
+        let win_allowed = controller.visual_share.is_allowance() || !controller.visual_allowances.is_empty();
+
+        let trigger = |id: &'static str,
+                       icon_name: &'static str,
+                       tip: &'static str,
+                       control: &'static str,
+                       open: bool,
+                       active: bool,
+                       allowed: bool,
+                       action: ThreadAction,
+                       cx: &mut Context<Self>| {
+            let icon_color = if open {
+                p.text
+            } else if active {
+                ink
+            } else {
+                p.muted
+            };
+            let bg = if open {
+                Some(style::hover_fill(p))
+            } else if active {
+                Some(style::mix(field_fill(p), ink, if p.is_dark() { 0.14 } else { 0.09 }))
+            } else {
+                None
+            };
+            let action_click = action.clone();
+            let action_enter = action;
+            div()
+                .id(id)
+                .relative()
+                .flex_none()
+                .size(px(style::CONTROL))
+                .rounded(px(style::RADIUS_S))
+                .border_1()
+                .border_color(if open { rgb(ink).into() } else { transparent_black() })
+                .when_some(bg, |d, c| d.bg(rgb(c)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .tab_index(0)
+                .when(live, |d| {
+                    d.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                })
+                .when(!live, |d| d.opacity(0.5))
+                .focus(move |s| s.border_color(rgb(p.focus)))
+                .child(icon(icon_name, icon_color, 15.))
+                .when(allowed && !open, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(4.))
+                            .right(px(4.))
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(rgb(ink)),
+                    )
+                })
+                .child(tracked(&self.frame, control.into(), false))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| style::Tip::new(tip, p)).into()
+                })
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if live {
+                        this.close_picker(true, w, cx);
+                        this.action(action_click.clone(), w, cx);
+                    }
+                }))
+                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    if live {
+                        this.close_picker(true, w, cx);
+                        this.action(action_enter.clone(), w, cx);
+                    }
+                }))
+        };
+
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(trigger(
+                    "agent-share-clipboard",
+                    "clipboard",
+                    "Share clipboard",
+                    "share-clipboard",
+                    clip_open,
+                    clip_active,
+                    clip_allowed,
+                    ThreadAction::ToggleShareMenu,
+                    cx,
+                ))
+                .child(trigger(
+                    "agent-share-window",
+                    "application",
+                    "Share window or display",
+                    "share-window",
+                    win_open,
+                    win_active,
+                    win_allowed,
+                    ThreadAction::ToggleVisualShareMenu,
+                    cx,
+                ))
+                .child(
                     div()
-                        .id("agent-share-window")
-                        .relative()
                         .flex_none()
-                        .h(px(24.))
-                        .px(px(7.))
-                        .rounded(px(style::RADIUS_S))
-                        .border_1()
-                        .border_color(if open { rgb(p.focus).into() } else { transparent_black() })
-                        .bg(rgb(fill))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .tab_index(0)
-                        .when(live, |d| d.cursor_pointer())
-                        .when(!live, |d| d.opacity(0.6))
-                        .text_size(px(style::SMALL))
-                        .text_color(rgb(if open { p.text } else { p.muted }))
-                        .hover(move |s| s.text_color(rgb(p.text)))
-                        .focus(move |s| s.border_color(rgb(p.focus)))
-                        .child(icon("application", if open { p.text } else { p.muted }, 12.))
-                        .child("Window")
-                        .child(tracked(&self.frame, "share-window".into(), false))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if live {
-                                this.close_picker(true, w, cx);
-                                this.action(ThreadAction::ToggleVisualShareMenu, w, cx);
-                            }
-                        }))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            if live {
-                                this.close_picker(true, w, cx);
-                                this.action(ThreadAction::ToggleVisualShareMenu, w, cx);
-                            }
-                        })),
+                        .w(px(1.))
+                        .h(px(14.))
+                        .mx(px(3.))
+                        .bg(rgb(style::hairline(p))),
                 ),
-            ),
-            VisualShareMode::Once(target) | VisualShareMode::Allowance(target) => {
-                let allowance = controller.visual_share.is_allowance();
-                let bg = style::mix(field_fill(p), if allowance { p.accent } else { p.focus }, 0.16);
-                let border = if open {
-                    p.text
-                } else if allowance {
-                    p.accent
-                } else {
-                    p.focus
-                };
-                let target_icon = match target {
-                    VisualShareTarget::Window(_) => "application",
-                    VisualShareTarget::Display(_) => "display",
-                };
-                let target_label = Self::visual_target_chip_label(controller, target);
-                let extra_allowances = if allowance {
-                    controller.visual_allowances.len().saturating_sub(1)
-                } else {
-                    0
-                };
-                let suffix = if allowance { "Allowed" } else { "Once" };
-                let chip_label = if extra_allowances > 0 {
-                    format!("{target_label} +{extra_allowances}  ·  {suffix}")
-                } else {
-                    format!("{target_label}  ·  {suffix}")
-                };
-                Some(
-                    div()
-                        .flex_none()
-                        .h(px(24.))
-                        .rounded(px(style::RADIUS_S))
-                        .border_1()
-                        .border_color(rgb(border))
-                        .bg(rgb(bg))
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .id("agent-share-window-active")
-                                .relative()
-                                .h_full()
-                                .pl(px(7.))
-                                .pr(px(4.))
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .tab_index(0)
-                                .when(live, |d| d.cursor_pointer())
-                                .text_size(px(style::SMALL))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .hover(|s| s.opacity(0.9))
-                                .when(allowance, |d| {
-                                    d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(p.accent)))
-                                })
-                                .when(!allowance, |d| {
-                                    d.child(div().flex_none().child(icon(target_icon, p.focus, 12.)))
-                                })
-                                .child(
-                                    div()
-                                        .max_w(px(190.))
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(chip_label),
-                                )
-                                .child(div().flex_none().child(icon("chevron-down", p.muted, 11.)))
-                                .child(tracked(&self.frame, "share-window".into(), false))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    if live {
-                                        this.close_picker(true, w, cx);
-                                        this.action(ThreadAction::ToggleVisualShareMenu, w, cx);
-                                    }
-                                }))
-                                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                                    cx.stop_propagation();
-                                    if live {
-                                        this.close_picker(true, w, cx);
-                                        this.action(ThreadAction::ToggleVisualShareMenu, w, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("agent-share-window-clear")
-                                .relative()
-                                .flex_none()
-                                .h_full()
-                                .px(px(6.))
-                                .border_l_1()
-                                .border_color(rgb(style::mix(bg, border, 0.35)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .tab_index(0)
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.75))
-                                .child(icon("close", p.muted, 11.))
-                                .child(tracked(&self.frame, "share-window-off".into(), false))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    cx.stop_propagation();
-                                    this.action(ThreadAction::ClearVisualShare, w, cx);
-                                }))
-                                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                                    cx.stop_propagation();
-                                    this.action(ThreadAction::ClearVisualShare, w, cx);
-                                })),
-                        ),
-                )
-            }
-        }
+        )
     }
 
     /// Compact 2-choice popover opened by the composer's Clipboard Share control.
@@ -5060,17 +5196,18 @@ impl AgentSurface {
                         }))
                         .flex()
                         .flex_col()
+                        .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
+                            box_div.child(strip)
+                        })
                         .child(
                             div()
                                 .w_full()
                                 .px(px(12.))
-                                .pt(px(8.))
-                                .pb(px(2.))
+                                .pt(px(10.))
+                                .pb(px(6.))
+                                .min_h(px(40.))
                                 .child(self.input.clone()),
                         )
-                        .when_some(self.share_controls_row(controller, p, cx), |box_div, row| {
-                            box_div.child(row)
-                        })
                         .child(
                             div()
                                 .w_full()
@@ -5079,8 +5216,11 @@ impl AgentSurface {
                                 .pb(px(8.))
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(px(4.))
                                 .child(self.settings(state, p, cx))
+                                .when_some(self.share_trigger_buttons(controller, p, cx), |row, btns| {
+                                    row.child(btns)
+                                })
                                 .child(send),
                         ),
                 ),
