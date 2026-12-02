@@ -831,7 +831,7 @@ impl Service {
             .and_then(fulcrum::share_tool_kind)
             .or_else(|| self.turns.share_act_calls.get(&call_key).map(|s| s.kind));
         let mut matched_audit = None;
-        let allow_short_wrapped = !known_non_share || title.is_none_or(is_placeholder_act_title);
+        let mut fingerprint_only_redaction = false;
         let detected = if let Some(kind) = title_or_prior_kind {
             // Even for a title-recognized Share act, match its own payload first
             // so it consumes its own exact audit rather than stealing a
@@ -851,15 +851,16 @@ impl Service {
             }
             Some(kind)
         } else if let Some(d) = raw_detail {
-            if let Some((kind, audit)) =
-                self.turns
-                    .take_matching_share_audit(thread_id, None, act_kind, allow_short_wrapped, d)
-            {
+            if let Some((kind, audit)) = self.turns.take_matching_share_audit(thread_id, None, act_kind, true, d) {
                 matched_audit = Some(audit);
                 Some(kind)
+            } else if let Some(kind) = self.turns.matches_turn_share_fingerprint(thread_id, d) {
+                // Retained turn-wide fingerprint match redacts raw detail
+                // without consuming a queued audit belonging to another read.
+                fingerprint_only_redaction = true;
+                Some(kind)
             } else {
-                self.turns
-                    .matches_turn_share_fingerprint(thread_id, act_kind, allow_short_wrapped, d)
+                None
             }
         } else {
             None
@@ -890,16 +891,16 @@ impl Service {
             kind,
             turn,
             pending_audit: None,
-            audit_consumed: false,
+            audit_consumed: fingerprint_only_redaction,
         });
         entry.kind = kind;
         if let Some(audit) = matched_audit {
             entry.pending_audit = Some(audit);
         }
         if entry.audit_consumed {
-            // Preserve the already-saved `ShareAudit` row, drop any raw output,
-            // and never steal a later share call's audit.
-            return (None, false);
+            // Preserve any already-saved `ShareAudit` row (or redact a
+            // fingerprint-only echo without stealing another read's audit).
+            return (None, fingerprint_only_redaction);
         }
         if state == Some("done") {
             entry.audit_consumed = true;
@@ -988,7 +989,7 @@ fn write_volatile_capture_bytes(dirs: &(PathBuf, PathBuf), thread_id: &str, byte
 
 /// Startup orphan sweep: removes any leftover `.png` files in this user's
 /// verified volatile captures directory from a prior abruptly exited Lever.
-pub(super) fn sweep_stale_captures_dir() {
+pub fn sweep_stale_captures_dir() {
     sweep_stale_captures_in(&volatile_capture_dirs(std::env::var_os("XDG_RUNTIME_DIR").as_deref()));
 }
 

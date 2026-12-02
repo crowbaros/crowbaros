@@ -4236,9 +4236,22 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         "duplicate same-turn ToolCall must preserve saved 33-byte ShareAudit: {dup_act}"
     );
 
+    // Announce `call-first` with an arbitrary non-placeholder title BEFORE MCP
+    // runs (recording it in `known_non_share_acts`), then run both reads.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-first".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("Fetching result A".into()),
+        state: Some("working".into()),
+        detail: None,
+    });
+    svc.on_harness_readable(&mut log);
+
     // Concurrent reads completing in reverse order (including a short wrapped
-    // clipboard payload `< 12` bytes) each record their own exact audit metadata
-    // and never leak raw text.
+    // clipboard payload `< 12` bytes repeating its pre-announced title) each
+    // record their own exact audit metadata and never leak raw text.
     fulcrum.grant(&tid, "once");
     fulcrum.set_clipboard(json!({
         "reply": "clipboard",
@@ -4309,7 +4322,7 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-first".into(),
-        is_new: true,
+        is_new: false,
         kind: Some("read".into()),
         title: Some("Fetching result A".into()),
         state: Some("done".into()),

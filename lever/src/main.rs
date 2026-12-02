@@ -605,6 +605,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         }
     };
 
+    crowbar_lever::service::sweep_stale_captures_dir();
     let discoverer = options.harness.as_ref().and_then(acp::discoverer_for_harness);
     let mut service = Service::new(
         store,

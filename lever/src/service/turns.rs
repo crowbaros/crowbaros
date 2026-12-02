@@ -365,7 +365,7 @@ impl TurnTracker {
         }
         let allow_short = allow_short_wrapped && !matches!(act_kind, Some("command" | "edit" | "delete" | "move"));
         let mut best: Option<(u8, String, usize)> = None;
-        for ((tid, kind), queue) in &self.share_audits {
+        'outer: for ((tid, kind), queue) in &self.share_audits {
             if tid != thread_id {
                 continue;
             }
@@ -381,7 +381,7 @@ impl TurnTracker {
                 {
                     best = Some((rank, kind.clone(), idx));
                     if rank == 0 {
-                        break;
+                        break 'outer;
                     }
                 }
             }
@@ -401,24 +401,19 @@ impl TurnTracker {
     }
 
     /// Fallback check against all Share fingerprints returned in the current
-    /// turn on `thread_id`, ensuring raw clipboard/selection output still
-    /// cannot reach SQLite even if queued audits were already consumed.
-    pub(super) fn matches_turn_share_fingerprint(
-        &self,
-        thread_id: &str,
-        act_kind: Option<&str>,
-        allow_short_wrapped: bool,
-        raw_detail: &str,
-    ) -> Option<&'static str> {
+    /// turn on `thread_id` (rank 0 exact and rank 1 `>= 12`-byte matches only,
+    /// so common short words never over-redact unrelated reads for the rest of
+    /// the turn). Used strictly to redact raw detail without consuming another
+    /// read's queued audit.
+    pub(super) fn matches_turn_share_fingerprint(&self, thread_id: &str, raw_detail: &str) -> Option<&'static str> {
         let haystack = raw_detail.trim();
         if haystack.is_empty() {
             return None;
         }
-        let allow_short = allow_short_wrapped && !matches!(act_kind, Some("command" | "edit" | "delete" | "move"));
         let fps = self.turn_share_fingerprints.get(thread_id)?;
         let mut best: Option<(u8, &'static str)> = None;
         for (kind, fp) in fps {
-            if let Some(rank) = fingerprint_match_rank(haystack, fp, allow_short)
+            if let Some(rank) = fingerprint_match_rank(haystack, fp, false)
                 && best.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank)
             {
                 best = Some((rank, *kind));

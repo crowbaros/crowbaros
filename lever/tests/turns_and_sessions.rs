@@ -2409,12 +2409,32 @@ fn idle_lever_main_poll_loop_wakes_and_reconnects_after_fulcrum_restart() {
     let uid = my_uid();
     let fulcrum_sock = dir.0.join("fulcrum-agent.sock");
     let listener1 = UnixListener::bind(&fulcrum_sock).unwrap();
+    listener1.set_nonblocking(true).unwrap();
 
     let extra: Vec<String> = vec!["--fulcrum-socket".into(), fulcrum_sock.to_str().unwrap().into()];
     let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
 
+    let accept_within = |listener: &UnixListener, label: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+                    return stream;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(std::time::Instant::now() < deadline, "timed out waiting for {label}");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("{label} accept failed: {e}"),
+            }
+        }
+    };
+
     // 1. Lever connects eagerly at startup with zero client peers connected.
-    let (mut conn1, _) = listener1.accept().unwrap();
+    let mut conn1 = accept_within(&listener1, "initial Fulcrum connection");
     let ver1 = read_frame(&mut conn1).unwrap();
     assert_eq!(ver1["version"], 1);
     write_frame(&mut conn1, &json!({ "version": 1 })).unwrap();
@@ -2432,23 +2452,7 @@ fn idle_lever_main_poll_loop_wakes_and_reconnects_after_fulcrum_restart() {
 
     // 3. Lever's main poll loop must wake on `POLLRDHUP` and reconnect with no
     //    peer activity or RPCs.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let mut conn2 = loop {
-        match listener2.accept() {
-            Ok((stream, _)) => {
-                stream.set_nonblocking(false).unwrap();
-                break stream;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "idle Lever did not wake from poll(2) and reconnect after Fulcrum restart"
-                );
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => panic!("listener2 accept failed: {e}"),
-        }
-    };
+    let mut conn2 = accept_within(&listener2, "idle reconnect after Fulcrum restart");
     let ver2 = read_frame(&mut conn2).unwrap();
     assert_eq!(ver2["version"], 1);
     write_frame(&mut conn2, &json!({ "version": 1 })).unwrap();

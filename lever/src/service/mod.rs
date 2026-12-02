@@ -17,6 +17,7 @@ mod turns;
 mod wire;
 
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
+pub use shares::sweep_stale_captures_dir;
 pub use wire::{Broadcast, Effects, PeerReply, RequestOutcome, THREAD_LIST_SUBSCRIPTION, unix_now};
 
 use catalog::CatalogState;
@@ -107,7 +108,6 @@ impl Service {
         wake_quiet: Duration,
         discovery_debounce: Duration,
     ) -> Self {
-        shares::sweep_stale_captures_dir();
         let mut fulcrum = fulcrum_socket.map(FulcrumClient::new);
         if let Some(client) = fulcrum.as_mut() {
             client.try_connect(fulcrum::SNAPSHOT_TIMEOUT);

@@ -943,13 +943,27 @@ impl AgentController {
                 // in this snapshot so a stale earlier `SharesChanged` (e.g. from a
                 // prior revoke or another thread) cannot defeat a queued grant.
                 let before_len = self.pending_clipboard_allowance.len();
-                self.pending_clipboard_allowance
-                    .retain(|tid| !allowances.iter().any(|a| a.thread == *tid && a.kind == "clipboard"));
+                let mut confirmed_composer_threads = Vec::new();
+                self.pending_clipboard_allowance.retain(|tid| {
+                    let confirmed = allowances.iter().any(|a| a.thread == *tid && a.kind == "clipboard");
+                    if confirmed {
+                        confirmed_composer_threads.push(tid.clone());
+                    }
+                    !confirmed
+                });
                 let confirmed_pending = self.pending_clipboard_allowance.len() != before_len;
+                for tid in &confirmed_composer_threads {
+                    // Composer Allowance confirmed: any deferred orphan is now owned by Composer.
+                    self.orphaned_allowance_threads.remove(tid);
+                }
                 // Keep `allowance_holders` synchronized with Fulcrum's snapshot:
                 // adopt externally/pre-existing allowances as `Composer` when no
                 // card holds them, and drop confirmed holders no longer present
-                // unless they are still provisional/in-flight.
+                // unless they are still provisional/in-flight. Note: a succeeded
+                // card's `Card(req)` holder intentionally remains until Fulcrum
+                // stops listing the Allowance. Do NOT clear
+                // `orphaned_allowance_threads` on an empty/stale snapshot so a
+                // snapshot predating the failed grant cannot suppress cleanup.
                 for a in &allowances {
                     if a.kind == "clipboard" && !self.has_allowance_holder(&a.thread) {
                         self.add_allowance_holder(&a.thread, AllowanceHolder::Composer);
@@ -967,8 +981,6 @@ impl AgentController {
                     }
                     !holders.is_empty()
                 });
-                self.orphaned_allowance_threads
-                    .retain(|tid| allowances.iter().any(|a| a.thread == *tid && a.kind == "clipboard"));
                 let prev_mark = self.state.mark;
                 let changed = self.state.set_allowances(allowances) || confirmed_pending;
                 let mark_changed = self.state.mark != prev_mark;
@@ -1023,15 +1035,21 @@ impl AgentController {
                     }
                     let failed_tid = thread.as_deref().or(self.state.thread.as_deref()).map(str::to_string);
                     if let Some(tid) = failed_tid {
-                        self.pending_clipboard_allowance.remove(&tid);
+                        let was_pending_composer = self.pending_clipboard_allowance.remove(&tid);
                         self.clipboard_attach_on_next_send.remove(&tid);
-                        self.remove_allowance_holder(&tid, &AllowanceHolder::Composer);
-                        if !self.has_allowance_holder(&tid) && self.orphaned_allowance_threads.remove(&tid) {
-                            effects.push(AgentEffect::RevokeShare {
-                                thread: tid.clone(),
-                                kind: Some("clipboard".to_string()),
-                                target: None,
-                            });
+                        // Only remove the `Composer` holder when it was actually
+                        // provisional (`pending_clipboard_allowance`), so a
+                        // failed `once` send or locked re-grant never revokes an
+                        // already-confirmed Composer Allowance.
+                        if was_pending_composer {
+                            self.remove_allowance_holder(&tid, &AllowanceHolder::Composer);
+                            if !self.has_allowance_holder(&tid) && self.orphaned_allowance_threads.remove(&tid) {
+                                effects.push(AgentEffect::RevokeShare {
+                                    thread: tid.clone(),
+                                    kind: Some("clipboard".to_string()),
+                                    target: None,
+                                });
+                            }
                         }
                         if self.pending_once_send.as_deref() == Some(tid.as_str()) {
                             self.pending_once_send = None;
@@ -2041,8 +2059,16 @@ impl AgentController {
             return;
         }
         let other_holder = self.has_allowance_holder(thread);
+        let confirmed_composer_holder = self
+            .allowance_holders
+            .get(thread)
+            .is_some_and(|h| h.contains(&AllowanceHolder::Composer))
+            && !self.pending_clipboard_allowance.contains(thread);
         if is_allowance {
-            if other_holder {
+            if confirmed_composer_holder {
+                // Thread already had a confirmed Composer Allowance; keep it and do not mark orphaned.
+                self.orphaned_allowance_threads.remove(thread);
+            } else if other_holder {
                 // Another provisional holder is still active; remember that an
                 // Allowance was granted so if that holder is later rejected we
                 // still revoke the orphaned Allowance.

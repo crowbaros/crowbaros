@@ -1611,6 +1611,9 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         !older_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
         "must not revoke while newer provisional card sh-newer is still in flight"
     );
+    // Even if a stale empty `SharesChanged([])` arrives before `sh-newer` is
+    // rejected, deferred orphan cleanup MUST survive.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
     // Fulcrum rejects `sh-newer` -> zero holders remain, so `sh-older`'s orphaned Allowance MUST be revoked.
     let newer_failed = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
         thread: Some("t-clip".into()),
