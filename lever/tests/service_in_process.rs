@@ -1474,7 +1474,7 @@ fn build_service_with_fulcrum(
     let store = Store::open(&db_path, unix_now()).expect("open real sqlite store");
     let log = Log::open(log_path).expect("open log");
     let handle = FakeHarnessHandle::new(caps);
-    let svc = Service::new(
+    let mut svc = Service::new(
         store,
         Some(fake_config()),
         Box::new(handle.factory()),
@@ -1486,6 +1486,9 @@ fn build_service_with_fulcrum(
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
+    let runtime_dir = dir.0.join("runtime");
+    std::fs::create_dir_all(&runtime_dir).expect("create test runtime dir");
+    svc.set_capture_runtime_dir_for_test(runtime_dir);
     (svc, handle, log, db_path)
 }
 

@@ -1160,7 +1160,11 @@ impl Service {
     /// falling back to disk-backed `/tmp`) for harnesses that do not advertise
     /// native `prompt_capabilities.image`.
     fn write_volatile_capture(&mut self, thread_id: &str, data_base64: &str) -> Option<PathBuf> {
-        let runtime_root = volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref())?;
+        let runtime_root = self
+            .capture_runtime_override
+            .as_deref()
+            .and_then(normalize_runtime_root)
+            .or_else(|| volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()))?;
         let bytes = fulcrum::decode_base64(data_base64)?;
         let (path, filename) = write_volatile_capture_bytes(&runtime_root, thread_id, &bytes)?;
         self.capture_files
