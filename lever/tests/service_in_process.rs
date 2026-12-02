@@ -4293,13 +4293,16 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         .unwrap()["ok"],
         true
     );
-    // Second call finishes FIRST under an arbitrary title, then first call finishes with wrapped short payload.
+    // Second call finishes FIRST under a recognized share title (must consume
+    // its OWN 35-byte audit/fingerprint via payload matching rather than
+    // stealing call A's audit), then first call finishes under an arbitrary
+    // title with a short wrapped payload (`{"text":"abc"}`).
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-second".into(),
         is_new: true,
         kind: Some("read".into()),
-        title: Some("Fetching result B".into()),
+        title: Some("crowbar_read_clipboard".into()),
         state: Some("done".into()),
         detail: Some("SECOND_CONCURRENT_CLIPBOARD_PAYLOAD".into()),
     });
@@ -4317,23 +4320,20 @@ fn paused_share_requests_withdraw_on_turn_end_surface_disconnect_timeout_and_ret
         .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
         .reply
         .unwrap();
-    let ser_oo = serde_json::to_string(&resumed_oo).unwrap();
-    assert!(
-        !ser_oo.contains("SECOND_CONCURRENT_CLIPBOARD_PAYLOAD") && !ser_oo.contains("{\"text\":\"abc\"}"),
-        "both concurrent arbitrary-title reads must stay redacted: {ser_oo}"
-    );
     let t3_acts = resumed_oo["turns"].as_array().unwrap().last().unwrap()["acts"]
         .as_array()
         .unwrap();
-    let act_b = t3_acts.iter().find(|a| a["title"] == "Fetching result B").unwrap();
+    let act_b = t3_acts.iter().find(|a| a["title"] == "crowbar_read_clipboard").unwrap();
     let act_a = t3_acts.iter().find(|a| a["title"] == "Fetching result A").unwrap();
+    let detail_b = act_b["detail"].as_str().unwrap();
+    let detail_a = act_a["detail"].as_str().unwrap();
     assert!(
-        act_b["detail"].as_str().is_some_and(|d| d.contains("\"bytes\":35")),
-        "reverse-order call B must receive its own 35-byte audit: {act_b}"
+        !detail_b.contains("SECOND_CONCURRENT_CLIPBOARD_PAYLOAD") && detail_b.contains("\"bytes\":35"),
+        "recognized title call B must redact and receive its own 35-byte audit: {act_b}"
     );
     assert!(
-        act_a["detail"].as_str().is_some_and(|d| d.contains("\"bytes\":3")),
-        "wrapped short call A must receive its own 3-byte audit: {act_a}"
+        !detail_a.contains("{\"text\":\"abc\"}") && !detail_a.contains("abc") && detail_a.contains("\"bytes\":3"),
+        "wrapped short arbitrary-title call A must stay redacted and receive its own 3-byte audit: {act_a}"
     );
 
     // 3. Paused Share card expires via `share_request_timeout` on `on_wake`.

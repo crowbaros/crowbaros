@@ -1513,6 +1513,21 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         "sh-a's correlated error must not clear sh-b's sending state"
     );
 
+    // Settle `sh-b` before starting the next sub-scenario.
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-clip".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-b".into(),
+            kind: "selection".into(),
+            target: None,
+            state: RequestState::Answered,
+            answer: Some("allowance".into()),
+            sending: None,
+            error: None,
+        },
+    });
+
     // Conversely, if a Share card (`sh-own`) itself grants an Allowance and
     // Fulcrum's `SharesChanged` arrives BEFORE Lever returns `no-request` for
     // `sh-own`, `sh-own`'s cleanup MUST revoke its own orphaned Allowance!
@@ -1551,5 +1566,63 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
                 if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
         )),
         "a failed Share card must still revoke its own orphaned Allowance even after SharesChanged arrived"
+    );
+
+    // If a newer provisional Allowance (`sh-newer`) suppresses cleanup when an
+    // older card (`sh-older`) fails with `no-request`, and Fulcrum then rejects
+    // `sh-newer` (`ShareGrantFailed`), the controller MUST re-evaluate and
+    // revoke `sh-older`'s orphaned Allowance.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    for id in ["sh-older", "sh-newer"] {
+        let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+            thread: "t-clip".into(),
+            turn: 1,
+            request: ShareRequest {
+                id: id.into(),
+                kind: "clipboard".into(),
+                target: None,
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+                error: None,
+            },
+        });
+    }
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-older".into(),
+        answer: "allowance".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![crate::compositor::ShareAllowance {
+        thread: "t-clip".into(),
+        kind: "clipboard".into(),
+        target: None,
+    }]));
+    let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-newer".into(),
+        answer: "allowance".into(),
+    });
+    // `sh-older` fails while `sh-newer` is still provisional: do not revoke yet.
+    let older_err = ctrl.handle_event(AgentEvent::Error {
+        code: "no-request".into(),
+        message: "That share request no longer waits.".into(),
+        request: Some("sh-older".into()),
+    });
+    assert!(
+        !older_err.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+        "must not revoke while newer provisional card sh-newer is still in flight"
+    );
+    // Fulcrum rejects `sh-newer` -> zero holders remain, so `sh-older`'s orphaned Allowance MUST be revoked.
+    let newer_failed = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
+        thread: Some("t-clip".into()),
+        request: Some("sh-newer".into()),
+        message: "Desktop is locked.".into(),
+    });
+    assert!(
+        newer_failed.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare { thread, kind, target }
+                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+        )),
+        "when a newer provisional Allowance grant is rejected, any deferred orphaned Allowance must be revoked"
     );
 }

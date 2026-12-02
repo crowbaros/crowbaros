@@ -638,7 +638,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         let watcher_fd = service.watcher_fd();
         let discovery_fd = service.discovery_fd();
 
-        let mut pollfds = Vec::with_capacity(8 + peers.len());
+        let mut pollfds = Vec::with_capacity(9 + peers.len());
         pollfds.push(libc::pollfd {
             fd: signals.fd(),
             events: libc::POLLIN,

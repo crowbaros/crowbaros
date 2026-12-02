@@ -824,8 +824,17 @@ impl Service {
         else {
             return Effects::default();
         };
-        let (safe_detail, is_share) =
-            self.sanitize_share_act_detail(thread_id, turn, harness_call_id, false, kind, title, state, detail);
+        let (safe_detail, is_share) = self.sanitize_share_act_detail(
+            thread_id,
+            &sub.id,
+            turn,
+            harness_call_id,
+            false,
+            kind,
+            title,
+            state,
+            detail,
+        );
         let patch = SubagentActPatch {
             subagent_id: &sub.id,
             thread_id,
@@ -897,7 +906,7 @@ impl Service {
         };
         self.mark_handoff_delivered(thread_id, log);
         let (safe_detail, is_share) =
-            self.sanitize_share_act_detail(thread_id, turn, harness_call_id, is_new, kind, title, state, detail);
+            self.sanitize_share_act_detail(thread_id, "", turn, harness_call_id, is_new, kind, title, state, detail);
         let patch = ActPatch {
             thread_id,
             turn_number: turn,

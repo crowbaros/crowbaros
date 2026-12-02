@@ -551,12 +551,14 @@ impl AcpHarness {
                 if self.take_launcher_call(thread_id, child_sid, &tc, &clean_title, raw_update, events) {
                     return;
                 }
-                let share_key = (thread_id.to_string(), call_id.clone());
+                let share_key = (thread_id.to_string(), child_sid.to_string(), call_id.clone());
                 let is_share = crate::fulcrum::share_tool_kind(&clean_title).is_some();
                 if is_share {
                     // Keep classified through any late post-completion updates
                     // (cleared per thread in `forget_session`).
                     self.share_tool_calls.insert(share_key);
+                } else {
+                    self.share_tool_calls.remove(&share_key);
                 }
                 let detail = (!is_share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
@@ -585,7 +587,7 @@ impl AcpHarness {
                     .fields
                     .title
                     .map(|t| self.dialect.strip_child_title_prefix(&t, child_title.as_deref()));
-                let share_key = (thread_id.to_string(), call_id.clone());
+                let share_key = (thread_id.to_string(), child_sid.to_string(), call_id.clone());
                 let title_is_share = clean_title
                     .as_deref()
                     .is_some_and(|t| crate::fulcrum::share_tool_kind(t).is_some());
@@ -728,7 +730,7 @@ impl AcpHarness {
                 if self.take_launcher_call(&thread_id, session_id, &tc, &tc.title, raw_update, events) {
                     return;
                 }
-                let share_key = (thread_id.clone(), call_id.clone());
+                let share_key = (thread_id.clone(), session_id.to_string(), call_id.clone());
                 let is_share = crate::fulcrum::share_tool_kind(&tc.title).is_some();
                 if is_share {
                     // Keep classified through any late post-completion updates
@@ -765,7 +767,7 @@ impl AcpHarness {
                 if self.take_launcher_update(&thread_id, session_id, None, &tcu, events) {
                     return;
                 }
-                let share_key = (thread_id.clone(), call_id.clone());
+                let share_key = (thread_id.clone(), session_id.to_string(), call_id.clone());
                 if tcu
                     .fields
                     .title

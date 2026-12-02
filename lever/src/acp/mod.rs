@@ -162,7 +162,9 @@ pub struct AcpHarness {
     supports_prompt_images: bool,
     /// Tool call IDs known to be clipboard/selection share pulls whose raw
     /// output must never be persisted into SQLite `acts.detail`.
-    share_tool_calls: HashSet<(String, String)>,
+    /// Tool calls classified as Share reads (`(thread_id, session_id, call_id)`),
+    /// kept scoped to their session so root and subagent call IDs cannot collide.
+    share_tool_calls: HashSet<(String, String, String)>,
     probing_models: bool,
     listing_sessions: bool,
     live_sessions_acc: Vec<ExternalSession>,
@@ -612,7 +614,7 @@ impl Harness for AcpHarness {
         self.retired_root_to_thread.retain(|_, (owner, _)| owner != thread_id);
         self.pending_subagent_calls
             .retain(|_, call| call.thread_id != thread_id);
-        self.share_tool_calls.retain(|(tid, _)| tid != thread_id);
+        self.share_tool_calls.retain(|(tid, _, _)| tid != thread_id);
     }
 
     fn delete_session(&mut self, thread_id: &str, session_id: &str) -> bool {

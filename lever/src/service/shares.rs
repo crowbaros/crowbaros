@@ -780,25 +780,22 @@ impl Service {
     /// or primary selection contents returned by MCP can never enter the database
     /// or its WAL.
     ///
-    /// - When `is_new` is true (`ToolCall`), resets prior tracking for
-    ///   `(thread_id, harness_call_id)` to match `Store::upsert_act` so a call ID
-    ///   reused on a later turn records its own fresh `ShareAudit`.
-    /// - Acts identified as share tools (by title, prior call ID, or matching the
-    ///   in-memory payload fingerprint just returned by MCP on this thread) never
-    ///   persist raw detail: on their first `done` transition they consume one
-    ///   queued `ShareAudit` JSON record, and late post-completion updates keep
-    ///   that saved audit untouched (`(None, false)`).
-    /// - Unrelated acts that already established a concrete non-share title keep
-    ///   and update their detail normally (unless their detail matches a pending
-    ///   share payload fingerprint).
-    /// - Unknown or placeholder-titled acts arriving while an unconsumed MCP
-    ///   share audit is pending have raw detail withheld (`(None, false)`).
+    /// - Keyed by `(thread_id, scope_id, harness_call_id)` (`""` for root acts,
+    ///   subagent ID for child acts) so root and subagent call IDs stay isolated.
+    /// - When `is_new` is true (`ToolCall`), resets prior tracking ONLY when
+    ///   `prev_turn != turn` to match `Store::upsert_act`, so a call ID reused
+    ///   on a later turn records its own fresh `ShareAudit` while duplicate
+    ///   same-turn `ToolCall`s keep their classification and consumed state.
+    /// - Matches exact/strong payload fingerprints in priority order (even when
+    ///   the share title is already known) so concurrent reads bind their own
+    ///   exact `ShareAudit` and raw text from the current turn never leaks.
     ///
     /// Returns `(safe_detail, replace_detail)`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn sanitize_share_act_detail(
         &mut self,
         thread_id: &str,
+        scope_id: &str,
         turn: u64,
         harness_call_id: &str,
         is_new: bool,
@@ -807,7 +804,7 @@ impl Service {
         state: Option<&str>,
         raw_detail: Option<&str>,
     ) -> (Option<String>, bool) {
-        let call_key = (thread_id.to_string(), harness_call_id.to_string());
+        let call_key = (thread_id.to_string(), scope_id.to_string(), harness_call_id.to_string());
         // Match `Store::upsert_act`'s turn-scoping: reset prior classification
         // on `is_new` ONLY when a later turn reuses `harness_call_id`, so a
         // duplicate same-turn `ToolCall` cannot wipe or steal a completed audit.
@@ -829,18 +826,46 @@ impl Service {
                 self.turns.known_non_share_acts.remove(&call_key);
             }
         }
-        let mut matched_audit = None;
-        let detected = title
+        let known_non_share = self.turns.known_non_share_acts.contains_key(&call_key);
+        let title_or_prior_kind = title
             .and_then(fulcrum::share_tool_kind)
-            .or_else(|| self.turns.share_act_calls.get(&call_key).map(|s| s.kind))
-            .or_else(|| {
-                let (kind, audit) =
-                    raw_detail.and_then(|d| self.turns.take_matching_share_audit(thread_id, act_kind, d))?;
+            .or_else(|| self.turns.share_act_calls.get(&call_key).map(|s| s.kind));
+        let mut matched_audit = None;
+        let allow_short_wrapped = !known_non_share || title.is_none_or(is_placeholder_act_title);
+        let detected = if let Some(kind) = title_or_prior_kind {
+            // Even for a title-recognized Share act, match its own payload first
+            // so it consumes its own exact audit rather than stealing a
+            // concurrent arbitrary-title call's audit/fingerprint.
+            let needs_audit = self
+                .turns
+                .share_act_calls
+                .get(&call_key)
+                .is_none_or(|s| !s.audit_consumed && s.pending_audit.is_none());
+            if needs_audit
+                && let Some(d) = raw_detail
+                && let Some((_, audit)) = self
+                    .turns
+                    .take_matching_share_audit(thread_id, Some(kind), act_kind, true, d)
+            {
+                matched_audit = Some(audit);
+            }
+            Some(kind)
+        } else if let Some(d) = raw_detail {
+            if let Some((kind, audit)) =
+                self.turns
+                    .take_matching_share_audit(thread_id, None, act_kind, allow_short_wrapped, d)
+            {
                 matched_audit = Some(audit);
                 Some(kind)
-            });
+            } else {
+                self.turns
+                    .matches_turn_share_fingerprint(thread_id, act_kind, allow_short_wrapped, d)
+            }
+        } else {
+            None
+        };
         let Some(kind) = detected else {
-            if self.turns.known_non_share_acts.contains_key(&call_key) {
+            if known_non_share {
                 return (raw_detail.map(str::to_string), false);
             }
             if self.turns.has_pending_share_audit(thread_id) {
