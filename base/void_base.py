@@ -81,7 +81,10 @@ def launch(window):
     for path in (SERIAL_SOCK, SERIAL_LOG, MONITOR_SOCK, PIDFILE, WORK / "known_hosts"):
         path.unlink(missing_ok=True)
     display = ["-display", "gtk"] if window else ["-display", "none"]
-    run(*qemu("crowbaros-base", DISK, NVRAM, CFG["ssh_port"]),
+    # GTK plugs in every connector, and the tablet's absolute pointer spans
+    # every display, so a window that shows one display has one connector.
+    outputs = 1 if window else 2
+    run(*qemu("crowbaros-base", DISK, NVRAM, CFG["ssh_port"], outputs=outputs),
         "-chardev", f"socket,id=ser0,path={SERIAL_SOCK},server=on,wait=off,logfile={SERIAL_LOG}",
         "-serial", "chardev:ser0",
         "-monitor", f"unix:{MONITOR_SOCK},server=on,wait=off",

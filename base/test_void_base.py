@@ -2165,5 +2165,33 @@ class AppImageChecks(unittest.TestCase):
         self.assertFalse(ok('rc 0\nrun fusermount: mount failed: Operation not permitted\n'))
 
 
+class Launch(unittest.TestCase):
+    """`boot` starts QEMU on a fresh copy of the disk."""
+
+    def gpu(self, window):
+        commands = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(void_base.image, 'preflight'), \
+                patch.object(void_base, 'running', return_value=False), \
+                patch.object(void_base.vm, 'prepare_disk'), \
+                patch.object(void_base, 'run', side_effect=lambda *argv: commands.append(argv)):
+            # launch() clears the last run's files; keep it off the real ones.
+            names = ('BASE_DISK', 'DISK', 'NVRAM', 'SERIAL_SOCK', 'SERIAL_LOG', 'MONITOR_SOCK', 'PIDFILE', 'WORK')
+            with patch.multiple(void_base, **{name: Path(tmp) / name for name in names}):
+                void_base.BASE_DISK.touch()
+                void_base.launch(window)
+        argv = commands[-1]
+        return argv[argv.index('-device', argv.index('-vga')) + 1]
+
+    def test_the_window_shows_the_one_display_the_tablet_points_at(self):
+        # QEMU's GTK display plugs in every connector, and the tablet's
+        # absolute pointer spans every display: with two, a click in the
+        # window lands twice as far right as it looks.
+        self.assertIn('max_outputs=1', self.gpu(window=True))
+
+    def test_without_a_window_the_second_connector_waits_to_be_plugged(self):
+        self.assertIn('max_outputs=2', self.gpu(window=False))
+
+
 if __name__ == '__main__':
     unittest.main()
