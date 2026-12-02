@@ -666,26 +666,22 @@ impl AgentSurface {
             ("allowance", "Allow in thread"),
             ("no", "Not now"),
         ];
-        let ink = style::accent_ink(p);
         let mut card = div()
             .w_full()
             .p(px(12.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(style::block_fill(p)))
             .border_1()
-            .border_color(rgb(if waiting {
-                style::mix(p.line, ink, if p.is_dark() { 0.55 } else { 0.45 })
-            } else {
-                style::hairline(p)
-            }))
+            .border_color(rgb(if waiting { p.line } else { style::hairline(p) }))
             .flex()
             .flex_col()
             .gap(px(8.));
 
-        let card_icon = match req.kind.as_str() {
-            "window" => "application",
-            "display" => "display",
-            _ => "clipboard",
+        let (card_icon, heading) = match req.kind.as_str() {
+            "window" => ("application", "Share window?"),
+            "display" => ("display", "Share display?"),
+            "selection" => ("clipboard", "Share selection?"),
+            _ => ("clipboard", "Share clipboard?"),
         };
         let mut header = div()
             .w_full()
@@ -698,13 +694,13 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(icon(card_icon, if waiting { ink } else { p.muted }, 14.))
+                    .child(icon(card_icon, p.muted, 14.))
                     .child(
                         div()
-                            .text_size(px(style::META))
+                            .text_size(px(style::UI))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(if waiting { p.text } else { p.muted }))
-                            .child(format!("Share  ·  {}", req.kind_label())),
+                            .child(heading),
                     ),
             );
         if !waiting {
@@ -723,14 +719,57 @@ impl AgentSurface {
             );
         }
         let trusted_label = trusted_share_request_label(controller, req);
-        card = card.child(header).child(
+        let display_label = trusted_label.as_deref().or(req.label.as_deref());
+        let body = if matches!(req.kind.as_str(), "window" | "display")
+            && let Some(lbl) = display_label
+        {
+            let (name, detail) = match lbl.split_once(" — ") {
+                Some((n, d)) => (n.trim(), Some(d.trim())),
+                None => (lbl.trim(), None),
+            };
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(style::UI))
+                        .line_height(px(20.))
+                        .text_color(rgb(p.muted))
+                        .child("The Agent wants to capture")
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .child(name.to_string()),
+                        ),
+                )
+                .when_some(detail.filter(|d| !d.is_empty()), |col, path| {
+                    col.child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(p.muted))
+                            .child(path.to_string()),
+                    )
+                })
+        } else {
             div()
                 .w_full()
                 .text_size(px(style::UI))
                 .line_height(px(20.))
                 .text_color(rgb(p.text))
-                .child(req.prompt_copy_with_label(trusted_label.as_deref())),
-        );
+                .child(req.prompt_copy_with_label(trusted_label.as_deref()))
+        };
+        card = card.child(header).child(body);
         if let Some(err) = req.error.as_deref() {
             card = card.child(
                 div()
@@ -742,7 +781,14 @@ impl AgentSurface {
             );
         }
         if waiting {
-            let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(4.));
+            let primary_bg = if p.is_dark() { p.accent } else { p.focus };
+            let primary_fg = if p.is_dark() { p.on_accent } else { 0xffffff };
+            let primary_cap_bg = if p.is_dark() {
+                hsla(0., 0., 0., 0.14)
+            } else {
+                hsla(0., 0., 1., 0.20)
+            };
+            let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
             for (i, (answer_key, label)) in choices.iter().enumerate() {
                 let id = format!("share-answer:{}:{answer_key}", req.id);
                 let primary = i == 0;
@@ -774,10 +820,10 @@ impl AgentSurface {
                         .when(answerable, |b| b.cursor_pointer())
                         .when(!answerable, |b| b.opacity(0.45))
                         .when(primary && answerable, |b| {
-                            b.bg(rgb(p.accent))
+                            b.bg(rgb(primary_bg))
                                 .border_1()
-                                .border_color(rgb(p.accent))
-                                .text_color(rgb(p.on_accent))
+                                .border_color(rgb(primary_bg))
+                                .text_color(rgb(primary_fg))
                                 .focus(move |s| s.border_color(rgb(p.text)))
                                 .hover(|s| s.opacity(0.9))
                         })
@@ -803,14 +849,14 @@ impl AgentSurface {
                                     .py(px(1.))
                                     .rounded(px(3.))
                                     .bg(if primary {
-                                        hsla(0., 0., 0., 0.14)
+                                        primary_cap_bg
                                     } else {
                                         rgb(style::mix(p.canvas, p.line, 0.35)).into()
                                     })
                                     .font_family("IBM Plex Mono")
                                     .text_size(px(9.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(if primary { p.on_accent } else { p.text }))
+                                    .text_color(rgb(if primary { primary_fg } else { p.text }))
                                     .child(format!("Alt+{}", i + 1)),
                             )
                         })
@@ -5522,7 +5568,7 @@ impl AgentSurface {
                                 && !self.picker_open
                                 && controller.share_menu.is_none()
                             {
-                                style::mix(p.line, p.focus, 0.55)
+                                style::mix(p.line, p.text, if p.is_dark() { 0.24 } else { 0.22 })
                             } else {
                                 p.line
                             },
