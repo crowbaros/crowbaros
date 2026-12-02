@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: MIT
+
+use super::common::{message_card, page_action_button, page_header, tab_focus};
+use super::{SettingsPage, StorageCollector};
+use crate::Settings;
+use crate::async_state::AsyncState;
+use crate::storage::{Action, StorageReport, valid_label};
+use crate::system_info::format_bytes;
+use crate::theme::Palette;
+use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TextInput, card, divider, section_header};
+use gpui::{Context, Div, Entity, FocusHandle, Window, div, prelude::*, px, rgb};
+use std::sync::Arc;
+
+pub struct StoragePage {
+    state: AsyncState<StorageReport>,
+    collect: StorageCollector,
+    refresh_focus: FocusHandle,
+    name: Entity<TextInput>,
+    create_focus: FocusHandle,
+    restore_focus: Vec<FocusHandle>,
+}
+
+impl StoragePage {
+    pub fn new(collect: StorageCollector, cx: &mut Context<Settings>) -> Self {
+        Self {
+            state: AsyncState::new(),
+            collect,
+            refresh_focus: tab_focus(cx),
+            name: cx.new(|cx| TextInput::new("Snapshot name", 48, cx)),
+            create_focus: tab_focus(cx),
+            restore_focus: Vec::new(),
+        }
+    }
+
+    fn start(&mut self, action: Action, name: String, cx: &mut Context<Settings>) {
+        let Some(inventory) = self.state.value().and_then(|r| r.inventory.as_ref().ok()) else {
+            return;
+        };
+        if inventory.pending.is_some() || self.state.is_in_flight() {
+            return;
+        }
+        let exists = inventory.snapshots.iter().any(|s| s.label == name);
+        let reason = if !valid_label(&name) {
+            Some("Use 1–48 letters, digits, hyphens or underscores. Start with a letter or digit.")
+        } else if matches!(action, Action::Create) && exists {
+            Some("A snapshot already has this name.")
+        } else if matches!(action, Action::Rollback) && !exists {
+            Some("Refresh to see the available snapshots.")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            self.state.error = Some(reason.into());
+            cx.notify();
+            return;
+        }
+        self.state
+            .begin_mutation(format!("Confirm the request for '{name}' in the terminal."));
+        let collect = Arc::clone(&self.collect);
+        let task = cx.background_executor().spawn(async move {
+            let outcome = action.execute(&name);
+            (outcome, collect(), name)
+        });
+        cx.spawn(async move |this, cx| {
+            let (outcome, report, name) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.storage;
+                let status = match action {
+                    Action::Create => format!("Created '{name}'."),
+                    Action::Rollback => format!("Rollback to '{name}' is staged for the next boot."),
+                };
+                match report {
+                    Ok(report) => page
+                        .state
+                        .finish_mutation_ok(report, if outcome.is_ok() { status } else { String::new() }),
+                    Err(e) => page
+                        .state
+                        .finish_mutation_err(e, if outcome.is_ok() { status } else { String::new() }),
+                }
+                if let Err(e) = outcome {
+                    page.state.error = Some(e);
+                } else if matches!(action, Action::Create) {
+                    page.name.update(cx, |input, cx| input.clear(cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl SettingsPage for StoragePage {
+    fn blocks_close(&self) -> bool {
+        self.state.busy
+    }
+
+    fn prepare_render(&mut self, p: Palette, cx: &mut Context<Settings>) {
+        let inventory = self.state.value().and_then(|r| r.inventory.as_ref().ok());
+        let count = inventory.map_or(0, |i| i.snapshots.len());
+        self.restore_focus.resize_with(count, || tab_focus(cx));
+        self.name.update(cx, |input, _| {
+            input.set_palette(p);
+            input.set_disabled(self.state.is_in_flight() || inventory.is_none_or(|i| i.pending.is_some()));
+        });
+    }
+
+    fn on_enter(&mut self, cx: &mut Context<Settings>) {
+        self.refresh(cx);
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
+        if !self.state.begin_refresh() {
+            return false;
+        }
+        self.state.status.clear();
+        let collect = Arc::clone(&self.collect);
+        let task = cx.background_executor().spawn(async move { collect() });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let state = &mut this.pages.storage.state;
+                match result {
+                    Ok(report) => {
+                        log::info!("STUDIO event=storage-loaded volumes={}", report.volumes.len());
+                        state.finish_ready(report);
+                    }
+                    Err(error) => state.finish_load_failed(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    fn can_refresh(&self) -> bool {
+        self.state.can_refresh()
+    }
+
+    fn footer_status(&self) -> String {
+        if !self.state.status.is_empty() {
+            return self.state.status.clone();
+        }
+        if self.state.is_loading() {
+            "Reading storage…".into()
+        } else if let Some(report) = self.state.value() {
+            match report.volumes.len() {
+                1 => "1 mounted volume".into(),
+                count => format!("{count} mounted volumes"),
+            }
+        } else {
+            "Storage unavailable".into()
+        }
+    }
+
+    fn error(&self) -> Option<String> {
+        self.state.error().map(str::to_owned)
+    }
+
+    fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        let page = div().flex().flex_col().gap_4().child(page_header(
+            "Storage & Snapshots",
+            "Disk space and the layout of your system volume.",
+            "storage-refresh",
+            &self.refresh_focus,
+            self.state.is_loading(),
+            self.state.busy,
+            None,
+            p,
+            window,
+            |this, _, cx| {
+                this.pages.storage.refresh(cx);
+            },
+            cx,
+        ));
+        let Some(report) = self.state.value() else {
+            return if self.state.is_loading() {
+                page.child(message_card(p, "Reading mounted volumes…"))
+            } else {
+                page
+            };
+        };
+        let mut snapshots = card(p).p_4().gap_2().child(section_header("System snapshots", None, p));
+        if let Some(root) = report.root().filter(|root| root.fstype == "btrfs") {
+            let path = &root.fsroot;
+            let layout = match root.subvolume_id() {
+                Some(5) => format!("Btrfs top level (ID 5) · mounted root {path}"),
+                Some(id) => format!("Btrfs subvolume ID {id} · mounted root {path}"),
+                None => format!("Btrfs mounted root {path}"),
+            };
+            snapshots = snapshots.child(div().font_family(FONT_MONO).text_size(px(TEXT_LABEL)).child(layout));
+        }
+        snapshots = snapshots.child(
+            div()
+                .text_size(px(TEXT_BODY))
+                .text_color(rgb(p.muted))
+                .child(report.snapshot_status()),
+        );
+        match &report.inventory {
+            Err(reason) => snapshots = snapshots.child(reason.clone()),
+            Ok(inventory) => {
+                let enabled = !self.state.is_in_flight() && inventory.pending.is_none();
+                if let Some(name) = &inventory.pending {
+                    snapshots = snapshots.child(format!("Next boot: restore '{name}'. Your home will be preserved."));
+                }
+                snapshots = snapshots.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(self.name.clone()))
+                        .child(page_action_button(
+                            "snapshot-create",
+                            &self.create_focus,
+                            "Create snapshot…",
+                            p,
+                            window,
+                            true,
+                            enabled,
+                            |this, _, cx| {
+                                let name = this.pages.storage.name.read(cx).text().to_owned();
+                                this.pages.storage.start(Action::Create, name, cx);
+                            },
+                            cx,
+                        )),
+                );
+                if inventory.snapshots.is_empty() {
+                    snapshots = snapshots.child("No system snapshots yet.");
+                }
+                for (index, snapshot) in inventory.snapshots.iter().enumerate() {
+                    let name = snapshot.label.clone();
+                    let size = snapshot
+                        .exclusive_bytes
+                        .map_or_else(|| "Size delta unavailable".into(), |n| format!("{n} bytes exclusive"));
+                    snapshots = snapshots.child(divider(p)).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div().flex().flex_col().child(name.clone()).child(
+                                    div()
+                                        .text_color(rgb(p.muted))
+                                        .text_size(px(TEXT_LABEL))
+                                        .child(format!("{} · {size}", snapshot.created)),
+                                ),
+                            )
+                            .child(page_action_button(
+                                ("snapshot-restore", index),
+                                &self.restore_focus[index],
+                                "Restore…",
+                                p,
+                                window,
+                                false,
+                                enabled,
+                                move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
+                                cx,
+                            )),
+                    );
+                }
+            }
+        }
+        let mut mounts = card(p).p_4().gap_2().child(section_header("Mounted volumes", None, p));
+        for volume in &report.volumes {
+            let capacity = match (volume.avail, volume.size) {
+                (Some(avail), Some(size)) => format!("{} available of {}", format_bytes(avail), format_bytes(size)),
+                (_, Some(size)) => format!("{} total", format_bytes(size)),
+                _ => "Capacity unavailable".into(),
+            };
+            mounts = mounts.child(divider(p)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(TEXT_LABEL))
+                            .child(format!("{} · {}", volume.target, volume.fstype)),
+                    )
+                    .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(capacity)),
+            );
+        }
+        if report.volumes.is_empty() {
+            mounts = mounts.child("No disk-backed mounts reported.");
+        }
+        page.child(snapshots).child(mounts)
+    }
+}

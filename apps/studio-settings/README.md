@@ -38,6 +38,24 @@ has no effect here. The desktop check covers Save, Undo, and the theme kept
 across a reboot. The retained Hyprland adapter and `--apply-session` helper
 are from before Void, and Base does not use them.
 
+## Storage & Snapshots
+
+Open **Storage** to see mounted disks, free space, the Btrfs root and its
+read-only system snapshots. Each entry shows its creation time and the
+space Btrfs charges exclusively to it. Btrfs may temporarily have no size
+estimate while it rescans quotas.
+
+Enter a unique name and choose **Create snapshot…**, or choose **Restore…**
+beside the snapshot you want. Names start with a letter or digit and can
+also contain hyphens and underscores, up to 48 ASCII characters. In the
+terminal, authenticate with sudo if prompted, review the target, and type
+`yes` to confirm. Enter cancels. Studio Settings refreshes the inventory
+after the terminal closes.
+
+A staged restore takes effect at the next boot. The person's home stays
+mounted from its permanent subvolume, including changes made after staging.
+Older shared-home images can display storage usage but cannot stage a restore.
+
 ## Controls and preferences
 
 | Input | Action |
@@ -62,7 +80,7 @@ manages PipeWire sinks/sources through `wpctl` and tracks external changes via
 `$XDG_CONFIG_HOME/mimeapps.list` atomically, `src/system_info.rs` reads live
 host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
 `src/async_state.rs` holds the shared async page lifecycle state, `src/theme.rs`
-maps brand tokens, `src/pages/` hosts the nine page-scoped GPUI modules behind
+maps brand tokens, `src/pages/` hosts the page-scoped GPUI modules behind
 `SettingsPage` (using `crowbar_ui::TextInput` for masked Wi-Fi passphrases), and
 `src/main.rs` presents window chrome, sidebar routing, live theme subscription,
 and close-guard orchestration.

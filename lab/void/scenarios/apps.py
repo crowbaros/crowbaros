@@ -693,6 +693,12 @@ def studio_settings_pages_flow(session, settings, built):
     session.check('Settings About page reports live host summary',
                   'STUDIO event=system-loaded hostname=' in session.app_log()[log_offset:])
     session.capture('05g-settings-about-light')
+    session.click(136, 588)  # Storage sidebar button
+    session.wait('Settings Storage reads mounted volumes',
+                 lambda: re.search(r'STUDIO event=storage-loaded volumes=[1-9]', session.app_log()[log_offset:]))
+    session.check('Settings Storage loads on the Base Btrfs root',
+                  session.run('findmnt -n -o FSTYPE --target /').strip() == 'btrfs')
+    session.capture('05h-settings-storage-light')
     # Preview Dark appearance, then capture all Settings pages in Dark theme
     session.click(136, 156)
     session.click(320, 350)
@@ -706,6 +712,7 @@ def studio_settings_pages_flow(session, settings, built):
         (444, '06e-settings-power-dark'),
         (492, '06f-settings-defaults-dark'),
         (540, '06g-settings-about-dark'),
+        (588, '06h-settings-storage-dark'),
     ]:
         session.click(136, y)
         time.sleep(0.3)

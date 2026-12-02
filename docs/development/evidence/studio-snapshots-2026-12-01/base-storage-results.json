@@ -1,0 +1,22 @@
+[
+  {
+    "name": "Void Linux",
+    "passed": true
+  },
+  {
+    "name": "kernel matches the boot menu",
+    "passed": true
+  },
+  {
+    "name": "root is the labelled Btrfs",
+    "passed": true
+  },
+  {
+    "name": "booted with UEFI",
+    "passed": true
+  },
+  {
+    "name": "the root fills a disk larger than the image",
+    "passed": true
+  }
+]

@@ -1,0 +1,37 @@
+#!/bin/sh
+# runit stage 1, after the root is writable and before any login.
+# The factory seed exists only on a newly built image.
+set -eu
+top=/run/crowbar-storage/top
+install -d -m 700 /run/crowbar-storage
+mkdir -p "$top"
+source=$(findmnt -n -o SOURCE --target /)
+device=${source%%\[*}
+mountpoint -q "$top" || mount -t btrfs -o subvolid=5 "$device" "$top"
+store="$top/.crowbar-store"
+seed="$top/.crowbar-factory-home.tar"
+if [ -f "$seed" ]; then
+    [ "$(findmnt -n -o FSROOT --target /)" = / ]
+    if [ ! -d "$store" ]; then
+        btrfs subvolume create "$store"
+    fi
+    chmod 700 "$store"
+    install -d -m 700 "$store/snapshots" "$store/roots"
+    if [ ! -d "$store/home" ]; then
+        [ -d "$store/home.new" ] || btrfs subvolume create "$store/home.new"
+        [ "$(stat -c %i "$store/home.new")" = 256 ]
+        tar --numeric-owner --acls --xattrs -xpf "$seed" -C "$store/home.new"
+        sync -f "$store"
+        mv -T "$store/home.new" "$store/home"
+    fi
+    [ "$(stat -c %i "$store/home")" = 256 ]
+    btrfs quota enable "$store"
+    sync -f "$store"
+    # Only the build-time seed is discarded, after the new home is durable.
+    rm -- "$seed"
+    sync -f "$store"
+fi
+[ "$(stat -c %i "$store/home")" = 256 ]
+[ "$(stat -c %i "$store")" = 256 ]
+mountpoint -q /home || mount --bind "$store/home" /home
+[ "$(stat -c '%d:%i' /home)" = "$(stat -c '%d:%i' "$store/home")" ]

@@ -21,7 +21,7 @@ if str(HERE) not in sys.path:
 
 import desktop_session  # noqa: E402
 import guest  # noqa: E402
-from scenarios import agent_surface, agent_threads, apps, fulcrum, launcher_entries, notifications, portal, shell  # noqa: E402
+from scenarios import agent_surface, agent_threads, apps, fulcrum, launcher_entries, notifications, portal, shell, snapshots  # noqa: E402
 
 void_base = guest.void_base
 
@@ -51,6 +51,7 @@ def run_suite(session, built):
     agent_surface.agent_surface(session)
     agent_surface.agent_reached_lever_idle(session)
     agent_threads.agent_drawer_thread(session)
+    snapshots.rollback(session)
 
 
 def run_portal(session, built):
@@ -73,8 +74,13 @@ def run_launcher_entries(session, built):
     launcher_entries.launcher_entries(session)
 
 
+def run_snapshots(session, built):
+    """Verify snapshot confirmation and the next boot on a disposable disk."""
+    snapshots.rollback(session)
+
+
 # What `--only` may run in place of the whole suite.
-ONLY = {'portal': run_portal, 'launcher': run_launcher_entries}
+ONLY = {'portal': run_portal, 'launcher': run_launcher_entries, 'snapshots': run_snapshots}
 
 
 def main():
@@ -82,7 +88,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     guest.add_arguments(parser)
     parser.add_argument('--only', choices=sorted(ONLY),
-                        help="run one scenario after unlocking, in place of Base's boot checks and the rest")
+                        help="run one scenario in place of Base's boot checks and the rest")
     args = parser.parse_args()
     # What building and booting the image need, before the build spends its time.
     void_base.preflight(vm=True, build=True)

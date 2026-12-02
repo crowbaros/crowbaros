@@ -11,6 +11,7 @@ pub mod input;
 pub mod network;
 pub mod power;
 pub mod sound;
+pub mod storage;
 
 use crate::Settings;
 use crate::bluetooth::{BluetoothBackend, SystemBluetoothBackend};
@@ -20,12 +21,14 @@ use crate::network::{NetworkBackend, SystemNetworkBackend};
 use crate::session;
 use crate::settings::{Motion, Store};
 use crate::sound::{AudioBackend, SystemAudioBackend};
+use crate::storage::{self as storage_info, StorageReport};
 use crate::system_info::{self, SystemSummary};
 use crate::theme::Palette;
 use gpui::{Context, Div, Window};
 use std::sync::Arc;
 
 pub type MotionConnector = Arc<dyn Fn() -> Result<Box<dyn Motion>, String> + Send + Sync>;
+pub type StorageCollector = Arc<dyn Fn() -> Result<StorageReport, String> + Send + Sync>;
 pub type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Sync>;
 
 /// Injected OS ports used across Studio Settings pages.
@@ -35,6 +38,7 @@ pub struct Backends {
     pub bluetooth: Arc<dyn BluetoothBackend>,
     pub audio: Arc<dyn AudioBackend>,
     pub motion_connect: MotionConnector,
+    pub collect_storage: StorageCollector,
     pub collect_system_info: SystemInfoCollector,
     pub default_apps_paths: DefaultAppsPaths,
 }
@@ -47,6 +51,7 @@ impl Backends {
             bluetooth: Arc::new(SystemBluetoothBackend),
             audio: Arc::new(SystemAudioBackend),
             motion_connect: Arc::new(|| session::Session::connect().map(|s| Box::new(s) as Box<dyn Motion>)),
+            collect_storage: Arc::new(storage_info::collect),
             collect_system_info: Arc::new(system_info::collect),
             default_apps_paths: DefaultAppsPaths::for_user(),
         }
@@ -64,10 +69,11 @@ pub enum PageId {
     Power,
     DefaultApps,
     About,
+    Storage,
 }
 
 impl PageId {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Appearance,
         Self::Displays,
         Self::Network,
@@ -77,6 +83,7 @@ impl PageId {
         Self::Power,
         Self::DefaultApps,
         Self::About,
+        Self::Storage,
     ];
 
     pub fn index(self) -> usize {
@@ -90,6 +97,7 @@ impl PageId {
             Self::Power => 6,
             Self::DefaultApps => 7,
             Self::About => 8,
+            Self::Storage => 9,
         }
     }
 
@@ -104,6 +112,7 @@ impl PageId {
             Self::Power => "Power",
             Self::DefaultApps => "Default Apps",
             Self::About => "About",
+            Self::Storage => "Storage",
         }
     }
 }
@@ -161,7 +170,7 @@ pub trait SettingsPage {
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div;
 }
 
-/// Owns all nine page-scoped modules and dispatches narrow [`SettingsPage`] calls.
+/// Owns all page-scoped modules and dispatches narrow [`SettingsPage`] calls.
 pub struct Pages {
     pub appearance: appearance::AppearancePage,
     pub displays: displays::DisplaysPage,
@@ -171,6 +180,7 @@ pub struct Pages {
     pub input: input::InputPage,
     pub power: power::PowerPage,
     pub default_apps: default_apps::DefaultAppsPage,
+    pub storage: storage::StoragePage,
     pub about: about::AboutPage,
 }
 
@@ -185,6 +195,7 @@ impl Pages {
             input: input::InputPage::new(Arc::clone(&backends.fulcrum), cx),
             power: power::PowerPage::new(backends.fulcrum, cx),
             default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
+            storage: storage::StoragePage::new(backends.collect_storage, cx),
             about: about::AboutPage::new(backends.collect_system_info, cx),
         }
     }
@@ -200,6 +211,7 @@ impl Pages {
             PageId::Power => &self.power,
             PageId::DefaultApps => &self.default_apps,
             PageId::About => &self.about,
+            PageId::Storage => &self.storage,
         }
     }
 
@@ -214,6 +226,7 @@ impl Pages {
             PageId::Power => &mut self.power,
             PageId::DefaultApps => &mut self.default_apps,
             PageId::About => &mut self.about,
+            PageId::Storage => &mut self.storage,
         }
     }
 

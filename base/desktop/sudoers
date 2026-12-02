@@ -2,3 +2,4 @@
 # place of @PERSON@.
 %wheel ALL=(ALL:ALL) ALL
 @PERSON@ ALL=(root) NOPASSWD: /usr/bin/reboot, /usr/bin/poweroff, /usr/bin/zzz
+@PERSON@ ALL=(root) NOPASSWD: /usr/local/bin/crowbar-snapshots list

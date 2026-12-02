@@ -12,6 +12,7 @@ mod power_config;
 mod session;
 mod settings;
 mod sound;
+mod storage;
 mod system_info;
 mod theme;
 
@@ -32,7 +33,7 @@ actions!(studio, [Next, Previous, Save, Undo, Reload, Quit, CancelClose]);
 pub struct Settings {
     root: FocusHandle,
     close_focus: FocusHandle,
-    sidebar_focus: [FocusHandle; 9],
+    sidebar_focus: [FocusHandle; PageId::ALL.len()],
     reload_focus: FocusHandle,
     keep_editing_focus: FocusHandle,
     discard_close_focus: FocusHandle,
