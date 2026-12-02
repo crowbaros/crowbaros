@@ -1911,48 +1911,154 @@ impl AgentSurface {
         )
     }
 
+    /// Capturable targets shown in the Window/Display Share popover in keyboard
+    /// navigation order: windows on the active workspace first, then displays.
+    fn visual_share_capturable_targets(controller: &AgentRenderSnapshot) -> Vec<VisualShareTarget> {
+        let mut out: Vec<VisualShareTarget> = controller
+            .shareable_windows
+            .iter()
+            .filter(|w| w.workspace == controller.active_workspace)
+            .map(|w| VisualShareTarget::Window(w.id.clone()))
+            .collect();
+        out.extend(
+            controller
+                .shareable_displays
+                .iter()
+                .cloned()
+                .map(VisualShareTarget::Display),
+        );
+        out
+    }
+
+    /// Footer key hint bar shared by both Share popovers, with clear weight and
+    /// colour separation between keycaps and actions.
+    fn share_menu_footer(action_verb: &'static str, p: Palette) -> Div {
+        let hint = |key: &'static str, verb: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .px(px(4.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(rgb(style::mix(p.elevated(), p.line, 0.35)))
+                        .font_family("IBM Plex Mono")
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .child(key),
+                )
+                .child(div().text_size(px(style::META)).text_color(rgb(p.muted)).child(verb))
+        };
+        div()
+            .mx(px(2.))
+            .mt(px(4.))
+            .px(px(6.))
+            .pt(px(6.))
+            .pb(px(2.))
+            .border_t_1()
+            .border_color(rgb(style::hairline(p)))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(hint("↑↓", "move"))
+            .child(hint("Enter", action_verb))
+            .child(hint("Esc", "close"))
+    }
+
     /// Compact 2-choice popover opened by the composer's Clipboard Share control.
-    fn share_menu_panel(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let row = |id: &'static str,
+    fn share_menu_panel(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Div {
+        let ink = style::accent_ink(p);
+        let highlighted = self.share_menu_row.min(1);
+        let active_mode = controller.clipboard_share;
+
+        let row = |idx: usize,
+                   id: &'static str,
                    label: &'static str,
                    detail: &'static str,
                    mode: ClipboardShareMode,
                    cx: &mut Context<Self>| {
+            let is_highlighted = highlighted == idx;
+            let is_active = active_mode == mode;
+            let is_allowance = mode == ClipboardShareMode::Allowance;
             let action_click = ThreadAction::PickClipboardShare(mode);
             let action_enter = ThreadAction::PickClipboardShare(mode);
             let control = control_id(&action_click);
+            let marker = if is_allowance {
+                div()
+                    .flex_none()
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(rgb(if is_active || is_highlighted { ink } else { p.muted }))
+            } else {
+                div()
+                    .flex_none()
+                    .size(px(8.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(if is_active || is_highlighted { ink } else { p.muted }))
+            };
+
             div()
                 .id(id)
                 .relative()
                 .tab_index(0)
                 .w_full()
-                .px(px(8.))
+                .pl(px(6.))
+                .pr(px(8.))
                 .py(px(7.))
                 .rounded(px(style::RADIUS_S))
                 .border_1()
                 .border_color(transparent_black())
+                .when(is_highlighted, |d| d.bg(rgb(style::hover_fill(p))))
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
                 .cursor_pointer()
-                .hover(move |s| s.bg(rgb(p.surface)))
-                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
+                .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(style::hover_fill(p))))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(7.))
-                        .child(icon("clipboard", p.muted, 14.))
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(2.))
+                                .h(px(16.))
+                                .rounded_full()
+                                .bg(if is_highlighted {
+                                    rgb(ink).into()
+                                } else {
+                                    transparent_black()
+                                }),
+                        )
+                        .child(marker)
                         .child(
                             div()
                                 .text_size(px(style::UI))
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(if is_active || is_highlighted {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
                                 .text_color(rgb(p.text))
                                 .child(label),
                         ),
                 )
-                .child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(detail))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(detail))
+                        .when(is_active, |d| d.child(icon("check", ink, 13.))),
+                )
                 .child(tracked(&self.frame, control, false))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.action(action_click.clone(), w, cx);
@@ -1962,6 +2068,7 @@ impl AgentSurface {
                     this.action(action_enter.clone(), w, cx);
                 }))
         };
+
         div()
             .w_full()
             .p(px(6.))
@@ -1969,71 +2076,93 @@ impl AgentSurface {
             .bg(rgb(p.elevated()))
             .border_1()
             .border_color(rgb(p.line))
+            .shadow(style::popover_shadow(p))
             .flex()
             .flex_col()
             .gap(px(2.))
             .child(
                 div()
                     .px(px(8.))
-                    .pt(px(2.))
-                    .pb(px(2.))
-                    .text_size(px(style::META))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
-                    .child("Share clipboard with this thread"),
+                    .pt(px(3.))
+                    .pb(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(style::META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.muted))
+                            .child("Share clipboard"),
+                    )
+                    .when(active_mode != ClipboardShareMode::Off, |h| {
+                        h.child(
+                            div()
+                                .id("share-clipboard-menu-stop")
+                                .relative()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(style::RADIUS_S))
+                                .cursor_pointer()
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.muted))
+                                .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(style::hover_fill(p))))
+                                .child("Stop sharing")
+                                .child(tracked(&self.frame, "share-clipboard-off".into(), false))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.action(ThreadAction::ClearClipboardShare, w, cx);
+                                })),
+                        )
+                    }),
             )
             .child(row(
+                0,
                 "share-menu-once",
-                "Share clipboard once",
-                "Included with your next message",
+                "Share once",
+                "Next message only",
                 ClipboardShareMode::Once,
                 cx,
             ))
             .child(row(
+                1,
                 "share-menu-allowance",
-                "Allow clipboard for this thread",
-                "Until you switch it off",
+                "Allow for this thread",
+                "Until switched off",
                 ClipboardShareMode::Allowance,
                 cx,
             ))
-            .child(
-                div()
-                    .mx(px(2.))
-                    .mt(px(2.))
-                    .px(px(6.))
-                    .pt(px(5.))
-                    .pb(px(1.))
-                    .border_t_1()
-                    .border_color(rgb(style::hairline(p)))
-                    .font_family("IBM Plex Mono")
-                    .text_size(px(style::META))
-                    .text_color(rgb(p.muted))
-                    .child("Tab move   Enter pick   Esc close"),
-            )
+            .child(Self::share_menu_footer("pick", p))
     }
 
-    /// Popover opened by the composer's Window Share control: defaults to the
-    /// active window behind the Agent's surface, pins to a specific window ID
-    /// (or whole display), and lets the person switch targets or choose Once
-    /// vs. Allow for this thread.
+    /// Unified single-list Window & Display Share popover: every capturable target
+    /// shows its live state and direct per-row actions (`Once`, `Allow`, or
+    /// `Allowed ×`), with off-workspace windows clearly separated and explained.
     fn visual_share_menu_panel(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Div {
-        let selected = controller.visual_picker_target.clone();
-        let (header_title, target_icon, target_heading) = match selected.as_ref() {
-            Some(VisualShareTarget::Window(id)) => {
-                let heading = controller
-                    .shareable_windows
-                    .iter()
-                    .find(|w| w.id == *id)
-                    .map(|w| match w.detail_label() {
-                        Some(detail) => format!("{} — {detail}", w.short_label()),
-                        None => w.short_label(),
-                    })
-                    .unwrap_or_else(|| id.clone());
-                ("Share window with this thread", "application", Some(heading))
-            }
-            Some(VisualShareTarget::Display(name)) => ("Share display with this thread", "display", Some(name.clone())),
-            None => ("Share a window or display", "application", None),
+        let ink = style::accent_ink(p);
+        let capturable_count = controller
+            .shareable_windows
+            .iter()
+            .filter(|w| w.workspace == controller.active_workspace)
+            .count()
+            + controller.shareable_displays.len();
+        let highlighted = if capturable_count == 0 {
+            usize::MAX
+        } else {
+            self.share_menu_row.min(capturable_count - 1)
         };
+
+        let active_windows: Vec<_> = controller
+            .shareable_windows
+            .iter()
+            .filter(|w| w.workspace == controller.active_workspace)
+            .collect();
+        let other_windows: Vec<_> = controller
+            .shareable_windows
+            .iter()
+            .filter(|w| w.workspace != controller.active_workspace)
+            .collect();
 
         let mut panel = div()
             .w_full()
@@ -2042,128 +2171,405 @@ impl AgentSurface {
             .bg(rgb(p.elevated()))
             .border_1()
             .border_color(rgb(p.line))
+            .shadow(style::popover_shadow(p))
             .flex()
             .flex_col()
             .gap(px(2.))
             .child(
                 div()
                     .px(px(8.))
-                    .pt(px(2.))
-                    .pb(px(2.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(style::META))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.muted))
-                            .child(header_title),
-                    )
-                    .when_some(target_heading, |row, heading| {
-                        row.child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .text_size(px(style::META))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .child(heading),
-                        )
-                    }),
+                    .pt(px(3.))
+                    .pb(px(4.))
+                    .text_size(px(style::META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child("Share window or display"),
             );
 
-        if let Some(target) = selected.clone() {
-            let scope_row = |id: &'static str,
-                             label: &'static str,
-                             detail: &'static str,
-                             scope: ShareScope,
-                             cx: &mut Context<Self>| {
-                let action_click = ThreadAction::PickVisualShare {
-                    target: target.clone(),
-                    scope,
-                };
-                let action_enter = action_click.clone();
-                let control = control_id(&action_click);
-                div()
-                    .id(id)
-                    .relative()
-                    .tab_index(0)
-                    .w_full()
-                    .px(px(8.))
-                    .py(px(7.))
-                    .rounded(px(style::RADIUS_S))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(p.surface)))
-                    .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .child(icon(target_icon, p.muted, 14.))
-                            .child(
-                                div()
-                                    .text_size(px(style::UI))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.text))
-                                    .child(label),
-                            ),
-                    )
-                    .child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(detail))
-                    .child(tracked(&self.frame, control, false))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.action(action_click.clone(), w, cx);
-                    }))
-                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                        cx.stop_propagation();
-                        this.action(action_enter.clone(), w, cx);
-                    }))
-            };
-            panel = panel
-                .child(scope_row(
-                    "share-window-menu-once",
-                    "Share once",
-                    "Included with your next message",
-                    ShareScope::Once,
-                    cx,
-                ))
-                .child(scope_row(
-                    "share-window-menu-allowance",
-                    "Allow for this thread",
-                    "Pinned until switched off or closed",
-                    ShareScope::Allowance,
-                    cx,
-                ));
-        } else {
-            let empty_msg = if controller.shareable_windows.is_empty() && controller.shareable_displays.is_empty() {
-                "No windows or displays available to capture."
-            } else {
-                "Pick a window or display below to share."
-            };
+        if active_windows.is_empty() && controller.shareable_displays.is_empty() && other_windows.is_empty() {
             panel = panel.child(
                 div()
                     .px(px(8.))
-                    .py(px(6.))
+                    .py(px(8.))
                     .text_size(px(style::SMALL))
                     .text_color(rgb(p.muted))
-                    .child(empty_msg),
+                    .child("No windows or displays available to capture."),
             );
+            return panel.child(Self::share_menu_footer("share", p));
         }
 
-        if !controller.shareable_windows.is_empty() || !controller.shareable_displays.is_empty() {
-            let list_section = div()
+        let mut scroll_rows = div()
+            .id("share-target-list")
+            .max_h(px(280.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+
+        let mut nav_idx = 0usize;
+
+        let build_capturable_row = |nav_idx: usize,
+                                    row_id: SharedString,
+                                    kind_icon: &'static str,
+                                    title: String,
+                                    subtitle: Option<String>,
+                                    target: VisualShareTarget,
+                                    is_allowed: bool,
+                                    is_once: bool,
+                                    is_highlighted: bool,
+                                    cx: &mut Context<Self>| {
+            let select_click = ThreadAction::SelectVisualTarget(target.clone());
+            let select_control = control_id(&select_click);
+            let once_action = ThreadAction::PickVisualShare {
+                target: target.clone(),
+                scope: ShareScope::Once,
+            };
+            let once_click = once_action.clone();
+            let once_enter = once_action.clone();
+            let once_control = control_id(&once_action);
+            let allow_action = ThreadAction::PickVisualShare {
+                target: target.clone(),
+                scope: ShareScope::Allowance,
+            };
+            let allow_upgrade = allow_action.clone();
+            let allow_click = allow_action.clone();
+            let allow_enter = allow_action.clone();
+            let allow_control = control_id(&allow_action);
+            let revoke_action = ThreadAction::RevokeVisualAllowance(target.clone());
+            let revoke_click = revoke_action.clone();
+            let revoke_enter = revoke_action.clone();
+            let revoke_control = control_id(&revoke_action);
+            let row_click_action = if is_allowed {
+                select_click
+            } else {
+                once_action
+            };
+            let row_bg = if is_highlighted {
+                Some(style::hover_fill(p))
+            } else if is_allowed {
+                Some(style::mix(p.elevated(), ink, if p.is_dark() { 0.08 } else { 0.05 }))
+            } else {
+                None
+            };
+
+            div()
+                .id(row_id.clone())
+                .relative()
+                .w_full()
+                .pl(px(6.))
+                .pr(px(6.))
+                .py(px(6.))
+                .rounded(px(style::RADIUS_S))
+                .border_1()
+                .border_color(transparent_black())
+                .when_some(row_bg, |d, c| d.bg(rgb(c)))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(2.))
+                                .h(px(16.))
+                                .rounded_full()
+                                .bg(if is_highlighted {
+                                    rgb(ink).into()
+                                } else {
+                                    transparent_black()
+                                }),
+                        )
+                        .child(div().flex_none().child(icon(
+                            kind_icon,
+                            if is_allowed || is_once { ink } else { p.muted },
+                            14.,
+                        )))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(style::SMALL))
+                                .font_weight(if is_allowed || is_highlighted {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(p.text))
+                                .child(title),
+                        )
+                        .when_some(subtitle, |row, detail| {
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_size(px(style::SMALL))
+                                    .text_color(rgb(p.muted))
+                                    .child(detail),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .when(is_allowed, |right| {
+                            right
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .pr(px(2.))
+                                        .child(div().size(px(6.)).rounded_full().bg(rgb(ink)))
+                                        .child(
+                                            div()
+                                                .text_size(px(style::META))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(ink))
+                                                .child("Allowed"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("{row_id}-revoke")))
+                                        .relative()
+                                        .tab_index(0)
+                                        .size(px(24.))
+                                        .rounded(px(style::RADIUS_S))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(p.surface)))
+                                        .focus(move |s| s.border_1().border_color(rgb(p.focus)))
+                                        .child(icon("close", p.muted, 12.))
+                                        .child(tracked(&self.frame, revoke_control.clone(), false))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(revoke_click.clone(), w, cx);
+                                        }))
+                                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(revoke_enter.clone(), w, cx);
+                                        })),
+                                )
+                        })
+                        .when(!is_allowed && is_once, |right| {
+                            right
+                                .child(
+                                    div()
+                                        .pr(px(2.))
+                                        .text_size(px(style::META))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.muted))
+                                        .child("Once"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("{row_id}-upgrade-allow")))
+                                        .relative()
+                                        .tab_index(0)
+                                        .h(px(22.))
+                                        .px(px(7.))
+                                        .rounded(px(style::RADIUS_S))
+                                        .bg(rgb(style::mix(p.elevated(), ink, if p.is_dark() { 0.16 } else { 0.10 })))
+                                        .border_1()
+                                        .border_color(rgb(style::mix(p.elevated(), ink, 0.35)))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(style::META))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(ink))
+                                        .hover(|s| s.opacity(0.88))
+                                        .child("Allow")
+                                        .child(tracked(&self.frame, allow_control.clone(), false))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(allow_upgrade.clone(), w, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("{row_id}-clear-once")))
+                                        .relative()
+                                        .tab_index(0)
+                                        .size(px(24.))
+                                        .rounded(px(style::RADIUS_S))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(p.surface)))
+                                        .child(icon("close", p.muted, 12.))
+                                        .child(tracked(&self.frame, "share-window-off".into(), false))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(ThreadAction::ClearVisualShare, w, cx);
+                                        })),
+                                )
+                        })
+                        .when(!is_allowed && !is_once, |right| {
+                            right
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("{row_id}-once-{nav_idx}")))
+                                        .relative()
+                                        .tab_index(0)
+                                        .h(px(22.))
+                                        .px(px(7.))
+                                        .rounded(px(style::RADIUS_S))
+                                        .border_1()
+                                        .border_color(rgb(p.line))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(style::META))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text))
+                                        .hover(move |s| s.bg(rgb(p.surface)))
+                                        .focus(move |s| s.border_color(rgb(p.focus)))
+                                        .child("Once")
+                                        .child(tracked(&self.frame, once_control.clone(), false))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(once_click.clone(), w, cx);
+                                        }))
+                                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(once_enter.clone(), w, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("{row_id}-allow-{nav_idx}")))
+                                        .relative()
+                                        .tab_index(0)
+                                        .h(px(22.))
+                                        .px(px(7.))
+                                        .rounded(px(style::RADIUS_S))
+                                        .bg(rgb(style::mix(p.elevated(), ink, if p.is_dark() { 0.16 } else { 0.10 })))
+                                        .border_1()
+                                        .border_color(rgb(style::mix(p.elevated(), ink, 0.35)))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(style::META))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(ink))
+                                        .hover(|s| s.opacity(0.88))
+                                        .focus(move |s| s.border_color(rgb(p.focus)))
+                                        .child("Allow")
+                                        .child(tracked(&self.frame, allow_control.clone(), false))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(allow_click.clone(), w, cx);
+                                        }))
+                                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(allow_enter.clone(), w, cx);
+                                        })),
+                                )
+                        }),
+                )
+                .child(tracked(&self.frame, select_control, false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.share_menu_row = nav_idx;
+                    this.action(row_click_action.clone(), w, cx);
+                }))
+        };
+
+        if !active_windows.is_empty() {
+            scroll_rows = scroll_rows.child(
+                div()
+                    .px(px(8.))
+                    .pt(px(2.))
+                    .pb(px(1.))
+                    .text_size(px(style::META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child("This workspace"),
+            );
+            for (idx, w) in active_windows.iter().enumerate() {
+                let target = VisualShareTarget::Window(w.id.clone());
+                let is_allowed = controller.visual_allowances.contains(&target);
+                let is_once = matches!(&controller.visual_share, VisualShareMode::Once(t) if *t == target);
+                let is_highlighted = highlighted == nav_idx;
+                let row = build_capturable_row(
+                    nav_idx,
+                    SharedString::from(format!("share-target-win-{idx}")),
+                    "application",
+                    w.short_label(),
+                    w.detail_label(),
+                    target,
+                    is_allowed,
+                    is_once,
+                    is_highlighted,
+                    cx,
+                );
+                scroll_rows = scroll_rows.child(row);
+                nav_idx += 1;
+            }
+        }
+
+        if !controller.shareable_displays.is_empty() {
+            let mut section = div().flex().flex_col().gap(px(2.));
+            if !active_windows.is_empty() {
+                section = section
+                    .mx(px(2.))
+                    .mt(px(4.))
+                    .pt(px(5.))
+                    .border_t_1()
+                    .border_color(rgb(style::hairline(p)));
+            }
+            section = section.child(
+                div()
+                    .px(px(6.))
+                    .pb(px(1.))
+                    .text_size(px(style::META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child("Displays"),
+            );
+            for (idx, display) in controller.shareable_displays.iter().enumerate() {
+                let target = VisualShareTarget::Display(display.clone());
+                let is_allowed = controller.visual_allowances.contains(&target);
+                let is_once = matches!(&controller.visual_share, VisualShareMode::Once(t) if *t == target);
+                let is_highlighted = highlighted == nav_idx;
+                let row = build_capturable_row(
+                    nav_idx,
+                    SharedString::from(format!("share-target-disp-{idx}")),
+                    "display",
+                    display.clone(),
+                    Some("Whole display".into()),
+                    target,
+                    is_allowed,
+                    is_once,
+                    is_highlighted,
+                    cx,
+                );
+                section = section.child(row);
+                nav_idx += 1;
+            }
+            scroll_rows = scroll_rows.child(section);
+        }
+
+        if !other_windows.is_empty() {
+            let mut section = div()
                 .mx(px(2.))
-                .mt(px(3.))
+                .mt(px(4.))
                 .pt(px(5.))
                 .border_t_1()
                 .border_color(rgb(style::hairline(p)))
@@ -2174,85 +2580,52 @@ impl AgentSurface {
                     div()
                         .px(px(6.))
                         .pb(px(2.))
-                        .text_size(px(style::META))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.muted))
-                        .child("Switch target"),
-                );
-
-            let mut scroll_rows = div()
-                .id("share-target-list")
-                .max_h(px(220.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(1.));
-
-            for (idx, w) in controller.shareable_windows.iter().enumerate() {
-                let target = VisualShareTarget::Window(w.id.clone());
-                let on_active_ws = w.workspace == controller.active_workspace;
-                let is_selected = on_active_ws && selected.as_ref() == Some(&target);
-                let is_allowed = controller.visual_allowances.contains(&target);
-                let is_active = on_active_ws && controller.active_window_id.as_deref() == Some(w.id.as_str());
-                let action_click = ThreadAction::SelectVisualTarget(target.clone());
-                let action_enter = action_click.clone();
-                let control = control_id(&action_click);
-                let row_id = SharedString::from(format!("share-target-win-{idx}"));
-                let revoke_id = SharedString::from(format!("share-target-win-revoke-{idx}"));
-                let revoke_action_click = ThreadAction::RevokeVisualAllowance(target.clone());
-                let revoke_action_enter = revoke_action_click.clone();
-                let revoke_control = control_id(&revoke_action_click);
-                let short = w.short_label();
-                let detail = w.detail_label();
-                let ws_badge = if on_active_ws {
-                    format!("W{}", w.workspace)
-                } else {
-                    format!("On W{}", w.workspace)
-                };
-                scroll_rows = scroll_rows.child(
-                    div()
-                        .id(row_id)
-                        .relative()
-                        .when(on_active_ws, |d| d.tab_index(0))
-                        .w_full()
-                        .px(px(6.))
-                        .py(px(5.))
-                        .rounded(px(style::RADIUS_S))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .when(is_selected, |d| d.bg(rgb(p.surface)))
-                        .when(!on_active_ws, |d| d.opacity(0.6))
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap(px(8.))
-                        .when(on_active_ws, |d| {
-                            d.cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.surface)))
-                                .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
-                        })
+                        .child(
+                            div()
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.muted))
+                                .child("Other workspaces"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(style::META))
+                                .text_color(rgb(p.muted))
+                                .child("Switch workspace to share"),
+                        ),
+                );
+            for (idx, w) in other_windows.iter().enumerate() {
+                let short = w.short_label();
+                let detail = w.detail_label();
+                section = section.child(
+                    div()
+                        .id(SharedString::from(format!("share-target-other-{idx}")))
+                        .w_full()
+                        .pl(px(15.))
+                        .pr(px(8.))
+                        .py(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
-                                .child(div().flex_none().child(icon(
-                                    "application",
-                                    if is_selected || is_allowed { p.accent } else { p.muted },
-                                    13.,
-                                )))
+                                .gap(px(7.))
+                                .child(div().flex_none().child(icon("application", p.muted, 13.)))
                                 .child(
                                     div()
                                         .flex_none()
                                         .text_size(px(style::SMALL))
-                                        .font_weight(if is_selected || is_allowed {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(rgb(if on_active_ws { p.text } else { p.muted }))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.muted))
                                         .child(short),
                                 )
                                 .when_some(detail, |row, title| {
@@ -2271,197 +2644,17 @@ impl AgentSurface {
                         .child(
                             div()
                                 .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .when(is_allowed, |row| {
-                                    row.child(
-                                        div()
-                                            .text_size(px(style::META))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(p.accent))
-                                            .child("Allowed"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(revoke_id.clone())
-                                            .relative()
-                                            .tab_index(0)
-                                            .px(px(3.))
-                                            .py(px(2.))
-                                            .rounded(px(style::RADIUS_S))
-                                            .cursor_pointer()
-                                            .hover(|s| s.opacity(0.75))
-                                            .child(icon("close", p.muted, 11.))
-                                            .child(tracked(&self.frame, revoke_control.clone(), false))
-                                            .on_click(cx.listener(move |this, _, w, cx| {
-                                                cx.stop_propagation();
-                                                this.action(revoke_action_click.clone(), w, cx);
-                                            }))
-                                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                                                cx.stop_propagation();
-                                                this.action(revoke_action_enter.clone(), w, cx);
-                                            })),
-                                    )
-                                })
-                                .when(is_active && !is_allowed, |row| {
-                                    row.child(
-                                        div()
-                                            .text_size(px(style::META))
-                                            .text_color(rgb(p.muted))
-                                            .child("Active"),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .font_family("IBM Plex Mono")
-                                        .text_size(px(style::META))
-                                        .text_color(rgb(p.muted))
-                                        .child(ws_badge),
-                                )
-                                .when(is_selected, |row| row.child(icon("check", p.accent, 13.))),
-                        )
-                        .when(on_active_ws, |d| {
-                            d.child(tracked(&self.frame, control, false))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.action(action_click.clone(), w, cx);
-                                }))
-                                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                                    cx.stop_propagation();
-                                    this.action(action_enter.clone(), w, cx);
-                                }))
-                        }),
+                                .text_size(px(style::META))
+                                .text_color(rgb(p.muted))
+                                .child(format!("Workspace {}", w.workspace)),
+                        ),
                 );
             }
-
-            for (idx, display) in controller.shareable_displays.iter().enumerate() {
-                let target = VisualShareTarget::Display(display.clone());
-                let is_selected = selected.as_ref() == Some(&target);
-                let is_allowed = controller.visual_allowances.contains(&target);
-                let action_click = ThreadAction::SelectVisualTarget(target.clone());
-                let action_enter = action_click.clone();
-                let control = control_id(&action_click);
-                let row_id = SharedString::from(format!("share-target-disp-{idx}"));
-                let revoke_id = SharedString::from(format!("share-target-disp-revoke-{idx}"));
-                let revoke_action_click = ThreadAction::RevokeVisualAllowance(target);
-                let revoke_action_enter = revoke_action_click.clone();
-                let revoke_control = control_id(&revoke_action_click);
-                let name = display.clone();
-                scroll_rows = scroll_rows.child(
-                    div()
-                        .id(row_id)
-                        .relative()
-                        .tab_index(0)
-                        .w_full()
-                        .px(px(6.))
-                        .py(px(5.))
-                        .rounded(px(style::RADIUS_S))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .when(is_selected, |d| d.bg(rgb(p.surface)))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(p.surface)))
-                        .focus(move |s| s.border_color(rgb(p.focus)).bg(rgb(p.surface)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(div().flex_none().child(icon(
-                                    "display",
-                                    if is_selected || is_allowed { p.accent } else { p.muted },
-                                    13.,
-                                )))
-                                .child(
-                                    div()
-                                        .text_size(px(style::SMALL))
-                                        .font_weight(if is_selected || is_allowed {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(rgb(p.text))
-                                        .child(name),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(style::SMALL))
-                                        .text_color(rgb(p.muted))
-                                        .child("Whole display"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .when(is_allowed, |row| {
-                                    row.child(
-                                        div()
-                                            .text_size(px(style::META))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(p.accent))
-                                            .child("Allowed"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(revoke_id.clone())
-                                            .relative()
-                                            .tab_index(0)
-                                            .px(px(3.))
-                                            .py(px(2.))
-                                            .rounded(px(style::RADIUS_S))
-                                            .cursor_pointer()
-                                            .hover(|s| s.opacity(0.75))
-                                            .child(icon("close", p.muted, 11.))
-                                            .child(tracked(&self.frame, revoke_control.clone(), false))
-                                            .on_click(cx.listener(move |this, _, w, cx| {
-                                                cx.stop_propagation();
-                                                this.action(revoke_action_click.clone(), w, cx);
-                                            }))
-                                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                                                cx.stop_propagation();
-                                                this.action(revoke_action_enter.clone(), w, cx);
-                                            })),
-                                    )
-                                })
-                                .when(is_selected, |row| row.child(icon("check", p.accent, 13.))),
-                        )
-                        .child(tracked(&self.frame, control, false))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.action(action_click.clone(), w, cx);
-                        }))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            this.action(action_enter.clone(), w, cx);
-                        })),
-                );
-            }
-
-            panel = panel.child(list_section.child(scroll_rows));
+            scroll_rows = scroll_rows.child(section);
         }
 
-        panel.child(
-            div()
-                .mx(px(2.))
-                .mt(px(2.))
-                .px(px(6.))
-                .pt(px(5.))
-                .pb(px(1.))
-                .border_t_1()
-                .border_color(rgb(style::hairline(p)))
-                .font_family("IBM Plex Mono")
-                .text_size(px(style::META))
-                .text_color(rgb(p.muted))
-                .child("Tab move   Enter pick   Esc close"),
-        )
+        panel = panel.child(scroll_rows);
+        panel.child(Self::share_menu_footer("share", p))
     }
 
     /// The picker over the message box: the providers, the Models of the one
@@ -5177,7 +5370,7 @@ impl AgentSurface {
                 })
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Clipboard) && !self.picker_open,
-                    |d| d.child(self.share_menu_panel(p, cx)),
+                    |d| d.child(self.share_menu_panel(controller, p, cx)),
                 )
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Visual) && !self.picker_open,
@@ -5225,6 +5418,59 @@ impl AgentSurface {
                         ),
                 ),
         )
+    }
+
+    /// Moves the highlighted row in the open Share popover up or down.
+    fn step_share_menu(&mut self, up: bool, cx: &mut Context<Self>) -> bool {
+        if self.picker_open {
+            return false;
+        }
+        let snap = self.model.read(cx).agent.render_snapshot();
+        let rows = match snap.share_menu {
+            Some(ShareMenuKind::Clipboard) => 2,
+            Some(ShareMenuKind::Visual) => Self::visual_share_capturable_targets(&snap).len(),
+            None => return false,
+        };
+        if rows > 0 {
+            self.share_menu_row = stepped_row(self.share_menu_row, rows, up);
+            cx.notify();
+        }
+        true
+    }
+
+    /// Activates the highlighted row in the open Share popover (`Enter` / `Tab`).
+    fn activate_share_menu_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.picker_open {
+            return false;
+        }
+        let snap = self.model.read(cx).agent.render_snapshot();
+        match snap.share_menu {
+            Some(ShareMenuKind::Clipboard) => {
+                let mode = if self.share_menu_row.min(1) == 0 {
+                    ClipboardShareMode::Once
+                } else {
+                    ClipboardShareMode::Allowance
+                };
+                self.action(ThreadAction::PickClipboardShare(mode), window, cx);
+                true
+            }
+            Some(ShareMenuKind::Visual) => {
+                let targets = Self::visual_share_capturable_targets(&snap);
+                if let Some(target) = targets.get(self.share_menu_row.min(targets.len().saturating_sub(1))) {
+                    let action = if snap.visual_allowances.contains(target) {
+                        ThreadAction::RevokeVisualAllowance(target.clone())
+                    } else {
+                        ThreadAction::PickVisualShare {
+                            target: target.clone(),
+                            scope: ShareScope::Once,
+                        }
+                    };
+                    self.action(action, window, cx);
+                }
+                true
+            }
+            None => false,
+        }
     }
 
     /// The edge the person drags to make the drawer wider or narrower.
@@ -5297,6 +5543,13 @@ impl Render for AgentSurface {
             self.code_thread = state.thread.clone();
             self.unwrapped_code.clear();
             self.copied_code = None;
+        }
+        if self.share_menu_seen != controller.share_menu {
+            self.share_menu_seen = controller.share_menu;
+            self.share_menu_row = match controller.share_menu {
+                Some(ShareMenuKind::Clipboard) if controller.clipboard_share == ClipboardShareMode::Allowance => 1,
+                _ => 0,
+            };
         }
         let show_stop = state.can_stop();
         let needs_choice = state.needs_model_choice();
@@ -5825,10 +6078,14 @@ impl Render for AgentSurface {
             .on_action(cx.listener(|_, _: &Next, w, _| w.focus_next()))
             .on_action(cx.listener(|_, _: &Previous, w, _| w.focus_prev()))
             .on_action(cx.listener(|this, _: &composer::Up, w, cx| {
-                this.dispatch_intent(AgentIntent::StepMenu(-1), w, cx);
+                if !this.step_share_menu(true, cx) {
+                    this.dispatch_intent(AgentIntent::StepMenu(-1), w, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &composer::Down, w, cx| {
-                this.dispatch_intent(AgentIntent::StepMenu(1), w, cx);
+                if !this.step_share_menu(false, cx) {
+                    this.dispatch_intent(AgentIntent::StepMenu(1), w, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &composer::Left, w, cx| {
                 this.dispatch_intent(AgentIntent::StepProvider(-1), w, cx);
@@ -5837,7 +6094,9 @@ impl Render for AgentSurface {
                 this.dispatch_intent(AgentIntent::StepProvider(1), w, cx);
             }))
             .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
-                this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
+                if !this.activate_share_menu_row(w, cx) {
+                    this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
                 this.dispatch_intent(AgentIntent::Dismiss, w, cx);
@@ -5933,9 +6192,18 @@ impl Render for AgentSurface {
                     )
                 {
                     cx.stop_propagation();
-                    if should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true) {
+                    if should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true)
+                        && !this.activate_share_menu_row(w, cx)
+                    {
                         this.dispatch_intent(AgentIntent::Enter, w, cx);
                     }
+                } else if matches!(key, "up" | "down")
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform
+                    && this.step_share_menu(key == "up", cx)
+                {
+                    cx.stop_propagation();
                 } else if event.keystroke.modifiers.control {
                     match key {
                         "n" => {

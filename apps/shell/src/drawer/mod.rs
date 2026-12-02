@@ -655,6 +655,10 @@ pub struct AgentSurface {
     /// Where the person is in the project popup, and the row the keys are on.
     pub(crate) project_step: ProjectStep,
     pub(crate) project_row: usize,
+    /// Highlighted row in the open Share popover (Clipboard or Window/Display),
+    /// reset whenever the open popover kind changes.
+    pub(crate) share_menu_row: usize,
+    pub(crate) share_menu_seen: Option<agent::ShareMenuKind>,
     /// What the person typed to narrow what the project popup lists.
     pub(crate) project_search: Entity<crowbar_ui::TextInput>,
     _project_search_sub: Subscription,
@@ -824,6 +828,8 @@ impl AgentSurface {
             code_thread: None,
             project_step: ProjectStep::Sources,
             project_row: 0,
+            share_menu_row: 0,
+            share_menu_seen: None,
             project_search,
             _project_search_sub: project_search_sub,
             picker_open: false,
@@ -866,6 +872,16 @@ impl AgentSurface {
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
         let had_effects = !effects.is_empty();
         self.apply_effects(effects, Some(window), cx);
+        let (list_open, share_open) = {
+            let m = self.model.read(cx);
+            (
+                m.agent.menu().is_some(),
+                m.agent.render_snapshot().share_menu.is_some(),
+            )
+        };
+        self.input.update(cx, |input, _| {
+            input.list_open = list_open || share_open;
+        });
         had_effects
     }
 
