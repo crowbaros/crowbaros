@@ -23,7 +23,9 @@ demand.
   (`Recents` and `Trash` with restore), `Drives`, and the `?` shortcuts sheet.
 - **Split pane**: Side-by-side browsing (`Ctrl+Alt+N`, `Tab` to switch).
 - **Safe file operations**: Copy, cut, paste, duplicate, rename, new folder,
-  and FreeDesktop Trash with restore. Operations never overwrite an existing
+  and FreeDesktop Trash with restore. You can browse while an operation runs.
+  The footer names the operation until it finishes, then the panes refresh.
+  Operations never overwrite an existing
   target, even one that appears while they run, except in one case: on a
   filesystem without an atomic no-replace rename, such as NFS or some FUSE
   mounts, a folder, or a file where hard links are missing too, is renamed after
