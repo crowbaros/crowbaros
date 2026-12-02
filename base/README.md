@@ -31,7 +31,10 @@ base/void_base.py root key       # name what installs the Void root, as CI's cac
 
 The VM is QEMU with KVM, OVMF firmware, virtio disk and network, SSH
 forwarded to `127.0.0.1:22240`, and for the desktop a virtio GPU, keyboard, and
-tablet, with no VGA card.
+tablet, with no VGA card. The GPU has two connectors, the second unplugged
+until a lab check plugs it in, except under `boot --window`: QEMU's window
+plugs in every connector, and the tablet's pointer spans every display, so
+there the GPU has one.
 
 Studio Settings can snapshot the system and stage a writable copy for the
 next boot. Base mounts the same home subvolume before starting services on

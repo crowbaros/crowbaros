@@ -17,12 +17,13 @@ def pid_running(pidfile):
         return False
 
 
-def qemu_command(name, disk, nvram, ssh_port, cfg=None):
+def qemu_command(name, disk, nvram, ssh_port, cfg=None, outputs=2):
     """The VM an image boots in: UEFI firmware with its own variables, KVM, a
     virtio disk and network with SSH forwarded, and for the desktop a virtio
-    GPU with two connectors (the second starts unplugged), a keyboard, and a
-    tablet. There is no VGA card: it would be a second DRM device, and the
-    primary one. Add the serial port, a control socket, and a display."""
+    GPU with `outputs` connectors (past the first, each starts unplugged), a
+    keyboard, and a tablet. There is no VGA card: it would be a second DRM
+    device, and the primary one. Add the serial port, a control socket, and a
+    display."""
     cfg = rootfs.CFG if cfg is None else cfg
     return [
         "qemu-system-x86_64", "-name", name,
@@ -33,7 +34,7 @@ def qemu_command(name, disk, nvram, ssh_port, cfg=None):
         "-drive", f"file={disk},format=raw,if=virtio,cache=unsafe",
         "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{ssh_port}-:22",
         "-device", "virtio-net-pci,netdev=n0",
-        "-vga", "none", "-device", "virtio-gpu-pci,id=gpu0,max_outputs=2,xres=1280,yres=960",
+        "-vga", "none", "-device", f"virtio-gpu-pci,id=gpu0,max_outputs={outputs},xres=1280,yres=960",
         "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
     ]
 
