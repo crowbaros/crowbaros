@@ -38,6 +38,7 @@ impl AssetSource for Assets {
             "settings" => include_bytes!("../assets/settings.svg"),
             "lock" => include_bytes!("../assets/lock.svg"),
             "application" => include_bytes!("../assets/application.svg"),
+            "display" => include_bytes!("../assets/display.svg"),
             "search" => include_bytes!("../assets/search.svg"),
             "close" => include_bytes!("../assets/close.svg"),
             "arrow" => include_bytes!("../assets/arrow.svg"),
@@ -299,6 +300,7 @@ pub fn clear_active_popover_if(model: &Entity<Model>, predicate: impl FnOnce(Act
 
 pub struct Model {
     pub snapshot: compositor::Snapshot,
+    pub displays: Vec<String>,
     pub preferences: appearance::Preferences,
     pub themes: Option<appearance::ThemeCatalog>,
     pub wallpaper: Option<Arc<RenderImage>>,
@@ -358,6 +360,7 @@ impl Model {
         let now = ClockDisplay::now();
         Self {
             snapshot: Default::default(),
+            displays: Vec::new(),
             wallpaper: None,
             preferences,
             themes: None,

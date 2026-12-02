@@ -80,9 +80,32 @@ impl Act {
             || lower == "reading primary selection"
     }
 
-    /// Whether this act is a clipboard or primary selection share pull.
+    /// Whether this act is a `capture_window` MCP tool call.
+    pub fn is_capture_window(&self) -> bool {
+        let lower = self.title.trim().to_ascii_lowercase();
+        self.matches_crowbar_tool("capture_window")
+            || lower == "capture window"
+            || lower == "capturing window"
+            || lower.starts_with("captured window")
+    }
+
+    /// Whether this act is a `capture_display` MCP tool call.
+    pub fn is_capture_display(&self) -> bool {
+        let lower = self.title.trim().to_ascii_lowercase();
+        self.matches_crowbar_tool("capture_display")
+            || lower == "capture display"
+            || lower == "capturing display"
+            || lower.starts_with("captured display")
+    }
+
+    /// Whether this act is a visual capture (`capture_window` or `capture_display`).
+    pub fn is_capture(&self) -> bool {
+        self.is_capture_window() || self.is_capture_display()
+    }
+
+    /// Whether this act is a clipboard, selection, or visual share pull.
     pub fn is_share_read(&self) -> bool {
-        self.is_read_clipboard() || self.is_read_selection()
+        self.is_read_clipboard() || self.is_read_selection() || self.is_capture()
     }
 
     fn matches_crowbar_tool(&self, tool: &str) -> bool {
@@ -109,6 +132,10 @@ impl Act {
             "Clipboard"
         } else if self.is_read_selection() {
             "Selection"
+        } else if self.is_capture_window() {
+            "Window"
+        } else if self.is_capture_display() {
+            "Display"
         } else {
             self.kind_label()
         }
@@ -133,6 +160,41 @@ impl Act {
                 ActState::Pending | ActState::Working => "Reading primary selection".to_string(),
                 ActState::Done => "Read primary selection".to_string(),
                 ActState::Failed => "Read primary selection".to_string(),
+            }
+        } else if self.is_capture_window() {
+            let label = self
+                .detail
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<ShareAudit>(raw).ok())
+                .and_then(|audit| {
+                    window_short_label(audit.app_id.as_deref(), audit.title.as_deref(), audit.target.as_deref())
+                });
+            match (self.state, label) {
+                (ActState::Pending | ActState::Working, Some(name)) => format!("Capturing {name}"),
+                (ActState::Pending | ActState::Working, None) => "Capturing window".to_string(),
+                (ActState::Done, Some(name)) => format!("Captured {name}"),
+                (ActState::Done, None) => "Captured window".to_string(),
+                (ActState::Failed, Some(name)) => format!("Capture {name}"),
+                (ActState::Failed, None) => "Capture window".to_string(),
+            }
+        } else if self.is_capture_display() {
+            let label = self
+                .detail
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<ShareAudit>(raw).ok())
+                .and_then(|audit| {
+                    audit
+                        .target
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| audit.title.filter(|s| !s.trim().is_empty()))
+                });
+            match (self.state, label) {
+                (ActState::Pending | ActState::Working, Some(name)) => format!("Capturing {name}"),
+                (ActState::Pending | ActState::Working, None) => "Capturing display".to_string(),
+                (ActState::Done, Some(name)) => format!("Captured {name}"),
+                (ActState::Done, None) => "Captured display".to_string(),
+                (ActState::Failed, Some(name)) => format!("Capture {name}"),
+                (ActState::Failed, None) => "Capture display".to_string(),
             }
         } else {
             self.title.clone()
@@ -297,7 +359,7 @@ pub fn request_view(turn_state: &TurnState, request: &Request) -> RequestView {
 }
 
 /// An inline Share request raised when the Agent asks for an unshared resource
-/// (such as clipboard or primary selection) via MCP.
+/// (clipboard, primary selection, window, or display) via MCP.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareRequest {
     #[serde(rename = "request")]
@@ -305,6 +367,8 @@ pub struct ShareRequest {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub state: RequestState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
@@ -324,12 +388,32 @@ impl ShareRequest {
         }
     }
 
-    pub fn prompt_copy(&self) -> &'static str {
+    pub fn prompt_copy(&self) -> String {
         match self.kind.as_str() {
-            "selection" => "The Agent wants to read your primary selection.",
-            "window" => "The Agent wants to read this window.",
-            "display" => "The Agent wants to read this display.",
-            _ => "The Agent wants to read your clipboard.",
+            "selection" => "The Agent wants to read your primary selection.".to_string(),
+            "window" => {
+                if let Some(label) = self.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    format!("The Agent wants to capture {label}.")
+                } else if let Some(target) = self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    format!("The Agent wants to capture window {target}.")
+                } else {
+                    "The Agent wants to capture this window.".to_string()
+                }
+            }
+            "display" => {
+                if let Some(name) = self
+                    .label
+                    .as_deref()
+                    .or(self.target.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    format!("The Agent wants to capture display {name}.")
+                } else {
+                    "The Agent wants to capture this display.".to_string()
+                }
+            }
+            _ => "The Agent wants to read your clipboard.".to_string(),
         }
     }
 
@@ -341,6 +425,47 @@ impl ShareRequest {
             _ => "Answered",
         }
     }
+}
+
+/// Short human-friendly name from a Wayland `app_id` (e.g.
+/// `com.crowbaros.Editor` -> `Editor`, `com.crowbaros.StudioSettings` -> `Studio Settings`).
+pub fn human_app_name(app_id: &str) -> String {
+    let trimmed = app_id.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((_, last)) = trimmed.rsplit_once('.')
+        && !last.is_empty()
+    {
+        return split_camel_case(last);
+    }
+    trimmed.to_string()
+}
+
+fn split_camel_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    let chars: Vec<char> = s.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if i > 0
+            && c.is_uppercase()
+            && (chars[i - 1].is_lowercase() || chars.get(i + 1).is_some_and(|n| n.is_lowercase()))
+        {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Short display name for a shared window (`Editor`, window title, or ID fallback).
+pub fn window_short_label(app_id: Option<&str>, title: Option<&str>, target: Option<&str>) -> Option<String> {
+    if let Some(app) = app_id.map(human_app_name).filter(|s| !s.is_empty()) {
+        return Some(app);
+    }
+    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(t.to_string());
+    }
+    target.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 pub fn share_request_view(turn_state: &TurnState, request: &ShareRequest) -> RequestView {
@@ -362,18 +487,35 @@ pub fn share_request_view(turn_state: &TurnState, request: &ShareRequest) -> Req
     }
 }
 
-/// Concise work-header label for turn-attached shares (e.g. `Shared: Clipboard`).
+/// Concise work-header label for turn-attached shares
+/// (e.g. `Shared: Clipboard`, `Shared: Window (Editor)`, `Shared: Display (Virtual-1)`).
 pub fn format_shares_summary(shares: &[ShareAudit]) -> Option<String> {
     if shares.is_empty() {
         return None;
     }
-    let mut labels = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
     for audit in shares {
         let label = match audit.kind.as_str() {
-            "selection" => "Selection",
-            "window" => "Window",
-            "display" => "Display",
-            _ => "Clipboard",
+            "selection" => "Selection".to_string(),
+            "window" => {
+                match window_short_label(audit.app_id.as_deref(), audit.title.as_deref(), audit.target.as_deref()) {
+                    Some(name) => format!("Window ({name})"),
+                    None => "Window".to_string(),
+                }
+            }
+            "display" => {
+                match audit
+                    .target
+                    .as_deref()
+                    .or(audit.title.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(name) => format!("Display ({name})"),
+                    None => "Display".to_string(),
+                }
+            }
+            _ => "Clipboard".to_string(),
         };
         if !labels.contains(&label) {
             labels.push(label);
@@ -382,23 +524,58 @@ pub fn format_shares_summary(shares: &[ShareAudit]) -> Option<String> {
     Some(format!("Shared: {}", labels.join(", ")))
 }
 
-/// Human-readable audit line for one share take (never contains raw clipboard text).
+/// Human-readable audit line for one share take (never contains raw clipboard text or image bytes).
 pub fn format_share_audit_line(audit: &ShareAudit) -> String {
-    let kind = match audit.kind.as_str() {
-        "selection" => "Primary selection",
-        "window" => "Window",
-        "display" => "Display",
-        _ => "Clipboard",
+    let prefix = match audit.kind.as_str() {
+        "selection" => "Primary selection".to_string(),
+        "window" => {
+            let app = audit.app_id.as_deref().map(human_app_name).filter(|s| !s.is_empty());
+            let title = audit.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let desc = match (app, title) {
+                (Some(a), Some(t)) if t != a => Some(format!("{a} — {t}")),
+                (Some(a), _) => Some(a),
+                (None, Some(t)) => Some(t.to_string()),
+                (None, None) => audit
+                    .target
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            };
+            match desc {
+                Some(d) => format!("Window · {d}"),
+                None => "Window".to_string(),
+            }
+        }
+        "display" => {
+            match audit
+                .target
+                .as_deref()
+                .or(audit.title.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(name) => format!("Display · {name}"),
+                None => "Display".to_string(),
+            }
+        }
+        _ => "Clipboard".to_string(),
     };
     if audit.mime == "empty" || audit.bytes == 0 {
-        return format!("{kind} · empty");
+        return format!("{prefix} · empty");
     }
-    let size = if audit.bytes >= 1024 {
+    let size = if audit.bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", audit.bytes as f64 / (1024.0 * 1024.0))
+    } else if audit.bytes >= 1024 {
         format!("{:.1} KiB", audit.bytes as f64 / 1024.0)
     } else {
         format!("{} B", audit.bytes)
     };
-    let mut line = format!("{kind} · {} · {size}", audit.mime);
+    let mut line = prefix;
+    if let (Some(w), Some(h)) = (audit.width, audit.height) {
+        line.push_str(&format!(" · {w}×{h}"));
+    }
+    line.push_str(&format!(" · {} · {size}", audit.mime));
     if audit.truncated {
         line.push_str(" · truncated");
     }
