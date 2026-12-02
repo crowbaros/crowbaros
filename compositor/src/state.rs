@@ -318,6 +318,7 @@ impl State {
                 TimerKey::AgentShareRead(read_id) => self.agent_share_read_timeout(read_id),
                 TimerKey::IdleLock => self.idle_timer(),
                 TimerKey::LockShown(id) => self.answer_lock_anyway(id),
+                TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
             }
         }
         self.tell_shell_of_changes();

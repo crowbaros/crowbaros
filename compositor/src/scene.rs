@@ -20,6 +20,9 @@ use crate::{
 /// The width of the frame the compositor draws around every window, in
 /// pixels (ADR 0020).
 pub const FRAME_WIDTH: i32 = 2;
+/// The width of the brief accent outline drawn around a captured window or
+/// display on every take (ADR 0044), in logical pixels.
+pub const CAPTURE_OUTLINE_WIDTH: i32 = 4;
 /// The frame of the window that holds the keyboard: CrowbarOS Nullkeel Ice (`#49D7E8`).
 pub const FRAME_FOCUSED: u32 = 0xff49_d7e8;
 /// The frame of every other window: CrowbarOS Nullkeel Dark Line (`#364957`).
@@ -117,6 +120,38 @@ impl State {
         windows(&showing[..split], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::TOP], &mut elements);
         windows(&showing[split..], &mut elements);
+        let output_logical = output.logical_size();
+        let output_bounds = Rect::new(0, 0, output_logical.0, output_logical.1);
+        for outline in &self.shares.capture_outlines {
+            if let crate::shares::CaptureOutlineTarget::Window(surface) = &outline.target
+                && let Some(window) = showing.iter().find(|w| w.surface == *surface)
+            {
+                let rect = self.window_rect(window);
+                let (x, y) = to_output((rect.x, rect.y));
+                let local = Rect::new(x, y, rect.width, rect.height);
+                let expanded = if window.mode == Mode::Fullscreen {
+                    local
+                } else {
+                    Rect::new(
+                        local.x - FRAME_WIDTH,
+                        local.y - FRAME_WIDTH,
+                        local.width + 2 * FRAME_WIDTH,
+                        local.height + 2 * FRAME_WIDTH,
+                    )
+                };
+                let clamped = expanded.intersection(&output_bounds);
+                if !clamped.is_empty() {
+                    for side in frame_inside_width(clamped, CAPTURE_OUTLINE_WIDTH) {
+                        if !side.is_empty() {
+                            elements.push(Element::Solid {
+                                rect: side,
+                                colour: self.theme_colors[0],
+                            });
+                        }
+                    }
+                }
+            }
+        }
         layers(&[zwlr_layer_shell_v1::layer::OVERLAY], &mut elements);
         for popup in self.layer_popups(number) {
             if let Some(corner) = self.xdg_location(popup, 0) {
@@ -129,11 +164,161 @@ impl State {
                 );
             }
         }
+        if self.shares.capture_outlines.iter().any(|outline| {
+            matches!(&outline.target, crate::shares::CaptureOutlineTarget::Display(name) if name == &output.name)
+        }) {
+            for side in frame_inside_width(output_bounds, CAPTURE_OUTLINE_WIDTH) {
+                if !side.is_empty() {
+                    elements.push(Element::Solid {
+                        rect: side,
+                        colour: self.theme_colors[0],
+                    });
+                }
+            }
+        }
         Some(Scene {
-            size: output.logical_size(),
+            size: output_logical,
             background: self.theme_colors[2],
             elements,
         })
+    }
+
+    /// Whether a layer surface must be omitted from visual captures: the
+    /// Agent's surface, floating mark overlay, lock screen, and any ask cards.
+    fn is_capture_excluded_layer(&self, layer: &crate::layer::LayerSurface) -> bool {
+        layer.namespace == crate::agent::AGENT_NAMESPACE
+            || layer.namespace == crate::agent::MARK_NAMESPACE
+            || layer.namespace == crate::lock::LOCK_NAMESPACE
+            || layer.namespace == "crowbaros-ask"
+            || layer.namespace.starts_with("crowbaros-ask-")
+    }
+
+    /// Offscreen scene for capturing a display, excluding the Agent's surface
+    /// (drawer or popped-out window), the floating mark overlay, any ask cards,
+    /// and any active capture outline overlays.
+    pub(crate) fn display_capture_scene(&self, number: u64) -> Option<Scene> {
+        if self.locked() {
+            return None;
+        }
+        let output = self.outputs.iter().find(|output| output.number == number)?;
+        let origin = output.position;
+        let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
+        let mut elements = Vec::new();
+        let layers = |kinds: &[u32], elements: &mut Vec<Element>| {
+            for kind in kinds {
+                for layer in self.layers.iter().filter(|layer| {
+                    layer.output == number
+                        && layer.mapped
+                        && layer.layer() == *kind
+                        && !self.is_capture_excluded_layer(layer)
+                }) {
+                    self.push_tree(layer.surface, to_output((layer.rect.x, layer.rect.y)), elements, 0);
+                }
+            }
+        };
+        let showing: Vec<&Window> = self
+            .windows
+            .iter()
+            .filter(|window| window.workspace == self.workspace && !self.is_agent_window(window.surface))
+            .collect();
+        let split = showing
+            .iter()
+            .rposition(|window| window.mode == Mode::Fullscreen)
+            .unwrap_or(showing.len());
+        let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus));
+        let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
+            for window in windows {
+                self.push_window(window, focused, origin, elements);
+            }
+        };
+        layers(
+            &[
+                zwlr_layer_shell_v1::layer::BACKGROUND,
+                zwlr_layer_shell_v1::layer::BOTTOM,
+            ],
+            &mut elements,
+        );
+        windows(&showing[..split], &mut elements);
+        layers(&[zwlr_layer_shell_v1::layer::TOP], &mut elements);
+        windows(&showing[split..], &mut elements);
+        layers(&[zwlr_layer_shell_v1::layer::OVERLAY], &mut elements);
+        for popup in self.layer_popups(number) {
+            if let Some(layer_surface) = self.layer_of_popup(popup)
+                && self
+                    .layer_of(layer_surface)
+                    .is_some_and(|layer| self.is_capture_excluded_layer(layer))
+            {
+                continue;
+            }
+            if let Some(corner) = self.xdg_location(popup, 0) {
+                let geometry = self.window_geometry(popup);
+                self.push_tree(
+                    popup,
+                    to_output((corner.0 - geometry.x, corner.1 - geometry.y)),
+                    &mut elements,
+                    0,
+                );
+            }
+        }
+        let scene = Scene {
+            size: output.logical_size(),
+            background: self.theme_colors[2],
+            elements,
+        };
+        Some(self.in_pixels(number, scene))
+    }
+
+    /// Offscreen scene for capturing a single non-Agent window (its surface tree
+    /// and mapped popups), scaled to the output scale it sits on. Returns the
+    /// scaled pixel scene and its `scale_120`.
+    pub(crate) fn window_capture_scene(&self, surface: SurfaceId) -> Option<(Scene, u32)> {
+        if self.locked() || self.is_agent_window(surface) {
+            return None;
+        }
+        let window = self.windows.iter().find(|w| w.surface == surface)?;
+        let rect = self.window_rect(window);
+        if rect.width <= 0 || rect.height <= 0 {
+            return None;
+        }
+        let origin = (rect.x, rect.y);
+        let to_window = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
+        let mut elements = Vec::new();
+        self.push_tree(window.surface, to_window(self.window_origin(window)), &mut elements, 0);
+        for popup in &self.popups {
+            if self.toplevel_of(*popup) != Some(window.surface) || !self.xdg[popup].mapped {
+                continue;
+            }
+            if let Some(corner) = self.xdg_location(*popup, 0) {
+                let geometry = self.window_geometry(*popup);
+                self.push_tree(
+                    *popup,
+                    to_window((corner.0 - geometry.x, corner.1 - geometry.y)),
+                    &mut elements,
+                    0,
+                );
+            }
+        }
+        let scale_120 = self
+            .output_of_window(surface)
+            .and_then(|number| self.outputs.iter().find(|o| o.number == number))
+            .map_or(crate::output::SCALE_ONE, |o| o.scale_120);
+        let mut scene = Scene {
+            size: (rect.width, rect.height),
+            background: self.theme_colors[2],
+            elements,
+        };
+        if scale_120 != crate::output::SCALE_ONE {
+            let scaled = scale_rect(Rect::new(0, 0, rect.width, rect.height), scale_120);
+            scene.size = (scaled.width.max(1), scaled.height.max(1));
+            for element in &mut scene.elements {
+                match element {
+                    Element::Surface { rect, .. } | Element::Solid { rect, .. } | Element::Cursor { rect, .. } => {
+                        *rect = scale_rect(*rect, scale_120);
+                    }
+                }
+            }
+        }
+        Some((scene, scale_120))
     }
 
     /// A scene in an output's logical units, scaled to its pixels. Each
@@ -304,17 +489,19 @@ fn frame_outside(rect: Rect) -> [Rect; 4] {
 
 /// A frame's four sides just inside a rectangle.
 fn frame_inside(rect: Rect) -> [Rect; 4] {
-    let width = FRAME_WIDTH;
+    frame_inside_width(rect, FRAME_WIDTH)
+}
+
+/// Four sides of thickness `width` just inside a rectangle, clamped safely for
+/// small rectangles.
+fn frame_inside_width(rect: Rect, width: i32) -> [Rect; 4] {
+    let w = width.max(0).min(rect.width).min(rect.height);
+    let inner_h = (rect.height - 2 * w).max(0);
     [
-        Rect::new(rect.x, rect.y, rect.width, width),
-        Rect::new(rect.x, rect.y + rect.height - width, rect.width, width),
-        Rect::new(rect.x, rect.y + width, width, rect.height - 2 * width),
-        Rect::new(
-            rect.x + rect.width - width,
-            rect.y + width,
-            width,
-            rect.height - 2 * width,
-        ),
+        Rect::new(rect.x, rect.y, rect.width, w),
+        Rect::new(rect.x, rect.y + rect.height - w, rect.width, w),
+        Rect::new(rect.x, rect.y + w, w, inner_h),
+        Rect::new(rect.x + rect.width - w, rect.y + w, w, inner_h),
     ]
 }
 

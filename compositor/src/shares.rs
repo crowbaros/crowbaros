@@ -44,9 +44,16 @@ pub const CLIPBOARD_TEXT_CAP: usize = 64 * 1024;
 const CLIPBOARD_IMAGE_RAW_CAP: usize = 16 * 1024 * 1024;
 /// Maximum encoded PNG bytes returned for a clipboard image read.
 pub const CLIPBOARD_IMAGE_CAP: usize = 4 * 1024 * 1024;
-/// Maximum longest-edge dimension (in pixels) for delivered clipboard PNGs
-/// (ADR 0044).
+/// Maximum encoded PNG bytes returned for a window or display capture.
+pub const CAPTURE_IMAGE_CAP: usize = 6 * 1024 * 1024;
+/// Maximum longest-edge dimension (in pixels) for delivered clipboard and
+/// capture PNGs (ADR 0044).
 pub const MAX_IMAGE_EDGE: u32 = 1920;
+/// Duration of the brief accent outline drawn around a captured window or
+/// display on every take (ADR 0044).
+pub const CAPTURE_OUTLINE_DURATION: Duration = Duration::from_millis(1500);
+/// Maximum grants accepted in one atomic `grant_shares` batch.
+const MAX_GRANT_BATCH: usize = 4;
 /// Defensive upper bounds on decoded PNG dimensions and memory so malformed
 /// clipboard payloads cannot exhaust compositor memory.
 const MAX_IMAGE_DECODE_DIM: u32 = 16_384;
@@ -162,6 +169,20 @@ struct PendingShareRead {
     phase: ReadPhase,
 }
 
+/// What a transient capture outline highlights on screen (ADR 0044).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureOutlineTarget {
+    Window(SurfaceId),
+    Display(String),
+}
+
+/// One active ~1.5s capture outline drawn by Fulcrum after a take.
+pub(crate) struct CaptureOutline {
+    pub(crate) id: u64,
+    pub(crate) target: CaptureOutlineTarget,
+    pub(crate) timer: TimerId,
+}
+
 #[derive(Default)]
 pub(crate) struct Shares {
     once: HashMap<(String, ShareTarget), u64>,
@@ -170,6 +191,8 @@ pub(crate) struct Shares {
     pub(crate) yolo_mode: bool,
     next_read: u64,
     pending_reads: HashMap<u64, PendingShareRead>,
+    next_outline: u64,
+    pub(crate) capture_outlines: Vec<CaptureOutline>,
 }
 
 impl Shares {
@@ -331,6 +354,7 @@ impl State {
         self.shares.once.retain(|(_, t), _| *t != target);
         self.shares.allowances.retain(|(_, t), _| *t != target);
         self.cancel_pending_reads(|p| p.target == target, "not_shared", "pinned window closed");
+        self.clear_capture_outlines(|o| matches!(o.target, CaptureOutlineTarget::Window(s) if s == surface));
         self.shares_agent_surface_check();
     }
 
@@ -340,12 +364,54 @@ impl State {
         self.shares.once.retain(|(_, t), _| *t != target);
         self.shares.allowances.retain(|(_, t), _| *t != target);
         self.cancel_pending_reads(|p| p.target == target, "not_shared", "pinned display removed");
+        self.clear_capture_outlines(|o| matches!(&o.target, CaptureOutlineTarget::Display(n) if n == name));
     }
 
     /// Clears human-input verification and aborts in-flight agent share reads on lock.
     pub(crate) fn shares_on_lock(&mut self) {
         self.shares.clear_human_input();
         self.cancel_pending_reads(|_| true, "locked", "the desktop is locked");
+        self.clear_capture_outlines(|_| true);
+    }
+
+    fn show_capture_outline(&mut self, target: CaptureOutlineTarget) {
+        self.clear_capture_outlines(|o| o.target == target);
+        self.shares.next_outline += 1;
+        let id = self.shares.next_outline;
+        let timer = self
+            .event_loop
+            .set_timer(Instant::now() + CAPTURE_OUTLINE_DURATION, TimerKey::CaptureOutline(id));
+        self.shares.capture_outlines.push(CaptureOutline { id, target, timer });
+        self.queue_redraw_all();
+    }
+
+    /// Event loop callback when a transient capture outline's ~1.5s timer expires.
+    pub(crate) fn capture_outline_expired(&mut self, id: u64) {
+        self.clear_capture_outlines(|o| o.id == id);
+    }
+
+    fn clear_capture_outlines(&mut self, predicate: impl Fn(&CaptureOutline) -> bool) {
+        let mut removed = Vec::new();
+        let mut idx = 0;
+        while idx < self.shares.capture_outlines.len() {
+            if predicate(&self.shares.capture_outlines[idx]) {
+                removed.push(self.shares.capture_outlines.swap_remove(idx));
+            } else {
+                idx += 1;
+            }
+        }
+        if !removed.is_empty() {
+            for outline in removed {
+                self.event_loop.cancel_timer(outline.timer);
+            }
+            self.queue_redraw_all();
+        }
+    }
+
+    /// Returns whether a capture outline is currently active (for tests).
+    #[doc(hidden)]
+    pub fn has_active_capture_outline(&self) -> bool {
+        !self.shares.capture_outlines.is_empty()
     }
 
     /// Clears all shares and allowances when Lever's agent socket disconnects or is replaced.
@@ -400,6 +466,67 @@ impl State {
             "share granted thread={thread} kind={} scope={scope:?}",
             target.kind_str()
         );
+        Ok(())
+    }
+
+    /// Shell control op `grant_shares`: atomically grants one clipboard Share
+    /// and/or one visual (window or display) Share for a single `thread` from
+    /// one real human press on the Agent's surface, consuming the input token
+    /// once after validating all targets.
+    pub(crate) fn control_grant_shares(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
+        if self.locked() {
+            return Err("cannot grant a share while the desktop is locked".into());
+        }
+        if !self.is_agent_surface_visible() {
+            return Err("cannot grant a share while the Agent's surface is not shown".into());
+        }
+        if !self.shares.has_recent_human_input(Instant::now()) {
+            return Err("share grant requires recent real human input on the Agent's surface".into());
+        }
+        let Some(consumer) = self.active_agent_conn_id() else {
+            return Err("cannot grant a share while no Agent is connected".into());
+        };
+        let thread = parse_thread_id(request.get("thread"))?;
+        let mut grants: Vec<(ShareTarget, ShareScope)> = Vec::new();
+        if let Some(val) = request.get("clipboard_scope")
+            && !matches!(val, Value::Null)
+        {
+            let scope = parse_share_scope(Some(val))?;
+            grants.push((ShareTarget::Clipboard, scope));
+        }
+        let has_visual = request.get("visual_kind").is_some_and(|v| !matches!(v, Value::Null))
+            || request.get("visual_target").is_some_and(|v| !matches!(v, Value::Null))
+            || request.get("visual_scope").is_some_and(|v| !matches!(v, Value::Null));
+        if has_visual {
+            let kind_val = request.get("visual_kind");
+            match kind_val {
+                Some(Value::String(s)) if matches!(s.as_str(), "window" | "display") => {}
+                _ => return Err("visual_kind must be \"window\" or \"display\"".into()),
+            }
+            let target = self.parse_share_target(kind_val, request.get("visual_target"), true)?;
+            let scope = parse_share_scope(request.get("visual_scope"))?;
+            grants.push((target, scope));
+        }
+        if grants.is_empty() || grants.len() > MAX_GRANT_BATCH {
+            return Err("grant_shares requires at least one share grant".into());
+        }
+        // Single real human press authorizes this single atomic batch.
+        self.shares.clear_human_input();
+        for (target, scope) in grants {
+            let key = (thread.clone(), target.clone());
+            match scope {
+                ShareScope::Once => {
+                    self.shares.once.insert(key, consumer);
+                }
+                ShareScope::Allowance => {
+                    self.shares.allowances.insert(key, consumer);
+                }
+            }
+            log::info!(
+                "share granted thread={thread} kind={} scope={scope:?}",
+                target.kind_str()
+            );
+        }
         Ok(())
     }
 
@@ -509,6 +636,140 @@ impl State {
         self.shares.allowances.retain(|(t, _), _| t != &thread);
         self.cancel_pending_reads(|p| p.thread == thread, "not_shared", "share was revoked");
         Ok("{\"reply\":\"ok\"}".to_string())
+    }
+
+    /// Agent socket op `capture_window`: renders one non-Agent window offscreen
+    /// (excluding the Agent's surface, mark overlay, and ask cards), downscaled
+    /// to at most [`MAX_IMAGE_EDGE`] (1920px) on its longest edge, as PNG.
+    pub(crate) fn agent_capture_window(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> String {
+        let thread = match parse_thread_id(request.get("thread")) {
+            Ok(thread) => thread,
+            Err(err) => return error_reply_with_code("invalid_request", &err),
+        };
+        let id_str = match request.get("id") {
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            _ => return error_reply_with_code("invalid_request", "id must be a non-empty window ID string"),
+        };
+        let Some(surface) = parse_window_id(&id_str) else {
+            return error_reply_with_code("invalid_request", "invalid window ID");
+        };
+        if self.locked() {
+            return error_reply_with_code("locked", "the desktop is locked");
+        }
+        let exists = self
+            .windows
+            .iter()
+            .any(|w| w.surface == surface && !self.is_agent_window(w.surface));
+        if !exists {
+            return error_reply_with_code("not_found", "no such window");
+        }
+        let target = ShareTarget::Window(surface);
+        if !self.shares.is_authorized(conn_id, &thread, &target) {
+            return error_reply_with_code("not_shared", "window is not shared with this thread");
+        }
+        let Some((scene, scale_120)) = self.window_capture_scene(surface) else {
+            return error_reply_with_code("capture_failed", "window cannot be captured right now");
+        };
+        let image = self.render_window_capture(surface, &scene);
+        let (png_bytes, width, height) = match encode_capture_image(&image) {
+            Ok(encoded) => encoded,
+            Err(err) => return error_reply_with_code("capture_failed", &err),
+        };
+        // Consume single-use share only once the capture succeeded.
+        self.shares.authorize(conn_id, &thread, &target);
+        let canonical_id = window_id(surface);
+        let (app_id, title) = self
+            .xdg
+            .get(&surface)
+            .map(|xdg| (xdg.toplevel.app_id.clone(), xdg.toplevel.title.clone()))
+            .unwrap_or_default();
+        self.show_capture_outline(CaptureOutlineTarget::Window(surface));
+        self.emit_share_take(&thread, "window", Some(&canonical_id));
+        let bytes = png_bytes.len();
+        let data_base64 = encode_base64(&png_bytes);
+        format!(
+            r#"{{"reply":"capture","kind":"window","id":{},"app_id":{},"title":{},"width":{width},"height":{height},"scale":{scale_120},"mime":{},"bytes":{bytes},"data_base64":{}}}"#,
+            quote(&canonical_id),
+            quote(&app_id),
+            quote(&title),
+            quote(PNG_MIME),
+            quote(&data_base64),
+        )
+    }
+
+    /// Agent socket op `capture_display`: renders one connected display
+    /// offscreen (excluding the Agent's surface, floating mark overlay, any ask
+    /// cards, and any active capture outline), downscaled to at most
+    /// [`MAX_IMAGE_EDGE`] (1920px) on its longest edge, as PNG.
+    pub(crate) fn agent_capture_display(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> String {
+        let thread = match parse_thread_id(request.get("thread")) {
+            Ok(thread) => thread,
+            Err(err) => return error_reply_with_code("invalid_request", &err),
+        };
+        let name = match request.get("name") {
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            _ => return error_reply_with_code("invalid_request", "name must be a non-empty display name string"),
+        };
+        if self.locked() {
+            return error_reply_with_code("locked", "the desktop is locked");
+        }
+        let Some((output_number, scale_120)) = self
+            .outputs
+            .iter()
+            .find(|o| o.name == name)
+            .map(|o| (o.number, o.scale_120))
+        else {
+            return error_reply_with_code("not_found", &format!("no output {name:?}"));
+        };
+        let target = ShareTarget::Display(name.clone());
+        if !self.shares.is_authorized(conn_id, &thread, &target) {
+            return error_reply_with_code("not_shared", "display is not shared with this thread");
+        }
+        let Some(scene) = self.display_capture_scene(output_number) else {
+            return error_reply_with_code("capture_failed", "display cannot be captured right now");
+        };
+        let image = self.render_display_capture(output_number, &scene);
+        let (png_bytes, width, height) = match encode_capture_image(&image) {
+            Ok(encoded) => encoded,
+            Err(err) => return error_reply_with_code("capture_failed", &err),
+        };
+        self.shares.authorize(conn_id, &thread, &target);
+        self.show_capture_outline(CaptureOutlineTarget::Display(name.clone()));
+        self.emit_share_take(&thread, "display", Some(&name));
+        let bytes = png_bytes.len();
+        let data_base64 = encode_base64(&png_bytes);
+        format!(
+            r#"{{"reply":"capture","kind":"display","name":{},"width":{width},"height":{height},"scale":{scale_120},"mime":{},"bytes":{bytes},"data_base64":{}}}"#,
+            quote(&name),
+            quote(PNG_MIME),
+            quote(&data_base64),
+        )
+    }
+
+    fn render_window_capture(&mut self, surface: SurfaceId, scene: &crate::scene::Scene) -> crate::image::Image {
+        if let Some(mut backend) = self.backend.take() {
+            let gpu = backend.capture_window_gpu(self, surface);
+            if self.backend.is_none() {
+                self.backend = Some(backend);
+            }
+            if let Some(image) = gpu {
+                return image;
+            }
+        }
+        self.draw_scene(scene)
+    }
+
+    fn render_display_capture(&mut self, output: u64, scene: &crate::scene::Scene) -> crate::image::Image {
+        if let Some(mut backend) = self.backend.take() {
+            let gpu = backend.capture_display_gpu(self, output);
+            if self.backend.is_none() {
+                self.backend = Some(backend);
+            }
+            if let Some(image) = gpu {
+                return image;
+            }
+        }
+        self.draw_scene(scene)
     }
 
     /// Agent socket op `read_clipboard`. Returns `Some(reply)` immediately when
@@ -996,6 +1257,14 @@ fn parse_thread_id(val: Option<&Value>) -> Result<String, String> {
     }
 }
 
+fn parse_share_scope(val: Option<&Value>) -> Result<ShareScope, String> {
+    match val {
+        Some(Value::String(s)) if s == "once" => Ok(ShareScope::Once),
+        Some(Value::String(s)) if s == "allowance" => Ok(ShareScope::Allowance),
+        _ => Err("scope must be \"once\" or \"allowance\"".into()),
+    }
+}
+
 fn format_selection_fields(sel: &SelectionPayload) -> String {
     match sel {
         SelectionPayload::Empty => r#""empty":true"#.to_string(),
@@ -1209,14 +1478,65 @@ fn downscale_rgba_bilinear(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h
     dst
 }
 
+/// Converts a premultiplied ARGB8888 compositor [`Image`](crate::image::Image)
+/// to straight RGBA8, downscales proportionally when its longest edge exceeds
+/// [`MAX_IMAGE_EDGE`] (1920px), and encodes it as PNG within
+/// [`CAPTURE_IMAGE_CAP`].
+fn encode_capture_image(image: &crate::image::Image) -> Result<(Vec<u8>, u32, u32), String> {
+    if image.width <= 0 || image.height <= 0 {
+        return Err("capture image has zero dimensions".to_string());
+    }
+    let src_w = image.width as u32;
+    let src_h = image.height as u32;
+    let mut rgba = Vec::with_capacity(image.pixels.len() * 4);
+    for &px in &image.pixels {
+        let a = ((px >> 24) & 0xff) as u8;
+        let r = ((px >> 16) & 0xff) as u8;
+        let g = ((px >> 8) & 0xff) as u8;
+        let b = (px & 0xff) as u8;
+        if a == 255 {
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        } else if a == 0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let unpremul = |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+            rgba.extend_from_slice(&[unpremul(r), unpremul(g), unpremul(b), a]);
+        }
+    }
+    let longest = src_w.max(src_h);
+    let (dst_w, dst_h, out_rgba) = if longest > MAX_IMAGE_EDGE {
+        let (nw, nh) = scaled_dimensions(src_w, src_h, MAX_IMAGE_EDGE);
+        let scaled = downscale_rgba_bilinear(&rgba, src_w, src_h, nw, nh);
+        (nw, nh, scaled)
+    } else {
+        (src_w, src_h, rgba)
+    };
+    let mut encoded = encode_rgba_png_with(&out_rgba, dst_w, dst_h, png::Compression::Fast)?;
+    if encoded.len() > CAPTURE_IMAGE_CAP {
+        encoded = encode_rgba_png_with(&out_rgba, dst_w, dst_h, png::Compression::Balanced)?;
+    }
+    if encoded.len() > CAPTURE_IMAGE_CAP {
+        return Err("capture PNG exceeds size limit".to_string());
+    }
+    Ok((encoded, dst_w, dst_h))
+}
+
 fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    encode_rgba_png_with(rgba, width, height, png::Compression::Fast)
+}
+
+fn encode_rgba_png_with(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    compression: png::Compression,
+) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut out, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        // Fast compression keeps main-thread PNG re-encoding quick for large downscaled images.
-        encoder.set_compression(png::Compression::Fast);
+        encoder.set_compression(compression);
         let mut writer = encoder
             .write_header()
             .map_err(|err| format!("failed to encode PNG header: {err}"))?;

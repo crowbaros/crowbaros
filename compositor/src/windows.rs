@@ -455,7 +455,7 @@ impl State {
     }
 
     /// The layer surface a popup belongs to, through its parents.
-    fn layer_of_popup(&self, surface: SurfaceId) -> Option<SurfaceId> {
+    pub(crate) fn layer_of_popup(&self, surface: SurfaceId) -> Option<SurfaceId> {
         let mut at = surface;
         for _ in 0..=crate::surface::MAX_SUBSURFACE_DEPTH {
             if self.layer_of(at).is_some() {

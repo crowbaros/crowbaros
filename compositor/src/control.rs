@@ -57,7 +57,7 @@ pub const MAX_FRAME: usize = 4096;
 /// The most reply bytes that may wait for a connection that does not read.
 pub const MAX_PENDING: usize = 1024 * 1024;
 /// Larger pending reply budget for the Agent socket so base64 PNG replies fit.
-pub const AGENT_MAX_PENDING: usize = 8 * 1024 * 1024;
+pub const AGENT_MAX_PENDING: usize = 16 * 1024 * 1024;
 /// How many control connections the shell may hold at once.
 pub const MAX_CONNECTIONS: usize = 4;
 
@@ -410,6 +410,14 @@ impl State {
                 Ok(()) => self.agent_read_selection(id, &parsed),
                 Err(message) => Some(error_reply(&message)),
             },
+            "capture_window" => Some(match only(&["thread", "id"]) {
+                Ok(()) => self.agent_capture_window(id, &parsed),
+                Err(message) => error_reply(&message),
+            }),
+            "capture_display" => Some(match only(&["thread", "name"]) {
+                Ok(()) => self.agent_capture_display(id, &parsed),
+                Err(message) => error_reply(&message),
+            }),
             "revoke_thread_shares" => Some(
                 only(&["thread"])
                     .and_then(|()| self.agent_revoke_thread_shares(&parsed))
@@ -768,6 +776,18 @@ impl State {
             "grant_share" => only(&["thread", "kind", "scope", "target"], &request)
                 .and_then(|()| self.control_grant_share(&request))
                 .map(|()| ok_reply()),
+            "grant_shares" => only(
+                &[
+                    "thread",
+                    "clipboard_scope",
+                    "visual_kind",
+                    "visual_target",
+                    "visual_scope",
+                ],
+                &request,
+            )
+            .and_then(|()| self.control_grant_shares(&request))
+            .map(|()| ok_reply()),
             "revoke_share" => only(&["thread", "kind", "target"], &request)
                 .and_then(|()| self.control_revoke_share(&request))
                 .map(|()| ok_reply()),

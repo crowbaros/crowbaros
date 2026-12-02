@@ -113,6 +113,8 @@ pub enum TimerKey {
     /// A control connection's `lock` has waited long enough for the
     /// displays to show the session locked (see `lock.rs`).
     LockShown(u64),
+    /// A transient capture outline around a captured window or display expired.
+    CaptureOutline(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
