@@ -79,7 +79,23 @@ pub struct ShareAllowance {
     pub turn_only: bool,
 }
 
-fn parse_shares_message(message: &serde_json::Value) -> Result<Vec<ShareAllowance>, serde_json::Error> {
+/// One window whose use an Agent thread's pointer currently holds in Fulcrum
+/// (`shares_changed` / `list_shares` `active_uses`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveWindowUse {
+    pub thread: String,
+    pub window: String,
+}
+
+/// Complete share and active-window-use state reported by Fulcrum (`shares_changed` / `list_shares`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharesSnapshot {
+    pub allowances: Vec<ShareAllowance>,
+    #[serde(default)]
+    pub active_uses: Vec<ActiveWindowUse>,
+}
+
+fn parse_shares_message(message: &serde_json::Value) -> Result<SharesSnapshot, serde_json::Error> {
     let mut shares: Vec<ShareAllowance> = serde_json::from_value(message["allowances"].clone())?;
     for s in &mut shares {
         s.turn_only = false;
@@ -93,7 +109,14 @@ fn parse_shares_message(message: &serde_json::Value) -> Result<Vec<ShareAllowanc
         }
         shares.extend(turn_uses);
     }
-    Ok(shares)
+    let active_uses: Vec<ActiveWindowUse> = match message.get("active_uses") {
+        Some(val) if !val.is_null() => serde_json::from_value(val.clone())?,
+        _ => Vec::new(),
+    };
+    Ok(SharesSnapshot {
+        allowances: shares,
+        active_uses,
+    })
 }
 
 /// One live share read served by Fulcrum (`share_take` event).
@@ -218,9 +241,9 @@ pub trait Adapter: Send + Sync {
     fn bind_share(&self, _from: &str, _thread: &str) -> Result<()> {
         Ok(())
     }
-    /// Lists all active thread Allowances held by Fulcrum.
-    fn list_shares(&self) -> Result<Vec<ShareAllowance>> {
-        Ok(Vec::new())
+    /// Lists all active thread Allowances and active window uses held by Fulcrum.
+    fn list_shares(&self) -> Result<SharesSnapshot> {
+        Ok(SharesSnapshot::default())
     }
 }
 
@@ -814,7 +837,7 @@ impl Adapter for Compositor {
         .map(drop)
     }
 
-    fn list_shares(&self) -> Result<Vec<ShareAllowance>> {
+    fn list_shares(&self) -> Result<SharesSnapshot> {
         let reply = self.request(serde_json::json!({ "op": "list_shares" }))?;
         Ok(parse_shares_message(&reply)?)
     }
@@ -1044,7 +1067,7 @@ impl CompositorClient {
         self.adapter()?.bind_share(from, thread)
     }
 
-    pub fn list_shares(&self) -> Result<Vec<ShareAllowance>> {
+    pub fn list_shares(&self) -> Result<SharesSnapshot> {
         self.adapter()?.list_shares()
     }
 
@@ -1828,7 +1851,7 @@ mod tests {
     }
 
     #[test]
-    fn shares_changed_parses_allowances_and_turn_uses() {
+    fn shares_changed_parses_allowances_turn_uses_and_active_uses() {
         let msg = serde_json::json!({
             "event": "shares_changed",
             "allowances": [
@@ -1836,15 +1859,25 @@ mod tests {
             ],
             "turn_uses": [
                 { "thread": "t-1", "kind": "use_display", "target": "DP-1" }
+            ],
+            "active_uses": [
+                { "thread": "t-1", "window": "0x2" }
             ]
         });
         match shell_event(&msg) {
             Some(Event::SharesChanged(shares)) => {
-                assert_eq!(shares.len(), 2);
-                assert_eq!(shares[0].kind, "use_window");
-                assert!(!shares[0].turn_only);
-                assert_eq!(shares[1].kind, "use_display");
-                assert!(shares[1].turn_only);
+                assert_eq!(shares.allowances.len(), 2);
+                assert_eq!(shares.allowances[0].kind, "use_window");
+                assert!(!shares.allowances[0].turn_only);
+                assert_eq!(shares.allowances[1].kind, "use_display");
+                assert!(shares.allowances[1].turn_only);
+                assert_eq!(
+                    shares.active_uses,
+                    vec![ActiveWindowUse {
+                        thread: "t-1".into(),
+                        window: "0x2".into(),
+                    }]
+                );
             }
             other => panic!("expected Event::SharesChanged, got {other:?}"),
         }

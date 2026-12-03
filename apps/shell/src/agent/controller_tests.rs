@@ -2779,3 +2779,154 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
         "refused send must not emit Send effect"
     );
 }
+
+#[test]
+fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
+    use crate::agent::types::fullscreen_mark_overlay_output;
+    use crate::compositor::{ActiveWindowUse, Client, ShareAllowance, Snapshot, Workspace};
+
+    let mut ctrl = connected_controller();
+    // 1. Live use allowance without active window ownership shows Looking (not Using).
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-use".into(),
+            kind: "use_window".into(),
+            target: Some("0x2".into()),
+            turn_only: false,
+        }],
+        active_uses: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+
+    // 2. While a thread is working AND Fulcrum reports an active window use,
+    //    Mark transitions to Using (takes precedence over Working) and emits
+    //    SyncMarkOverlay + NotifyMarkOverlay + RefreshWindows.
+    let _ = ctrl.handle_event(AgentEvent::Activity {
+        working: vec!["t-use".into()],
+        waiting: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Working);
+    let effects = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-use".into(),
+            kind: "use_window".into(),
+            target: Some("0x2".into()),
+            turn_only: false,
+        }],
+        active_uses: vec![ActiveWindowUse {
+            thread: "t-use".into(),
+            window: "0x2".into(),
+        }],
+    });
+    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(Mark::Using.label(), "using");
+    assert_eq!(serde_json::to_value(Mark::Using).unwrap(), "using");
+    assert!(effects.contains(&AgentEffect::LogMarkChange {
+        prev: Mark::Working,
+        next: Mark::Using,
+    }));
+    assert!(effects.contains(&AgentEffect::SyncMarkOverlay));
+    assert!(effects.contains(&AgentEffect::NotifyMarkOverlay));
+    assert!(effects.contains(&AgentEffect::RefreshWindows));
+
+    // 3. Fullscreen MarkOverlay shows over a fullscreen window while Mark::Using
+    //    and hides when the drawer is up or the session is locked.
+    let mut snap = Snapshot {
+        connected: true,
+        workspace: 1,
+        clients: vec![Client {
+            address: "0x9".into(),
+            class: "mpv".into(),
+            title: "Video".into(),
+            workspace: Workspace { id: 1 },
+            attention: false,
+            fullscreen: true,
+            output: "DP-1".into(),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        fullscreen_mark_overlay_output(Mark::Using, &snap, false).as_deref(),
+        Some("DP-1")
+    );
+    assert_eq!(fullscreen_mark_overlay_output(Mark::Using, &snap, true), None);
+    snap.locked = true;
+    assert_eq!(fullscreen_mark_overlay_output(Mark::Using, &snap, false), None);
+
+    // 4. Waiting still takes precedence over Using when a request needs the person.
+    let _ = ctrl.handle_event(AgentEvent::Activity {
+        working: vec!["t-use".into()],
+        waiting: vec!["t-use".into()],
+    });
+    assert_eq!(ctrl.state().mark, Mark::Waiting);
+
+    // Once the request is answered, Mark returns to Using while active_uses remains.
+    let _ = ctrl.handle_event(AgentEvent::Activity {
+        working: vec!["t-use".into()],
+        waiting: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Using);
+
+    // 5. Clearing active_uses (e.g. end_turn or revoke) falls back cleanly:
+    //    back to Working while the turn wraps up, then Looking while allowance lasts.
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-use".into(),
+            kind: "use_window".into(),
+            target: Some("0x2".into()),
+            turn_only: false,
+        }],
+        active_uses: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Working);
+    let _ = ctrl.handle_event(AgentEvent::Activity {
+        working: Vec::new(),
+        waiting: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+
+    // 6. Clearing the allowance while drawer is put away reveals Done (the finished turn),
+    //    and summoning the drawer clears Done -> Idle. Then under YOLO mode with zero allowances,
+    //    active_uses alone drives Mark::Using and returns to Idle when active_uses clears.
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: Vec::new(),
+        active_uses: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Done);
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert_eq!(ctrl.state().mark, Mark::Idle);
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: Vec::new(),
+        active_uses: vec![ActiveWindowUse {
+            thread: "t-yolo".into(),
+            window: "0x2".into(),
+        }],
+    });
+    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert!(!ctrl.state().any_allowance_active());
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: Vec::new(),
+        active_uses: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Idle);
+
+    // 7. Disconnecting from Lever while Using or Looking clears the mark to Idle
+    //    instead of stranding it in the bar or fullscreen overlay.
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-use".into(),
+            kind: "use_window".into(),
+            target: Some("0x2".into()),
+            turn_only: false,
+        }],
+        active_uses: vec![ActiveWindowUse {
+            thread: "t-use".into(),
+            window: "0x2".into(),
+        }],
+    });
+    assert_eq!(ctrl.state().mark, Mark::Using);
+    let disc_effects = ctrl.handle_event(AgentEvent::Disconnected);
+    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert!(disc_effects.contains(&AgentEffect::SyncMarkOverlay));
+    assert!(disc_effects.contains(&AgentEffect::NotifyMarkOverlay));
+}

@@ -46,8 +46,8 @@ pub enum Event {
     Unlock(Result<(), String>),
     /// An event from Lever on the surface socket.
     Agent(crate::agent::AgentEvent),
-    /// Fulcrum's active thread allowances changed.
-    SharesChanged(Vec<crate::compositor::ShareAllowance>),
+    /// Fulcrum's active thread allowances or active window uses changed.
+    SharesChanged(crate::compositor::SharesSnapshot),
     /// Fulcrum served a clipboard or primary selection read for a thread.
     ShareTake(crate::compositor::ShareTake),
     /// The brief take highlight on the bar mark finished.

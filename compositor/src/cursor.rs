@@ -87,14 +87,14 @@ impl State {
             let bounds = Rect::new(0, 0, scene.size.0, scene.size.1);
             elements.retain(|element| match element {
                 Element::Surface { rect, .. } => intersects(rect, &bounds),
-                Element::Solid { .. } | Element::Cursor { .. } => true,
+                Element::Solid { .. } | Element::Cursor { .. } | Element::AgentPointer { .. } => true,
             });
             // Only the compositor's own cursor may cover a frame.
             let covered: Vec<Rect> = elements
                 .iter()
                 .filter_map(|element| match element {
                     Element::Surface { rect, .. } => Some(*rect),
-                    Element::Solid { .. } | Element::Cursor { .. } => None,
+                    Element::Solid { .. } | Element::Cursor { .. } | Element::AgentPointer { .. } => None,
                 })
                 .collect();
             elements.extend(
@@ -103,7 +103,7 @@ impl State {
                     .iter()
                     .filter(|element| match element {
                         Element::Solid { rect, .. } => covered.iter().any(|cursor| intersects(cursor, rect)),
-                        Element::Surface { .. } | Element::Cursor { .. } => false,
+                        Element::Surface { .. } | Element::Cursor { .. } | Element::AgentPointer { .. } => false,
                     })
                     .copied(),
             );

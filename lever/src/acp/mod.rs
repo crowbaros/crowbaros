@@ -243,7 +243,13 @@ pub struct AcpHarness {
 impl AcpHarness {
     /// Spawns the configured ACP harness child using the dialect selected for `config`.
     pub fn spawn(config: &HarnessConfig, free_hosted_models: bool) -> Result<Self, String> {
-        Self::spawn_with_options(config, HarnessLaunchOptions { free_hosted_models })
+        Self::spawn_with_options(
+            config,
+            HarnessLaunchOptions {
+                free_hosted_models,
+                mcp_server: None,
+            },
+        )
     }
 
     /// Spawns the configured ACP harness child with explicit [`HarnessLaunchOptions`].

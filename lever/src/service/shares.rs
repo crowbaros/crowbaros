@@ -136,6 +136,7 @@ pub(super) struct WaitingShare {
 #[derive(Clone)]
 pub(super) struct AttachedShareImage {
     pub(super) kind: String,
+    pub(super) use_share: bool,
     pub(super) target: Option<String>,
     pub(super) app_id: Option<String>,
     pub(super) title: Option<String>,
@@ -511,6 +512,7 @@ impl Service {
                         } => {
                             out.images.push(AttachedShareImage {
                                 kind: "clipboard".to_string(),
+                                use_share: false,
                                 target: None,
                                 app_id: None,
                                 title: None,
@@ -599,6 +601,7 @@ impl Service {
                     self.turns.remember_window_capture(thread_id, &cap.target, &cap);
                     out.images.push(AttachedShareImage {
                         kind: "window".to_string(),
+                        use_share: share.kind == "use_window",
                         target: Some(cap.target.clone()),
                         app_id: cap.app_id.clone(),
                         title: cap.title.clone(),
@@ -664,6 +667,7 @@ impl Service {
                         };
                     out.images.push(AttachedShareImage {
                         kind: "display".to_string(),
+                        use_share: share.kind == "use_display",
                         target: Some(cap.target.clone()),
                         app_id: None,
                         title: None,
@@ -738,8 +742,13 @@ impl Service {
             let mut captions = Vec::new();
             for img in images {
                 if img.kind != "clipboard" {
+                    let meta_kind = match (img.kind.as_str(), img.use_share) {
+                        ("window", true) => "use_window",
+                        ("display", true) => "use_display",
+                        (k, _) => k,
+                    };
                     captions.push(fulcrum::format_shared_capture_caption(fulcrum::CaptureMeta {
-                        kind: &img.kind,
+                        kind: meta_kind,
                         target: img.target.as_deref(),
                         app_id: img.app_id.as_deref(),
                         title: img.title.as_deref(),
@@ -755,9 +764,14 @@ impl Service {
         let mut fallback_blocks = Vec::new();
         for img in images {
             if let Some(path) = self.write_volatile_capture(thread_id, &img.image.data_base64) {
+                let meta_kind = match (img.kind.as_str(), img.use_share) {
+                    ("window", true) => "use_window",
+                    ("display", true) => "use_display",
+                    (k, _) => k,
+                };
                 fallback_blocks.push(fulcrum::format_shared_capture_image_path(
                     fulcrum::CaptureMeta {
-                        kind: &img.kind,
+                        kind: meta_kind,
                         target: img.target.as_deref(),
                         app_id: img.app_id.as_deref(),
                         title: img.title.as_deref(),
@@ -1134,7 +1148,13 @@ impl Service {
             if capture {
                 req["capture"] = json!(true);
             }
-            let timeout = Duration::from_millis(wait_ms.unwrap_or(500) + 4000);
+            let pacing_budget_ms = match op {
+                PendingInputOp::Type { text, .. } => ((text.chars().count() as u64).saturating_mul(30)).min(12_000),
+                PendingInputOp::Drag { .. } => 1_200,
+                PendingInputOp::Click { .. } | PendingInputOp::Scroll { .. } => 800,
+                PendingInputOp::Key { .. } | PendingInputOp::Wait { .. } | PendingInputOp::Zoom { .. } => 0,
+            };
+            let timeout = Duration::from_millis(wait_ms.unwrap_or(500) + pacing_budget_ms + 4000);
             (req, timeout)
         };
 
@@ -2081,7 +2101,8 @@ fn format_input_refusal(err: &FulcrumError, kind: &str, surface_attached: bool) 
             "Another thread is currently using that window. Wait until the other thread finishes before acting there.".to_string()
         }
         FulcrumError::InvalidRequest(msg) => {
-            format!("Invalid input request: {msg}. Check the window's latest capture size or key name and try again.")
+            let trimmed = msg.trim_end_matches('.');
+            format!("Invalid input request: {trimmed}. Check the window's latest capture size or key name and try again.")
         }
         FulcrumError::Unavailable(msg) => {
             format!("Window input is not available right now: {msg}")
@@ -2403,5 +2424,26 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn format_input_refusal_trims_trailing_period_without_double_period() {
+        let with_dot = format_input_refusal(
+            &FulcrumError::InvalidRequest("point out of bounds.".to_string()),
+            "use_window",
+            true,
+        );
+        assert!(
+            !with_dot.contains(".."),
+            "refusal message must not contain duplicate period: {with_dot}"
+        );
+        assert!(with_dot.contains("Invalid input request: point out of bounds. Check"));
+
+        let without_dot = format_input_refusal(
+            &FulcrumError::InvalidRequest("point out of bounds".to_string()),
+            "use_window",
+            true,
+        );
+        assert!(without_dot.contains("Invalid input request: point out of bounds. Check"));
     }
 }

@@ -49,10 +49,13 @@ pub struct HarnessConfig {
 }
 
 /// Per-launch options passed when spawning a harness instance.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,
+    /// Shared Lever MCP server specification for harnesses (such as OpenCode)
+    /// that configure MCP servers at spawn time rather than per-session ACP.
+    pub mcp_server: Option<McpServerSpec>,
 }
 
 /// Structured declaration of what a running harness adapter supports.

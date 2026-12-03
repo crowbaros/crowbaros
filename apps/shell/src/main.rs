@@ -135,8 +135,13 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
-            Event::SharesChanged(allowances) => {
-                let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::SharesChanged(allowances)));
+            Event::SharesChanged(shares) => {
+                let effects = model.update(cx, |m, _| {
+                    m.agent.handle_intent(AgentIntent::SharesState {
+                        allowances: shares.allowances,
+                        active_uses: shares.active_uses,
+                    })
+                });
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }
@@ -343,10 +348,10 @@ fn main() -> anyhow::Result<()> {
     let watcher = tx.clone();
     let watcher_compositor = compositor.clone();
     std::thread::spawn(move || {
-        if let Ok(allowances) = watcher_compositor.list_shares()
-            && !allowances.is_empty()
+        if let Ok(shares) = watcher_compositor.list_shares()
+            && (!shares.allowances.is_empty() || !shares.active_uses.is_empty())
         {
-            let _ = watcher.send(Event::SharesChanged(allowances));
+            let _ = watcher.send(Event::SharesChanged(shares));
         }
         let mut last = None;
         let mut last_displays: Option<Vec<String>> = None;

@@ -28,6 +28,22 @@ pub const CAPTURE_OUTLINE_WIDTH: i32 = 4;
 pub const CAPTURE_OUTLINE_INNER_WIDTH: i32 = 2;
 /// High-contrast inner highlight colour for the capture outline ring.
 pub const CAPTURE_OUTLINE_INNER: u32 = 0xfff5_fafc;
+/// Outer accent width of the standing outline drawn inside a window while the
+/// Agent's pointer is at work in it (ADR 0046), in logical pixels.
+pub const USE_OUTLINE_OUTER_WIDTH: i32 = 2;
+/// Contrast seam width between the outer and inner rings of the standing use
+/// outline, in logical pixels.
+pub const USE_OUTLINE_GAP_WIDTH: i32 = 1;
+/// Inner accent width of the standing use outline, in logical pixels.
+pub const USE_OUTLINE_INNER_WIDTH: i32 = 2;
+/// Logical width and height of the compositor-drawn Agent's pointer sprite.
+pub const AGENT_POINTER_SIZE: i32 = 24;
+/// Logical hotspot offset `(x, y)` of the Agent's pointer arrow tip.
+pub const AGENT_POINTER_HOTSPOT: (i32, i32) = (1, 1);
+/// Dark outer contour colour for the Agent's pointer sprite.
+const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
+/// High-contrast inner rim colour for the Agent's pointer sprite.
+const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
 /// The frame of the window that holds the keyboard: CrowbarOS Nullkeel Ice (`#49D7E8`).
 pub const FRAME_FOCUSED: u32 = 0xff49_d7e8;
 /// The frame of every other window: CrowbarOS Nullkeel Dark Line (`#364957`).
@@ -45,6 +61,9 @@ pub enum Element {
     /// The cursor theme's image of a shape, drawn into `rect` (see
     /// `xcursor.rs`).
     Cursor { shape: u32, rect: Rect },
+    /// The compositor-drawn Agent's pointer sprite, tinted with `accent`
+    /// (ADR 0046).
+    AgentPointer { rect: Rect, accent: u32 },
 }
 
 #[doc(hidden)]
@@ -111,10 +130,12 @@ impl State {
             .iter()
             .rposition(|window| window.mode == Mode::Fullscreen)
             .unwrap_or(showing.len());
+        let output_logical = output.logical_size();
+        let output_bounds = Rect::new(0, 0, output_logical.0, output_logical.1);
         let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus));
         let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
             for window in windows {
-                self.push_window(window, focused, origin, elements);
+                self.push_window(window, focused, origin, output_bounds, true, elements);
             }
         };
         layers(
@@ -124,11 +145,61 @@ impl State {
             ],
             &mut elements,
         );
+        // Draw each active Agent pointer (and any Agent DnD drag icon) above
+        // sibling app windows in its band so partial overlap never hides where
+        // the Agent is clicking, while skipping fully covered windows, keeping
+        // normal windows' pointers below TOP layers (bar/dock), and staying
+        // below OVERLAY layers (drawer, asks, lock screen).
+        let push_agent_pointers = |band: &[&Window], elements: &mut Vec<Element>| {
+            for window in band {
+                let Some(owner) = self.agent_input.window_owner.get(&window.surface) else {
+                    continue;
+                };
+                if self.is_window_fully_covered(window.surface) {
+                    continue;
+                }
+                let Some(thread_state) = self.agent_input.threads.get(owner) else {
+                    continue;
+                };
+                if thread_state.pointer_window != Some(window.surface) {
+                    continue;
+                }
+                let Some((lx, ly)) = thread_state.pointer_pos else {
+                    continue;
+                };
+                let rect = self.window_rect(window);
+                let (wx, wy) = to_output((rect.x, rect.y));
+                let at = (wx.saturating_add(lx), wy.saturating_add(ly));
+                if let Some(icon_surface) = self.agent_drag_icon(owner)
+                    && let Some(icon) = self.surfaces.get(&icon_surface)
+                {
+                    let (dx, dy) = icon.current.drag_offset;
+                    self.push_tree(
+                        icon_surface,
+                        (at.0.saturating_add(dx), at.1.saturating_add(dy)),
+                        elements,
+                        0,
+                    );
+                }
+                let pointer_rect = Rect::new(
+                    at.0.saturating_sub(AGENT_POINTER_HOTSPOT.0),
+                    at.1.saturating_sub(AGENT_POINTER_HOTSPOT.1),
+                    AGENT_POINTER_SIZE,
+                    AGENT_POINTER_SIZE,
+                );
+                if pointer_rect.overlaps(&output_bounds) {
+                    elements.push(Element::AgentPointer {
+                        rect: pointer_rect,
+                        accent: self.theme_colors[0],
+                    });
+                }
+            }
+        };
         windows(&showing[..split], &mut elements);
+        push_agent_pointers(&showing[..split], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::TOP], &mut elements);
         windows(&showing[split..], &mut elements);
-        let output_logical = output.logical_size();
-        let output_bounds = Rect::new(0, 0, output_logical.0, output_logical.1);
+        push_agent_pointers(&showing[split..], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::OVERLAY], &mut elements);
         for popup in self.layer_popups(number) {
             if let Some(corner) = self.xdg_location(popup, 0) {
@@ -218,7 +289,7 @@ impl State {
                 .surfaces
                 .get(surface)
                 .is_some_and(|s| matches!(s.current.content, Some(crate::surface::Content::Gpu(_)))),
-            Element::Solid { .. } | Element::Cursor { .. } => false,
+            Element::Solid { .. } | Element::Cursor { .. } | Element::AgentPointer { .. } => false,
         })
     }
 
@@ -254,10 +325,12 @@ impl State {
             .iter()
             .rposition(|window| window.mode == Mode::Fullscreen)
             .unwrap_or(showing.len());
+        let output_logical = output.logical_size();
+        let output_bounds = Rect::new(0, 0, output_logical.0, output_logical.1);
         let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus));
         let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
             for window in windows {
-                self.push_window(window, focused, origin, elements);
+                self.push_window(window, focused, origin, output_bounds, false, elements);
             }
         };
         layers(
@@ -374,14 +447,20 @@ impl State {
         let bounds = Rect::new(0, 0, dst_w as i32, dst_h as i32);
         for element in &mut elements {
             match element {
-                Element::Surface { rect: r, .. } | Element::Solid { rect: r, .. } | Element::Cursor { rect: r, .. } => {
+                Element::Surface { rect: r, .. }
+                | Element::Solid { rect: r, .. }
+                | Element::Cursor { rect: r, .. }
+                | Element::AgentPointer { rect: r, .. } => {
                     *r = rescale_rect_i64(*r, map_src_w, map_src_h, map_dst_w, map_dst_h);
                 }
             }
         }
         elements.retain(|element| {
             let rect = match element {
-                Element::Surface { rect, .. } | Element::Solid { rect, .. } | Element::Cursor { rect, .. } => rect,
+                Element::Surface { rect, .. }
+                | Element::Solid { rect, .. }
+                | Element::Cursor { rect, .. }
+                | Element::AgentPointer { rect, .. } => rect,
             };
             rect.overlaps(&bounds)
         });
@@ -403,7 +482,10 @@ impl State {
         if output.scale_120 != crate::output::SCALE_ONE {
             for element in &mut scene.elements {
                 match element {
-                    Element::Surface { rect, .. } | Element::Solid { rect, .. } | Element::Cursor { rect, .. } => {
+                    Element::Surface { rect, .. }
+                    | Element::Solid { rect, .. }
+                    | Element::Cursor { rect, .. }
+                    | Element::AgentPointer { rect, .. } => {
                         *rect = scale_rect(*rect, output.scale_120);
                     }
                 }
@@ -412,12 +494,16 @@ impl State {
         scene
     }
 
-    /// A window, its frame, and its popups.
+    /// A window, its frame, its popups, and (on live output scenes) its
+    /// standing Agent use outline and Agent pointer when an Agent thread is
+    /// working in it.
     fn push_window(
         &self,
         window: &Window,
         focused: Option<SurfaceId>,
         origin: (i32, i32),
+        output_bounds: Rect,
+        include_agent_overlays: bool,
         elements: &mut Vec<Element>,
     ) {
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
@@ -432,6 +518,9 @@ impl State {
         let (x, y) = to_output((rect.x, rect.y));
         let rect = Rect::new(x, y, rect.width, rect.height);
         let fullscreen = window.mode == Mode::Fullscreen;
+        let agent_owner = include_agent_overlays
+            .then(|| self.agent_input.window_owner.get(&window.surface))
+            .flatten();
         if !fullscreen {
             for side in frame_outside(rect) {
                 elements.push(Element::Solid { rect: side, colour });
@@ -452,11 +541,30 @@ impl State {
                 );
             }
         }
-        // A fullscreen window keeps its frame, inside the output's edge, so
-        // a window that draws a picture of the desktop still carries one.
         if fullscreen {
+            // A fullscreen window keeps its focus frame along the output's edge
+            // even while the Agent owns it, so keyboard focus stays unmistakable.
             for side in frame_inside(rect) {
                 elements.push(Element::Solid { rect: side, colour });
+            }
+        }
+        if agent_owner.is_some() {
+            // Keep the focus frame outside non-fullscreen windows (or along the
+            // outer 2px edge of fullscreen windows) and draw the standing
+            // double-rail use outline cleanly inside it.
+            let outline_bounds = if fullscreen {
+                Rect::new(
+                    rect.x.saturating_add(FRAME_WIDTH),
+                    rect.y.saturating_add(FRAME_WIDTH),
+                    rect.width.saturating_sub(2 * FRAME_WIDTH),
+                    rect.height.saturating_sub(2 * FRAME_WIDTH),
+                )
+            } else {
+                rect
+            };
+            let clamped = outline_bounds.intersection(&output_bounds);
+            if !clamped.is_empty() {
+                push_use_outline(clamped, self.theme_colors[0], self.theme_colors[2], elements);
             }
         }
     }
@@ -531,9 +639,92 @@ impl State {
                         image.draw_scaled(&cursor.image, *rect);
                     }
                 }
+                Element::AgentPointer { rect, accent } => {
+                    let sprite = agent_pointer_image(*accent);
+                    image.draw_scaled(&sprite, *rect);
+                }
             }
         }
         image
+    }
+}
+
+/// Builds the premultiplied ARGB sprite for the compositor-drawn Agent's
+/// pointer, distinct from the person's XCursor in both shape (pointer arrow
+/// plus ringed tail badge) and accent tint.
+pub(crate) fn agent_pointer_image(accent: u32) -> Image {
+    const MASK: [&str; 24] = [
+        ".##.....................",
+        "#WW#....................",
+        "#WAW#...................",
+        "#WAAW#..................",
+        "#WAAAW#.................",
+        "#WAAAAW#................",
+        "#WAAAAAW#...............",
+        "#WAAAAAAW#..............",
+        "#WAAAAAAAW#.............",
+        "#WAAAAAAAAW#............",
+        "#WAAAAAAAAAW#...........",
+        "#WAAAAWWWWWW#...........",
+        "#WAAWW######............",
+        "#WAW##..................",
+        "#WW#...........#####....",
+        ".##...........#WWWWW#...",
+        ".............#WAAAAAW#..",
+        ".............#WAAWAAW#..",
+        ".............#WAAAAAW#..",
+        "..............#WWWWW#...",
+        "...............#####....",
+        "........................",
+        "........................",
+        "........................",
+    ];
+    let mut image = Image::new(AGENT_POINTER_SIZE, AGENT_POINTER_SIZE);
+    let accent = 0xff00_0000 | (accent & 0x00ff_ffff);
+    for (y, row) in MASK.iter().enumerate() {
+        debug_assert_eq!(row.len(), AGENT_POINTER_SIZE as usize);
+        for (x, ch) in row.bytes().enumerate() {
+            let pixel = match ch {
+                b'#' => AGENT_POINTER_OUTLINE,
+                b'W' => AGENT_POINTER_RIM,
+                b'A' => accent,
+                _ => 0,
+            };
+            image.pixels[y * AGENT_POINTER_SIZE as usize + x] = pixel;
+        }
+    }
+    image
+}
+
+/// Pushes one solid ring of thickness `width` inside `bounds` and returns the
+/// remaining inner rectangle.
+fn push_ring_inside(bounds: Rect, width: i32, colour: u32, elements: &mut Vec<Element>) -> Rect {
+    if bounds.width <= 0 || bounds.height <= 0 || width <= 0 {
+        return Rect::default();
+    }
+    for side in frame_inside_width(bounds, width) {
+        if !side.is_empty() {
+            elements.push(Element::Solid { rect: side, colour });
+        }
+    }
+    Rect::new(
+        bounds.x + width,
+        bounds.y + width,
+        bounds.width - 2 * width,
+        bounds.height - 2 * width,
+    )
+}
+
+/// Pushes a standing double-rail Agent use outline (outer accent + 1px theme
+/// canvas seam + inner accent) inside `bounds` so a window in use stays
+/// visually unmistakable even when it also holds keyboard focus.
+fn push_use_outline(bounds: Rect, accent: u32, seam: u32, elements: &mut Vec<Element>) {
+    let gap_inset = push_ring_inside(bounds, USE_OUTLINE_OUTER_WIDTH, accent, elements);
+    if gap_inset.width > 2 * USE_OUTLINE_GAP_WIDTH && gap_inset.height > 2 * USE_OUTLINE_GAP_WIDTH {
+        let inner_inset = push_ring_inside(gap_inset, USE_OUTLINE_GAP_WIDTH, seam, elements);
+        if inner_inset.width > 2 * USE_OUTLINE_INNER_WIDTH && inner_inset.height > 2 * USE_OUTLINE_INNER_WIDTH {
+            let _ = push_ring_inside(inner_inset, USE_OUTLINE_INNER_WIDTH, accent, elements);
+        }
     }
 }
 
@@ -541,29 +732,9 @@ impl State {
 /// ring) inside `bounds` so a take indicator is distinct from the normal focus
 /// frame.
 fn push_capture_outline(bounds: Rect, accent: u32, elements: &mut Vec<Element>) {
-    for side in frame_inside_width(bounds, CAPTURE_OUTLINE_WIDTH) {
-        if !side.is_empty() {
-            elements.push(Element::Solid {
-                rect: side,
-                colour: accent,
-            });
-        }
-    }
-    let inset = Rect::new(
-        bounds.x + CAPTURE_OUTLINE_WIDTH,
-        bounds.y + CAPTURE_OUTLINE_WIDTH,
-        bounds.width - 2 * CAPTURE_OUTLINE_WIDTH,
-        bounds.height - 2 * CAPTURE_OUTLINE_WIDTH,
-    );
+    let inset = push_ring_inside(bounds, CAPTURE_OUTLINE_WIDTH, accent, elements);
     if inset.width > 2 * CAPTURE_OUTLINE_INNER_WIDTH && inset.height > 2 * CAPTURE_OUTLINE_INNER_WIDTH {
-        for side in frame_inside_width(inset, CAPTURE_OUTLINE_INNER_WIDTH) {
-            if !side.is_empty() {
-                elements.push(Element::Solid {
-                    rect: side,
-                    colour: CAPTURE_OUTLINE_INNER,
-                });
-            }
-        }
+        let _ = push_ring_inside(inset, CAPTURE_OUTLINE_INNER_WIDTH, CAPTURE_OUTLINE_INNER, elements);
     }
 }
 
@@ -606,7 +777,10 @@ fn downscale_capture_scene(mut scene: Scene, max_edge: u32) -> Option<Scene> {
     if (dst_w as i32, dst_h as i32) != scene.size {
         for element in &mut scene.elements {
             match element {
-                Element::Surface { rect, .. } | Element::Solid { rect, .. } | Element::Cursor { rect, .. } => {
+                Element::Surface { rect, .. }
+                | Element::Solid { rect, .. }
+                | Element::Cursor { rect, .. }
+                | Element::AgentPointer { rect, .. } => {
                     *rect = rescale_rect_i64(*rect, src_w as i64, src_h as i64, i64::from(dst_w), i64::from(dst_h));
                 }
             }

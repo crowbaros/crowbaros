@@ -245,6 +245,13 @@ impl CaptureCoords {
     }
 }
 
+/// Returns whether `window_id` is a valid hexadecimal Fulcrum window ID (`0x...`).
+pub(super) fn is_valid_window_id(window_id: &str) -> bool {
+    window_id
+        .strip_prefix("0x")
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Maps a point `(px, py)` in capture pixel coordinates into window-local
 /// logical coordinates using the window's last capture dimensions.
 /// Refuses uncached windows or out-of-bounds coordinates instead of silently
@@ -255,6 +262,11 @@ pub(super) fn map_capture_point(
     py: i32,
     coords: Option<CaptureCoords>,
 ) -> Result<(i32, i32), String> {
+    if !is_valid_window_id(window_id) {
+        return Err(format!(
+            "{window_id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context). Input tools only target open app windows, not displays or bare desktop space; call desktop_context to find a window ID and capture(id=\"0x...\") first."
+        ));
+    }
     let Some(c) = coords else {
         return Err(format!(
             "No capture is cached for window {window_id}; call capture(id={window_id:?}) first so coordinates match its scale."
@@ -283,6 +295,11 @@ pub(super) fn map_capture_rect(
     ph: i32,
     coords: Option<CaptureCoords>,
 ) -> Result<(i32, i32, i32, i32), String> {
+    if !is_valid_window_id(window_id) {
+        return Err(format!(
+            "{window_id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context). Zoom targets an open app window; call desktop_context to find a window ID and capture(id=\"0x...\") first."
+        ));
+    }
     let Some(c) = coords else {
         return Err(format!(
             "No capture is cached for window {window_id}; call capture(id={window_id:?}) first so zoom coordinates match its scale."
@@ -2052,6 +2069,12 @@ mod tests {
 
     #[test]
     fn maps_capture_pixel_coordinates_and_zoom_rects_across_scales() {
+        // Display names (not `0x...` window IDs) get a clear error instead of
+        // telling the caller to capture a display name as a window.
+        let disp_pt_err = map_capture_point("HDMI-A-2", 900, 400, None).unwrap_err();
+        assert!(disp_pt_err.contains("not a window ID"), "{disp_pt_err}");
+        let disp_rect_err = map_capture_rect("HDMI-A-2", 0, 0, 100, 100, None).unwrap_err();
+        assert!(disp_rect_err.contains("not a window ID"), "{disp_rect_err}");
         // Without a cached capture, pointer and zoom ops are refused cleanly.
         assert!(map_capture_point("0x1", 120, 80, None).is_err());
         assert!(map_capture_rect("0x1", 10, 20, 100, 50, None).is_err());

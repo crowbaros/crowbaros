@@ -118,6 +118,25 @@ pub fn render_mark_pill(mark: agent::Mark, highlight: bool, p: appearance::Palet
                 )
                 .child("Working"),
         ),
+        // The Agent's pointer is currently at work in a window: high-visibility
+        // accent pill with the pointer glyph so the person notices even when
+        // looking elsewhere or over a fullscreen window.
+        agent::Mark::Using => Some(
+            div()
+                .id("agent-mark")
+                .h(px(18.))
+                .px(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .rounded(px(4.))
+                .bg(rgb(p.accent))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.on_accent))
+                .child(icon("pointer", p.on_accent, 10.))
+                .child("Using"),
+        ),
         // A thread holds an active Share Allowance (e.g. clipboard): calm steady
         // mark that highlights in accent whenever Fulcrum serves a live take.
         agent::Mark::Looking => Some(
@@ -794,5 +813,14 @@ mod tests {
             DockPinState::Running { attention: false }
         );
         assert_eq!(dock_pin_state(Some(&foot), &no_active), DockPinState::Idle);
+    }
+
+    #[test]
+    fn render_mark_pill_produces_using_pill_and_hides_unhighlighted_idle() {
+        let palette = crate::appearance::Palette::default();
+        assert!(super::render_mark_pill(crate::agent::Mark::Idle, false, palette).is_none());
+        assert!(super::render_mark_pill(crate::agent::Mark::Idle, true, palette).is_some());
+        assert!(super::render_mark_pill(crate::agent::Mark::Using, false, palette).is_some());
+        assert!(super::render_mark_pill(crate::agent::Mark::Using, true, palette).is_some());
     }
 }

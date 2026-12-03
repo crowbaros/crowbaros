@@ -967,7 +967,7 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     assert!(cleared_all, "allowances did not end when Agent disconnected");
 }
 
-fn decode_base64_for_test(input: &str) -> Vec<u8> {
+pub(super) fn decode_base64_for_test(input: &str) -> Vec<u8> {
     fn val(b: u8) -> u8 {
         match b {
             b'A'..=b'Z' => b - b'A',
@@ -997,7 +997,7 @@ fn decode_base64_for_test(input: &str) -> Vec<u8> {
     out
 }
 
-fn decode_png_rgba(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+pub(super) fn decode_png_rgba(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     let mut reader = decoder.read_info().expect("valid PNG header");
     let mut buf = vec![0u8; reader.output_buffer_size().expect("buffer size")];
@@ -1006,7 +1006,7 @@ fn decode_png_rgba(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     (info.width, info.height, buf)
 }
 
-fn extract_json_str<'a>(json: &'a str, key: &str) -> &'a str {
+pub(super) fn extract_json_str<'a>(json: &'a str, key: &str) -> &'a str {
     let needle = format!(r#""{key}":""#);
     json.split(&needle)
         .nth(1)

@@ -322,8 +322,10 @@ impl State {
                 TimerKey::LockShown(id) => self.answer_lock_anyway(id),
                 TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
                 TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
+                TimerKey::AgentInputPace(id) => self.agent_input_pace_tick(id),
             }
         }
+        self.agent_input_reconcile_owners();
         self.tell_shell_of_changes();
         self.run_due_draws();
         // Flushing lets go of clients that are done, and a client that goes

@@ -195,8 +195,11 @@ historical behavior evidence, not a current Fedora workflow.
   metadata only (never raw clipboard text or image payloads), capture pulls
   render as readable acts (e.g. `Captured Editor`, `Captured Virtual-1`), input
   acts render under the `Use` badge with expandable typed-text detail, and the
-  bar mark (and fullscreen `MarkOverlay`) shows `Looking` while any thread holds
-  a live Allowance and highlights on each live take.
+  bar mark (and fullscreen `MarkOverlay`) shows `Using` (with the pointer icon
+  in an accent pill, taking precedence over `Working` while yielding to
+  `Waiting`) whenever Fulcrum reports the Agent's pointer is actively using a
+  window (`active_uses` in `shares_changed` / `list_shares`), and `Looking`
+  while any thread holds a live Allowance and highlights on each live take.
 - The person drives a thread from the drawer's message box, with slash
   commands. A `/` that begins the message lists them above the box, narrowed
   as the person
@@ -284,10 +287,12 @@ historical behavior evidence, not a current Fedora workflow.
   reported, its turn shows a quiet line, `The Agent went on after a subagent
   reported`, in place of a message, and a message sent meanwhile takes that
   turn over.
-- The mark covers every thread, from Lever's `activity`: `Waiting` while any
-  request waits, else `Working` while any thread works, else `Done` once the
-  last working thread ends with the drawer put away, until the drawer is
-  summoned or put away. It is shown in the bar and, whenever a fullscreen
+- The mark covers every thread, from Lever's `activity` and Fulcrum's
+  `shares_changed`: `Waiting` while any request waits, else `Using` while the
+  Agent's pointer is actively using a window, else `Working` while any thread
+  works, else `Looking` while any thread holds a live Allowance, else `Done`
+  once the last working thread ends with the drawer put away, until the drawer
+  is summoned or put away. It is shown in the bar and, whenever a fullscreen
   window covers the bar while the drawer is put away, in a floating overlay
   surface (`crowbaros-mark`) at the top right. The drawer never comes up on
   its own, not even for a request.

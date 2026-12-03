@@ -323,12 +323,31 @@ fn generic_acp_dialect_injects_no_opencode_env_or_extensions() {
             .any(|(k, _)| k == mcp::ENV_MCP_META_SESSION_KEY)
     );
 
-    let oc = OpenCodeAcpDialect::default();
+    let mut oc = OpenCodeAcpDialect::default();
     assert!(oc.holds_prompt_during_subagent_request());
     assert!(
         oc.enrich_mcp_server(&spec)
             .env
             .contains(&(mcp::ENV_MCP_META_SESSION_KEY.into(), "ai.opencode/sessionID".into()))
+    );
+    // When OpenCode receives crowbar via OPENCODE_CONFIG_CONTENT (codemode: false),
+    // ACP session requests omit crowbar for real OpenCode so experimental.mcp.add
+    // cannot overwrite codemode: false, while non-OpenCode harnesses still get it.
+    let (oc_env, _) = oc.prepare_spawn_env(
+        &cfg,
+        HarnessLaunchOptions {
+            free_hosted_models: false,
+            mcp_server: Some(spec.clone()),
+        },
+    );
+    let oc_cfg: Value =
+        serde_json::from_str(&oc_env.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap().1).unwrap();
+    assert_eq!(oc_cfg["mcp"]["crowbar"]["codemode"], false);
+    assert!(oc.include_acp_mcp_server(&spec), "non-opencode harness still uses ACP");
+    oc.on_initialize(Some("opencode"));
+    assert!(
+        !oc.include_acp_mcp_server(&spec),
+        "real opencode must not re-add crowbar via ACP and clobber codemode: false"
     );
 }
 
