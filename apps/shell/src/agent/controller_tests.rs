@@ -1117,6 +1117,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         thread: "t-real".into(),
         kind: "clipboard".into(),
         target: None,
+        turn_only: false,
     }]));
     assert_eq!(ctrl.state().mark, Mark::Looking);
     assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
@@ -1226,6 +1227,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         thread: "t-real".into(),
         kind: "clipboard".into(),
         target: None,
+        turn_only: false,
     }]));
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickClipboardShare(
         ClipboardShareMode::Allowance,
@@ -1501,6 +1503,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         thread: "t-clip".into(),
         kind: "clipboard".into(),
         target: None,
+        turn_only: false,
     }]));
     let sh_a_err = ctrl.handle_event(AgentEvent::Error {
         code: "no-request".into(),
@@ -1581,6 +1584,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         thread: "t-clip".into(),
         kind: "clipboard".into(),
         target: None,
+        turn_only: false,
     }]));
     let own_err = ctrl.handle_event(AgentEvent::Error {
         code: "no-request".into(),
@@ -1625,6 +1629,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         thread: "t-clip".into(),
         kind: "clipboard".into(),
         target: None,
+        turn_only: false,
     }]));
     let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
         request: "sh-newer".into(),
@@ -1794,6 +1799,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
         thread: "t-vis".into(),
         kind: "window".into(),
         target: Some("0x2".into()),
+        turn_only: false,
     }]));
     assert_eq!(ctrl.state().mark, Mark::Looking);
     assert_eq!(
@@ -2075,11 +2081,13 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
             thread: "t-multi".into(),
             kind: "window".into(),
             target: Some("0x2".into()),
+            turn_only: false,
         },
         ShareAllowance {
             thread: "t-multi".into(),
             kind: "window".into(),
             target: Some("0x3".into()),
+            turn_only: false,
         },
     ]));
     let snap = ctrl.render_snapshot();
@@ -2217,6 +2225,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
         thread: "t-busy".into(),
         kind: "window".into(),
         target: Some("0x2".into()),
+        turn_only: false,
     }]));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("sending now".into()));
     let _ = ctrl.handle_intent(AgentIntent::Enter);
@@ -2410,5 +2419,363 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
         ctrl.current_visual_share(),
         VisualShareMode::Off,
         "failed BindShare must clear optimistic pending allowance"
+    );
+}
+
+#[test]
+fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
+    use super::controller::{ShareMenuKind, ShareScope, VisualShareMode, VisualShareTarget};
+    use super::types::{Act, ActState, ShareRequest};
+    use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
+
+    let editor = Client {
+        address: "0x2".into(),
+        class: "com.crowbaros.Editor".into(),
+        title: "notes.md".into(),
+        workspace: Workspace { id: 1 },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+    };
+    let terminal = Client {
+        address: "0x3".into(),
+        class: "com.crowbaros.Terminal".into(),
+        title: "~/Code/crowbaros".into(),
+        workspace: Workspace { id: 1 },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor.clone(), terminal.clone()],
+            active: editor,
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+
+    // 1. Open the Use popover and stage a turn-scoped `Once` use share on Editor.
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+    assert_eq!(ctrl.render_snapshot().share_menu, Some(ShareMenuKind::Use));
+
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Once,
+    }));
+    assert_eq!(ctrl.render_snapshot().share_menu, None);
+    assert_eq!(
+        ctrl.current_use_share(),
+        VisualShareMode::Once(VisualShareTarget::Window("0x2".into()))
+    );
+
+    // Sending grants `use_window` (`once`) via Fulcrum before Lever send, and binds
+    // the pending key to the real thread ID on `Sent`.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("click in editor".into()));
+    let send_effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        send_effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::SendWithShare {
+                grants,
+                command: AgentCommand::Send { shares, .. },
+            } if grants.len() == 1
+                && grants[0].kind == "use_window"
+                && grants[0].target.as_deref() == Some("0x2")
+                && grants[0].scope == "once"
+                && shares.len() == 1
+                && shares[0].kind == "use_window"
+        )),
+        "expected SendWithShare for use_window once, got {send_effects:?}"
+    );
+    let sent_effects = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-use".into(),
+        turn: 1,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Message {
+        thread: "t-use".into(),
+        turn: 1,
+        text: "click in editor".into(),
+        from_harness: false,
+        context: None,
+    });
+    assert!(
+        sent_effects
+            .iter()
+            .any(|e| matches!(e, AgentEffect::BindShare { thread, .. } if thread == "t-use")),
+        "new-thread use_window once must bind pending share key to real thread ID"
+    );
+
+    // 2. Fulcrum confirms the live turn-scoped use share (`turn_only: true`).
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-use".into(),
+        kind: "use_window".into(),
+        target: Some("0x2".into()),
+        turn_only: true,
+    }]));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.live_turn_uses, vec![VisualShareTarget::Window("0x2".into())]);
+    assert!(snap.use_allowances.is_empty());
+
+    // One-click revoke on the tray chip emits `RevokeShare` to Fulcrum.
+    let revoke_turn = ctrl.handle_intent(AgentIntent::Action(ThreadAction::RevokeUseShare(
+        VisualShareTarget::Window("0x2".into()),
+    )));
+    assert!(
+        revoke_turn.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare { thread, kind, target, .. }
+                if thread == "t-use"
+                    && kind.as_deref() == Some("use_window")
+                    && target.as_deref() == Some("0x2")
+        )),
+        "one-click tray revoke must revoke use_window in Fulcrum"
+    );
+
+    // 3. Granting a thread-scoped use Allowance for a display works and clears on ClearUseShare.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
+    let allow_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Display("Virtual-1".into()),
+        scope: ShareScope::Allowance,
+    }));
+    assert!(
+        allow_effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::GrantShare(g)
+                if g.thread == "t-use"
+                    && g.kind == "use_display"
+                    && g.target.as_deref() == Some("Virtual-1")
+                    && g.scope == "allowance"
+        )),
+        "PickUseShare(Allowance) must grant use_display immediately"
+    );
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-use".into(),
+        kind: "use_display".into(),
+        target: Some("Virtual-1".into()),
+        turn_only: false,
+    }]));
+    assert_eq!(
+        ctrl.render_snapshot().use_allowances,
+        vec![VisualShareTarget::Display("Virtual-1".into())]
+    );
+    let clear_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ClearUseShare));
+    assert!(clear_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::RevokeShare { thread, kind, target, .. }
+            if thread == "t-use"
+                && kind.as_deref() == Some("use_display")
+                && target.as_deref() == Some("Virtual-1")
+    )));
+
+    // 4. Inline `use_window` share card formats prompt copy and grants `use_window` on answer.
+    let _ = ctrl.handle_event(AgentEvent::ShareRequest {
+        thread: "t-use".into(),
+        turn: 1,
+        request: ShareRequest {
+            id: "sh-use-card".into(),
+            kind: "use_window".into(),
+            target: Some("0x3".into()),
+            label: Some("Terminal — ~/Code/crowbaros".into()),
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        },
+    });
+    let card = &ctrl.state().turns[0].share_requests[0];
+    assert!(card.is_use());
+    assert_eq!(
+        card.prompt_copy(),
+        "The Agent wants to use Terminal — ~/Code/crowbaros."
+    );
+    assert_eq!(card.answer_label_for("once"), "Use for this turn");
+    assert_eq!(card.answer_label_for("allowance"), "Allowed to use");
+
+    let ans_effects = ctrl.handle_intent(AgentIntent::AnswerShare {
+        request: "sh-use-card".into(),
+        answer: "once".into(),
+    });
+    assert!(ans_effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::AnswerShareWithGrant {
+            grant: Some(g),
+            thread,
+            request,
+            answer,
+        } if g.thread == "t-use"
+            && g.kind == "use_window"
+            && g.target.as_deref() == Some("0x3")
+            && g.scope == "once"
+            && g.token.as_deref() == Some("sh-use-card")
+            && thread == "t-use"
+            && request == "sh-use-card"
+            && answer == "once"
+    )));
+
+    // 5. Recorded `input` act displays "Use" badge and preserves exact typed text.
+    let typed_act = Act {
+        id: "act-1".into(),
+        kind: "input".into(),
+        title: "Typed in Terminal — ~/Code/crowbaros".into(),
+        state: ActState::Done,
+        detail: Some("cargo test".into()),
+    };
+    assert_eq!(typed_act.display_kind_label(), "Use");
+    assert_eq!(typed_act.formatted_detail().as_deref(), Some("cargo test"));
+}
+
+#[test]
+fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused() {
+    use super::controller::{ShareScope, VisualShareTarget};
+    use super::types::Queued;
+    use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
+
+    let editor = Client {
+        address: "0x2".into(),
+        class: "com.crowbaros.Editor".into(),
+        title: "notes.txt".into(),
+        workspace: Workspace { id: 1 },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+    };
+    let terminal = Client {
+        address: "0x3".into(),
+        class: "com.crowbaros.Terminal".into(),
+        title: "~/Code/crowbaros".into(),
+        workspace: Workspace { id: 1 },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor.clone(), terminal.clone()],
+            active: editor,
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("start".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-use2".into(),
+        turn: 1,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-use2".into(),
+        turn: 1,
+    });
+
+    // 1. Live turn-only use share must NOT make `any_allowance_active()` true.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-use2".into(),
+        kind: "use_window".into(),
+        target: Some("0x2".into()),
+        turn_only: true,
+    }]));
+    assert!(
+        !ctrl.state().any_allowance_active(),
+        "turn-only use shares must not count as live Allowances for the bar mark"
+    );
+
+    // 2. Thread holds a live use Allowance on Display Virtual-1; staging Once on 0x3
+    //    must expose `staged_once_use == Some(Window(0x3))` and unstaging it via
+    //    `RevokeUseShare(0x3)` must clear ONLY the staged share without revoking Virtual-1.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-use2".into(),
+        kind: "use_display".into(),
+        target: Some("Virtual-1".into()),
+        turn_only: false,
+    }]));
+    assert!(ctrl.state().any_allowance_active());
+
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x3".into()),
+        scope: ShareScope::Once,
+    }));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_once_use, Some(VisualShareTarget::Window("0x3".into())));
+    assert_eq!(
+        snap.use_allowances,
+        vec![VisualShareTarget::Display("Virtual-1".into())]
+    );
+
+    // Opening Use menu highlights the staged use target (0x3) rather than capture target (0x2).
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickVisualShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Once,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+    assert_eq!(
+        ctrl.render_snapshot().visual_picker_target,
+        Some(VisualShareTarget::Window("0x3".into()))
+    );
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+
+    // Unstaging 0x3 must NOT emit RevokeShare (it was never granted in Fulcrum) and keeps Virtual-1.
+    let unstage = ctrl.handle_intent(AgentIntent::Action(ThreadAction::RevokeUseShare(
+        VisualShareTarget::Window("0x3".into()),
+    )));
+    assert!(
+        !unstage.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+        "unstaging a never-granted Once use share must not send RevokeShare: {unstage:?}"
+    );
+    assert_eq!(ctrl.render_snapshot().staged_once_use, None);
+    assert_eq!(
+        ctrl.render_snapshot().use_allowances,
+        vec![VisualShareTarget::Display("Virtual-1".into())]
+    );
+
+    // 3. While working with steering enabled AND a queued message already waiting,
+    //    sending with a staged `Once` use share must be refused instead of leaking into the active turn.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("turn 2".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-use2".into(),
+        turn: 2,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Queued {
+        thread: "t-use2".into(),
+        turn: 2,
+        queued: Queued {
+            id: "q-1".into(),
+            text: "already queued".into(),
+            state: "queued".into(),
+        },
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x3".into()),
+        scope: ShareScope::Once,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("run next".into()));
+    let refused = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        ctrl.state()
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Wait for the current turn")),
+        "queued send with staged Once use must be refused even when steering is enabled: {:?}",
+        ctrl.state().error
+    );
+    assert!(
+        !refused.iter().any(|e| matches!(
+            e,
+            AgentEffect::SendWithShare { .. } | AgentEffect::SendLeverCommand(AgentCommand::Send { .. })
+        )),
+        "refused send must not emit Send effect"
     );
 }

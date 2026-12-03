@@ -55,6 +55,7 @@ impl Act {
             "think" => "Think",
             "fetch" => "Fetch",
             "mode" => "Mode",
+            "input" => "Use",
             _ => "Act",
         }
     }
@@ -80,10 +81,12 @@ impl Act {
             || lower == "reading primary selection"
     }
 
-    /// Whether this act is a `capture_window` MCP tool call.
+    /// Whether this act is a `capture_window`, `capture`, or `zoom` MCP tool call.
     pub fn is_capture_window(&self) -> bool {
         let lower = self.title.trim().to_ascii_lowercase();
         self.matches_crowbar_tool("capture_window")
+            || self.matches_crowbar_tool("capture")
+            || self.matches_crowbar_tool("zoom")
             || lower == "capture window"
             || lower == "capturing window"
             || lower.starts_with("captured window")
@@ -379,11 +382,15 @@ pub struct ShareRequest {
 }
 
 impl ShareRequest {
+    pub fn is_use(&self) -> bool {
+        matches!(self.kind.as_str(), "use_window" | "use_display")
+    }
+
     pub fn kind_label(&self) -> &'static str {
         match self.kind.as_str() {
             "selection" => "Primary selection",
-            "window" => "Window",
-            "display" => "Display",
+            "window" | "use_window" => "Window",
+            "display" | "use_display" => "Display",
             _ => "Clipboard",
         }
     }
@@ -420,6 +427,24 @@ impl ShareRequest {
                     "The Agent wants to capture this display.".to_string()
                 }
             }
+            "use_window" => {
+                if let Some(label) = effective_label {
+                    format!("The Agent wants to use {label}.")
+                } else if let Some(target) = self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    format!("The Agent wants to use window {target}.")
+                } else {
+                    "The Agent wants to use this window.".to_string()
+                }
+            }
+            "use_display" => {
+                if let Some(name) =
+                    effective_label.or_else(|| self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                {
+                    format!("The Agent wants to use display {name}.")
+                } else {
+                    "The Agent wants to use this display.".to_string()
+                }
+            }
             _ => "The Agent wants to read your clipboard.".to_string(),
         }
     }
@@ -430,6 +455,19 @@ impl ShareRequest {
             "allowance" => "Allowed for this thread",
             "no" => "Not shared",
             _ => "Answered",
+        }
+    }
+
+    pub fn answer_label_for(&self, answer: &str) -> &'static str {
+        if self.is_use() {
+            match answer {
+                "once" => "Use for this turn",
+                "allowance" => "Allowed to use",
+                "no" => "Not shared",
+                _ => "Answered",
+            }
+        } else {
+            Self::answer_label(answer)
         }
     }
 }
@@ -481,21 +519,22 @@ pub fn share_request_view(turn_state: &TurnState, request: &ShareRequest) -> Req
             request
                 .answer
                 .as_deref()
-                .map(ShareRequest::answer_label)
+                .map(|a| request.answer_label_for(a))
                 .unwrap_or("Answered")
                 .to_string(),
         ),
         RequestState::Withdrawn => RequestView::Withdrawn,
         RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
         RequestState::Waiting => match &request.sending {
-            Some(answer) => RequestView::Sending(ShareRequest::answer_label(answer).to_string()),
+            Some(answer) => RequestView::Sending(request.answer_label_for(answer).to_string()),
             None => RequestView::Waiting,
         },
     }
 }
 
 /// Concise work-header label for turn-attached shares
-/// (e.g. `Shared: Clipboard`, `Shared: Window (Editor)`, `Shared: Display (Virtual-1)`).
+/// (e.g. `Shared: Clipboard`, `Shared: Window (Editor)`, `Shared: Display (Virtual-1)`,
+/// `Shared: Use window (Editor)`).
 pub fn format_shares_summary(shares: &[ShareAudit]) -> Option<String> {
     if shares.is_empty() {
         return None;
@@ -522,6 +561,24 @@ pub fn format_shares_summary(shares: &[ShareAudit]) -> Option<String> {
                     None => "Display".to_string(),
                 }
             }
+            "use_window" => {
+                match window_short_label(audit.app_id.as_deref(), audit.title.as_deref(), audit.target.as_deref()) {
+                    Some(name) => format!("Use window ({name})"),
+                    None => "Use window".to_string(),
+                }
+            }
+            "use_display" => {
+                match audit
+                    .target
+                    .as_deref()
+                    .or(audit.title.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(name) => format!("Use display ({name})"),
+                    None => "Use display".to_string(),
+                }
+            }
             _ => "Clipboard".to_string(),
         };
         if !labels.contains(&label) {
@@ -535,7 +592,12 @@ pub fn format_shares_summary(shares: &[ShareAudit]) -> Option<String> {
 pub fn format_share_audit_line(audit: &ShareAudit) -> String {
     let prefix = match audit.kind.as_str() {
         "selection" => "Primary selection".to_string(),
-        "window" => {
+        "window" | "use_window" => {
+            let lead = if audit.kind == "use_window" {
+                "Use window"
+            } else {
+                "Window"
+            };
             let app = audit.app_id.as_deref().map(human_app_name).filter(|s| !s.is_empty());
             let title = audit.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
             let desc = match (app, title) {
@@ -550,11 +612,16 @@ pub fn format_share_audit_line(audit: &ShareAudit) -> String {
                     .map(str::to_string),
             };
             match desc {
-                Some(d) => format!("Window · {d}"),
-                None => "Window".to_string(),
+                Some(d) => format!("{lead} · {d}"),
+                None => lead.to_string(),
             }
         }
-        "display" => {
+        "display" | "use_display" => {
+            let lead = if audit.kind == "use_display" {
+                "Use display"
+            } else {
+                "Display"
+            };
             match audit
                 .target
                 .as_deref()
@@ -562,12 +629,15 @@ pub fn format_share_audit_line(audit: &ShareAudit) -> String {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                Some(name) => format!("Display · {name}"),
-                None => "Display".to_string(),
+                Some(name) => format!("{lead} · {name}"),
+                None => lead.to_string(),
             }
         }
         _ => "Clipboard".to_string(),
     };
+    if matches!(audit.kind.as_str(), "use_window" | "use_display") && audit.bytes == 0 {
+        return prefix;
+    }
     if audit.mime == "empty" || audit.bytes == 0 {
         return format!("{prefix} · empty");
     }

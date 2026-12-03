@@ -28,7 +28,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `request`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `list`, `empty`, `first-run`, `commands`,
+Its scenes are `thread`, `request`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `list`, `empty`, `first-run`, `commands`,
 `models`, `picker`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, and `long`.
 
 GPUI 0.2.2 uses the existing verified layer-shell backport, a patch with
@@ -166,32 +166,37 @@ historical behavior evidence, not a current Fedora workflow.
   summoned again and after the shell restarts, from `resume`. Stop shows
   while the thread works or a request of its waits, and withdraws it. A long
   change shows as Lever cut it, what it takes out and what it puts in.
-- The composer also includes quiet **Clipboard** and **Window/Display** Share
-  icon buttons in its bottom toolbar on both new and open threads
-  ([ADR 0044](../../docs/adr/0044-lever-sends-desktop-context-as-deltas-and-fulcrum-enforces-shares.md)):
+- The composer also includes quiet **Clipboard**, **Window/Display**, and
+  **Use** (`share-use`) Share icon buttons in its bottom toolbar on both new and
+  open threads
+  ([ADR 0044](../../docs/adr/0044-lever-sends-desktop-context-as-deltas-and-fulcrum-enforces-shares.md),
+  [ADR 0046](../../docs/adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)):
   **Share once** attaches the clipboard (and primary selection) or a window/display
-  to the next message only, while **Allow in thread** grants a memory-only
-  Allowance in Fulcrum. Active shares appear in a dedicated chip strip at the top
-  of the composer (`Clipboard · Allowed ×`, `Editor · Allowed ×`, collapsing visual
-  allowances at three or more) and switch off in one click. The window/display
-  popover lists every open window on the current workspace and each display with
-  per-row **Once** / **Allow** / revoke controls and keyboard navigation
-  (`↑`/`↓`, `Enter` for once, `Shift+Enter` for allow, `Delete`/`Backspace` to
-  revoke), pinning to a specific window ID and clearing automatically if that
+  to the next message only (or, for Use, grants a turn-scoped use share that ends
+  when that turn finishes), while **Allow in thread** grants a memory-only
+  Allowance in Fulcrum. Active shares — including active use allowances and live
+  turn-scoped use shares — appear in a dedicated chip strip at the top
+  of the composer (`Clipboard · Allowed ×`, `Editor · Allowed ×`, `Use Editor · Allowed ×`,
+  collapsing at three or more) and switch off in one click. Both the capture and
+  use window/display popovers list every open window on the current workspace and
+  each display with per-row **Once** / **Allow** / revoke controls and keyboard
+  navigation (`↑`/`↓`, `Enter` for once, `Shift+Enter` for allow, `Delete`/`Backspace`
+  to revoke), pinning to a specific window ID and clearing automatically if that
   window closes (never silently following keyboard focus). When the Agent calls
-  `read_clipboard`, `read_selection`, `capture_window`, or `capture_display`
-  without an active Share, an inline Share card appears in the thread (**Share
-  once**, **Allow in thread**, **Not now**, also keyboard-accessible with
-  Tab/Enter and `Alt+1/2/3`); the shell grants to Fulcrum over its trusted
-  control channel before answering Lever (using atomic `grant_shares` when both
-  clipboard and visual shares are granted together on one press). Turn-attached
+  `read_clipboard`, `read_selection`, `capture_window`, `capture_display`, or an
+  input tool (`click`, `type`, `key`, etc.) without an active Share, an inline
+  Share card appears in the thread (**Share once** / **Allow in thread** / **Not now**,
+  or **Use this turn** / **Allow use** / **Not now** for window/display use, also
+  keyboard-accessible with Tab/Enter and `Alt+1/2/3`); the shell grants to Fulcrum
+  over its trusted control channel before answering Lever (using atomic `grant_shares`
+  when multiple shares are granted together on one press). Turn-attached
   Shares fold into the turn's work header (`Shared: Clipboard`, `Shared: Window
-  (Editor)`, `Shared: Display (Virtual-1)`) with metadata only (never raw
-  clipboard text or image payloads), `read_clipboard`/`read_selection`/
-  `capture_window`/`capture_display` pulls render as readable acts (e.g.
-  `Captured Editor`, `Captured Virtual-1`), and the bar mark (and fullscreen
-  `MarkOverlay`) shows `Looking` while any thread holds a live Allowance and
-  highlights on each live take.
+  (Editor)`, `Shared: Use window (Editor)`, `Shared: Display (Virtual-1)`) with
+  metadata only (never raw clipboard text or image payloads), capture pulls
+  render as readable acts (e.g. `Captured Editor`, `Captured Virtual-1`), input
+  acts render under the `Use` badge with expandable typed-text detail, and the
+  bar mark (and fullscreen `MarkOverlay`) shows `Looking` while any thread holds
+  a live Allowance and highlights on each live take.
 - The person drives a thread from the drawer's message box, with slash
   commands. A `/` that begins the message lists them above the box, narrowed
   as the person

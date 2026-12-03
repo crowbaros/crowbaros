@@ -123,6 +123,7 @@ pub struct State {
     pub(crate) workspaces_changed: Option<crate::evidence::WorkspacesChanged>,
     pub(crate) clipboard: crate::clipboard::Clipboard,
     pub(crate) shares: crate::shares::Shares,
+    pub(crate) agent_input: crate::agent_input::AgentInput,
     pub(crate) data: crate::data_device::DataDevices,
     pub(crate) dmabufs: crate::dmabuf::Dmabufs,
 }
@@ -187,6 +188,7 @@ impl State {
             workspaces_changed: None,
             clipboard: Default::default(),
             shares: Default::default(),
+            agent_input: Default::default(),
             data: crate::data_device::DataDevices::default(),
             dmabufs: crate::dmabuf::Dmabufs::default(),
         };
@@ -319,6 +321,7 @@ impl State {
                 TimerKey::IdleLock => self.idle_timer(),
                 TimerKey::LockShown(id) => self.answer_lock_anyway(id),
                 TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
+                TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
             }
         }
         self.tell_shell_of_changes();
@@ -337,6 +340,12 @@ impl State {
     /// How many clients are connected.
     pub fn client_count(&self) -> usize {
         self.clients.len()
+    }
+
+    /// Current desktop position of the person's pointer (for tests).
+    #[doc(hidden)]
+    pub fn pointer_position_for_tests(&self) -> (f64, f64) {
+        self.pointer
     }
 
     /// Who each connected client is.
@@ -514,6 +523,7 @@ impl State {
     }
 
     fn disconnect(&mut self, id: ClientId) {
+        self.agent_input_client_disconnected(id);
         if let Some(client) = self.clients.remove(&id) {
             self.event_loop.remove(client.conn.stream().as_fd());
             for object in client.objects.values() {

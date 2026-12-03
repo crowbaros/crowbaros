@@ -115,6 +115,8 @@ pub enum TimerKey {
     LockShown(u64),
     /// A transient capture outline around a captured window or display expired.
     CaptureOutline(u64),
+    /// An Agent input op waiting for a window commit timed out.
+    AgentInputWait(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

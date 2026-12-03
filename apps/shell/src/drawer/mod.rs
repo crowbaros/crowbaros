@@ -373,8 +373,8 @@ fn enqueue_share_work(work: impl FnOnce() + Send + 'static) {
 
 fn share_kind_noun(kind: &str) -> &'static str {
     match kind {
-        "window" => "window",
-        "display" => "display",
+        "window" | "use_window" => "window",
+        "display" | "use_display" => "display",
         _ => "clipboard",
     }
 }
@@ -480,6 +480,9 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                     let thread = grants[0].thread.clone();
                     let clipboard = grants.iter().find(|g| g.kind == "clipboard");
                     let visual = grants.iter().find(|g| matches!(g.kind.as_str(), "window" | "display"));
+                    let use_grant = grants
+                        .iter()
+                        .find(|g| matches!(g.kind.as_str(), "use_window" | "use_display"));
                     if let Err(err) = compositor.grant_shares(
                         &thread,
                         clipboard.map(|c| c.scope.as_str()),
@@ -488,6 +491,10 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                         visual.and_then(|v| v.target.as_deref()),
                         visual.map(|v| v.scope.as_str()),
                         visual.and_then(|v| v.token.as_deref()),
+                        use_grant.map(|u| u.kind.as_str()),
+                        use_grant.and_then(|u| u.target.as_deref()),
+                        use_grant.map(|u| u.scope.as_str()),
+                        use_grant.and_then(|u| u.token.as_deref()),
                     ) {
                         log::warn!("Batch grant shares before send failed: {err}");
                         let _ = tx.send(crate::events::Event::ShareGrantFailed {

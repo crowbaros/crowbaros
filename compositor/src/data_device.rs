@@ -106,9 +106,16 @@ impl State {
             }
             wl_data_device_manager::Request::GetDataDevice { id, .. } => {
                 self.create_data_object(client_id, id, wl_data_device::NAME, version, ObjectKind::DataDevice)?;
-                // A client that holds the keyboard learns the selection.
-                if self.keyboard_client() == Some(client_id) {
+                // A client that holds keyboard focus learns the matching selection
+                // (never offering the person's clipboard while an Agent owns selection or wire focus).
+                if let Some(agent_thread) = self.agent_selection_holder_for_client(client_id) {
+                    let src = self.agent_input.threads.get(&agent_thread).and_then(|t| t.clipboard);
+                    self.offer_specific_source_on(client_id, id.0, src);
+                } else if self.keyboard_client() == Some(client_id) {
                     self.offer_selection_on(client_id, id.0);
+                    self.agent_input
+                        .client_selection_holder
+                        .insert(client_id, crate::agent_input::FocusHolder::Human);
                 }
             }
             // A destructor, from a version Fulcrum does not offer.
@@ -195,7 +202,7 @@ impl State {
         request: wl_data_device::Request,
     ) -> Result<(), ProtocolError> {
         match request {
-            wl_data_device::Request::SetSelection { source, .. } => {
+            wl_data_device::Request::SetSelection { source, serial } => {
                 let new = match source {
                     Some(source) => {
                         let source = self.use_source(client_id, object, source)?;
@@ -215,6 +222,10 @@ impl State {
                     if let Some(new) = new {
                         self.cancel_source(new);
                     }
+                    return Ok(());
+                }
+                if let Some(thread) = self.agent_thread_for_selection(client_id, serial) {
+                    self.set_agent_clipboard(&thread, new);
                     return Ok(());
                 }
                 let old = std::mem::replace(&mut self.data.selection, new);
@@ -282,7 +293,7 @@ impl State {
 
     /// Tells a source's client it is no longer the selection, or that its
     /// drag is over.
-    fn cancel_source(&mut self, source: SourceId) {
+    pub(crate) fn cancel_source(&mut self, source: SourceId) {
         self.send_source(source, 1, wl_data_source::Event::Cancelled);
     }
 
@@ -305,6 +316,7 @@ impl State {
             return;
         }
         self.drag_source_destroyed(source);
+        self.forget_agent_clipboard_source(source);
         if self.data.selection == Some(source) {
             self.data.selection = None;
             self.cancel_clipboard_capture();
@@ -330,18 +342,34 @@ impl State {
             .map(|surface| surface.client)
     }
 
-    /// The selection changed: the client with the keyboard, if one has it,
-    /// is offered the new one.
+    /// The selection changed: the client with the keyboard, if one has it
+    /// (and is not currently held by an Agent thread), is offered the new one.
     fn offer_selection_to_keyboard(&mut self) {
-        if let Some(client_id) = self.keyboard_client() {
+        if let Some(client_id) = self.keyboard_client()
+            && self.agent_selection_holder_for_client(client_id).is_none()
+        {
             self.offer_selection(client_id);
+            self.agent_input
+                .client_selection_holder
+                .insert(client_id, crate::agent_input::FocusHolder::Human);
         }
     }
 
-    /// Offers a client the selection, or none, on each of its data
+    /// Offers a client the person's selection, or none, on each of its data
     /// devices: as it gains the keyboard, and when the selection changes
     /// while it holds it.
     pub(crate) fn offer_selection(&mut self, client_id: ClientId) {
+        let source = self
+            .data
+            .selection
+            .filter(|source| self.data.sources.contains_key(source));
+        self.offer_source_to_client(client_id, source);
+    }
+
+    /// Offers `source` (or `None` to clear the selection offer) on each of
+    /// `client_id`'s data devices.
+    pub(crate) fn offer_source_to_client(&mut self, client_id: ClientId, source: Option<SourceId>) {
+        let source = source.filter(|source| self.data.sources.contains_key(source));
         let devices: Vec<u32> = self.clients.get(&client_id).map_or(Vec::new(), |client| {
             client
                 .objects
@@ -351,7 +379,7 @@ impl State {
                 .collect()
         });
         for device in devices {
-            self.offer_selection_on(client_id, device);
+            self.offer_specific_source_on(client_id, device, source);
         }
     }
 
@@ -360,6 +388,10 @@ impl State {
             .data
             .selection
             .filter(|source| self.data.sources.contains_key(source));
+        self.offer_specific_source_on(client_id, device, source);
+    }
+
+    fn offer_specific_source_on(&mut self, client_id: ClientId, device: u32, source: Option<SourceId>) {
         let offer = source.and_then(|source| self.make_offer(client_id, device, source, None));
         if let Some(client) = self.clients.get_mut(&client_id) {
             client.send(

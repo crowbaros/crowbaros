@@ -224,6 +224,95 @@ fn static_share_kind(kind: &str) -> &'static str {
     }
 }
 
+/// Dimensions of the last capture given to a thread for a window, used to map
+/// capture pixel coordinates into Fulcrum's window-local logical coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CaptureCoords {
+    pub(super) capture_width: u32,
+    pub(super) capture_height: u32,
+    pub(super) logical_width: u32,
+    pub(super) logical_height: u32,
+}
+
+impl CaptureCoords {
+    pub(super) fn from_capture(cap: &crate::fulcrum::CapturePayload) -> Self {
+        Self {
+            capture_width: cap.width.max(1),
+            capture_height: cap.height.max(1),
+            logical_width: cap.logical_width.unwrap_or(cap.width).max(1),
+            logical_height: cap.logical_height.unwrap_or(cap.height).max(1),
+        }
+    }
+}
+
+/// Maps a point `(px, py)` in capture pixel coordinates into window-local
+/// logical coordinates using the window's last capture dimensions.
+/// Refuses uncached windows or out-of-bounds coordinates instead of silently
+/// clamping clicks onto a window's corner.
+pub(super) fn map_capture_point(
+    window_id: &str,
+    px: i32,
+    py: i32,
+    coords: Option<CaptureCoords>,
+) -> Result<(i32, i32), String> {
+    let Some(c) = coords else {
+        return Err(format!(
+            "No capture is cached for window {window_id}; call capture(id={window_id:?}) first so coordinates match its scale."
+        ));
+    };
+    if px < 0 || py < 0 || i64::from(px) >= i64::from(c.capture_width) || i64::from(py) >= i64::from(c.capture_height) {
+        return Err(format!(
+            "Coordinates ({px}, {py}) are outside the last capture bounds {}x{} for window {window_id}.",
+            c.capture_width, c.capture_height
+        ));
+    }
+    let lx = (((i64::from(px) * 2 + 1) * i64::from(c.logical_width)) / (2 * i64::from(c.capture_width)))
+        .clamp(0, i64::from(c.logical_width) - 1) as i32;
+    let ly = (((i64::from(py) * 2 + 1) * i64::from(c.logical_height)) / (2 * i64::from(c.capture_height)))
+        .clamp(0, i64::from(c.logical_height) - 1) as i32;
+    Ok((lx, ly))
+}
+
+/// Maps a rectangle `(px, py, pw, ph)` in capture pixel coordinates into
+/// window-local logical `(x, y, w, h)` for `zoom`.
+pub(super) fn map_capture_rect(
+    window_id: &str,
+    px: i32,
+    py: i32,
+    pw: i32,
+    ph: i32,
+    coords: Option<CaptureCoords>,
+) -> Result<(i32, i32, i32, i32), String> {
+    let Some(c) = coords else {
+        return Err(format!(
+            "No capture is cached for window {window_id}; call capture(id={window_id:?}) first so zoom coordinates match its scale."
+        ));
+    };
+    let cw = i64::from(c.capture_width);
+    let ch = i64::from(c.capture_height);
+    if px < 0
+        || py < 0
+        || pw <= 0
+        || ph <= 0
+        || i64::from(px) + i64::from(pw) > cw
+        || i64::from(py) + i64::from(ph) > ch
+    {
+        return Err(format!(
+            "Zoom rectangle ({px}, {py}, {pw}x{ph}) is outside the last capture bounds {}x{} for window {window_id}.",
+            c.capture_width, c.capture_height
+        ));
+    }
+    let lw = i64::from(c.logical_width);
+    let lh = i64::from(c.logical_height);
+    let x0 = ((i64::from(px) * lw) / cw).clamp(0, lw - 1);
+    let y0 = ((i64::from(py) * lh) / ch).clamp(0, lh - 1);
+    let x1 = ((i64::from(px) + i64::from(pw)) * lw + cw - 1) / cw;
+    let y1 = ((i64::from(py) + i64::from(ph)) * lh + ch - 1) / ch;
+    let x1 = x1.clamp(x0 + 1, lw);
+    let y1 = y1.clamp(y0 + 1, lh);
+    Ok((x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32))
+}
+
 #[derive(Default)]
 pub(super) struct TurnTracker {
     pub(super) working_turns: HashMap<String, WorkingTurn>,
@@ -304,6 +393,17 @@ pub(super) struct TurnTracker {
     pub(super) harness_children: HashSet<String>,
     /// What `activity` last said: threads working, and threads waiting.
     pub(super) activity: (Vec<String>, Vec<String>),
+    /// Last capture dimensions per `(thread_id, canonical_window_id)` for
+    /// mapping capture pixel coordinates to window-local logical coordinates.
+    pub(super) last_window_captures: HashMap<(String, String), CaptureCoords>,
+    /// Threads whose active turn came from the Agent's surface or interacted
+    /// with Fulcrum shares/input and therefore must send `end_turn` to Fulcrum
+    /// when the turn finishes (keeping pure terminal turns pull-only).
+    pub(super) fulcrum_turn_active: HashSet<String>,
+    /// Harness `(thread_id, harness_call_id)` pairs for Crowbar input MCP tool
+    /// calls whose duplicate ACP `ToolCall`/`ToolCallUpdate` rows are suppressed
+    /// because `handle_mcp_input_tool` already records the canonical `input` act.
+    pub(super) suppressed_input_act_calls: HashSet<(String, String)>,
 }
 
 impl TurnTracker {
@@ -356,6 +456,26 @@ impl TurnTracker {
         }
         self.pending_share_aliases.insert(thread_id, alias);
         evicted
+    }
+
+    pub(super) fn remember_window_capture(
+        &mut self,
+        thread_id: &str,
+        window_id: &str,
+        cap: &crate::fulcrum::CapturePayload,
+    ) {
+        let norm = super::shares::normalize_window_id(window_id);
+        self.last_window_captures
+            .insert((thread_id.to_string(), norm), CaptureCoords::from_capture(cap));
+    }
+
+    pub(super) fn last_window_capture(&self, thread_id: &str, window_id: &str) -> Option<CaptureCoords> {
+        let norm = super::shares::normalize_window_id(window_id);
+        self.last_window_captures.get(&(thread_id.to_string(), norm)).copied()
+    }
+
+    pub(super) fn clear_window_captures_for_thread(&mut self, thread_id: &str) {
+        self.last_window_captures.retain(|(tid, _), _| tid != thread_id);
     }
 
     pub(super) fn record_share_audit(
@@ -1418,6 +1538,9 @@ impl Service {
         // into later turns, while keeping `share_act_calls` intact for late
         // updates until the thread is archived or deleted.
         self.turns.clear_pending_share_audits_for_thread(thread_id);
+        // Tell Fulcrum this turn ended so turn-scoped (`once`) use shares and
+        // window ownership for this thread end immediately (ADR 0046).
+        self.end_turn_in_fulcrum(thread_id);
         // What waits behind a turn that ended done or failed goes next. After
         // a Stop or an interruption it waits for the person.
         if matches!(state, "done" | "failed") && self.has_queued(thread_id) {
@@ -1912,7 +2035,7 @@ fn sha256_bytes(data: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
-    use super::sha256_bytes;
+    use super::{CaptureCoords, map_capture_point, map_capture_rect, sha256_bytes};
 
     #[test]
     fn sha256_matches_fips_180_4_vectors() {
@@ -1924,6 +2047,45 @@ mod tests {
         assert_eq!(
             hex(sha256_bytes(b"abc")),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn maps_capture_pixel_coordinates_and_zoom_rects_across_scales() {
+        // Without a cached capture, pointer and zoom ops are refused cleanly.
+        assert!(map_capture_point("0x1", 120, 80, None).is_err());
+        assert!(map_capture_rect("0x1", 10, 20, 100, 50, None).is_err());
+
+        // 1.5x HiDPI capture (1200x900 pixels for an 800x600 logical window).
+        let hidpi = Some(CaptureCoords {
+            capture_width: 1200,
+            capture_height: 900,
+            logical_width: 800,
+            logical_height: 600,
+        });
+        assert_eq!(map_capture_point("0x1", 600, 450, hidpi).unwrap(), (400, 300));
+        // Out-of-bounds and negative coordinates must be rejected instead of clamped.
+        assert!(map_capture_point("0x1", -1, 10, hidpi).is_err());
+        assert!(map_capture_point("0x1", 1200, 10, hidpi).is_err());
+        assert!(map_capture_point("0x1", 10, 900, hidpi).is_err());
+        assert_eq!(
+            map_capture_rect("0x1", 300, 150, 300, 300, hidpi).unwrap(),
+            (200, 100, 200, 200)
+        );
+        assert!(map_capture_rect("0x1", 1100, 100, 200, 100, hidpi).is_err());
+        assert!(map_capture_rect("0x1", -5, 10, 100, 100, hidpi).is_err());
+
+        // Downscaled capture (1920x1080 pixels for a 3840x2160 logical window).
+        let downscaled = Some(CaptureCoords {
+            capture_width: 1920,
+            capture_height: 1080,
+            logical_width: 3840,
+            logical_height: 2160,
+        });
+        assert_eq!(map_capture_point("0x1", 960, 540, downscaled).unwrap(), (1921, 1081));
+        assert_eq!(
+            map_capture_rect("0x1", 100, 50, 200, 100, downscaled).unwrap(),
+            (200, 100, 400, 200)
         );
     }
 }

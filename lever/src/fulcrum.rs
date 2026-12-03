@@ -389,8 +389,12 @@ pub enum FulcrumError {
     NotShared,
     /// Requested window or display does not exist (or is not capturable).
     NotFound(String),
-    /// Target window is on another workspace or off-screen and cannot be visibly captured.
+    /// Target window is on another workspace or off-screen and cannot be visibly captured or used.
     NotVisible(String),
+    /// Another thread currently has its hands in the target window.
+    InUse(String),
+    /// Invalid input arguments (out-of-bounds coordinates, unknown key, unmappable character).
+    InvalidRequest(String),
     /// Fulcrum is unavailable, timed out, or returned another error.
     Unavailable(String),
 }
@@ -404,10 +408,19 @@ pub struct CapturePayload {
     pub title: Option<String>,
     pub width: u32,
     pub height: u32,
+    pub logical_width: Option<u32>,
+    pub logical_height: Option<u32>,
     pub scale: u32,
     pub mime: String,
     pub bytes: usize,
     pub data_base64: String,
+}
+
+/// Result returned by Fulcrum's Agent input ops (`input_click`, `input_text`, etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputDonePayload {
+    pub drawn: bool,
+    pub capture: Option<CapturePayload>,
 }
 
 /// Clipboard content returned by Fulcrum's `read_clipboard` op.
@@ -685,9 +698,26 @@ impl FulcrumClient {
         token: Option<&str>,
         timeout: Duration,
     ) -> Result<CapturePayload, FulcrumError> {
+        self.capture_window_cropped(thread, id, token, None, timeout)
+    }
+
+    pub fn capture_window_cropped(
+        &mut self,
+        thread: &str,
+        id: &str,
+        token: Option<&str>,
+        crop: Option<(i32, i32, i32, i32)>,
+        timeout: Duration,
+    ) -> Result<CapturePayload, FulcrumError> {
         let mut req = json!({ "op": "capture_window", "thread": thread, "id": id });
         if let Some(tok) = token.filter(|s| !s.is_empty()) {
             req["token"] = json!(tok);
+        }
+        if let Some((cx, cy, cw, ch)) = crop {
+            req["crop_x"] = json!(cx);
+            req["crop_y"] = json!(cy);
+            req["crop_w"] = json!(cw);
+            req["crop_h"] = json!(ch);
         }
         let reply = self.exchange(&req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_capture_reply(&reply)
@@ -706,6 +736,30 @@ impl FulcrumClient {
         }
         let reply = self.exchange(&req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_capture_reply(&reply)
+    }
+
+    /// Tells Fulcrum a thread's turn ended so turn-scoped (`once`) use shares
+    /// and active window ownership for that thread are released immediately.
+    pub fn end_turn(&mut self, thread: &str, timeout: Duration) -> bool {
+        let req = json!({ "op": "end_turn", "thread": thread });
+        matches!(
+            self.exchange(&req, timeout, false),
+            Ok(reply) if reply.get("reply").and_then(Value::as_str) == Some("ok")
+        )
+    }
+
+    /// Sends one Agent input op to Fulcrum (`input_click`, `input_drag`,
+    /// `input_scroll`, `input_key`, `input_text`, `input_wait`, etc.).
+    pub fn send_input_op(&mut self, req: &Value, timeout: Duration) -> Result<InputDonePayload, FulcrumError> {
+        let serialized_len = serde_json::to_vec(req).map_or(usize::MAX, |v| v.len());
+        if serialized_len > 4096 {
+            return Err(FulcrumError::InvalidRequest(
+                "Input request exceeds Fulcrum's 4096-byte frame limit after JSON encoding; split longer text into smaller chunks."
+                    .to_string(),
+            ));
+        }
+        let reply = self.exchange(req, timeout, false).map_err(FulcrumError::Unavailable)?;
+        parse_input_done_reply(&reply)
     }
 
     /// Revokes all Fulcrum shares for `thread`. If Fulcrum does not confirm
@@ -741,22 +795,13 @@ fn parse_fulcrum_error(reply: &Value) -> Option<FulcrumError> {
         "not_shared" => FulcrumError::NotShared,
         "not_found" => FulcrumError::NotFound(msg.to_string()),
         "not_visible" => FulcrumError::NotVisible(msg.to_string()),
+        "in_use" => FulcrumError::InUse(msg.to_string()),
+        "invalid_request" => FulcrumError::InvalidRequest(msg.to_string()),
         _ => FulcrumError::Unavailable(msg.to_string()),
     })
 }
 
-pub fn parse_capture_reply(reply: &Value) -> Result<CapturePayload, FulcrumError> {
-    if let Some(err) = parse_fulcrum_error(reply) {
-        return Err(err);
-    }
-    let obj = reply
-        .as_object()
-        .ok_or_else(|| FulcrumError::Unavailable("Malformed reply from Fulcrum.".to_string()))?;
-    if obj.get("reply").and_then(Value::as_str) != Some("capture") {
-        return Err(FulcrumError::Unavailable(
-            "Unexpected reply type from Fulcrum.".to_string(),
-        ));
-    }
+fn parse_capture_object(obj: &serde_json::Map<String, Value>) -> Result<CapturePayload, FulcrumError> {
     let kind = obj
         .get("kind")
         .and_then(Value::as_str)
@@ -794,6 +839,16 @@ pub fn parse_capture_reply(reply: &Value) -> Result<CapturePayload, FulcrumError
         .and_then(|v| u32::try_from(v).ok())
         .filter(|&v| v > 0)
         .ok_or_else(|| FulcrumError::Unavailable("Malformed capture height from Fulcrum.".to_string()))?;
+    let logical_width = obj
+        .get("logical_width")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0);
+    let logical_height = obj
+        .get("logical_height")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0);
     let scale = obj
         .get("scale")
         .and_then(Value::as_u64)
@@ -823,11 +878,53 @@ pub fn parse_capture_reply(reply: &Value) -> Result<CapturePayload, FulcrumError
         title,
         width,
         height,
+        logical_width,
+        logical_height,
         scale,
         mime,
         bytes,
         data_base64,
     })
+}
+
+pub fn parse_capture_reply(reply: &Value) -> Result<CapturePayload, FulcrumError> {
+    if let Some(err) = parse_fulcrum_error(reply) {
+        return Err(err);
+    }
+    let obj = reply
+        .as_object()
+        .ok_or_else(|| FulcrumError::Unavailable("Malformed reply from Fulcrum.".to_string()))?;
+    if obj.get("reply").and_then(Value::as_str) != Some("capture") {
+        return Err(FulcrumError::Unavailable(
+            "Unexpected reply type from Fulcrum.".to_string(),
+        ));
+    }
+    parse_capture_object(obj)
+}
+
+pub fn parse_input_done_reply(reply: &Value) -> Result<InputDonePayload, FulcrumError> {
+    if let Some(err) = parse_fulcrum_error(reply) {
+        return Err(err);
+    }
+    let obj = reply
+        .as_object()
+        .ok_or_else(|| FulcrumError::Unavailable("Malformed reply from Fulcrum.".to_string()))?;
+    if obj.get("reply").and_then(Value::as_str) != Some("input_done") {
+        return Err(FulcrumError::Unavailable(
+            "Unexpected reply type from Fulcrum.".to_string(),
+        ));
+    }
+    let drawn = obj.get("drawn").and_then(Value::as_bool).unwrap_or(false);
+    let capture = match obj.get("capture") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(cap_obj)) => Some(parse_capture_object(cap_obj)?),
+        _ => {
+            return Err(FulcrumError::Unavailable(
+                "Malformed capture object in input_done reply.".to_string(),
+            ));
+        }
+    };
+    Ok(InputDonePayload { drawn, capture })
 }
 
 fn parse_selection_object(obj: &serde_json::Map<String, Value>) -> Result<SelectionPayload, FulcrumError> {
@@ -1173,13 +1270,38 @@ pub fn share_tool_kind(title: &str) -> Option<&'static str> {
         || lower == "reading primary selection"
     {
         Some("selection")
-    } else if matches_tool("capture_window") || lower == "capture window" || lower == "capturing window" {
+    } else if matches_tool("capture_window")
+        || matches_tool("capture")
+        || matches_tool("zoom")
+        || lower == "capture window"
+        || lower == "capturing window"
+    {
         Some("window")
     } else if matches_tool("capture_display") || lower == "capture display" || lower == "capturing display" {
         Some("display")
     } else {
         None
     }
+}
+
+/// Returns true when an ACP tool call title names one of Lever's Agent input
+/// MCP tools (`click`, `double_click`, `drag`, `scroll`, `type`, `key`, `wait`).
+/// Only matches Crowbar-prefixed names so unrelated harness tools named `type`
+/// or `wait` are never suppressed.
+pub fn is_input_tool_title(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    let matches_tool = |tool: &str| {
+        lower == format!("mcp__crowbar__{tool}")
+            || lower
+                .strip_prefix("crowbar")
+                .and_then(|rest| rest.strip_suffix(tool))
+                .is_some_and(|sep| {
+                    !sep.is_empty() && sep.chars().all(|c| matches!(c, '_' | ':' | '/' | '.' | '-' | ' '))
+                })
+    };
+    ["click", "double_click", "drag", "scroll", "type", "key", "wait"]
+        .into_iter()
+        .any(matches_tool)
 }
 
 /// Decodes standard RFC 4648 base64 bytes (used for volatile PNG capture fallback).

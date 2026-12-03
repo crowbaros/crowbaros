@@ -200,6 +200,15 @@ impl Service {
             if let Err(outcome) = self.validate_send_shares(shares, false) {
                 return outcome;
             }
+            if shares
+                .iter()
+                .any(|s| matches!(s.kind.as_str(), "use_window" | "use_display") && s.scope == "once")
+            {
+                return error_outcome(
+                    "working",
+                    "Wait for the current turn to finish before sharing use for the next turn, or allow use for this thread.",
+                );
+            }
             match self.fetch_attached_shares(thread_id, shares, log) {
                 Ok(attached) => Some(attached),
                 Err(outcome) => return outcome,

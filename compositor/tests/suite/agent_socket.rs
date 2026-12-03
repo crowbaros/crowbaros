@@ -1593,3 +1593,172 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         "unplugging pinned display must auto-revoke its Display Allowance: {after_remove}"
     );
 }
+
+#[test]
+fn cropped_window_capture_preserves_native_resolution_on_oversized_and_scaled_windows() {
+    use crowbar_compositor::InputSource;
+    use fulcrum_wire::protocol::{
+        viewporter::{wp_viewport, wp_viewporter},
+        wayland::{wl_subsurface, wl_surface},
+        xdg_shell::xdg_surface,
+    };
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut app = compositor.app();
+    // 3840x1200 logical window (red background), wider than MAX_IMAGE_EDGE (1920),
+    // via wp_viewport so we don't allocate a huge SHM buffer in the test.
+    let win = app.open_toplevel("WideZoom", "editor", (120, 60), 0xffcc_2211).unwrap();
+    let viewporter = app.bind(wp_viewporter::NAME, 1).unwrap();
+    let viewport = app.new_id(wp_viewport::NAME);
+    app.request(
+        viewporter,
+        wp_viewporter::Request::GetViewport {
+            id: viewport,
+            surface: fulcrum_wire::ObjectId(win.surface),
+        },
+    )
+    .unwrap();
+    app.request(
+        viewport.0,
+        wp_viewport::Request::SetDestination {
+            width: 3840,
+            height: 1200,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.xdg_surface,
+        xdg_surface::Request::SetWindowGeometry {
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 1200,
+        },
+    )
+    .unwrap();
+
+    // Place a green 200x150 subsurface at logical (2400, 300) inside the wide window.
+    let child_surface = app.create_surface().unwrap();
+    let child_sub = app.subsurface(child_surface, win.surface).unwrap();
+    app.request(child_sub, wl_subsurface::Request::SetDesync).unwrap();
+    app.request(child_sub, wl_subsurface::Request::SetPosition { x: 2400, y: 300 })
+        .unwrap();
+    let child_buf = app.shm_buffer((200, 150), 0xff11_aa33).unwrap();
+    app.show(child_surface, Some(&child_buf)).unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+
+    // Focus the Agent drawer so human_key() satisfies the share-grant gate.
+    let mut drawer_shell = compositor.shell();
+    drawer_shell.listen_to_keyboard().unwrap();
+    let _drawer = drawer_shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: AGENT_NAMESPACE,
+                size: (400, 300),
+                anchor: TOP | RIGHT,
+                exclusive_zone: 0,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_1018,
+        )
+        .unwrap();
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    drawer_shell.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = extract_json_str(&snap, "id").to_string();
+
+    // Grant a window allowance to take multiple captures.
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 28, true, 1);
+        state.handle_key_from(InputSource::Human, 28, false, 2);
+    });
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-zoom","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // 1. Full capture of 3840x1200 window downscales to MAX_IMAGE_EDGE (1920x600).
+    let full = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}"}}"#
+    ));
+    assert!(full.contains(r#""reply":"capture""#), "{full}");
+    assert!(full.contains(r#""logical_width":3840"#), "{full}");
+    assert!(full.contains(r#""logical_height":1200"#), "{full}");
+    let full_png = decode_base64_for_test(extract_json_str(&full, "data_base64"));
+    let (fw, fh, _) = decode_png_rgba(&full_png);
+    assert_eq!((fw, fh), (1920, 600));
+
+    // 2. Cropping a 200x150 region at (2400, 300) preserves native 200x150 pixels
+    //    (NOT 100x75 from the downscaled full image) and samples the green subsurface.
+    let zoomed = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}","crop_x":2400,"crop_y":300,"crop_w":200,"crop_h":150}}"#
+    ));
+    assert!(zoomed.contains(r#""reply":"capture""#), "{zoomed}");
+    let zoomed_png = decode_base64_for_test(extract_json_str(&zoomed, "data_base64"));
+    let (zw, zh, zrgba) = decode_png_rgba(&zoomed_png);
+    assert_eq!(
+        (zw, zh),
+        (200, 150),
+        "crop must happen before MAX_IMAGE_EDGE downscaling so zoomed regions stay native resolution"
+    );
+    let mid = ((75 * zw + 100) * 4) as usize;
+    assert_eq!(&zrgba[mid..mid + 4], &[0x11, 0xaa, 0x33, 0xff]);
+
+    // 3. A crop straddling the boundary (2350, 250, 100x100) has red in the top-left
+    //    and green in the bottom-right, proving crop coordinates align accurately.
+    let edge = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}","crop_x":2350,"crop_y":250,"crop_w":100,"crop_h":100}}"#
+    ));
+    let edge_png = decode_base64_for_test(extract_json_str(&edge, "data_base64"));
+    let (ew, eh, ergba) = decode_png_rgba(&edge_png);
+    assert_eq!((ew, eh), (100, 100));
+    let tl = ((10 * ew + 10) * 4) as usize;
+    let br = ((80 * ew + 80) * 4) as usize;
+    assert_eq!(&ergba[tl..tl + 4], &[0xcc, 0x22, 0x11, 0xff]);
+    assert_eq!(&ergba[br..br + 4], &[0x11, 0xaa, 0x33, 0xff]);
+
+    // 4. At 1.5x fractional output scale (scale_120 = 180), an odd-sized crop (201x151)
+    //    captures at native 302x227 physical pixels and stays aligned on the subsurface.
+    compositor.with(|state| {
+        let out = state.outputs()[0].number;
+        state.set_output_scale(out, 180).unwrap();
+    });
+    let hi_zoom = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}","crop_x":2400,"crop_y":300,"crop_w":201,"crop_h":151}}"#
+    ));
+    assert!(hi_zoom.contains(r#""scale":180"#), "{hi_zoom}");
+    let hi_png = decode_base64_for_test(extract_json_str(&hi_zoom, "data_base64"));
+    let (hw, hh, hrgba) = decode_png_rgba(&hi_png);
+    assert_eq!((hw, hh), (302, 227));
+    let hmid = ((110 * hw + 150) * 4) as usize;
+    assert_eq!(&hrgba[hmid..hmid + 4], &[0x11, 0xaa, 0x33, 0xff]);
+
+    // 5. A crop whose native pixel size exceeds MAX_IMAGE_EDGE (3000x1200 @ 1.5x = 4500x1800)
+    //    is still bounded to 1920x768 before rendering.
+    let big_crop = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}","crop_x":0,"crop_y":0,"crop_w":3000,"crop_h":1200}}"#
+    ));
+    let big_png = decode_base64_for_test(extract_json_str(&big_crop, "data_base64"));
+    let (bw, bh, _) = decode_png_rgba(&big_png);
+    assert_eq!((bw, bh), (1920, 768));
+
+    // 6. Out-of-bounds crop is rejected cleanly before scene building.
+    let oob = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}","crop_x":3700,"crop_y":0,"crop_w":200,"crop_h":100}}"#
+    ));
+    assert!(oob.contains(r#""code":"invalid_request""#), "{oob}");
+}

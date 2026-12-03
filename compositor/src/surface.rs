@@ -891,6 +891,9 @@ impl State {
         if before.0 && !after.0 {
             self.drag_surface_unmapped(id);
         }
+        if after.0 {
+            self.agent_input_surface_committed(id);
+        }
         Ok(())
     }
 

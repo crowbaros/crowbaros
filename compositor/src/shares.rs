@@ -84,28 +84,47 @@ pub enum InputSource {
 pub(crate) enum ShareTarget {
     /// Unlocks both the clipboard and the primary selection.
     Clipboard,
-    /// Pinned to one mapped window (Part 3).
+    /// Pinned to one mapped window for read-only captures.
     Window(SurfaceId),
-    /// Pinned to one connected display by name (Part 3).
+    /// Pinned to one connected display by name for read-only captures.
     Display(String),
+    /// Pinned to one mapped window for Agent input (also satisfies captures).
+    UseWindow(SurfaceId),
+    /// Pinned to one connected display by name for Agent input on every app window there (also satisfies captures).
+    UseDisplay(String),
 }
 
 impl ShareTarget {
-    fn kind_str(&self) -> &'static str {
+    pub(crate) fn kind_str(&self) -> &'static str {
         match self {
             ShareTarget::Clipboard => "clipboard",
             ShareTarget::Window(_) => "window",
             ShareTarget::Display(_) => "display",
+            ShareTarget::UseWindow(_) => "use_window",
+            ShareTarget::UseDisplay(_) => "use_display",
         }
+    }
+
+    pub(crate) fn is_use(&self) -> bool {
+        matches!(self, ShareTarget::UseWindow(_) | ShareTarget::UseDisplay(_))
     }
 
     fn target_json(&self) -> String {
         match self {
             ShareTarget::Clipboard => "null".to_string(),
-            ShareTarget::Window(surface) => quote(&window_id(*surface)),
-            ShareTarget::Display(name) => quote(name),
+            ShareTarget::Window(surface) | ShareTarget::UseWindow(surface) => quote(&window_id(*surface)),
+            ShareTarget::Display(name) | ShareTarget::UseDisplay(name) => quote(name),
         }
     }
+}
+
+/// How an Agent input op on a window was authorized.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UseAuthorization {
+    Denied,
+    Yolo,
+    Window,
+    Display(String),
 }
 
 /// Duration of a Share grant.
@@ -237,6 +256,119 @@ impl Shares {
         false
     }
 
+    fn has_live_use_target(&self, conn_id: u64, thread: &str, target: &ShareTarget) -> bool {
+        let allow_key = (thread.to_string(), target.clone());
+        if self.allowances.get(&allow_key).is_some_and(|bound| *bound == conn_id) {
+            return true;
+        }
+        self.once
+            .iter()
+            .any(|((t, k, _), bound)| *bound == conn_id && t == thread && k == target)
+    }
+
+    /// Checks whether `thread` may capture `target` (window or display).
+    /// A live use share for the same window or its display also satisfies capture
+    /// checks without being consumed (ADR 0046).
+    fn is_capture_authorized(
+        &self,
+        conn_id: u64,
+        thread: &str,
+        target: &ShareTarget,
+        token: Option<&str>,
+        window_display: Option<&str>,
+    ) -> bool {
+        if self.is_authorized(conn_id, thread, target, token) {
+            return true;
+        }
+        match target {
+            ShareTarget::Window(surface) => {
+                if self.has_live_use_target(conn_id, thread, &ShareTarget::UseWindow(*surface)) {
+                    return true;
+                }
+                if let Some(display) = window_display
+                    && self.has_live_use_target(conn_id, thread, &ShareTarget::UseDisplay(display.to_string()))
+                {
+                    return true;
+                }
+                false
+            }
+            ShareTarget::Display(name) => {
+                self.has_live_use_target(conn_id, thread, &ShareTarget::UseDisplay(name.clone()))
+            }
+            _ => false,
+        }
+    }
+
+    /// Consumes a one-shot capture share when that was what authorized the capture.
+    /// Live use shares are turn-scoped or allowances and are never consumed by captures.
+    fn consume_capture_once(
+        &mut self,
+        conn_id: u64,
+        thread: &str,
+        target: &ShareTarget,
+        token: Option<&str>,
+        window_display: Option<&str>,
+    ) {
+        if self.yolo_mode {
+            return;
+        }
+        let allow_key = (thread.to_string(), target.clone());
+        if self.allowances.get(&allow_key).is_some_and(|bound| *bound == conn_id) {
+            return;
+        }
+        // If a live use share covers this target, keep any capture once token untouched.
+        match target {
+            ShareTarget::Window(surface) => {
+                if self.has_live_use_target(conn_id, thread, &ShareTarget::UseWindow(*surface)) {
+                    return;
+                }
+                if let Some(display) = window_display
+                    && self.has_live_use_target(conn_id, thread, &ShareTarget::UseDisplay(display.to_string()))
+                {
+                    return;
+                }
+            }
+            ShareTarget::Display(name)
+                if self.has_live_use_target(conn_id, thread, &ShareTarget::UseDisplay(name.clone())) =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        let once_key = (thread.to_string(), target.clone(), token.map(str::to_string));
+        if self.once.get(&once_key).is_some_and(|bound| *bound == conn_id) {
+            self.once.remove(&once_key);
+        }
+    }
+
+    /// Checks whether `thread` may send Agent input to `surface` on `window_display`.
+    /// Read-only capture shares (`Window` / `Display`) never satisfy use.
+    pub(crate) fn authorize_use(
+        &self,
+        conn_id: u64,
+        thread: &str,
+        surface: SurfaceId,
+        window_display: Option<&str>,
+    ) -> UseAuthorization {
+        if self.yolo_mode {
+            return UseAuthorization::Yolo;
+        }
+        if self.has_live_use_target(conn_id, thread, &ShareTarget::UseWindow(surface)) {
+            return UseAuthorization::Window;
+        }
+        if let Some(display) = window_display
+            && self.has_live_use_target(conn_id, thread, &ShareTarget::UseDisplay(display.to_string()))
+        {
+            return UseAuthorization::Display(display.to_string());
+        }
+        UseAuthorization::Denied
+    }
+
+    /// Ends all turn-scoped (`once`) use shares for `thread`.
+    pub(crate) fn end_turn_use_shares(&mut self, thread: &str) {
+        self.once.retain(|(t, target, _), _| !(t == thread && target.is_use()));
+    }
+
     pub(crate) fn allowances_json(&self) -> String {
         let mut entries: Vec<(&String, &ShareTarget)> = self.allowances.keys().map(|(t, k)| (t, k)).collect();
         entries.sort_by(|(ta, ka), (tb, kb)| ta.cmp(tb).then_with(|| ka.cmp(kb)));
@@ -253,13 +385,45 @@ impl Shares {
             .collect();
         format!("[{}]", items.join(","))
     }
+
+    /// Active turn-scoped (`once`) use shares held in memory, deduplicated by `(thread, target)`.
+    pub(crate) fn turn_uses_json(&self) -> String {
+        let mut entries: Vec<(&String, &ShareTarget)> = self
+            .once
+            .keys()
+            .filter(|(_, target, _)| target.is_use())
+            .map(|(t, k, _)| (t, k))
+            .collect();
+        entries.sort_by(|(ta, ka), (tb, kb)| ta.cmp(tb).then_with(|| ka.cmp(kb)));
+        entries.dedup();
+        let items: Vec<String> = entries
+            .into_iter()
+            .map(|(thread, target)| {
+                format!(
+                    r#"{{"thread":{},"kind":{},"target":{}}}"#,
+                    quote(thread),
+                    quote(target.kind_str()),
+                    target.target_json()
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
+    }
+
+    pub(crate) fn shares_state_key(&self) -> String {
+        format!("{};{}", self.allowances_json(), self.turn_uses_json())
+    }
 }
 
 impl State {
     /// Sets machine-wide YOLO mode in Fulcrum's memory (for Ask/YOLO wiring and tests).
     /// Even when enabled, reads are always refused while the desktop is locked.
     pub fn set_yolo_mode(&mut self, enabled: bool) {
+        let was_enabled = self.shares.yolo_mode;
         self.shares.yolo_mode = enabled;
+        if was_enabled && !enabled {
+            self.agent_input_yolo_disabled();
+        }
     }
 
     /// Whether an Agent connection currently has an in-flight asynchronous
@@ -353,20 +517,28 @@ impl State {
     /// Ends any window-pinned shares/allowances when that window unmaps or closes.
     pub(crate) fn shares_window_closed(&mut self, surface: SurfaceId) {
         let target = ShareTarget::Window(surface);
-        self.shares.once.retain(|(_, t, _), _| *t != target);
-        self.shares.allowances.retain(|(_, t), _| *t != target);
+        let use_target = ShareTarget::UseWindow(surface);
+        self.shares.once.retain(|(_, t, _), _| *t != target && *t != use_target);
+        self.shares
+            .allowances
+            .retain(|(_, t), _| *t != target && *t != use_target);
         self.cancel_pending_reads(|p| p.target == target, "not_shared", "pinned window closed");
         self.clear_capture_outlines(|o| matches!(o.target, CaptureOutlineTarget::Window(s) if s == surface));
+        self.agent_input_window_closed(surface);
         self.shares_agent_surface_check();
     }
 
     /// Ends any display-pinned shares/allowances when that output is removed.
     pub(crate) fn shares_display_removed(&mut self, name: &str) {
         let target = ShareTarget::Display(name.to_string());
-        self.shares.once.retain(|(_, t, _), _| *t != target);
-        self.shares.allowances.retain(|(_, t), _| *t != target);
+        let use_target = ShareTarget::UseDisplay(name.to_string());
+        self.shares.once.retain(|(_, t, _), _| *t != target && *t != use_target);
+        self.shares
+            .allowances
+            .retain(|(_, t), _| *t != target && *t != use_target);
         self.cancel_pending_reads(|p| p.target == target, "not_shared", "pinned display removed");
         self.clear_capture_outlines(|o| matches!(&o.target, CaptureOutlineTarget::Display(n) if n == name));
+        self.agent_input_display_removed();
     }
 
     /// Clears human-input verification and aborts in-flight agent share reads on lock.
@@ -374,6 +546,7 @@ impl State {
         self.shares.clear_human_input();
         self.cancel_pending_reads(|_| true, "locked", "the desktop is locked");
         self.clear_capture_outlines(|_| true);
+        self.agent_input_on_lock();
     }
 
     fn show_capture_outline(&mut self, target: CaptureOutlineTarget) {
@@ -430,6 +603,7 @@ impl State {
         }
         self.shares.once.clear();
         self.shares.allowances.clear();
+        self.agent_input_disconnected(conn_id);
     }
 
     /// Shell control op `grant_share`.
@@ -524,6 +698,23 @@ impl State {
             }
             grants.push((target, scope, token));
         }
+        let has_use = request.get("use_kind").is_some_and(|v| !matches!(v, Value::Null))
+            || request.get("use_target").is_some_and(|v| !matches!(v, Value::Null))
+            || request.get("use_scope").is_some_and(|v| !matches!(v, Value::Null));
+        if has_use {
+            let kind_val = request.get("use_kind");
+            match kind_val {
+                Some(Value::String(s)) if matches!(s.as_str(), "use_window" | "use_display") => {}
+                _ => return Err("use_kind must be \"use_window\" or \"use_display\"".into()),
+            }
+            let target = self.parse_share_target(kind_val, request.get("use_target"), true)?;
+            let scope = parse_share_scope(request.get("use_scope"))?;
+            let token = parse_optional_token(request.get("use_token"))?;
+            if token.is_some() && scope != ShareScope::Once {
+                return Err("use_token is only valid for \"once\" shares".into());
+            }
+            grants.push((target, scope, token));
+        }
         if grants.is_empty() {
             return Err("grant_shares requires at least one share grant".into());
         }
@@ -565,6 +756,7 @@ impl State {
                 self.shares.once.retain(|(t, _, _), _| t != &thread);
                 self.shares.allowances.retain(|(t, _), _| t != &thread);
                 self.cancel_pending_reads(|p| p.thread == thread, "not_shared", "share was revoked");
+                self.agent_input_share_revoked(&thread);
             }
             Some(kind_val) => {
                 let kind = match kind_val {
@@ -573,13 +765,16 @@ impl State {
                 };
                 if let Some(tok) = token {
                     let target = self.parse_share_target(Some(kind_val), request.get("target"), false)?;
-                    self.shares.once.remove(&(thread, target, Some(tok)));
+                    self.shares.once.remove(&(thread.clone(), target.clone(), Some(tok)));
+                    if target.is_use() {
+                        self.agent_input_share_revoked(&thread);
+                    }
                     return Ok(());
                 }
                 match request.get("target") {
                     None | Some(Value::Null) => {
                         let matches_kind = |target: &ShareTarget| target.kind_str() == kind;
-                        if !matches!(kind, "clipboard" | "window" | "display") {
+                        if !matches!(kind, "clipboard" | "window" | "display" | "use_window" | "use_display") {
                             return Err(format!("unknown share kind {kind:?}"));
                         }
                         self.shares
@@ -593,6 +788,9 @@ impl State {
                             "not_shared",
                             "share was revoked",
                         );
+                        if matches!(kind, "use_window" | "use_display") {
+                            self.agent_input_share_revoked(&thread);
+                        }
                     }
                     Some(_) => {
                         let target = self.parse_share_target(Some(kind_val), request.get("target"), false)?;
@@ -603,6 +801,9 @@ impl State {
                             "not_shared",
                             "share was revoked",
                         );
+                        if target.is_use() {
+                            self.agent_input_share_revoked(&thread);
+                        }
                     }
                 }
             }
@@ -649,12 +850,19 @@ impl State {
                 pending.thread = thread.clone();
             }
         }
+        self.agent_input_rebind_thread(&from, &thread);
         Ok(())
     }
 
     /// Shell control op `list_shares`.
     pub(crate) fn control_list_shares_reply(&self) -> String {
-        format!(r#"{{"reply":"shares","allowances":{}}}"#, self.shares.allowances_json())
+        let allowances = self.shares.allowances_json();
+        let turn_uses = self.shares.turn_uses_json();
+        if turn_uses == "[]" {
+            format!(r#"{{"reply":"shares","allowances":{allowances}}}"#)
+        } else {
+            format!(r#"{{"reply":"shares","allowances":{allowances},"turn_uses":{turn_uses}}}"#)
+        }
     }
 
     /// Agent socket op `revoke_thread_shares` (strictly privilege-reducing, so
@@ -665,7 +873,81 @@ impl State {
         self.shares.once.retain(|(t, _, _), _| t != &thread);
         self.shares.allowances.retain(|(t, _), _| t != &thread);
         self.cancel_pending_reads(|p| p.thread == thread, "not_shared", "share was revoked");
+        self.agent_input_thread_ended(&thread);
         Ok("{\"reply\":\"ok\"}".to_string())
+    }
+
+    /// Renders a window capture (optionally cropped to logical `(x, y, w, h)`)
+    /// and returns its JSON object fields (excluding outer `{}` and `"reply"`).
+    pub(crate) fn render_window_capture_fields(
+        &mut self,
+        thread: &str,
+        surface: SurfaceId,
+    ) -> Result<String, (&'static str, String)> {
+        self.render_window_capture_fields_cropped(thread, surface, None)
+    }
+
+    pub(crate) fn render_window_capture_fields_cropped(
+        &mut self,
+        thread: &str,
+        surface: SurfaceId,
+        crop: Option<(i32, i32, i32, i32)>,
+    ) -> Result<String, (&'static str, String)> {
+        let logical = self
+            .windows
+            .iter()
+            .find(|w| w.surface == surface && !self.is_agent_window(w.surface))
+            .map(|w| self.window_rect(w))
+            .ok_or(("not_found", "no such window".to_string()))?;
+        if !self.is_window_visibly_on_screen(surface) {
+            return Err((
+                "not_visible",
+                "window is not visible on the current workspace and cannot be visibly captured".to_string(),
+            ));
+        }
+        if let Some((cx, cy, cw, ch)) = crop
+            && (cx < 0
+                || cy < 0
+                || cw <= 0
+                || ch <= 0
+                || i64::from(cx) + i64::from(cw) > i64::from(logical.width)
+                || i64::from(cy) + i64::from(ch) > i64::from(logical.height))
+        {
+            return Err((
+                "invalid_request",
+                format!(
+                    "crop ({cx},{cy} {cw}x{ch}) is outside window bounds {}x{}",
+                    logical.width, logical.height
+                ),
+            ));
+        }
+        let Some((scene, scale_120)) = self.window_capture_scene_cropped(surface, crop) else {
+            return Err(("capture_failed", "window cannot be captured right now".to_string()));
+        };
+        let image = self
+            .render_capture(&scene)
+            .map_err(|err| ("capture_failed", err.to_string()))?;
+        let (png_bytes, width, height) = encode_capture_image(&image).map_err(|err| ("capture_failed", err))?;
+        let canonical_id = window_id(surface);
+        let (app_id, title) = self
+            .xdg
+            .get(&surface)
+            .map(|xdg| (xdg.toplevel.app_id.clone(), xdg.toplevel.title.clone()))
+            .unwrap_or_default();
+        self.show_capture_outline(CaptureOutlineTarget::Window(surface));
+        self.emit_share_take(thread, "window", Some(&canonical_id));
+        let bytes = png_bytes.len();
+        let data_base64 = encode_base64(&png_bytes);
+        Ok(format!(
+            r#""kind":"window","id":{},"app_id":{},"title":{},"width":{width},"height":{height},"logical_width":{},"logical_height":{},"scale":{scale_120},"mime":{},"bytes":{bytes},"data_base64":{}"#,
+            quote(&canonical_id),
+            quote(&app_id),
+            quote(&title),
+            logical.width,
+            logical.height,
+            quote(PNG_MIME),
+            quote(&data_base64),
+        ))
     }
 
     /// Agent socket op `capture_window`: renders one visible non-Agent window
@@ -703,41 +985,50 @@ impl State {
                 "window is not visible on the current workspace and cannot be visibly captured",
             );
         }
+        let window_display = self
+            .output_of_window(surface)
+            .and_then(|number| self.outputs.iter().find(|o| o.number == number))
+            .map(|o| o.name.clone());
         let target = ShareTarget::Window(surface);
-        if !self.shares.is_authorized(conn_id, &thread, &target, token.as_deref()) {
+        if !self
+            .shares
+            .is_capture_authorized(conn_id, &thread, &target, token.as_deref(), window_display.as_deref())
+        {
             return error_reply_with_code("not_shared", "window is not shared with this thread");
         }
-        let Some((scene, scale_120)) = self.window_capture_scene(surface) else {
-            return error_reply_with_code("capture_failed", "window cannot be captured right now");
+        let has_crop = ["crop_x", "crop_y", "crop_w", "crop_h"]
+            .iter()
+            .any(|k| request.get(*k).is_some_and(|v| !matches!(v, Value::Null)));
+        let crop = if has_crop {
+            let parse_i32 = |k: &str| -> Result<i32, String> {
+                match request.get(k) {
+                    Some(Value::Number(n)) => i32::try_from(*n).map_err(|_| format!("{k} out of range")),
+                    _ => Err(format!("{k} must be a whole number")),
+                }
+            };
+            match (
+                parse_i32("crop_x"),
+                parse_i32("crop_y"),
+                parse_i32("crop_w"),
+                parse_i32("crop_h"),
+            ) {
+                (Ok(cx), Ok(cy), Ok(cw), Ok(ch)) => Some((cx, cy, cw, ch)),
+                (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
+                    return error_reply_with_code("invalid_request", &e);
+                }
+            }
+        } else {
+            None
         };
-        let image = match self.render_capture(&scene) {
-            Ok(image) => image,
-            Err(err) => return error_reply_with_code("capture_failed", err),
+        let fields = match self.render_window_capture_fields_cropped(&thread, surface, crop) {
+            Ok(fields) => fields,
+            Err((code, msg)) => return error_reply_with_code(code, &msg),
         };
-        let (png_bytes, width, height) = match encode_capture_image(&image) {
-            Ok(encoded) => encoded,
-            Err(err) => return error_reply_with_code("capture_failed", &err),
-        };
-        // Consume single-use share only once the capture succeeded.
-        self.shares.authorize(conn_id, &thread, &target, token.as_deref());
-        let canonical_id = window_id(surface);
-        let (app_id, title) = self
-            .xdg
-            .get(&surface)
-            .map(|xdg| (xdg.toplevel.app_id.clone(), xdg.toplevel.title.clone()))
-            .unwrap_or_default();
-        self.show_capture_outline(CaptureOutlineTarget::Window(surface));
-        self.emit_share_take(&thread, "window", Some(&canonical_id));
-        let bytes = png_bytes.len();
-        let data_base64 = encode_base64(&png_bytes);
-        format!(
-            r#"{{"reply":"capture","kind":"window","id":{},"app_id":{},"title":{},"width":{width},"height":{height},"scale":{scale_120},"mime":{},"bytes":{bytes},"data_base64":{}}}"#,
-            quote(&canonical_id),
-            quote(&app_id),
-            quote(&title),
-            quote(PNG_MIME),
-            quote(&data_base64),
-        )
+        // Consume single-use capture share only once the capture succeeded;
+        // live use shares are never consumed by captures.
+        self.shares
+            .consume_capture_once(conn_id, &thread, &target, token.as_deref(), window_display.as_deref());
+        format!(r#"{{"reply":"capture",{fields}}}"#)
     }
 
     /// Agent socket op `capture_display`: renders one connected display
@@ -769,7 +1060,10 @@ impl State {
             return error_reply_with_code("not_found", &format!("no output {name:?}"));
         };
         let target = ShareTarget::Display(name.clone());
-        if !self.shares.is_authorized(conn_id, &thread, &target, token.as_deref()) {
+        if !self
+            .shares
+            .is_capture_authorized(conn_id, &thread, &target, token.as_deref(), None)
+        {
             return error_reply_with_code("not_shared", "display is not shared with this thread");
         }
         let Some(scene) = self.display_capture_scene(output_number) else {
@@ -783,7 +1077,8 @@ impl State {
             Ok(encoded) => encoded,
             Err(err) => return error_reply_with_code("capture_failed", &err),
         };
-        self.shares.authorize(conn_id, &thread, &target, token.as_deref());
+        self.shares
+            .consume_capture_once(conn_id, &thread, &target, token.as_deref(), None);
         self.show_capture_outline(CaptureOutlineTarget::Display(name.clone()));
         self.emit_share_take(&thread, "display", Some(&name));
         let bytes = png_bytes.len();
@@ -1254,7 +1549,11 @@ impl State {
     ) -> Result<ShareTarget, String> {
         let kind = match kind {
             Some(Value::String(s)) => s.as_str(),
-            _ => return Err("kind must be \"clipboard\", \"window\", or \"display\"".into()),
+            _ => {
+                return Err(
+                    "kind must be \"clipboard\", \"window\", \"display\", \"use_window\", or \"use_display\"".into(),
+                );
+            }
         };
         match kind {
             "clipboard" => {
@@ -1263,7 +1562,7 @@ impl State {
                 }
                 Ok(ShareTarget::Clipboard)
             }
-            "window" => {
+            "window" | "use_window" => {
                 let Some(Value::String(id)) = target else {
                     return Err("window share requires a window ID target".into());
                 };
@@ -1277,9 +1576,13 @@ impl State {
                         return Err("no such shareable window".into());
                     }
                 }
-                Ok(ShareTarget::Window(surface))
+                if kind == "use_window" {
+                    Ok(ShareTarget::UseWindow(surface))
+                } else {
+                    Ok(ShareTarget::Window(surface))
+                }
             }
-            "display" => {
+            "display" | "use_display" => {
                 let Some(Value::String(name)) = target else {
                     return Err("display share requires a display name target".into());
                 };
@@ -1289,7 +1592,11 @@ impl State {
                 if require_live && !self.outputs.iter().any(|o| o.name == *name) {
                     return Err(format!("no output {name:?}"));
                 }
-                Ok(ShareTarget::Display(name.clone()))
+                if kind == "use_display" {
+                    Ok(ShareTarget::UseDisplay(name.clone()))
+                } else {
+                    Ok(ShareTarget::Display(name.clone()))
+                }
             }
             _ => Err(format!("unknown share kind {kind:?}")),
         }
@@ -1306,7 +1613,7 @@ impl State {
     }
 }
 
-fn parse_thread_id(val: Option<&Value>) -> Result<String, String> {
+pub(crate) fn parse_thread_id(val: Option<&Value>) -> Result<String, String> {
     match val {
         Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_THREAD_ID_BYTES => Ok(s.clone()),
         _ => Err("thread must be a non-empty string".into()),

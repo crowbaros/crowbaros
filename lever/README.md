@@ -287,32 +287,50 @@ ACP today:
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown sessions) and otherwise from
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
-  Lever exposes six tools: `make_project(name, place?)` (main thread
+  Lever exposes fifteen tools: `make_project(name, place?)` (main thread
   only; subagents are refused), which creates
   `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
   existing directory as-is) and ties the calling thread to it; read-only
   `desktop_context()`, which returns Fulcrum's full enriched snapshot
   (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
-  displays, `pointer_display`, and `locked`); and Fulcrum-gated `read_clipboard()`,
-  `read_selection()`, `capture_window(id)`, and `capture_display(name)`, which
+  displays, `pointer_display`, and `locked`); Fulcrum-gated `read_clipboard()`,
+  `read_selection()`, `capture_window(id)`, `capture_display(name)`, `capture(id)`,
+  and `zoom(id, x, y, width, height)` (native-resolution cropped window capture), which
   read the clipboard (text capped at 64 KiB or `image/png` as an MCP `image`
   content block), primary selection, or a window/display PNG capture (downscaled
   to at most 1920px on the longest edge and excluding the Agent's surface, mark
   overlay, and ask cards, returned as an MCP `image` content block alongside a
-  brief metadata text block). When
-  Fulcrum reports `not_shared` and the Agent's surface is attached, Lever pauses
+  brief metadata text block); and Fulcrum-gated window-use input tools
+  `click(id, x, y, button?, wait_ms?, capture?)`,
+  `double_click(id, x, y, button?, wait_ms?, capture?)`,
+  `drag(id, from_x, from_y, to_x, to_y, button?, wait_ms?, capture?)`,
+  `scroll(id, x, y, dx?, dy?, wait_ms?, capture?)`,
+  `type(id, text, wait_ms?, capture?)`,
+  `key(id, key, wait_ms?, capture?)`, and
+  `wait(id, wait_ms?, capture?)` (ADR 0046). Input coordinates are given in
+  pixels of that window's latest capture and mapped by Lever into Fulcrum's
+  window-local logical coordinates; every input act (including exact typed text)
+  is recorded in the thread's SQLite history and broadcast as an `act` event,
+  while PNG bytes are never stored in SQLite. When a surface turn (or any turn
+  that interacted with Fulcrum shares/input) finishes, Lever sends `end_turn` to
+  Fulcrum so turn-scoped (`once`) use shares and window ownership end immediately.
+  When Fulcrum reports `not_shared` and the Agent's surface is attached, Lever pauses
   the tool call and broadcasts an inline `share-request` card (`Share once` /
-  `Allow for this thread` / `Not now`), completing the same turn once the person
+  `Allow for this thread` / `Not now` for reads, or `Use once` / `Allow use` /
+  `Not now` for `use_window` input tools), completing the same turn once the person
   answers via `answer-share` after the shell grants in Fulcrum (or returning a
-  clear error when locked or no surface is attached). Main-thread `desktop_context()`
+  clear error for `locked`, `in_use`, `not_visible`, `not_found`, or when no
+  surface is attached). Main-thread `desktop_context()`
   calls update Lever's per-session last-seen desktop context so the next turn
   does not repeat what the harness just read (ADR 0044); live subagent calls
   succeed without altering the parent session's ambient baseline. In Ask first, the harness asks the person before calling
   `make_project` (respecting any explicit rule for `crowbar_make_project` in
-  the person's OpenCode rules), while allowing read-only `crowbar_desktop_context`,
+  the person's OpenCode rules), while allowing `crowbar_desktop_context`,
   `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,
-  and `crowbar_capture_display`
-  by default unless the person's OpenCode rules say otherwise (top-level rules
+  `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_click`,
+  `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
+  `crowbar_key`, and `crowbar_wait`
+  by default (Fulcrum enforces human-verified shares and allowances) unless the person's OpenCode rules say otherwise (top-level rules
   cover Ask first and its General subagent—Explore starts with a blanket deny
   and reads user rules only for shell commands—while rules under a specific
   `agent` entry apply only to that agent); in Full access,

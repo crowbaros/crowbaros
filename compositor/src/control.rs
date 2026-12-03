@@ -239,7 +239,7 @@ impl State {
                     output: Vec::new(),
                     writing: false,
                     told: None,
-                    told_shares: "[]".to_string(),
+                    told_shares: "[];[]".to_string(),
                     held: None,
                 },
             );
@@ -257,7 +257,7 @@ impl State {
     }
 
     pub(crate) fn control_ready(&mut self, id: u64, readiness: Readiness) {
-        let pending_read = self.agent_has_pending_read(id);
+        let pending_read = self.agent_has_pending_read(id) || self.agent_has_pending_input_wait(id);
         let mut close = readiness.hung_up && !readiness.readable;
         if let Some(connection) = self.controls.connections.get_mut(&id) {
             let mut buffer = [0u8; 4096];
@@ -304,7 +304,7 @@ impl State {
     /// connection should be closed.
     fn drain_control_input(&mut self, id: u64) -> bool {
         loop {
-            if self.agent_has_pending_read(id) {
+            if self.agent_has_pending_read(id) || self.agent_has_pending_input_wait(id) {
                 return false;
             }
             let message = {
@@ -410,10 +410,12 @@ impl State {
                 Ok(()) => self.agent_read_selection(id, &parsed),
                 Err(message) => Some(error_reply(&message)),
             },
-            "capture_window" => Some(match only(&["thread", "id", "token"]) {
-                Ok(()) => self.agent_capture_window(id, &parsed),
-                Err(message) => error_reply(&message),
-            }),
+            "capture_window" => Some(
+                match only(&["thread", "id", "token", "crop_x", "crop_y", "crop_w", "crop_h"]) {
+                    Ok(()) => self.agent_capture_window(id, &parsed),
+                    Err(message) => error_reply(&message),
+                },
+            ),
             "capture_display" => Some(match only(&["thread", "name", "token"]) {
                 Ok(()) => self.agent_capture_display(id, &parsed),
                 Err(message) => error_reply(&message),
@@ -423,6 +425,37 @@ impl State {
                     .and_then(|()| self.agent_revoke_thread_shares(&parsed))
                     .unwrap_or_else(|message| error_reply(&message)),
             ),
+            "end_turn" => Some(
+                only(&["thread"])
+                    .and_then(|()| self.agent_end_turn(&parsed))
+                    .unwrap_or_else(|message| error_reply(&message)),
+            ),
+            "input_click" => match only(&["thread", "id", "x", "y", "button", "count", "wait_ms", "capture"]) {
+                Ok(()) => self.agent_input_click(id, &parsed),
+                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
+            },
+            "input_drag" => match only(&[
+                "thread", "id", "from_x", "from_y", "to_x", "to_y", "button", "wait_ms", "capture",
+            ]) {
+                Ok(()) => self.agent_input_drag(id, &parsed),
+                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
+            },
+            "input_scroll" => match only(&["thread", "id", "x", "y", "dx", "dy", "wait_ms", "capture"]) {
+                Ok(()) => self.agent_input_scroll(id, &parsed),
+                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
+            },
+            "input_key" => match only(&["thread", "id", "key", "wait_ms", "capture"]) {
+                Ok(()) => self.agent_input_key(id, &parsed),
+                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
+            },
+            "input_text" => match only(&["thread", "id", "text", "wait_ms", "capture"]) {
+                Ok(()) => self.agent_input_text(id, &parsed),
+                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
+            },
+            "input_wait" => match only(&["thread", "id", "wait_ms", "capture"]) {
+                Ok(()) => self.agent_input_wait(id, &parsed),
+                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
+            },
             _ => Some(error_reply(&format!("the Harness channel has no op {op:?}"))),
         }
     }
@@ -571,21 +604,26 @@ impl State {
                 self.close_control(id);
             }
         }
-        let shares = self.shares.allowances_json();
+        let shares_key = self.shares.shares_state_key();
         let share_ids: Vec<u64> = self
             .controls
             .connections
             .iter()
-            .filter(|(_, connection)| connection.hears_events() && connection.told_shares != shares)
+            .filter(|(_, connection)| connection.hears_events() && connection.told_shares != shares_key)
             .map(|(id, _)| *id)
             .collect();
-        for id in share_ids {
-            self.send_control(id, &format!(r#"{{"event":"shares_changed","allowances":{shares}}}"#));
-            if let Some(connection) = self.controls.connections.get_mut(&id) {
-                connection.told_shares = shares.clone();
-            }
-            if !self.flush_control(id) {
-                self.close_control(id);
+        if !share_ids.is_empty() {
+            let allowances = self.shares.allowances_json();
+            let turn_uses = self.shares.turn_uses_json();
+            let event = format!(r#"{{"event":"shares_changed","allowances":{allowances},"turn_uses":{turn_uses}}}"#);
+            for id in share_ids {
+                self.send_control(id, &event);
+                if let Some(connection) = self.controls.connections.get_mut(&id) {
+                    connection.told_shares = shares_key.clone();
+                }
+                if !self.flush_control(id) {
+                    self.close_control(id);
+                }
             }
         }
     }
@@ -793,6 +831,10 @@ impl State {
                     "visual_target",
                     "visual_scope",
                     "visual_token",
+                    "use_kind",
+                    "use_target",
+                    "use_scope",
+                    "use_token",
                 ],
                 &request,
             )

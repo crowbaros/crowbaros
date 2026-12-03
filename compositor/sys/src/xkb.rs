@@ -35,6 +35,7 @@ const XKB_STATE_MODS_DEPRESSED: c_int = 1 << 0;
 const XKB_STATE_MODS_LATCHED: c_int = 1 << 1;
 const XKB_STATE_MODS_LOCKED: c_int = 1 << 2;
 const XKB_STATE_LAYOUT_EFFECTIVE: c_int = 1 << 7;
+const XKB_KEYSYM_CASE_INSENSITIVE: c_int = 1 << 0;
 
 #[link(name = "xkbcommon")]
 unsafe extern "C" {
@@ -43,6 +44,18 @@ unsafe extern "C" {
     fn xkb_keymap_new_from_names(context: *mut c_void, names: *const RuleNames, flags: c_int) -> *mut c_void;
     fn xkb_keymap_get_as_string(keymap: *mut c_void, format: c_int) -> *mut c_char;
     fn xkb_keymap_unref(keymap: *mut c_void);
+    fn xkb_keymap_min_keycode(keymap: *mut c_void) -> xkb_keycode_t;
+    fn xkb_keymap_max_keycode(keymap: *mut c_void) -> xkb_keycode_t;
+    fn xkb_keymap_num_levels_for_key(keymap: *mut c_void, key: xkb_keycode_t, layout: xkb_layout_index_t) -> u32;
+    fn xkb_keymap_key_get_syms_by_level(
+        keymap: *mut c_void,
+        key: xkb_keycode_t,
+        layout: xkb_layout_index_t,
+        level: u32,
+        syms_out: *mut *const u32,
+    ) -> c_int;
+    fn xkb_utf32_to_keysym(ucs: u32) -> u32;
+    fn xkb_keysym_from_name(name: *const c_char, flags: c_int) -> u32;
     fn xkb_state_new(keymap: *mut c_void) -> *mut c_void;
     fn xkb_state_unref(state: *mut c_void);
     fn xkb_state_update_key(state: *mut c_void, key: xkb_keycode_t, direction: c_int) -> c_int;
@@ -187,6 +200,104 @@ impl Keyboard {
     }
 }
 
+/// A keystroke resolved in layout 0 of an XKB keymap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyStroke {
+    pub evdev: u32,
+    pub shift: bool,
+    pub level3: bool,
+}
+
+impl Keyboard {
+    /// Finds an evdev keycode and shift/level3 modifiers to produce `keysym`
+    /// in layout 0 of this keymap (scanning levels 0..4).
+    pub fn lookup_keysym(&self, keysym: u32) -> Option<KeyStroke> {
+        if keysym == 0 {
+            return None;
+        }
+        // SAFETY: keymap is valid for as long as `self`; `syms_ptr` is only
+        // read for the `count` elements libxkbcommon reports.
+        unsafe {
+            let min = xkb_keymap_min_keycode(self.keymap.as_ptr()).max(8);
+            let max = xkb_keymap_max_keycode(self.keymap.as_ptr());
+            for (level, shift, level3) in [
+                (0u32, false, false),
+                (1u32, true, false),
+                (2u32, false, true),
+                (3u32, true, true),
+            ] {
+                for keycode in min..=max {
+                    if level >= xkb_keymap_num_levels_for_key(self.keymap.as_ptr(), keycode, 0) {
+                        continue;
+                    }
+                    let mut syms_ptr: *const u32 = std::ptr::null();
+                    let count =
+                        xkb_keymap_key_get_syms_by_level(self.keymap.as_ptr(), keycode, 0, level, &mut syms_ptr);
+                    if count > 0 && !syms_ptr.is_null() {
+                        let syms = std::slice::from_raw_parts(syms_ptr, count as usize);
+                        if syms.contains(&keysym) {
+                            return Some(KeyStroke {
+                                evdev: keycode - 8,
+                                shift,
+                                level3,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Finds an evdev keycode and shift/level3 modifiers to type `ch` in this
+    /// keymap's first layout.
+    pub fn lookup_char(&self, ch: char) -> Option<KeyStroke> {
+        match ch {
+            '\n' | '\r' => {
+                return Some(KeyStroke {
+                    evdev: 28, // KEY_ENTER
+                    shift: false,
+                    level3: false,
+                });
+            }
+            '\t' => {
+                return Some(KeyStroke {
+                    evdev: 15, // KEY_TAB
+                    shift: false,
+                    level3: false,
+                });
+            }
+            '\x08' => {
+                return Some(KeyStroke {
+                    evdev: 14, // KEY_BACKSPACE
+                    shift: false,
+                    level3: false,
+                });
+            }
+            '\x1b' => {
+                return Some(KeyStroke {
+                    evdev: 1, // KEY_ESC
+                    shift: false,
+                    level3: false,
+                });
+            }
+            _ => {}
+        }
+        // SAFETY: pure conversion from Unicode scalar value to XKB keysym.
+        let sym = unsafe { xkb_utf32_to_keysym(ch as u32) };
+        self.lookup_keysym(sym)
+    }
+
+    /// Resolves an XKB keysym name (case-insensitively) to a `KeyStroke` in
+    /// this keymap's first layout.
+    pub fn lookup_keysym_name(&self, name: &str) -> Option<KeyStroke> {
+        let cname = CString::new(name).ok()?;
+        // SAFETY: `cname` is a valid NUL-terminated string.
+        let sym = unsafe { xkb_keysym_from_name(cname.as_ptr(), XKB_KEYSYM_CASE_INSENSITIVE) };
+        self.lookup_keysym(sym)
+    }
+}
+
 impl Drop for Keyboard {
     fn drop(&mut self) {
         // SAFETY: each was made in `new`, and nothing else frees them.
@@ -256,5 +367,83 @@ mod tests {
             ..Default::default()
         };
         assert!(Keyboard::new(&names).is_err());
+    }
+
+    #[test]
+    fn looks_up_ascii_shifted_and_named_keys_in_default_keymap() {
+        let keyboard = Keyboard::new(&KeymapNames::default()).unwrap();
+        assert_eq!(
+            keyboard.lookup_char('a'),
+            Some(KeyStroke {
+                evdev: 30,
+                shift: false,
+                level3: false
+            })
+        );
+        assert_eq!(
+            keyboard.lookup_char('A'),
+            Some(KeyStroke {
+                evdev: 30,
+                shift: true,
+                level3: false
+            })
+        );
+        assert_eq!(
+            keyboard.lookup_char('!'),
+            Some(KeyStroke {
+                evdev: 2,
+                shift: true,
+                level3: false
+            })
+        );
+        assert_eq!(
+            keyboard.lookup_char('\n'),
+            Some(KeyStroke {
+                evdev: 28,
+                shift: false,
+                level3: false
+            })
+        );
+        assert_eq!(
+            keyboard.lookup_keysym_name("Return"),
+            Some(KeyStroke {
+                evdev: 28,
+                shift: false,
+                level3: false
+            })
+        );
+        assert_eq!(
+            keyboard.lookup_keysym_name("BackSpace"),
+            Some(KeyStroke {
+                evdev: 14,
+                shift: false,
+                level3: false
+            })
+        );
+        assert_eq!(
+            keyboard.lookup_keysym_name("Tab"),
+            Some(KeyStroke {
+                evdev: 15,
+                shift: false,
+                level3: false
+            })
+        );
+        assert_eq!(
+            keyboard.lookup_keysym_name("Escape"),
+            Some(KeyStroke {
+                evdev: 1,
+                shift: false,
+                level3: false
+            })
+        );
+        // Verify level 2 (AltGr) lookup works on a layout that defines level 2 symbols.
+        if let Ok(intl) = Keyboard::new(&KeymapNames {
+            layout: "us".into(),
+            variant: "altgr-intl".into(),
+            ..Default::default()
+        }) {
+            let e_acute = intl.lookup_char('é').expect("altgr-intl defines é on level 2");
+            assert!(e_acute.level3);
+        }
     }
 }
