@@ -1838,3 +1838,206 @@ fn active_uses_reported_to_shell_and_aborted_paced_drag_releases_button() {
         "active_uses must clear when YOLO turns off: {yolo_off_list}"
     );
 }
+
+#[test]
+fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear() {
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let win = app.open_toplevel("RegWin", "foot", (400, 300), 0xff22_3344).unwrap();
+    let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
+    let ddm = app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let dd = app.new_id(wl_data_device::NAME);
+    app.request(
+        ddm,
+        wl_data_device_manager::Request::GetDataDevice {
+            id: dd,
+            seat: ObjectId(seat),
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+
+    let mut shell = setup_drawer(&compositor, &mut shell_control);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = first_window_id(&snap);
+    let (wx, wy, _, _) = parse_window_rect(&snap, &win_id);
+
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-dnd-rev","kind":"use_window","scope":"allowance","target":"{win_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // 1. Revoking use share while an Agent wl_data_device.start_drag is active
+    //    must cancel the drag cleanly and NOT send a stray wl_pointer.button(RELEASED).
+    app.take_pointer_events().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_drag","thread":"t-dnd-rev","id":"{win_id}","from_x":40,"from_y":40,"to_x":340,"to_y":240}}"#
+    ));
+    let mut press_serial = None;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while press_serial.is_none() && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        for ev in app.take_pointer_events().unwrap() {
+            if ev.name == "button"
+                && let [fulcrum_wire::Arg::Uint(s), _, _, fulcrum_wire::Arg::Uint(1)] = ev.args.as_slice()
+            {
+                press_serial = Some(*s);
+            }
+        }
+        if press_serial.is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let press_serial = press_serial.expect("expected drag press serial");
+    let src = app.new_id(wl_data_source::NAME);
+    app.request(ddm, wl_data_device_manager::Request::CreateDataSource { id: src })
+        .unwrap();
+    app.request(
+        src.0,
+        wl_data_source::Request::Offer {
+            mime_type: "text/plain".into(),
+        },
+    )
+    .unwrap();
+    app.request(
+        dd.0,
+        wl_data_device::Request::StartDrag {
+            source: Some(ObjectId(src.0)),
+            origin: ObjectId(win.surface),
+            icon: None,
+            serial: press_serial,
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    app.take_pointer_events().unwrap();
+
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"revoke_share","thread":"t-dnd-rev","kind":"use_window","target":"{win_id}"}}"#),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let reply = agent.message();
+    assert!(reply.contains(r#""code":"not_shared""#), "{reply}");
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(src.0, "cancelled").is_some(),
+        "revoking share during active Agent DnD must cancel the data source"
+    );
+    let stray_release = app
+        .take_pointer_events()
+        .unwrap()
+        .iter()
+        .any(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(0)]));
+    assert!(
+        !stray_release,
+        "revoking share during active Agent DnD must not send a stray wl_pointer.button(RELEASED)"
+    );
+
+    // 2. Opening a protected shell overlay over the target point mid-glide must
+    //    refuse the delayed click with not_shared instead of clicking through it.
+    compositor.with(|state| state.set_yolo_mode(true));
+    // Park the Agent's pointer at the top-left corner so the next click at the
+    // window/screen center glides across ~222 px (~185 ms).
+    let park = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-mid","id":"{win_id}","x":20,"y":20}}"#
+    ));
+    assert!(park.contains(r#""reply":"input_done""#), "{park}");
+    app.take_pointer_events().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_click","thread":"t-mid","id":"{win_id}","x":200,"y":150}}"#
+    ));
+    std::thread::sleep(Duration::from_millis(20));
+    // Open a compact TOP|LEFT overlay covering (wx + 200, wy + 150) mid-glide.
+    let _shield = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: "crowbaros-ask",
+                size: ((wx + 240) as u32, (wy + 190) as u32),
+                anchor: TOP | LEFT,
+                exclusive_zone: -1,
+                keyboard: NO_KEYBOARD,
+            },
+            0xff11_1111,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    let mid_reply = agent.message();
+    assert!(
+        mid_reply.contains(r#""code":"not_shared""#),
+        "protected shell overlay appearing mid-glide must refuse delayed click: {mid_reply}"
+    );
+    app.roundtrip().unwrap();
+    let clicked_through = app.take_pointer_events().unwrap().iter().any(|e| e.name == "button");
+    assert!(
+        !clicked_through,
+        "delayed click must not fire through a protected overlay that appeared mid-glide"
+    );
+
+    // Clear the shield & YOLO mode, then verify use_display ownership clears when
+    // the window moves onto an unshared second output.
+    drop(shell);
+    compositor.with(|state| state.set_yolo_mode(false));
+    let _shell2 = setup_drawer(&compositor, &mut shell_control);
+    let out1_name = compositor.with(|state| state.outputs()[0].name.clone());
+    let (out1_w, out1_h) = compositor.with(|state| state.outputs()[0].logical_size());
+    let ext2 = compositor.with(move |state| state.add_output("EXT-2", (out1_w, out1_h), 60_000));
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-disp-move","kind":"use_display","scope":"allowance","target":"{out1_name}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let click_ok = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-disp-move","id":"{win_id}","x":50,"y":50}}"#
+    ));
+    assert!(click_ok.contains(r#""reply":"input_done""#), "{click_ok}");
+    let owned_before = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(owned_before.contains(r#""active_uses""#), "{owned_before}");
+
+    // Drag the window with Super+Left onto EXT-2 (outside the shared display).
+    let win_before = compositor.with(|state| state.window_rects()[0]);
+    let grab_x = win_before.x + 80;
+    let grab_y = win_before.y + 80;
+    compositor.pointer(grab_x, grab_y);
+    compositor.key(125 /* KEY_LEFTMETA */, true);
+    compositor.with(|state| state.pointer_button(0x110 /* BTN_LEFT */, true, 1));
+    compositor.pointer(grab_x + out1_w, grab_y);
+    compositor.with(|state| state.pointer_button(0x110 /* BTN_LEFT */, false, 2));
+    compositor.key(125 /* KEY_LEFTMETA */, false);
+    let win_after = compositor.with(|state| state.window_rects()[0]);
+    assert!(
+        win_after.x >= out1_w,
+        "window should have moved onto EXT-2: {win_after:?}"
+    );
+    let owned_after = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(
+        !owned_after.contains(r#""active_uses""#),
+        "moving a use_display window off its shared display must clear active_uses: {owned_after}"
+    );
+    let screen = compositor.with(move |state| state.render_output(ext2).unwrap());
+    let local_x = win_after.x - out1_w;
+    let local_y = win_after.y;
+    assert_eq!(
+        screen.pixel(local_x + 2, local_y + 2),
+        Some(0xff22_3344),
+        "standing outline must clear when window moves off shared display (wx={wx}, wy={wy})"
+    );
+}

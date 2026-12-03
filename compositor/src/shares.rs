@@ -409,10 +409,6 @@ impl Shares {
             .collect();
         format!("[{}]", items.join(","))
     }
-
-    pub(crate) fn shares_state_key(&self) -> String {
-        format!("{};{}", self.allowances_json(), self.turn_uses_json())
-    }
 }
 
 impl State {

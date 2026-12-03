@@ -183,29 +183,15 @@ impl State {
             return;
         };
         let (x, y) = self.pointer;
-        let hit = self.surface_under(x, y).filter(|(surface, _)| {
-            let client = self.surfaces[surface].client;
-            drag.source.is_some() || client == drag.client
-        });
-        let old = drag.target;
-        let source = drag.source;
-        if let Some(old) = old {
-            if let Some((surface, (ox, oy))) = hit
-                && surface == old.surface
-            {
-                self.send_drag_device(
-                    old,
-                    wl_data_device::Event::Motion {
-                        time,
-                        x: Fixed::from_f64(x - ox),
-                        y: Fixed::from_f64(y - oy),
-                    },
-                );
-                return;
-            }
-            self.leave_drag_target(old, true);
-        }
-        let target = hit.and_then(|(surface, (ox, oy))| self.enter_drag_target(surface, (x - ox, y - oy), source));
+        let hit = self
+            .surface_under(x, y)
+            .filter(|(surface, _)| {
+                let client = self.surfaces[surface].client;
+                drag.source.is_some() || client == drag.client
+            })
+            .map(|(surface, (ox, oy))| (surface, (x - ox, y - oy)));
+        let (old, source) = (drag.target, drag.source);
+        let target = self.step_drag_target(old, hit, source, time);
         if let Some(drag) = self.data.drag.as_mut() {
             drag.target = target;
         }
@@ -307,8 +293,22 @@ impl State {
         let Some(drag) = self.data.drag.take() else {
             return;
         };
-        let drop = drag.target.filter(|target| {
-            if drag.source.is_none() {
+        self.finish_taken_drag(drag.source, drag.target);
+        self.reset_cursor();
+        self.queue_redraw_all();
+    }
+
+    pub(crate) fn cancel_drag(&mut self) {
+        if let Some(drag) = self.data.drag.take() {
+            self.cancel_drag_parts(drag.source, drag.target);
+            self.reset_cursor();
+            self.queue_redraw_all();
+        }
+    }
+
+    fn finish_taken_drag(&mut self, source: Option<SourceId>, target: Option<Target>) {
+        let drop = target.filter(|target| {
+            if source.is_none() {
                 return true;
             }
             let Some(offer) = target.offer.and_then(|id| self.data.offers.get_mut(&id)) else {
@@ -329,31 +329,47 @@ impl State {
         });
         if let Some(target) = drop {
             self.send_drag_device(target, wl_data_device::Event::Drop);
-            if let Some(source) = drag.source {
+            if let Some(source) = source {
                 self.send_source(source, 3, wl_data_source::Event::DndDropPerformed);
             }
         } else {
-            self.cancel_taken_drag(drag);
-        }
-        self.reset_cursor();
-        self.queue_redraw_all();
-    }
-
-    pub(crate) fn cancel_drag(&mut self) {
-        if let Some(drag) = self.data.drag.take() {
-            self.cancel_taken_drag(drag);
-            self.reset_cursor();
-            self.queue_redraw_all();
+            self.cancel_drag_parts(source, target);
         }
     }
 
-    fn cancel_taken_drag(&mut self, drag: Drag) {
-        if let Some(target) = drag.target {
+    fn cancel_drag_parts(&mut self, source: Option<SourceId>, target: Option<Target>) {
+        if let Some(target) = target {
             self.leave_drag_target(target, true);
         }
-        if let Some(source) = drag.source {
+        if let Some(source) = source {
             self.send_source(source, 3, wl_data_source::Event::Cancelled);
         }
+    }
+
+    fn step_drag_target(
+        &mut self,
+        old: Option<Target>,
+        hit: Option<(SurfaceId, (f64, f64))>,
+        source: Option<SourceId>,
+        time: u32,
+    ) -> Option<Target> {
+        if let Some(old) = old {
+            if let Some((surface, (x, y))) = hit
+                && surface == old.surface
+            {
+                self.send_drag_device(
+                    old,
+                    wl_data_device::Event::Motion {
+                        time,
+                        x: Fixed::from_f64(x),
+                        y: Fixed::from_f64(y),
+                    },
+                );
+                return Some(old);
+            }
+            self.leave_drag_target(old, true);
+        }
+        hit.and_then(|(surface, (x, y))| self.enter_drag_target(surface, (x, y), source))
     }
 
     pub(crate) fn drag_source_destroyed(&mut self, source: SourceId) {
@@ -531,23 +547,7 @@ impl State {
             .get(&hit_surface)
             .is_some_and(|s| source.is_some() || s.client == drag_client);
         let hit = hit_allowed.then_some((hit_surface, (sx, sy)));
-        if let Some(old) = old {
-            if let Some((surface, (x, y))) = hit
-                && surface == old.surface
-            {
-                self.send_drag_device(
-                    old,
-                    wl_data_device::Event::Motion {
-                        time,
-                        x: Fixed::from_f64(x),
-                        y: Fixed::from_f64(y),
-                    },
-                );
-                return;
-            }
-            self.leave_drag_target(old, true);
-        }
-        let target = hit.and_then(|(surface, (x, y))| self.enter_drag_target(surface, (x, y), source));
+        let target = self.step_drag_target(old, hit, source, time);
         if let Some(drag) = self
             .agent_input
             .threads
@@ -569,39 +569,7 @@ impl State {
         else {
             return;
         };
-        let drop = drag.target.filter(|target| {
-            if drag.source.is_none() {
-                return true;
-            }
-            let Some(offer) = target.offer.and_then(|id| self.data.offers.get_mut(&id)) else {
-                return false;
-            };
-            let Some(offer_drag) = offer.drag.as_mut() else {
-                return false;
-            };
-            if offer_drag.action == 0 || (offer.version >= 3 && !offer_drag.accepted) {
-                return false;
-            }
-            offer_drag.phase = if offer_drag.action == dnd_action::ASK {
-                Phase::Ask
-            } else {
-                Phase::Dropped
-            };
-            true
-        });
-        if let Some(target) = drop {
-            self.send_drag_device(target, wl_data_device::Event::Drop);
-            if let Some(source) = drag.source {
-                self.send_source(source, 3, wl_data_source::Event::DndDropPerformed);
-            }
-        } else {
-            if let Some(target) = drag.target {
-                self.leave_drag_target(target, true);
-            }
-            if let Some(source) = drag.source {
-                self.send_source(source, 3, wl_data_source::Event::Cancelled);
-            }
-        }
+        self.finish_taken_drag(drag.source, drag.target);
         self.queue_redraw_all();
     }
 
@@ -615,12 +583,7 @@ impl State {
         else {
             return;
         };
-        if let Some(target) = drag.target {
-            self.leave_drag_target(target, true);
-        }
-        if let Some(source) = drag.source {
-            self.send_source(source, 3, wl_data_source::Event::Cancelled);
-        }
+        self.cancel_drag_parts(drag.source, drag.target);
         self.queue_redraw_all();
     }
 

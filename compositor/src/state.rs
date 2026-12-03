@@ -325,6 +325,7 @@ impl State {
                 TimerKey::AgentInputPace(id) => self.agent_input_pace_tick(id),
             }
         }
+        self.agent_input_reconcile_owners();
         self.tell_shell_of_changes();
         self.run_due_draws();
         // Flushing lets go of clients that are done, and a client that goes

@@ -668,48 +668,34 @@ pub(crate) fn agent_pointer_image(accent: u32) -> Image {
     image
 }
 
+/// Pushes one solid ring of thickness `width` inside `bounds` and returns the
+/// remaining inner rectangle.
+fn push_ring_inside(bounds: Rect, width: i32, colour: u32, elements: &mut Vec<Element>) -> Rect {
+    if bounds.width <= 0 || bounds.height <= 0 || width <= 0 {
+        return Rect::default();
+    }
+    for side in frame_inside_width(bounds, width) {
+        if !side.is_empty() {
+            elements.push(Element::Solid { rect: side, colour });
+        }
+    }
+    Rect::new(
+        bounds.x + width,
+        bounds.y + width,
+        bounds.width - 2 * width,
+        bounds.height - 2 * width,
+    )
+}
+
 /// Pushes a standing double-rail Agent use outline (outer accent + 1px theme
 /// canvas seam + inner accent) inside `bounds` so a window in use stays
 /// visually unmistakable even when it also holds keyboard focus.
 fn push_use_outline(bounds: Rect, accent: u32, seam: u32, elements: &mut Vec<Element>) {
-    for side in frame_inside_width(bounds, USE_OUTLINE_OUTER_WIDTH) {
-        if !side.is_empty() {
-            elements.push(Element::Solid {
-                rect: side,
-                colour: accent,
-            });
-        }
-    }
-    let gap_inset = Rect::new(
-        bounds.x + USE_OUTLINE_OUTER_WIDTH,
-        bounds.y + USE_OUTLINE_OUTER_WIDTH,
-        bounds.width - 2 * USE_OUTLINE_OUTER_WIDTH,
-        bounds.height - 2 * USE_OUTLINE_OUTER_WIDTH,
-    );
+    let gap_inset = push_ring_inside(bounds, USE_OUTLINE_OUTER_WIDTH, accent, elements);
     if gap_inset.width > 2 * USE_OUTLINE_GAP_WIDTH && gap_inset.height > 2 * USE_OUTLINE_GAP_WIDTH {
-        for side in frame_inside_width(gap_inset, USE_OUTLINE_GAP_WIDTH) {
-            if !side.is_empty() {
-                elements.push(Element::Solid {
-                    rect: side,
-                    colour: seam,
-                });
-            }
-        }
-        let inner_inset = Rect::new(
-            gap_inset.x + USE_OUTLINE_GAP_WIDTH,
-            gap_inset.y + USE_OUTLINE_GAP_WIDTH,
-            gap_inset.width - 2 * USE_OUTLINE_GAP_WIDTH,
-            gap_inset.height - 2 * USE_OUTLINE_GAP_WIDTH,
-        );
+        let inner_inset = push_ring_inside(gap_inset, USE_OUTLINE_GAP_WIDTH, seam, elements);
         if inner_inset.width > 2 * USE_OUTLINE_INNER_WIDTH && inner_inset.height > 2 * USE_OUTLINE_INNER_WIDTH {
-            for side in frame_inside_width(inner_inset, USE_OUTLINE_INNER_WIDTH) {
-                if !side.is_empty() {
-                    elements.push(Element::Solid {
-                        rect: side,
-                        colour: accent,
-                    });
-                }
-            }
+            let _ = push_ring_inside(inner_inset, USE_OUTLINE_INNER_WIDTH, accent, elements);
         }
     }
 }
@@ -718,29 +704,9 @@ fn push_use_outline(bounds: Rect, accent: u32, seam: u32, elements: &mut Vec<Ele
 /// ring) inside `bounds` so a take indicator is distinct from the normal focus
 /// frame.
 fn push_capture_outline(bounds: Rect, accent: u32, elements: &mut Vec<Element>) {
-    for side in frame_inside_width(bounds, CAPTURE_OUTLINE_WIDTH) {
-        if !side.is_empty() {
-            elements.push(Element::Solid {
-                rect: side,
-                colour: accent,
-            });
-        }
-    }
-    let inset = Rect::new(
-        bounds.x + CAPTURE_OUTLINE_WIDTH,
-        bounds.y + CAPTURE_OUTLINE_WIDTH,
-        bounds.width - 2 * CAPTURE_OUTLINE_WIDTH,
-        bounds.height - 2 * CAPTURE_OUTLINE_WIDTH,
-    );
+    let inset = push_ring_inside(bounds, CAPTURE_OUTLINE_WIDTH, accent, elements);
     if inset.width > 2 * CAPTURE_OUTLINE_INNER_WIDTH && inset.height > 2 * CAPTURE_OUTLINE_INNER_WIDTH {
-        for side in frame_inside_width(inset, CAPTURE_OUTLINE_INNER_WIDTH) {
-            if !side.is_empty() {
-                elements.push(Element::Solid {
-                    rect: side,
-                    colour: CAPTURE_OUTLINE_INNER,
-                });
-            }
-        }
+        let _ = push_ring_inside(inset, CAPTURE_OUTLINE_INNER_WIDTH, CAPTURE_OUTLINE_INNER, elements);
     }
 }
 
