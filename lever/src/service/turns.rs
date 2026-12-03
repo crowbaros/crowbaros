@@ -245,16 +245,17 @@ impl CaptureCoords {
     }
 }
 
-/// Maps a point `(px, py)` in capture pixel coordinates into window-local
-/// logical coordinates using the window's last capture dimensions.
-/// Refuses uncached windows or out-of-bounds coordinates instead of silently
-/// clamping clicks onto a window's corner.
+/// Returns whether `window_id` is a valid hexadecimal Fulcrum window ID (`0x...`).
 pub(super) fn is_valid_window_id(window_id: &str) -> bool {
     window_id
         .strip_prefix("0x")
         .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// Maps a point `(px, py)` in capture pixel coordinates into window-local
+/// logical coordinates using the window's last capture dimensions.
+/// Refuses uncached windows or out-of-bounds coordinates instead of silently
+/// clamping clicks onto a window's corner.
 pub(super) fn map_capture_point(
     window_id: &str,
     px: i32,

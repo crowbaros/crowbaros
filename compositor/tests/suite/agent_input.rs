@@ -2317,8 +2317,8 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
         .open_toplevel("SiblingWin", "viewer", (260, 200), 0xff44_5566)
         .unwrap();
     app2.roundtrip().unwrap();
-    // Move win2 onto the bottom-right corner of win so it partially overlaps
-    // (wx + 200, wy + 150) without fully covering win.
+    // Default +32/+32 cascade places win2 over (wx + 200, wy + 150) without
+    // fully covering win (leaving win's top-left corner uncovered).
     let click_overlap = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-z","id":"{win_id}","x":200,"y":150}}"#
     ));
@@ -2366,4 +2366,126 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     drop(app);
     let close_reply = agent.message();
     assert!(close_reply.contains(r#""code":"not_found""#), "{close_reply}");
+}
+
+#[test]
+fn paced_drag_restores_grabbed_focus_and_fullscreen_use_keeps_focus_frame() {
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    // One client opens two windows: only the first is shared for use.
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let win_shared = app
+        .open_toplevel("SharedDrag", "editor", (300, 220), 0xff22_3344)
+        .unwrap();
+    let win_other = app
+        .open_toplevel("UnsharedSibling", "editor", (300, 220), 0xff33_4455)
+        .unwrap();
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    app.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    // Find both window IDs from snapshot.
+    let shared_id = snap
+        .split(r#""id":""#)
+        .skip(1)
+        .find_map(|part| {
+            let id = part.split('"').next()?;
+            part.contains("SharedDrag").then(|| id.to_string())
+        })
+        .expect("SharedDrag id");
+    let other_id = snap
+        .split(r#""id":""#)
+        .skip(1)
+        .find_map(|part| {
+            let id = part.split('"').next()?;
+            part.contains("UnsharedSibling").then(|| id.to_string())
+        })
+        .expect("UnsharedSibling id");
+    let (ox, oy, ow, oh) = parse_window_rect(&snap, &other_id);
+
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-grab","kind":"use_window","scope":"allowance","target":"{shared_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // 1. Start a paced non-DnD drag on win_shared, then sweep the person's
+    //    pointer onto win_other (same client) mid-drag. Fulcrum must re-enter
+    //    win_shared before sending subsequent motion and the button release.
+    app.take_pointer_events().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_drag","thread":"t-grab","id":"{shared_id}","from_x":20,"from_y":20,"to_x":240,"to_y":160}}"#
+    ));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_press = false;
+    while !saw_press && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        saw_press = app
+            .take_pointer_events()
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(1)]));
+        if !saw_press {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(saw_press, "expected drag button press on win_shared");
+    // Move the person's pointer onto the uncovered bottom-right region of win_other.
+    compositor.pointer(ox + ow - 15, oy + oh - 15);
+    let drag_reply = agent.message();
+    assert!(drag_reply.contains(r#""reply":"input_done""#), "{drag_reply}");
+    app.roundtrip().unwrap();
+    let events = app.take_pointer_events().unwrap();
+    let last_enter_surface = events.iter().rev().find_map(|e| {
+        if e.name == "enter"
+            && let [_, fulcrum_wire::Arg::Object(Some(obj)), _, _] = e.args.as_slice()
+        {
+            Some(obj.0)
+        } else {
+            None
+        }
+    });
+    let saw_release = events
+        .iter()
+        .any(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(0)]));
+    assert!(saw_release, "expected drag button release: {events:?}");
+    assert_eq!(
+        last_enter_surface,
+        Some(win_shared.surface),
+        "non-DnD paced drag must restore wire focus onto win_shared before release, never leaving it on win_other ({}): {events:?}",
+        win_other.surface
+    );
+
+    // 2. Fullscreen window owned by Agent keeps its outer 2px keyboard-focus
+    //    frame (FRAME_UNFOCUSED when drawer holds focus) alongside the inner
+    //    standing double-rail use outline.
+    app.request(
+        win_shared.toplevel,
+        fulcrum_wire::protocol::xdg_shell::xdg_toplevel::Request::SetFullscreen { output: None },
+    )
+    .unwrap();
+    let (cw, ch) = compositor.with(|state| state.outputs()[0].logical_size());
+    app.redraw(&win_shared, (cw, ch), 0xff22_3344).unwrap();
+    app.roundtrip().unwrap();
+    // Give keyboard focus back to the drawer so the fullscreen window is unfocused.
+    human_press_on_agent(&compositor);
+    let frame = compositor.with(|state| state.render_output(state.outputs()[0].number).unwrap());
+    assert_eq!(
+        frame.pixel(0, 10),
+        Some(crowbar_compositor::FRAME_UNFOCUSED),
+        "unfocused fullscreen window in use must keep FRAME_UNFOCUSED on its outer 2px frame"
+    );
+    assert_eq!(
+        frame.pixel(crowbar_compositor::FRAME_WIDTH + 3, crowbar_compositor::FRAME_WIDTH + 3),
+        Some(crowbar_compositor::FRAME_FOCUSED),
+        "fullscreen window in use must still draw the standing double-rail use outline inside the focus frame"
+    );
 }

@@ -145,56 +145,61 @@ impl State {
             ],
             &mut elements,
         );
+        // Draw each active Agent pointer (and any Agent DnD drag icon) above
+        // sibling app windows in its band so partial overlap never hides where
+        // the Agent is clicking, while skipping fully covered windows, keeping
+        // normal windows' pointers below TOP layers (bar/dock), and staying
+        // below OVERLAY layers (drawer, asks, lock screen).
+        let push_agent_pointers = |band: &[&Window], elements: &mut Vec<Element>| {
+            for window in band {
+                let Some(owner) = self.agent_input.window_owner.get(&window.surface) else {
+                    continue;
+                };
+                if self.is_window_fully_covered(window.surface) {
+                    continue;
+                }
+                let Some(thread_state) = self.agent_input.threads.get(owner) else {
+                    continue;
+                };
+                if thread_state.pointer_window != Some(window.surface) {
+                    continue;
+                }
+                let Some((lx, ly)) = thread_state.pointer_pos else {
+                    continue;
+                };
+                let rect = self.window_rect(window);
+                let (wx, wy) = to_output((rect.x, rect.y));
+                let at = (wx.saturating_add(lx), wy.saturating_add(ly));
+                if let Some(icon_surface) = self.agent_drag_icon(owner)
+                    && let Some(icon) = self.surfaces.get(&icon_surface)
+                {
+                    let (dx, dy) = icon.current.drag_offset;
+                    self.push_tree(
+                        icon_surface,
+                        (at.0.saturating_add(dx), at.1.saturating_add(dy)),
+                        elements,
+                        0,
+                    );
+                }
+                let pointer_rect = Rect::new(
+                    at.0.saturating_sub(AGENT_POINTER_HOTSPOT.0),
+                    at.1.saturating_sub(AGENT_POINTER_HOTSPOT.1),
+                    AGENT_POINTER_SIZE,
+                    AGENT_POINTER_SIZE,
+                );
+                if pointer_rect.overlaps(&output_bounds) {
+                    elements.push(Element::AgentPointer {
+                        rect: pointer_rect,
+                        accent: self.theme_colors[0],
+                    });
+                }
+            }
+        };
         windows(&showing[..split], &mut elements);
+        push_agent_pointers(&showing[..split], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::TOP], &mut elements);
         windows(&showing[split..], &mut elements);
-        // Draw each active Agent pointer (and any Agent DnD drag icon) above
-        // sibling app windows so partial overlap never hides where the Agent is
-        // clicking, while skipping fully covered windows and staying below
-        // OVERLAY layers (drawer, asks, lock screen).
-        for window in &showing {
-            let Some(owner) = self.agent_input.window_owner.get(&window.surface) else {
-                continue;
-            };
-            if self.is_window_fully_covered(window.surface) {
-                continue;
-            }
-            let Some(thread_state) = self.agent_input.threads.get(owner) else {
-                continue;
-            };
-            if thread_state.pointer_window != Some(window.surface) {
-                continue;
-            }
-            let Some((lx, ly)) = thread_state.pointer_pos else {
-                continue;
-            };
-            let rect = self.window_rect(window);
-            let (wx, wy) = to_output((rect.x, rect.y));
-            let at = (wx.saturating_add(lx), wy.saturating_add(ly));
-            if let Some(icon_surface) = self.agent_drag_icon(owner)
-                && let Some(icon) = self.surfaces.get(&icon_surface)
-            {
-                let (dx, dy) = icon.current.drag_offset;
-                self.push_tree(
-                    icon_surface,
-                    (at.0.saturating_add(dx), at.1.saturating_add(dy)),
-                    &mut elements,
-                    0,
-                );
-            }
-            let pointer_rect = Rect::new(
-                at.0.saturating_sub(AGENT_POINTER_HOTSPOT.0),
-                at.1.saturating_sub(AGENT_POINTER_HOTSPOT.1),
-                AGENT_POINTER_SIZE,
-                AGENT_POINTER_SIZE,
-            );
-            if pointer_rect.overlaps(&output_bounds) {
-                elements.push(Element::AgentPointer {
-                    rect: pointer_rect,
-                    accent: self.theme_colors[0],
-                });
-            }
-        }
+        push_agent_pointers(&showing[split..], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::OVERLAY], &mut elements);
         for popup in self.layer_popups(number) {
             if let Some(corner) = self.xdg_location(popup, 0) {
@@ -536,19 +541,30 @@ impl State {
                 );
             }
         }
-        if agent_owner.is_some() {
-            // Keep the focus frame outside non-fullscreen windows so keyboard
-            // focus stays unmistakable, and draw the standing double-rail use
-            // outline cleanly inside the window bounds.
-            let clamped = rect.intersection(&output_bounds);
-            if !clamped.is_empty() {
-                push_use_outline(clamped, self.theme_colors[0], self.theme_colors[2], elements);
-            }
-        } else if fullscreen {
-            // A fullscreen window keeps its frame, inside the output's edge, so
-            // a window that draws a picture of the desktop still carries one.
+        if fullscreen {
+            // A fullscreen window keeps its focus frame along the output's edge
+            // even while the Agent owns it, so keyboard focus stays unmistakable.
             for side in frame_inside(rect) {
                 elements.push(Element::Solid { rect: side, colour });
+            }
+        }
+        if agent_owner.is_some() {
+            // Keep the focus frame outside non-fullscreen windows (or along the
+            // outer 2px edge of fullscreen windows) and draw the standing
+            // double-rail use outline cleanly inside it.
+            let outline_bounds = if fullscreen {
+                Rect::new(
+                    rect.x.saturating_add(FRAME_WIDTH),
+                    rect.y.saturating_add(FRAME_WIDTH),
+                    rect.width.saturating_sub(2 * FRAME_WIDTH),
+                    rect.height.saturating_sub(2 * FRAME_WIDTH),
+                )
+            } else {
+                rect
+            };
+            let clamped = outline_bounds.intersection(&output_bounds);
+            if !clamped.is_empty() {
+                push_use_outline(clamped, self.theme_colors[0], self.theme_colors[2], elements);
             }
         }
     }

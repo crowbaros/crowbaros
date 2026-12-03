@@ -140,6 +140,9 @@ pub(crate) enum PacedAction {
     },
     Drag {
         button: u32,
+        /// Implicitly grabbed surface at press time, so mid-drag human hover
+        /// on another window of the same client never diverts motion or release.
+        grabbed_surface: SurfaceId,
         /// Offset of the grabbed surface's origin relative to `window_rect` at
         /// press time, so mid-drag window movement never drifts drag coordinates.
         grabbed_offset: (i32, i32),
@@ -1503,6 +1506,52 @@ impl State {
         (hit_surface, hit_origin)
     }
 
+    /// Restores Agent wire `wl_pointer` focus onto `grabbed_surface` if the
+    /// person moved their pointer onto another surface of the same client
+    /// during a non-DnD paced drag.
+    fn ensure_agent_grabbed_pointer_focus(
+        &mut self,
+        thread: &str,
+        client_id: ClientId,
+        grabbed_surface: SurfaceId,
+        fx: Fixed,
+        fy: Fixed,
+    ) -> bool {
+        let Some(object) = self
+            .surfaces
+            .get(&grabbed_surface)
+            .filter(|s| s.client == client_id)
+            .map(|s| s.object)
+        else {
+            return false;
+        };
+        let wanted = (grabbed_surface, FocusHolder::Agent(thread.to_string()));
+        if self.agent_input.client_pointer_focus.get(&client_id) != Some(&wanted) {
+            self.leave_client_pointer(client_id);
+            let serial = self.next_serial();
+            self.agent_input.record_serial(serial, thread);
+            for pointer in self.objects_of(client_id, false) {
+                if let Some(client) = self.clients.get_mut(&client_id) {
+                    let version = client.objects.get(&pointer).map_or(1, |o| o.version);
+                    client.send(
+                        pointer,
+                        wl_pointer::Event::Enter {
+                            serial,
+                            surface: ObjectId(object),
+                            surface_x: fx,
+                            surface_y: fy,
+                        },
+                    );
+                    if version >= 5 {
+                        client.send(pointer, wl_pointer::Event::Frame);
+                    }
+                }
+            }
+            self.agent_input.client_pointer_focus.insert(client_id, wanted);
+        }
+        true
+    }
+
     /// Sends pointer motion during an active Agent drag without leaving the
     /// implicitly grabbed surface (Wayland implicit pointer grab), or drives
     /// `wl_data_device` motion if the app started a DnD drag on this thread.
@@ -1510,6 +1559,7 @@ impl State {
         &mut self,
         thread: &str,
         target: &AuthorizedWindow,
+        grabbed_surface: SurfaceId,
         grabbed_origin: (i32, i32),
         local: (i32, i32),
     ) {
@@ -1525,19 +1575,21 @@ impl State {
             let desktop = (target.rect.x + local.0, target.rect.y + local.1);
             let fx = Fixed::from_f64(f64::from(desktop.0 - grabbed_origin.0));
             let fy = Fixed::from_f64(f64::from(desktop.1 - grabbed_origin.1));
-            for pointer in self.objects_of(target.client_id, false) {
-                if let Some(client) = self.clients.get_mut(&target.client_id) {
-                    let version = client.objects.get(&pointer).map_or(1, |o| o.version);
-                    client.send(
-                        pointer,
-                        wl_pointer::Event::Motion {
-                            time,
-                            surface_x: fx,
-                            surface_y: fy,
-                        },
-                    );
-                    if version >= 5 {
-                        client.send(pointer, wl_pointer::Event::Frame);
+            if self.ensure_agent_grabbed_pointer_focus(thread, target.client_id, grabbed_surface, fx, fy) {
+                for pointer in self.objects_of(target.client_id, false) {
+                    if let Some(client) = self.clients.get_mut(&target.client_id) {
+                        let version = client.objects.get(&pointer).map_or(1, |o| o.version);
+                        client.send(
+                            pointer,
+                            wl_pointer::Event::Motion {
+                                time,
+                                surface_x: fx,
+                                surface_y: fy,
+                            },
+                        );
+                        if version >= 5 {
+                            client.send(pointer, wl_pointer::Event::Frame);
+                        }
                     }
                 }
             }
@@ -1856,7 +1908,14 @@ impl State {
         }
     }
 
-    fn finish_agent_drag_release(&mut self, thread: &str, client_id: ClientId, button: u32) {
+    fn finish_agent_drag_release(
+        &mut self,
+        thread: &str,
+        target: &AuthorizedWindow,
+        grabbed_surface: SurfaceId,
+        grabbed_origin: (i32, i32),
+        button: u32,
+    ) {
         if let Some(st) = self.agent_input.threads.get_mut(thread) {
             st.drag_press = None;
         }
@@ -1868,7 +1927,18 @@ impl State {
         if had_dnd {
             self.drop_agent_drag(thread);
         } else {
-            self.send_agent_pointer_button(thread, client_id, button, false);
+            let local = self
+                .agent_input
+                .threads
+                .get(thread)
+                .and_then(|st| st.pointer_pos)
+                .unwrap_or((0, 0));
+            let desktop = (target.rect.x + local.0, target.rect.y + local.1);
+            let fx = Fixed::from_f64(f64::from(desktop.0 - grabbed_origin.0));
+            let fy = Fixed::from_f64(f64::from(desktop.1 - grabbed_origin.1));
+            if self.ensure_agent_grabbed_pointer_focus(thread, target.client_id, grabbed_surface, fx, fy) {
+                self.send_agent_pointer_button(thread, target.client_id, button, false);
+            }
         }
     }
 
@@ -1889,7 +1959,13 @@ impl State {
 
     fn abort_paced_op(&mut self, pending: PendingPacedOp, reply: Option<(&str, &str)>) {
         self.event_loop.cancel_timer(pending.timer);
-        if let PacedAction::Drag { button, .. } = pending.action {
+        if let PacedAction::Drag {
+            button,
+            grabbed_surface,
+            grabbed_offset,
+            ..
+        } = pending.action
+        {
             if let Some(st) = self.agent_input.threads.get_mut(&pending.target.thread) {
                 st.drag_press = None;
             }
@@ -1903,7 +1979,17 @@ impl State {
             } else if let Some(client_id) = self.surfaces.get(&pending.target.surface).map(|s| s.client)
                 && self.clients.contains_key(&client_id)
             {
-                self.send_agent_pointer_button(&pending.target.thread, client_id, button, false);
+                let local = self
+                    .agent_input
+                    .threads
+                    .get(&pending.target.thread)
+                    .and_then(|st| st.pointer_pos)
+                    .unwrap_or((0, 0));
+                let fx = Fixed::from_f64(f64::from(local.0 - grabbed_offset.0));
+                let fy = Fixed::from_f64(f64::from(local.1 - grabbed_offset.1));
+                if self.ensure_agent_grabbed_pointer_focus(&pending.target.thread, client_id, grabbed_surface, fx, fy) {
+                    self.send_agent_pointer_button(&pending.target.thread, client_id, button, false);
+                }
             }
         }
         if let Some((code, message)) = reply {
@@ -2073,6 +2159,7 @@ impl State {
             DRAG_HOLD_BEFORE_MOVE,
             PacedAction::Drag {
                 button,
+                grabbed_surface,
                 grabbed_offset,
                 points,
                 index: 0,
@@ -2230,11 +2317,13 @@ impl State {
             }
             PacedAction::Drag {
                 button,
+                grabbed_surface,
                 grabbed_offset,
                 points,
                 index,
             } => {
                 let btn = *button;
+                let grabbed = *grabbed_surface;
                 let origin = (
                     target.rect.x.saturating_add(grabbed_offset.0),
                     target.rect.y.saturating_add(grabbed_offset.1),
@@ -2246,9 +2335,9 @@ impl State {
                             self.abort_paced_op(pending, Some((code, &msg)));
                             return;
                         }
-                        self.send_agent_drag_motion(&pending.target.thread, &target, origin, pt);
+                        self.send_agent_drag_motion(&pending.target.thread, &target, grabbed, origin, pt);
                     }
-                    self.finish_agent_drag_release(&pending.target.thread, target.client_id, btn);
+                    self.finish_agent_drag_release(&pending.target.thread, &target, grabbed, origin, btn);
                     self.finish_paced_op(&pending.target);
                     return;
                 }
@@ -2259,12 +2348,12 @@ impl State {
                         return;
                     }
                     *index += 1;
-                    self.send_agent_drag_motion(&pending.target.thread, &target, origin, pt);
+                    self.send_agent_drag_motion(&pending.target.thread, &target, grabbed, origin, pt);
                 }
                 if *index < points.len() {
                     self.schedule_paced_op(pending.target, PACE_TICK, pending.action);
                 } else {
-                    self.finish_agent_drag_release(&pending.target.thread, target.client_id, btn);
+                    self.finish_agent_drag_release(&pending.target.thread, &target, grabbed, origin, btn);
                     self.finish_paced_op(&pending.target);
                 }
             }
