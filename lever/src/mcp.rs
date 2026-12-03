@@ -176,7 +176,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE_WINDOW,
-            "description": "Capture a PNG screenshot of one open window by its window ID (from desktop_context), excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Requires an active Share or pinned Window Allowance for that window; if not yet shared, the person is asked inline in the Agent's surface. Always unavailable while the desktop is locked.",
+            "description": "Alias for capture: capture a PNG screenshot of one open window by its window ID (from desktop_context). Prefer capture (or capture: true on click/type/key/drag/scroll) when driving a window. Requires an active Share or pinned Window Allowance; always unavailable while locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -262,16 +262,16 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DOUBLE_CLICK,
-            "description": "Double-click inside a shared window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window. Requires a live use share.",
+            "description": "Double-click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (id must be a window ID like '0x5' from desktop_context, never a display name). Requires a live use share (window or display).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Window ID from desktop_context." },
+                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
                     "x": { "type": "integer", "description": "X coordinate in pixels of the window's last capture." },
                     "y": { "type": "integer", "description": "Y coordinate in pixels of the window's last capture." },
                     "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Pointer button (defaults to 'left')." },
-                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000 },
-                    "capture": { "type": "boolean" }
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after the double-click." },
+                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a fresh capture inline (avoids a separate capture call)." }
                 },
                 "required": ["id", "x", "y"],
                 "additionalProperties": false
@@ -285,18 +285,18 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DRAG,
-            "description": "Drag with the Agent's pointer from (from_x, from_y) to (to_x, to_y) in pixel coordinates of the window's last capture. Requires a live use share.",
+            "description": "Drag with the Agent's pointer from (from_x, from_y) to (to_x, to_y) in pixel coordinates of an open app window's last capture (id must be a window ID like '0x5' from desktop_context, never a display name). Requires a live use share (window or display).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Window ID from desktop_context." },
-                    "from_x": { "type": "integer" },
-                    "from_y": { "type": "integer" },
-                    "to_x": { "type": "integer" },
-                    "to_y": { "type": "integer" },
-                    "button": { "type": "string", "enum": ["left", "right", "middle"] },
-                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000 },
-                    "capture": { "type": "boolean" }
+                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
+                    "from_x": { "type": "integer", "description": "Start X coordinate in pixels of the window's last capture." },
+                    "from_y": { "type": "integer", "description": "Start Y coordinate in pixels of the window's last capture." },
+                    "to_x": { "type": "integer", "description": "End X coordinate in pixels of the window's last capture." },
+                    "to_y": { "type": "integer", "description": "End Y coordinate in pixels of the window's last capture." },
+                    "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Pointer button (defaults to 'left')." },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after the drag." },
+                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a fresh capture inline (avoids a separate capture call)." }
                 },
                 "required": ["id", "from_x", "from_y", "to_x", "to_y"],
                 "additionalProperties": false
@@ -310,17 +310,17 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_SCROLL,
-            "description": "Scroll inside a shared window at pixel coordinates (x, y) from the last capture using wheel steps (dx, dy). Positive dy scrolls down, negative dy scrolls up. Requires a live use share.",
+            "description": "Scroll inside a shared open app window at pixel coordinates (x, y) from the last capture using wheel steps (dx, dy). Positive dy scrolls down, negative dy scrolls up. id must be a window ID like '0x5' from desktop_context, never a display name. Requires a live use share (window or display).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Window ID from desktop_context." },
-                    "x": { "type": "integer" },
-                    "y": { "type": "integer" },
-                    "dx": { "type": "integer", "minimum": -100, "maximum": 100 },
-                    "dy": { "type": "integer", "minimum": -100, "maximum": 100 },
-                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000 },
-                    "capture": { "type": "boolean" }
+                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
+                    "x": { "type": "integer", "description": "X coordinate in pixels of the window's last capture." },
+                    "y": { "type": "integer", "description": "Y coordinate in pixels of the window's last capture." },
+                    "dx": { "type": "integer", "minimum": -100, "maximum": 100, "description": "Horizontal wheel steps." },
+                    "dy": { "type": "integer", "minimum": -100, "maximum": 100, "description": "Vertical wheel steps (positive down, negative up)." },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after scrolling." },
+                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a fresh capture inline (avoids a separate capture call)." }
                 },
                 "required": ["id", "x", "y"],
                 "additionalProperties": false
@@ -334,14 +334,14 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_TYPE,
-            "description": "Type plain UTF-8 text into a shared window using the Agent's keyboard (never moving the person's keyboard focus). Requires a live use share.",
+            "description": "Type plain UTF-8 text into a shared open app window using the Agent's keyboard (never moving the person's keyboard focus). id must be a window ID like '0x5' from desktop_context, never a display name. Requires a live use share (window or display).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Window ID from desktop_context." },
+                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
                     "text": { "type": "string", "description": "Plain UTF-8 text to type." },
-                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000 },
-                    "capture": { "type": "boolean" }
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after typing finishes." },
+                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a fresh capture inline (avoids a separate capture call)." }
                 },
                 "required": ["id", "text"],
                 "additionalProperties": false
@@ -355,14 +355,14 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_KEY,
-            "description": "Press a named key or key chord (for example 'Return', 'Tab', 'Escape', 'Ctrl+c', 'Ctrl+Shift+v') in a shared window using the Agent's keyboard. Never triggers Fulcrum's own compositor bindings. Requires a live use share.",
+            "description": "Press a named key or key chord (for example 'Return', 'Tab', 'Escape', 'Ctrl+c', 'Ctrl+Shift+v') in a shared open app window using the Agent's keyboard. Never triggers Fulcrum's own compositor bindings. id must be a window ID like '0x5' from desktop_context, never a display name. Requires a live use share (window or display).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Window ID from desktop_context." },
+                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
                     "key": { "type": "string", "description": "Key or modifier chord such as 'Return' or 'Ctrl+c'." },
-                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000 },
-                    "capture": { "type": "boolean" }
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after the key press." },
+                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a fresh capture inline (avoids a separate capture call)." }
                 },
                 "required": ["id", "key"],
                 "additionalProperties": false
@@ -376,13 +376,13 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_WAIT,
-            "description": "Wait for a shared window to draw a new frame (up to wait_ms) and optionally return a fresh capture. Requires a live use share.",
+            "description": "Wait for a shared open app window to draw a new frame (up to wait_ms) and optionally return a fresh capture. id must be a window ID like '0x5' from desktop_context, never a display name. Requires a live use share (window or display).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Window ID from desktop_context." },
-                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000 },
-                    "capture": { "type": "boolean" }
+                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Milliseconds to wait for a new frame (up to 5000)." },
+                    "capture": { "type": "boolean", "description": "When true, return a fresh capture after the wait." }
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -396,11 +396,11 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_ZOOM,
-            "description": "Capture a zoomed-in cropped PNG of a rectangle (x, y, width, height) in pixel coordinates of the window's last capture so you can inspect small text or controls clearly. Satisfied by a capture share or a live use share.",
+            "description": "Capture a zoomed-in cropped PNG of a rectangle (x, y, width, height) in pixel coordinates of an open app window's last capture so you can inspect small text or controls clearly. id must be a window ID like '0x5' from desktop_context, never a display name. Satisfied by a capture share or a live use share.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Window ID from desktop_context." },
+                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
                     "x": { "type": "integer", "minimum": 0 },
                     "y": { "type": "integer", "minimum": 0 },
                     "width": { "type": "integer", "minimum": 1 },
