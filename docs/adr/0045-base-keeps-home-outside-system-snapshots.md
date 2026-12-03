@@ -1,6 +1,6 @@
 # Base keeps home outside system snapshots
 
-**Status:** proposed for #369, December 1, 2026.
+**Status:** accepted on December 3, 2026, by Jim Martin. Proposed for #369 on December 1, 2026.
 
 The vision calls for a way to undo system changes. Restoring yesterday's
 system must preserve today's personal files, including deletions. The original

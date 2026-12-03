@@ -51,5 +51,4 @@ These are the facts as read on `main` on December 3, 2026.
 - An act run again on the real system may not do what it did on the copy. The snapshot taken first is what puts that right.
 - A thread with no project has nothing kept.
 - The vision's question of how a thread is taken back is answered. What can never be taken back is still open.
-- ADR 0045 is still proposed. This record builds on what it describes, which is on `main`.
 - Left for the spec: how a copy is entered so that root inside holds no power outside, what of the network a copy has, how many turns are kept, and how a copy's size is bounded.
