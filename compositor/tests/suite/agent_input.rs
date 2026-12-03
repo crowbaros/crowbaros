@@ -1,7 +1,7 @@
 //! Fulcrum tests for the Agent's pointer, keyboard, clipboard isolation, and
 //! use shares (#526, ADR 0046).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crowbar_compositor::{
     InputSource,
@@ -1021,12 +1021,6 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
 
-    let mut app = compositor.app();
-    app.listen_to_pointer().unwrap();
-    let _win = app
-        .open_toplevel("WaitTarget", "foot", (240, 180), 0xff33_4455)
-        .unwrap();
-
     // Another app sets the person's clipboard while holding focus.
     let mut human_src = compositor.app();
     let _src_win = human_src
@@ -1069,7 +1063,8 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
         .unwrap();
     human_src.roundtrip().unwrap();
 
-    // Open an exclusive-keyboard top layer (like a launcher) away from WaitTarget.
+    // Open an exclusive-keyboard top layer (like a launcher) BEFORE mapping WaitTarget,
+    // so WaitTarget has never held keyboard focus and has no `client_selection_holder` entry.
     let mut excl_shell = compositor.shell();
     excl_shell.listen_to_keyboard().unwrap();
     let _excl_layer = excl_shell
@@ -1087,8 +1082,14 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
         .unwrap();
     excl_shell.roundtrip().unwrap();
 
-    // Bind data device on WaitTarget (which does NOT have keyboard focus because
-    // the exclusive layer holds keyboard focus).
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let _win = app
+        .open_toplevel("WaitTarget", "foot", (240, 180), 0xff33_4455)
+        .unwrap();
+
+    // Bind data device on WaitTarget (which has NEVER had keyboard focus because
+    // the exclusive layer held keyboard focus before WaitTarget mapped).
     let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
     let ddm = app.bind(wl_data_device_manager::NAME, 3).unwrap();
     let dd = app.new_id(wl_data_device::NAME);
@@ -1142,7 +1143,7 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
 
     // 2. Grant use_window allowance on WaitTarget, then start `input_wait` (no prior
     //    click/key, so thread does NOT hold window_owner) with BOTH capture:false and
-    //    capture:true, and verify `revoke_share` cancels immediately with `not_shared`.
+    //    capture:true, and verify `revoke_share` cancels IMMEDIATELY (< 1s, not 5s timeout).
     let _shell = setup_drawer(&compositor, &mut shell_control);
     for want_capture in [false, true] {
         human_press_on_agent(&compositor);
@@ -1158,15 +1159,48 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
             r#"{{"op":"input_wait","thread":"t-wait-rev","id":"{win_id}","wait_ms":5000,"capture":{want_capture}}}"#
         ));
         std::thread::sleep(Duration::from_millis(40));
+        let start = Instant::now();
         let revoked = ask_reply(
             &mut shell_control,
             &format!(r#"{{"op":"revoke_share","thread":"t-wait-rev","kind":"use_window","target":"{win_id}"}}"#),
         );
         assert_eq!(revoked, r#"{"reply":"ok"}"#);
         let reply = agent.message();
+        let elapsed = start.elapsed();
         assert!(
             reply.contains(r#""code":"not_shared""#),
-            "revoke_share must immediately cancel unowned input_wait (capture={want_capture}): {reply}"
+            "revoke_share must cancel unowned input_wait (capture={want_capture}): {reply}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "revoke_share must cancel unowned input_wait immediately, took {elapsed:?}"
         );
     }
+
+    // 3. Switching away from the window's workspace while an `input_wait(capture: false)`
+    //    is pending cancels immediately (< 1s) with `not_visible`.
+    human_press_on_agent(&compositor);
+    let grant = ask_reply(
+        &mut shell_control,
+        &format!(
+            r#"{{"op":"grant_share","thread":"t-wait-ws","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#
+        ),
+    );
+    assert_eq!(grant, r#"{"reply":"ok"}"#);
+    agent.send(&format!(
+        r#"{{"op":"input_wait","thread":"t-wait-ws","id":"{win_id}","wait_ms":5000,"capture":false}}"#
+    ));
+    std::thread::sleep(Duration::from_millis(40));
+    let start = Instant::now();
+    compositor.with(|state| state.show_workspace(2));
+    let reply = agent.message();
+    let elapsed = start.elapsed();
+    assert!(
+        reply.contains(r#""code":"not_visible""#),
+        "workspace switch must cancel pending input_wait with not_visible: {reply}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "workspace switch must cancel pending input_wait immediately, took {elapsed:?}"
+    );
 }

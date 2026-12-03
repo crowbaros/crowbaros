@@ -2692,7 +2692,7 @@ impl AgentSurface {
             let clear_once_click = clear_once_action.clone();
             let clear_once_enter = clear_once_action;
             let clear_once_control = if use_mode {
-                "share-use-off".to_string()
+                "share-use-popover-once-off".to_string()
             } else {
                 "share-window-off".to_string()
             };

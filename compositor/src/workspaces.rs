@@ -49,6 +49,7 @@ impl State {
     /// is under it, and every output is drawn again.
     fn workspace_changed(&mut self) {
         self.note_workspaces_changed();
+        self.agent_input_workspace_changed();
         if let Some(focus) = self.seat.desktop_keyboard_focus {
             let root = self.root_of(focus);
             let hidden = self

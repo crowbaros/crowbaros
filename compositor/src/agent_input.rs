@@ -764,6 +764,24 @@ impl State {
         self.cancel_pending_input_waits(|_| true, "locked", "the desktop is locked");
     }
 
+    /// Cancels pending Agent waits whose target window is no longer visible on
+    /// the current workspace (until off-screen workspaces land in #532).
+    pub(crate) fn agent_input_workspace_changed(&mut self) {
+        let hidden_waits: Vec<u64> = self
+            .agent_input
+            .pending_waits
+            .iter()
+            .filter_map(|(&id, p)| (!self.is_window_visibly_on_screen(p.surface)).then_some(id))
+            .collect();
+        for id in hidden_waits {
+            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
+                self.event_loop.cancel_timer(pending.timer);
+                let reply = error_reply_with_code("not_visible", "window is not visible on the current workspace");
+                self.finish_agent_async_reply(pending.conn_id, &reply);
+            }
+        }
+    }
+
     /// Tears down all Agent pointer/keyboard/clipboard state when Lever disconnects.
     pub(crate) fn agent_input_disconnected(&mut self, conn_id: u64) {
         let wait_ids: Vec<u64> = self
@@ -1304,6 +1322,9 @@ impl State {
     ) -> String {
         if self.locked() {
             return error_reply_with_code("locked", "the desktop is locked");
+        }
+        if !self.is_window_visibly_on_screen(surface) {
+            return error_reply_with_code("not_visible", "window is not visible on the current workspace");
         }
         let disp = self
             .output_of_window(surface)
