@@ -64,8 +64,20 @@ The helper built into CrowbarOS, at the person's side. It is one Agent, however 
 _Avoid_: Assistant, copilot, bot
 
 **Thread**:
-One piece of work between the person and the Agent: its messages, the Agent's acts, and how they ended. It has a harness, a Model, and a machine, and it goes on whether or not anyone is watching.
+One piece of work between the person and the Agent: its messages, the Agent's acts, and how they ended. It has a harness, a Model, and a machine, and it goes on whether or not anyone is watching. Its processes, its windows, and its copies are known to the OS as its own.
 _Avoid_: Conversation, chat, session
+
+**Action**:
+A named act the OS or an app offers, with typed arguments and a typed answer: change a setting, install software, save a file. The person's interface and the Agent call the same one.
+_Avoid_: API, endpoint, tool call
+
+**Copy**:
+A writable copy of a project, or of the whole system, that belongs to one thread, where the Agent tries a change and can throw it away. In a copy of the system the Agent acts as root with no ask.
+_Avoid_: Sandbox, container, scratch space
+
+**Wait**:
+A thread's standing by for something that happens on the machine: a window opens, a process ends, a service fails, a file changes, or a time comes. It ends a pause in a turn, or starts the thread's next one.
+_Avoid_: Trigger, hook, subscription
 
 **Subagent**:
 A helper that a thread's harness starts for part of the thread's work. It belongs to the thread, and the person reaches it through the thread.
@@ -128,7 +140,7 @@ What an app says of the controls in one of its windows: each control's name, rol
 _Avoid_: Accessibility tree, UI tree, semantic tree, intent graph
 
 **Agent's workspace**:
-A workspace that belongs to one thread, where the windows that thread opens live. The Agent sees and works in it without a share, and the person can go there, watch, and work in it too. A window the thread opened stays the thread's to use wherever the person moves it.
+A workspace that belongs to one thread, where the windows that thread opens live. The Agent sees and works in it without a share, and the person can go there, watch, and work in it too. It needs no display, and has a size of its own. A window the thread opened stays the thread's to use wherever the person moves it.
 _Avoid_: Sandbox, virtual desktop
 
 **Agent's pointer**:
@@ -163,7 +175,7 @@ A harness's own question to the person before an act, by the rules of the thread
 _Avoid_: Approval, permission prompt
 
 **Ask**:
-The Agent's request for a yes to an act CrowbarOS guards, an act as root first among them, shown by the compositor over the Agent's surface with the exact act it will carry out. The act waits, through a restart if need be, until the person answers. One yes answers one ask. An ask never brings the surface up; the mark shows that one is waiting.
+The Agent's request for a yes to an act CrowbarOS guards, an act as root on the real system first among them, shown by the compositor over the Agent's surface with the exact act it will carry out. The act waits, through a restart if need be, until the person answers. One yes answers one ask. An ask never brings the surface up; the mark shows that one is waiting.
 _Avoid_: Prompt, approval, confirmation dialog
 
 **Yes**:
