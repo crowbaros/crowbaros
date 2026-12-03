@@ -641,22 +641,6 @@ impl State {
         }
     }
 
-    /// Whether the person is currently holding down a non-Super key or pointer
-    /// button in an app window belonging to `pkey`.
-    pub(crate) fn human_holds_input_on_process(&self, pkey: crate::agent_input::ProcessKey) -> bool {
-        let has_button = !self.seat.buttons.is_empty()
-            && self
-                .seat
-                .pointer_focus
-                .is_some_and(|(s, _)| self.app_surface_process_key(s) == Some(pkey));
-        let has_key = self.seat.keys.iter().any(|k| !SUPER.contains(k))
-            && self
-                .seat
-                .keyboard_focus
-                .is_some_and(|s| self.app_surface_process_key(s) == Some(pkey));
-        has_button || has_key
-    }
-
     /// The button held while the pointer is on a window's tree, as when its
     /// client asks to move or resize it.
     pub(crate) fn button_held_on(&self, window: SurfaceId) -> Option<u32> {

@@ -485,13 +485,7 @@ const STOPPED_BEFORE_SEND: &str = "The Agent was stopped before this message was
 /// Tells the controller a queued send never reached Lever, so the composer
 /// stops waiting and the person can send it again.
 fn not_sent(tx: &crate::events::Sender, message: &str) {
-    let _ = tx.send(crate::events::Event::ShareGrantFailed {
-        thread: None,
-        request: None,
-        kind: None,
-        target: None,
-        message: message.to_string(),
-    });
+    let _ = tx.send(crate::events::Event::SendNotSent(message.to_string()));
 }
 
 /// Executes one shell-level (non-drawer-view) effect. Returns `true` when

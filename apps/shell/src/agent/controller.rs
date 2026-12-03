@@ -293,6 +293,11 @@ pub enum AgentIntent {
         target: Option<String>,
         message: String,
     },
+    /// A send the share worker held back from Lever, because the person
+    /// stopped the Agent's hands or Fulcrum would not give them back.
+    SendNotSent {
+        message: String,
+    },
 }
 
 /// Declarative side effects returned by [`AgentController`] for the shell
@@ -1188,28 +1193,7 @@ impl AgentController {
                     self.release_failed_share_card(&key, req_id, is_allowance, should_cleanup, &mut effects);
                 }
             } else {
-                if let Some(pending) = self.pending_new_thread_shares.take() {
-                    effects.push(AgentEffect::RevokeShare {
-                        thread: pending.pending_key,
-                        kind: None,
-                        target: None,
-                        token: None,
-                    });
-                }
-                for (key, token) in std::mem::take(&mut self.pending_once_sends) {
-                    if token.is_some()
-                        || (!self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
-                            && !self.is_composer_allowance_pending(&key)
-                            && !self.has_allowance_holder(&key))
-                    {
-                        effects.push(AgentEffect::RevokeShare {
-                            thread: key.thread,
-                            kind: Some(key.kind),
-                            target: key.target,
-                            token,
-                        });
-                    }
-                }
+                self.revoke_unsent_shares(&mut effects);
             }
         }
 
@@ -1643,6 +1627,14 @@ impl AgentController {
                 if request.is_none() {
                     self.on_agent_error();
                 }
+                if self.drawer_up {
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::SendNotSent { message } => {
+                self.revoke_unsent_shares(&mut effects);
+                self.state.share_grant_failed(None, message);
                 if self.drawer_up {
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
@@ -3630,6 +3622,33 @@ impl AgentController {
                 thread,
                 turn: self.state.current_turn(),
             }));
+        }
+    }
+
+    /// Revokes the grants staged for a send Lever never took: a new thread's
+    /// pending shares and the one-shot grants of an existing thread's send.
+    fn revoke_unsent_shares(&mut self, effects: &mut Vec<AgentEffect>) {
+        if let Some(pending) = self.pending_new_thread_shares.take() {
+            effects.push(AgentEffect::RevokeShare {
+                thread: pending.pending_key,
+                kind: None,
+                target: None,
+                token: None,
+            });
+        }
+        for (key, token) in std::mem::take(&mut self.pending_once_sends) {
+            if token.is_some()
+                || (!self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
+                    && !self.is_composer_allowance_pending(&key)
+                    && !self.has_allowance_holder(&key))
+            {
+                effects.push(AgentEffect::RevokeShare {
+                    thread: key.thread,
+                    kind: Some(key.kind),
+                    target: key.target,
+                    token,
+                });
+            }
         }
     }
 

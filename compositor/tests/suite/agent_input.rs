@@ -3252,6 +3252,24 @@ fn a_release_holds_only_where_its_press_went_however_long_it_was_held() {
         "a release after the hold expired must not hold the Agent again: {reply}"
     );
 
+    // A key held down since it was pressed in the Agent's drawer does not hold
+    // the window that has the keyboard now.
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 28, true, 13));
+    assert_eq!(
+        ask_reply(&mut shell_control, &format!(r#"{{"op":"focus_window","id":"{id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    let held_elsewhere = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"d"}}"#));
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 28, false, 14));
+    assert!(
+        held_elsewhere.contains(r#""reply":"input_done""#),
+        "a key pressed in the drawer must not hold the window focused after it: {held_elsewhere}"
+    );
+
     // A key the person holds down longer than the quiet period, with no Agent
     // op looking meanwhile, still holds the Agent for a quiet period after it
     // is let go.

@@ -847,7 +847,9 @@ impl State {
     /// or an unexpired quiet period.
     pub(crate) fn is_process_held_by_human(&mut self, pkey: ProcessKey) -> bool {
         let now = Instant::now();
-        if self.human_holds_input_on_process(pkey) {
+        // A key or button the person still holds down in this process, by
+        // where its press went, not where focus is now.
+        if self.agent_input.human_presses.values().any(|held| *held == pkey) {
             let deadline = now + self.agent_input.human_hold_duration;
             self.agent_input.human_holds.insert(pkey, deadline);
             return true;

@@ -801,7 +801,14 @@ def run_agent_input_checks(ev, qmp):
         rect = next((w.get("rect") for w in snap.get("windows", []) if w.get("id") == shared_addr), None) or {}
         clicked = bool(rect)
         if clicked:
-            qmp.pointer((rect["x"] + rect["width"] // 2) / 1280, (rect["y"] + rect["height"] // 2) / 960)
+            # The tablet spans every display together, and a second one is plugged in.
+            displays = snap.get("displays") or [{"x": 0, "y": 0, "width": 1280, "height": 960}]
+            left = min(d["x"] for d in displays)
+            top = min(d["y"] for d in displays)
+            span_w = max(d["x"] + d["width"] for d in displays) - left
+            span_h = max(d["y"] + d["height"] for d in displays) - top
+            qmp.pointer((rect["x"] + rect["width"] // 2 - left) / span_w,
+                        (rect["y"] + rect["height"] // 2 - top) / span_h)
             qmp.click()
         clicked_reply = ask_agent_driver({
             "op": "input_key",
@@ -811,8 +818,10 @@ def run_agent_input_checks(ev, qmp):
             "wait_ms": 50,
             "capture": False,
         })
+        shared_after_click_hold = ev.run("cat /tmp/agent-shared.out")
         ev.check("a person's click in the shared window holds Agent input with stepped_in",
-                 clicked and clicked_reply.get("reply") == "error" and clicked_reply.get("code") == "stepped_in",
+                 clicked and clicked_reply.get("reply") == "error" and clicked_reply.get("code") == "stepped_in"
+                 and shared_after_click_hold.count("button 272 pressed") > shared_after_hold.count("button 272 pressed"),
                  json.dumps({"rect": rect, "reply": clicked_reply}))
         time.sleep(2.4)
         after_click_reply = ask_agent_driver({

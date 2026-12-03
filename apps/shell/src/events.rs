@@ -54,6 +54,9 @@ pub enum Event {
     ShareTake(crate::compositor::ShareTake),
     /// The brief take highlight on the bar mark finished.
     ShareTakeHighlightEnded(u64),
+    /// A send never reached Lever: a Stop came first, or Fulcrum would not
+    /// give the Agent's hands back.
+    SendNotSent(String),
     /// A Fulcrum share grant failed while answering a Share card or sending a message.
     ShareGrantFailed {
         thread: Option<String>,

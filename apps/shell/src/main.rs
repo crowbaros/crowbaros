@@ -182,6 +182,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::SendNotSent(message) => {
+                let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::SendNotSent { message }));
+                if drawer::apply_effects_from_app(model, effects, cx) {
+                    refresh = true;
+                }
+            }
             Event::ShareGrantFailed {
                 thread,
                 request,

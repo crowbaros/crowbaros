@@ -3090,3 +3090,117 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
     assert!(ctrl.state().hands_stopped);
     assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
 }
+
+#[test]
+fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grants() {
+    use super::controller::{ShareScope, VisualShareTarget};
+    use crate::compositor::{Client, Snapshot, Workspace};
+
+    let editor = Client {
+        address: "0x2".into(),
+        class: "com.crowbaros.Editor".into(),
+        title: "notes.md".into(),
+        workspace: Workspace { id: 1 },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+    };
+    let editor_again = editor.clone();
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor.clone()],
+            active: editor,
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Once,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("click in editor".into()));
+    let send_effects = ctrl.handle_intent(AgentIntent::Enter);
+    let pending_key = send_effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SendWithShare { grants, .. } => Some(grants[0].thread.clone()),
+            _ => None,
+        })
+        .expect("a new thread with a once use share sends through the share worker");
+    assert!(ctrl.state().sending);
+
+    // A Stop reached the share worker first, so the send never went to Lever.
+    let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
+    });
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare { thread, kind: None, .. } if *thread == pending_key
+        )),
+        "the unsent new thread's pending grants must be revoked: {effects:?}"
+    );
+    assert!(
+        !ctrl.state().sending,
+        "the composer must stop waiting for a send that never left"
+    );
+    assert!(ctrl.state().error.as_deref().is_some_and(|e| e.contains("stopped")));
+    assert!(ctrl.state().can_send(), "the person can send the message again");
+
+    // On a thread that already exists, the unsent message's one-shot use grant
+    // is revoked by its token, so it cannot outlive the send it was made for.
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-1".into(),
+        title: "Edit notes".into(),
+        working: false,
+        cwd: "/home/crowbar".into(),
+        turns: Vec::new(),
+        model: None,
+        effort: None,
+        mode: None,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor_again.clone()],
+            active: editor_again,
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Once,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("type in editor".into()));
+    let send_effects = ctrl.handle_intent(AgentIntent::Enter);
+    let token = send_effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SendWithShare { grants, .. } if grants[0].thread == "t-1" => grants[0].token.clone(),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("an existing thread's once use share is granted by token: {send_effects:?}"));
+    let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        message: "Could not give the Agent its hands back: timed out".into(),
+    });
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare { thread, token: Some(t), .. } if thread == "t-1" && *t == token
+        )),
+        "the unsent one-shot grant must be revoked by its token: {effects:?}"
+    );
+    assert!(!ctrl.state().sending);
+}
