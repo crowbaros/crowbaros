@@ -140,8 +140,16 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     m.agent.handle_intent(AgentIntent::SharesState {
                         allowances: shares.allowances,
                         active_uses: shares.active_uses,
+                        stopped: shares.stopped,
                     })
                 });
+                if drawer::apply_effects_from_app(model, effects, cx) {
+                    refresh = true;
+                }
+            }
+            Event::StopAgent => {
+                log::info!("SHELL agent-stop source=compositor");
+                let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::StopAllFromCompositor));
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }
@@ -349,7 +357,7 @@ fn main() -> anyhow::Result<()> {
     let watcher_compositor = compositor.clone();
     std::thread::spawn(move || {
         if let Ok(shares) = watcher_compositor.list_shares()
-            && (!shares.allowances.is_empty() || !shares.active_uses.is_empty())
+            && (!shares.allowances.is_empty() || !shares.active_uses.is_empty() || shares.stopped)
         {
             let _ = watcher.send(Event::SharesChanged(shares));
         }

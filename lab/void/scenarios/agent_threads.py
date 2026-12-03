@@ -14,10 +14,8 @@ import guest
 void_base = guest.void_base
 
 
-def _default_stub_script(tmp, home):
-    return {
-        'models': ['stub-1', 'spare-1'],
-        'rules': [
+def _default_stub_script(tmp, home, foot_id=None):
+    rules = [
             {
                 'match': 'show-markdown',
                 'reply': (
@@ -194,7 +192,76 @@ def _default_stub_script(tmp, home):
                 },
                 'after_tool': 'TOOL_MADE_PROJECT={tool_output}',
             },
-        ],
+    ]
+    if foot_id:
+        rules.extend([
+            {
+                'match': 'foot-use-type',
+                'tool_call': {
+                    'name': 'crowbar_type',
+                    'arguments': {
+                        'id': foot_id,
+                        'text': f'echo FOOT_USE_OK > {tmp}/foot-use-marker\n',
+                        'capture': False,
+                    },
+                },
+                'after_tool': 'FOOT_TYPED={tool_output}',
+            },
+            {
+                'match': 'foot-step-in',
+                'hold_until': f'{tmp}/foot-step-in-release',
+                'tool_call': {
+                    'name': 'crowbar_type',
+                    'arguments': {
+                        'id': foot_id,
+                        'text': f'echo STEP_IN_SHOULD_NOT_RUN > {tmp}/foot-step-in-marker\n',
+                        'capture': False,
+                    },
+                },
+                'after_tool': 'STEPPED_IN_TOOL_ERROR={tool_output}',
+            },
+            {
+                'match': 'foot-global-stop-mark',
+                'hold_until': f'{tmp}/foot-stop-mark-hold',
+                'tool_call': {
+                    'name': 'crowbar_type',
+                    'arguments': {
+                        'id': foot_id,
+                        'text': f'echo MARK_STOP_SHOULD_NOT_RUN > {tmp}/foot-stop-mark-marker\n',
+                        'capture': False,
+                    },
+                },
+                'after_tool': 'Should not finish after mark stop',
+            },
+            {
+                'match': 'foot-after-stop',
+                'tool_call': {
+                    'name': 'crowbar_type',
+                    'arguments': {
+                        'id': foot_id,
+                        'text': f'echo FOOT_AFTER_STOP_OK > {tmp}/foot-after-stop-marker\n',
+                        'capture': False,
+                    },
+                },
+                'after_tool': 'FOOT_AFTER_STOP={tool_output}',
+            },
+            {
+                'match': 'foot-global-stop-key',
+                'hold_until': f'{tmp}/foot-stop-key-hold',
+                'tool_call': {
+                    'name': 'crowbar_type',
+                    'arguments': {
+                        'id': foot_id,
+                        'text': f'echo KEY_STOP_SHOULD_NOT_RUN > {tmp}/foot-stop-key-marker\n',
+                        'capture': False,
+                    },
+                },
+                'after_tool': 'Should not finish after key stop',
+            },
+        ])
+    return {
+        'models': ['stub-1', 'spare-1'],
+        'rules': rules,
         'default_reply': 'Stub ({model}): {prompt}',
     }
 
@@ -216,10 +283,14 @@ class StubModelSession:
         s = self.session
         try:
             s.run(f'rm -rf {self.tmp} && mkdir -p {self.tmp}')
-            stub_script = _default_stub_script(self.tmp, self.home)
             # Put unique secrets in the terminal window and live clipboard to
             # prove neither crosses into desktop context or reaches the Model.
             self.foot = next((c for c in s.snapshot()['clients'] if c['class'] == 'foot'), None)
+            stub_script = _default_stub_script(
+                self.tmp,
+                self.home,
+                foot_id=self.foot['address'] if self.foot is not None else None,
+            )
             if self.foot is not None:
                 s.click_v1(680, 935)
                 s.wait('foot focused for window secret',
@@ -1944,6 +2015,142 @@ def _unreachable_and_no_model(stub):
     s.wait('drawer closed after unreachable Model checks', lambda: not s.agent_view()['drawer_up'])
 
 
+def _foot_use_step_in_and_stop(stub):
+    """8b. Real foot window use, person step-in hold, and global stop (mark Stop + Super+Escape)."""
+    s = stub.session
+    if stub.foot is None:
+        s.check('foot window is present for real-terminal use check', False, 'no foot window in snapshot')
+        return
+    foot_addr = stub.foot['address']
+    s.key('meta_l', 'spc')
+    s.wait('drawer opens for foot use check', lambda: s.agent_view()['drawer_up'])
+    s.key('ctrl', 'n')
+    s.wait('new thread opens for foot use check', lambda: not s.agent_view()['state']['list_view'])
+
+    # 1. Ask the Agent to type into real foot; grant a thread use_window allowance via the inline card.
+    s.type('please foot-use-type')
+    s.key('ret')
+    share_req = s.wait(
+        'inline use_window share request appears for foot',
+        lambda: (v := s.agent_view()) and v['state'].get('turns') and next(
+            (r for r in v['state']['turns'][-1].get('share_requests', [])
+             if r.get('state') == 'waiting' and r.get('kind') == 'use_window'),
+            None,
+        ),
+        timeout=45,
+    )
+    stub.click_control(f"share-answer:{share_req['request']}:allowance")
+    used = s.wait(
+        'foot use turn finishes after granting use_window allowance',
+        lambda: (v := s.agent_view()) and v['state'].get('turns')
+        and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
+        timeout=45,
+    )
+    thread_id = used['state']['thread']
+    marker = s.wait(
+        'command typed by Agent ran inside real foot',
+        lambda: 'FOOT_USE_OK' in s.guest.ssh(f'cat {stub.tmp}/foot-use-marker 2>/dev/null', check=False).stdout,
+        timeout=15,
+    )
+    s.check('Agent types and executes a command in real foot once use_window is shared', bool(marker))
+
+    # 2. Person steps in on real foot while a turn is about to type there -> Lever returns the
+    #    stepped_in tool error telling the Agent to look again, without queueing or running the op.
+    s.run(f'rm -f {stub.tmp}/foot-step-in-release {stub.tmp}/foot-step-in-marker')
+    s.type('please foot-step-in')
+    s.key('ret')
+    s.wait('foot-step-in turn starts working', lambda: s.agent_view()['state']['mark'] in ('working', 'using'))
+    # Put the drawer away and click/type directly into real foot as the person.
+    s.key('meta_l', 'spc')
+    s.wait('drawer closes before stepping in on foot', lambda: not s.agent_view()['drawer_up'])
+    s.click_v1(680, 935)
+    s.wait('foot focused for person step-in', lambda: s.snapshot()['active']['address'] == foot_addr)
+    s.type('# person')
+    s.run(f'touch {stub.tmp}/foot-step-in-release')
+    stepped = s.wait(
+        'foot-step-in turn finishes with stepped_in tool error',
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= 2
+        and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
+        timeout=45,
+    )
+    stepped_answer = stepped['state']['turns'][-1].get('answer', '').lower()
+    marker_absent = not s.guest.ssh(f'test -f {stub.tmp}/foot-step-in-marker && echo YES', check=False).stdout.strip()
+    s.check(
+        'stepping in on real foot refuses Agent input and surfaces stepped-in guidance to look again',
+        'stepped in' in stepped_answer and 'look again' in stepped_answer and marker_absent,
+        stepped_answer,
+    )
+    # Clear the line the person typed in foot and let the 2-second quiet period expire.
+    s.key('ctrl', 'u')
+    time.sleep(2.4)
+
+    # 3. Clicking the Stop control on the bar mark interrupts the working turn, preserves the
+    #    foot use_window allowance, and the next message continues without re-sharing.
+    s.key('meta_l', 'spc')
+    s.wait('drawer opens for mark Stop check', lambda: s.agent_view()['drawer_up'])
+    s.run(f'rm -f {stub.tmp}/foot-stop-mark-hold {stub.tmp}/foot-stop-mark-marker {stub.tmp}/foot-after-stop-marker')
+    s.type('please foot-global-stop-mark')
+    s.key('ret')
+    mark_stop = s.wait(
+        'bar mark exposes mark_stop control while working',
+        lambda: (v := s.agent_view()) and v['state']['mark'] in ('working', 'using') and v.get('mark_stop'),
+        timeout=30,
+    )
+    s.click_v1(mark_stop['x'] + mark_stop['w'] / 2, mark_stop['y'] + mark_stop['h'] / 2)
+    stopped_view = s.wait(
+        'clicking Stop on the bar mark interrupts the working turn',
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= 3
+        and v['state']['turns'][-1]['state']['kind'] == 'stopped' and v,
+        timeout=30,
+    )
+    s.run(f'touch {stub.tmp}/foot-stop-mark-hold')
+    has_foot_allowance = any(
+        a.get('thread') == thread_id and a.get('kind') == 'use_window' and a.get('target') == foot_addr
+        for a in stopped_view['state'].get('active_allowances', [])
+    )
+    s.check('clicking Stop on the bar mark halts the turn while preserving the foot use_window allowance',
+            has_foot_allowance, json.dumps(stopped_view['state'].get('active_allowances', [])))
+
+    # Sending the next message clears global stop automatically and types into foot without re-sharing.
+    s.type('please foot-after-stop')
+    s.key('ret')
+    s.wait(
+        'next message after mark Stop finishes using preserved allowance',
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= 4
+        and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
+        timeout=45,
+    )
+    after_stop_marker = s.wait(
+        'Agent types into foot after Stop without re-sharing',
+        lambda: 'FOOT_AFTER_STOP_OK' in s.guest.ssh(f'cat {stub.tmp}/foot-after-stop-marker 2>/dev/null', check=False).stdout,
+        timeout=15,
+    )
+    s.check('next message after global Stop continues in foot without re-sharing', bool(after_stop_marker))
+
+    # 4. Pressing Super+Escape also halts an active turn everywhere while preserving allowances.
+    s.run(f'rm -f {stub.tmp}/foot-stop-key-hold {stub.tmp}/foot-stop-key-marker')
+    s.type('please foot-global-stop-key')
+    s.key('ret')
+    s.wait('foot-global-stop-key turn starts working', lambda: s.agent_view()['state']['mark'] in ('working', 'using'))
+    s.key('meta_l', 'esc')
+    key_stopped = s.wait(
+        'Super+Escape interrupts the working turn',
+        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= 5
+        and v['state']['turns'][-1]['state']['kind'] == 'stopped' and v,
+        timeout=30,
+    )
+    s.run(f'touch {stub.tmp}/foot-stop-key-hold')
+    still_shared = any(
+        a.get('thread') == thread_id and a.get('kind') == 'use_window' and a.get('target') == foot_addr
+        for a in key_stopped['state'].get('active_allowances', [])
+    )
+    s.check('Super+Escape halts the active turn and preserves the foot use_window allowance',
+            still_shared, json.dumps(key_stopped['state'].get('active_allowances', [])))
+
+    s.key('meta_l', 'spc')
+    s.wait('drawer closes after foot use and stop checks', lambda: not s.agent_view()['drawer_up'])
+
+
 def agent_drawer_thread(session):
     """End-to-end drawer thread suite on Lever + OpenCode against the local stub Model."""
     with StubModelSession(session) as stub:
@@ -1956,5 +2163,6 @@ def agent_drawer_thread(session):
         _subagents(stub)
         _hand_started_session(stub)
         _make_project(stub)
+        _foot_use_step_in_and_stop(stub)
         _restart_recovery(stub)
         _unreachable_and_no_model(stub)

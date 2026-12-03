@@ -242,6 +242,11 @@ pub enum AgentIntent {
     SelectProvider(String),
     Dismiss,
     StopTurn,
+    /// Person clicked the stop control on the Agent mark (bar or fullscreen overlay).
+    StopAllFromMark,
+    /// Fulcrum reported the global stop key binding (`Super+Escape`), which already
+    /// halted Fulcrum's Agent input; Lever still needs `stop-all`.
+    StopAllFromCompositor,
     AnswerRequest {
         request: String,
         answer: String,
@@ -265,10 +270,11 @@ pub enum AgentIntent {
     /// Fulcrum reported the current set of live thread Allowances.
     #[cfg(any(test, feature = "gallery"))]
     SharesChanged(Vec<ShareAllowance>),
-    /// Fulcrum reported both live thread Allowances and active window uses atomically.
+    /// Fulcrum reported live thread Allowances, active window uses, and global stop state atomically.
     SharesState {
         allowances: Vec<ShareAllowance>,
         active_uses: Vec<ActiveWindowUse>,
+        stopped: bool,
     },
     /// Live `share_take` highlight turned on or off for the bar mark.
     ShareTakeHighlight(bool),
@@ -316,6 +322,19 @@ pub enum AgentEffect {
     SendWithShare {
         grants: Vec<ShareGrant>,
         command: AgentCommand,
+    },
+    /// Clears Fulcrum's global stop hold FIRST (plus any staged `grants`) and then
+    /// dispatches `command` to Lever on the serialized share worker so the person's
+    /// next message carries on without re-sharing.
+    ResumeAndSend {
+        grants: Vec<ShareGrant>,
+        command: AgentCommand,
+    },
+    /// Stops all Agent input in Fulcrum (when `notify_fulcrum` is true) and
+    /// interrupts every active turn in Lever (`stop-all`) on the serialized share
+    /// worker without revoking active shares or allowances.
+    StopAgentHands {
+        notify_fulcrum: bool,
     },
     /// Optionally grants a Share in Fulcrum FIRST and then answers Lever's paused Share card.
     AnswerShareWithGrant {
@@ -1459,6 +1478,12 @@ impl AgentController {
             AgentIntent::StopTurn => {
                 self.stop_turn(&mut effects);
             }
+            AgentIntent::StopAllFromMark => {
+                self.stop_all_hands(true, &mut effects);
+            }
+            AgentIntent::StopAllFromCompositor => {
+                self.stop_all_hands(false, &mut effects);
+            }
             AgentIntent::AnswerRequest { request, answer } => {
                 self.answer_request(request, answer, &mut effects);
             }
@@ -1474,13 +1499,15 @@ impl AgentController {
             #[cfg(any(test, feature = "gallery"))]
             AgentIntent::SharesChanged(allowances) => {
                 let active_uses = self.state.active_uses.clone();
-                self.apply_shares_state(allowances, active_uses, &mut effects);
+                let stopped = self.state.hands_stopped;
+                self.apply_shares_state(allowances, active_uses, stopped, &mut effects);
             }
             AgentIntent::SharesState {
                 allowances,
                 active_uses,
+                stopped,
             } => {
-                self.apply_shares_state(allowances, active_uses, &mut effects);
+                self.apply_shares_state(allowances, active_uses, stopped, &mut effects);
             }
             AgentIntent::ShareTakeHighlight(highlight) => {
                 if self.state.set_take_highlight(highlight) {
@@ -1674,6 +1701,7 @@ impl AgentController {
         &mut self,
         allowances: Vec<ShareAllowance>,
         active_uses: Vec<ActiveWindowUse>,
+        stopped: bool,
         effects: &mut Vec<AgentEffect>,
     ) {
         // Only clear pending allowances that Fulcrum has actually confirmed
@@ -1771,7 +1799,7 @@ impl AgentController {
             !holders.is_empty()
         });
         let prev_mark = self.state.mark;
-        let changed = self.state.set_shares_state(allowances, active_uses) || confirmed_pending;
+        let changed = self.state.set_shares_state(allowances, active_uses, stopped) || confirmed_pending;
         let mark_changed = self.state.mark != prev_mark;
         if mark_changed {
             effects.push(AgentEffect::LogMarkChange {
@@ -3392,7 +3420,15 @@ impl AgentController {
             effort,
             shares,
         };
-        if route_via_share_worker {
+        if self.state.hands_stopped {
+            // Leave `hands_stopped` set until Fulcrum confirms `stopped: false`
+            // via `shares_changed`, so a transient `resume_agent` failure is
+            // retried automatically on the next message.
+            effects.push(AgentEffect::ResumeAndSend {
+                grants: grants_before_send,
+                command: cmd,
+            });
+        } else if route_via_share_worker {
             effects.push(AgentEffect::SendWithShare {
                 grants: grants_before_send,
                 command: cmd,
@@ -3586,6 +3622,17 @@ impl AgentController {
                 turn: self.state.current_turn(),
             }));
         }
+    }
+
+    fn stop_all_hands(&mut self, notify_fulcrum: bool, effects: &mut Vec<AgentEffect>) {
+        self.state.hands_stopped = true;
+        if notify_fulcrum || self.state.configured {
+            effects.push(AgentEffect::StopAgentHands { notify_fulcrum });
+        }
+        effects.push(AgentEffect::SyncAgentView);
+        effects.push(AgentEffect::SyncMarkOverlay);
+        effects.push(AgentEffect::NotifyMarkOverlay);
+        effects.push(AgentEffect::RefreshWindows);
     }
 }
 

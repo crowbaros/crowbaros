@@ -8,6 +8,7 @@ use crowbar_probe::{
     self as probe, Client, Error, KeyEvent, LayerRequest,
     apps::{App, Role},
 };
+use fulcrum_wire::{Arg, protocol::wayland};
 
 const USAGE: &str = "\
 crowbar-probe: Wayland clients for testing a compositor. Base's image carries
@@ -18,7 +19,9 @@ by a name in XDG_RUNTIME_DIR.
 
   globals            List the globals this client is offered.
   keylog [TITLE]     Open a window and print every keyboard event it gets.
+  inputlog [TITLE]   Open a window and print every keyboard and pointer button event it gets.
   layer              Try to create a layer surface and say what happened.
+  agent-surface      Open a crowbaros-agent overlay surface and stay mapped until closed.
   guess INTERFACE... Ask for each interface by guessing its global number,
                      without being offered it. Fails if any bind is accepted.
 
@@ -42,7 +45,9 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         Some("globals") => globals(),
         Some("keylog") => keylog(args.get(1).map(String::as_str).unwrap_or("crowbar-probe keylog")),
+        Some("inputlog") => inputlog(args.get(1).map(String::as_str).unwrap_or("crowbar-probe inputlog")),
         Some("layer") => layer(),
+        Some("agent-surface") => agent_surface(),
         Some("guess") if args.len() > 1 => guess(&args[1..]),
         Some("copy") if args.len() == 2 => app(Role::Copy(args[1].clone())),
         Some("paste") if args.len() == 1 => app(Role::Paste),
@@ -74,9 +79,20 @@ fn globals() -> Result<(), Error> {
 }
 
 fn keylog(title: &str) -> Result<(), Error> {
+    log_window_input(title, false)
+}
+
+fn inputlog(title: &str) -> Result<(), Error> {
+    log_window_input(title, true)
+}
+
+fn log_window_input(title: &str, with_pointer: bool) -> Result<(), Error> {
     let start = Instant::now();
     let mut client = client()?;
     client.listen_to_keyboard()?;
+    if with_pointer {
+        client.listen_to_pointer()?;
+    }
     let _window = client.open_toplevel(title, "org.crowbaros.Probe", (480, 320), 0xff1e_6f8c)?;
     let mut out = std::io::stdout();
     writeln!(out, "{:8.3} window mapped", start.elapsed().as_secs_f64())?;
@@ -95,6 +111,18 @@ fn keylog(title: &str) -> Result<(), Error> {
                 }
             };
             writeln!(out, "{:8.3} {text}", start.elapsed().as_secs_f64())?;
+        }
+        if with_pointer {
+            for event in client.take_pointer_events()? {
+                if let ("button", [_, _, Arg::Uint(button), Arg::Uint(state)]) = (event.name, event.args.as_slice()) {
+                    let kind = if *state == wayland::wl_pointer::button_state::PRESSED {
+                        "pressed"
+                    } else {
+                        "released"
+                    };
+                    writeln!(out, "{:8.3} button {button} {kind}", start.elapsed().as_secs_f64())?;
+                }
+            }
         }
         out.flush()?;
     }
@@ -116,6 +144,32 @@ fn layer() -> Result<(), Error> {
     )?;
     println!("layer surface created, size {:?}", window.size);
     Ok(())
+}
+
+fn agent_surface() -> Result<(), Error> {
+    let mut client = client()?;
+    client.listen_to_keyboard()?;
+    let window = client.open_layer(
+        LayerRequest {
+            namespace: "crowbaros-agent",
+            layer: 3,
+            anchor: 1 | 8,
+            size: (240, 240),
+            exclusive_zone: -1,
+            keyboard: 2,
+        },
+        0xff20_4060,
+    )?;
+    let mut out = std::io::stdout();
+    writeln!(out, "agent surface mapped, size {:?}", window.size)?;
+    out.flush()?;
+    loop {
+        client.wait_for_events(std::time::Duration::from_secs(1))?;
+        if client.is_closed() {
+            return Ok(());
+        }
+        let _ = client.take_keys()?;
+    }
 }
 
 /// How far past the last global this client was told about the guesses go.

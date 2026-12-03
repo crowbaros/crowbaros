@@ -7,7 +7,7 @@ use gpui::{prelude::*, *};
 use crate::{
     agent, appearance, calendar,
     catalog::AppEntry,
-    compositor, launcher, lock, quick_settings,
+    compositor, drawer, launcher, lock, quick_settings,
     ui::{Model, asset, icon},
 };
 
@@ -200,15 +200,90 @@ pub fn render_mark_pill(mark: agent::Mark, highlight: bool, p: appearance::Palet
     }
 }
 
+/// The stop control sits beside the Agent mark whenever the Agent is actively
+/// using a window, working on a turn, or waiting on a request.
+pub fn mark_shows_stop(mark: agent::Mark) -> bool {
+    matches!(mark, agent::Mark::Using | agent::Mark::Working | agent::Mark::Waiting)
+}
+
+fn record_mark_stop_bounds(
+    agent_view: std::sync::Arc<std::sync::Mutex<agent::AgentViewSnapshot>>,
+    offset_x: f32,
+    offset_y: f32,
+    bounds: Bounds<Pixels>,
+) {
+    let round = |v: f32| (v * 10.).round() / 10.;
+    let (x, y, w, h): (f32, f32, f32, f32) = (
+        bounds.origin.x.into(),
+        bounds.origin.y.into(),
+        bounds.size.width.into(),
+        bounds.size.height.into(),
+    );
+    if let Ok(mut view) = agent_view.lock() {
+        view.mark_stop = Some(agent::ControlBounds {
+            id: "agent-mark-stop".into(),
+            x: round(offset_x + x),
+            y: round(offset_y + y),
+            w: round(w),
+            h: round(h),
+        });
+    }
+}
+
+fn render_mark_stop(
+    p: appearance::Palette,
+    track: Option<(std::sync::Arc<std::sync::Mutex<agent::AgentViewSnapshot>>, f32, f32)>,
+) -> Stateful<Div> {
+    let danger = crowbar_theme::ensure_contrast(p.danger(), p.surface, 4.5);
+    let hover_bg = drawer::mix_color(p.surface, danger, 0.16);
+    div()
+        .id("agent-mark-stop")
+        .relative()
+        .h(px(18.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .rounded(px(4.))
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(danger))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(hover_bg)))
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(danger))
+        .child(div().size(px(6.)).rounded(px(1.5)).bg(rgb(danger)))
+        .child("Stop")
+        .when_some(track, |d, (view, ox, oy)| {
+            d.child(
+                canvas(
+                    move |bounds, _, _| record_mark_stop_bounds(view.clone(), ox, oy, bounds),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+        })
+}
+
 pub struct MarkOverlay {
     pub model: Entity<Model>,
 }
 
 impl Render for MarkOverlay {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
-        let pill = render_mark_pill(m.agent.state().mark, m.agent.state().take_highlight, p);
+        let mark_state = m.agent.state().mark;
+        let show_stop = mark_shows_stop(mark_state);
+        let pill = render_mark_pill(mark_state, m.agent.state().take_highlight, p);
+        let agent_view = m.agent_view.clone();
+        let display_width = agent_view.lock().ok().map(|v| v.bar_width).unwrap_or(0.);
+        let overlay_w: f32 = window.viewport_size().width.into();
+        let offset_x = (display_width - overlay_w - 12.).max(0.);
         div()
             .size_full()
             .flex()
@@ -224,7 +299,17 @@ impl Render for MarkOverlay {
                         .bg(rgb(p.canvas))
                         .border_1()
                         .border_color(rgb(p.line))
-                        .child(mark),
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(mark)
+                        .when(show_stop, |row| {
+                            row.child(
+                                render_mark_stop(p, Some((agent_view.clone(), offset_x, 8.))).on_click(
+                                    cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx)),
+                                ),
+                            )
+                        }),
                 )
             })
     }
@@ -282,8 +367,14 @@ pub struct Bar {
 }
 
 impl Render for Bar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
+        let bar_w: f32 = window.viewport_size().width.into();
+        if bar_w > 0.
+            && let Ok(mut view) = m.agent_view.lock()
+        {
+            view.bar_width = bar_w;
+        }
         let p = m.palette();
         let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
         let active = m.snapshot.workspace;
@@ -433,7 +524,15 @@ impl Render for Bar {
                     .gap(px(4.))
                     .when_some(
                         render_mark_pill(m.agent.state().mark, m.agent.state().take_highlight, p),
-                        |d, pill| d.child(pill),
+                        |d, pill| {
+                            let show_stop = mark_shows_stop(m.agent.state().mark);
+                            let track = (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
+                            d.child(pill).when(show_stop, |d| {
+                                d.child(render_mark_stop(p, track).on_click(
+                                    cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx)),
+                                ))
+                            })
+                        },
                     )
                     .child(
                         div()
@@ -822,5 +921,16 @@ mod tests {
         assert!(super::render_mark_pill(crate::agent::Mark::Idle, true, palette).is_some());
         assert!(super::render_mark_pill(crate::agent::Mark::Using, false, palette).is_some());
         assert!(super::render_mark_pill(crate::agent::Mark::Using, true, palette).is_some());
+    }
+
+    #[test]
+    fn mark_shows_stop_control_only_while_using_working_or_waiting() {
+        use crate::agent::Mark;
+        assert!(super::mark_shows_stop(Mark::Using));
+        assert!(super::mark_shows_stop(Mark::Working));
+        assert!(super::mark_shows_stop(Mark::Waiting));
+        assert!(!super::mark_shows_stop(Mark::Looking));
+        assert!(!super::mark_shows_stop(Mark::Done));
+        assert!(!super::mark_shows_stop(Mark::Idle));
     }
 }

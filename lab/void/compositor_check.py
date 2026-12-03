@@ -18,7 +18,9 @@ guest. Everything it runs and sees goes to an evidence log in
 .lab/void-compositor-checks/<run>/.
 """
 import argparse
+import json
 import re
+import shlex
 import time
 
 import evidence
@@ -536,8 +538,303 @@ def run_checks(ev, built):
         ev.check("foot runs as the person's account", str(PERSON_UID) in foot_uid.split())
         qmp.screendump(vm.work / f"compositor-{ev.stamp}-4-foot.png", 0)
         ev.run("pkill -x foot; true")
+
+        run_agent_input_checks(ev, qmp)
     finally:
         qmp.close()
+
+
+AGENT_DRIVER = """
+import json, os, socket, struct, sys
+
+def send_frame(sock, payload):
+    sock.sendall(struct.pack(">I", len(payload)) + payload)
+
+def read_frame(f):
+    hdr = f.read(4)
+    if len(hdr) < 4:
+        raise EOFError("eof")
+    n = struct.unpack(">I", hdr)[0]
+    body = f.read(n)
+    if len(body) < n:
+        raise EOFError("short")
+    return body
+
+agent = socket.socket(socket.AF_UNIX)
+agent.connect(sys.argv[1])
+agent_f = agent.makefile("rb")
+send_frame(agent, b'{"version":1}')
+if read_frame(agent_f) != b'{"version":1}':
+    raise RuntimeError("bad handshake")
+
+ctl_path = sys.argv[2]
+if os.path.exists(ctl_path):
+    os.unlink(ctl_path)
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(ctl_path)
+os.chmod(ctl_path, 0o666)
+srv.listen(4)
+print("driver ready", flush=True)
+
+while True:
+    conn, _ = srv.accept()
+    with conn:
+        req = conn.recv(65536).strip()
+        if not req:
+            continue
+        if req == b"QUIT":
+            conn.sendall(b'{"reply":"bye"}\\n')
+            break
+        send_frame(agent, req)
+        while True:
+            msg = read_frame(agent_f)
+            parsed = json.loads(msg)
+            if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+                conn.sendall(msg + b"\\n")
+                break
+"""
+
+
+def run_agent_input_checks(ev, qmp):
+    """Drive the person's input through QEMU while Agent ops drive a shared
+    window, checking isolation, focus-without-hold, human step-in hold, and
+    Super+Escape global stop with preserved shares (ADR 0046)."""
+    vm = ev.vm
+
+    def ask_shell_control(payload):
+        out = ev.run(f"chpst -u {SHELL}:{SHELL} {guest.ask_fulcrum(CONTROL_SOCKET, payload, timeout=10)}")
+        return json.loads(out.strip())
+
+    def ask_agent_driver(payload):
+        body = payload if isinstance(payload, str) else json.dumps(payload)
+        code = (
+            "import socket, sys\n"
+            "s = socket.socket(socket.AF_UNIX)\n"
+            "s.settimeout(15)\n"
+            "s.connect('/tmp/agent-driver.sock')\n"
+            "s.sendall((sys.argv[1] + '\\n').encode())\n"
+            "print(s.makefile('rb').readline().decode().strip())\n"
+        )
+        out = ev.run(f"python3 -c {shlex.quote(code)} {shlex.quote(body)}")
+        return json.loads(out.strip())
+
+    def start_agent_driver(payload, out_path):
+        body = payload if isinstance(payload, str) else json.dumps(payload)
+        code = (
+            "import socket, sys\n"
+            "s = socket.socket(socket.AF_UNIX)\n"
+            "s.settimeout(15)\n"
+            "s.connect('/tmp/agent-driver.sock')\n"
+            "s.sendall((sys.argv[1] + '\\n').encode())\n"
+            "print(s.makefile('rb').readline().decode().strip())\n"
+        )
+        ev.run(f"rm -f {out_path}; (python3 -c {shlex.quote(code)} {shlex.quote(body)} >{out_path} 2>&1 &); true")
+
+    def finish_agent_driver(out_path, what):
+        line = wait_for(ev, what, lambda: vm.ssh(f"cat {out_path} 2>/dev/null", check=False).stdout.strip())
+        if not line:
+            raise RuntimeError(f"timed out waiting for {what}")
+        return json.loads(line)
+
+    ev.log()
+    ev.log("== Agent input, human step-in hold, and Super+Escape global stop (ADR 0046)")
+    ev.run("pkill -f '[c]rowbar-probe' || true; rm -f /tmp/agent-shared.out /tmp/agent-person.out "
+           "/tmp/agent-surface.out /tmp/agent-driver.out /tmp/agent-driver.sock")
+    try:
+        ev.run(f"cat >/tmp/agent-driver.py <<'EOF'\n{AGENT_DRIVER}\nEOF")
+        ev.run(f"({AS_APP} python3 /tmp/agent-driver.py {AGENT_SOCKET} /tmp/agent-driver.sock "
+               ">/tmp/agent-driver.out 2>&1 &); true")
+        driver_up = wait_for(ev, "the persistent Agent driver",
+                             lambda: "driver ready" in vm.ssh("cat /tmp/agent-driver.out 2>/dev/null", check=False).stdout)
+        ev.check("the persistent Agent socket connects", bool(driver_up))
+
+        ev.run(f"({AS_CLIENT} crowbar-probe inputlog agent-shared >/tmp/agent-shared.out 2>&1 &); true")
+        wait_for(ev, "shared inputlog window",
+                 lambda: "window mapped" in vm.ssh("cat /tmp/agent-shared.out 2>/dev/null", check=False).stdout)
+        ev.run(f"({AS_CLIENT} crowbar-probe inputlog person-window >/tmp/agent-person.out 2>&1 &); true")
+        wait_for(ev, "person inputlog window",
+                 lambda: "window mapped" in vm.ssh("cat /tmp/agent-person.out 2>/dev/null", check=False).stdout)
+
+        snap = ask_shell_control({"op": "snapshot"})
+        windows = snap.get("windows", [])
+        shared_win = next((c for c in windows if c.get("title") == "agent-shared"), None)
+        person_win = next((c for c in windows if c.get("title") == "person-window"), None)
+        ev.check("both probe windows appear in Fulcrum's snapshot",
+                 shared_win is not None and person_win is not None, json.dumps(windows))
+        if shared_win is None or person_win is None:
+            return
+        shared_addr = shared_win["id"]
+        person_addr = person_win["id"]
+
+        # Open a shell-owned crowbaros-agent surface, send a real QEMU key onto it
+        # so Fulcrum records genuine human verification, and grant use_window on shared_addr.
+        ev.run(f"({AS_SHELL} crowbar-probe agent-surface >/tmp/agent-surface.out 2>&1 &); true")
+        wait_for(ev, "shell agent surface",
+                 lambda: "agent surface mapped" in vm.ssh("cat /tmp/agent-surface.out 2>/dev/null", check=False).stdout)
+        ask_shell_control({"op": "focus_agent"})
+        time.sleep(0.2)
+        qmp.key("x", True)
+        qmp.key("x", False)
+        time.sleep(0.2)
+        grant = ask_shell_control({
+            "op": "grant_share",
+            "thread": "t-check",
+            "kind": "use_window",
+            "target": shared_addr,
+            "scope": "allowance",
+        })
+        ev.check("shell grants a human-verified use_window allowance on the shared window",
+                 grant.get("reply") == "ok", json.dumps(grant))
+        ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
+        time.sleep(0.2)
+
+        # 1. Focus person-window for the person while Agent clicks and runs paced typing
+        #    concurrently into agent-shared, reading what each window received.
+        ask_shell_control({"op": "focus_window", "id": person_addr})
+        time.sleep(0.2)
+        click_reply = ask_agent_driver({
+            "op": "input_click",
+            "thread": "t-check",
+            "id": shared_addr,
+            "x": 100,
+            "y": 100,
+            "wait_ms": 50,
+            "capture": False,
+        })
+        start_agent_driver({
+            "op": "input_text",
+            "thread": "t-check",
+            "id": shared_addr,
+            "text": "a" * 24,
+            "wait_ms": 50,
+            "capture": False,
+        }, "/tmp/agent-concurrent.out")
+        time.sleep(0.15)
+        # Drive person's keys into person-window through QEMU while Agent typing is in flight.
+        qmp.key("p", True)
+        qmp.key("p", False)
+        qmp.key("q", True)
+        qmp.key("q", False)
+        text_reply = finish_agent_driver("/tmp/agent-concurrent.out", "concurrent Agent input_text")
+        time.sleep(0.3)
+        shared_log = ev.run("cat /tmp/agent-shared.out")
+        person_log = ev.run("cat /tmp/agent-person.out")
+        ev.check("Agent click and concurrent paced typing reach only the shared window while person keys reach only the person's window",
+                 click_reply.get("reply") == "input_done" and text_reply.get("reply") == "input_done"
+                 and "button 272 pressed" in shared_log
+                 and shared_log.count("key 30 pressed") == 24
+                 and "key 25 pressed" not in shared_log and "key 16 pressed" not in shared_log
+                 and "key 25 pressed" in person_log and "key 16 pressed" in person_log
+                 and "key 30 pressed" not in person_log
+                 and "button 272 pressed" not in person_log)
+
+        # 2. Focusing the shared window without keys or buttons does NOT hold the Agent.
+        ask_shell_control({"op": "focus_window", "id": shared_addr})
+        time.sleep(0.2)
+        focus_only_reply = ask_agent_driver({
+            "op": "input_key",
+            "thread": "t-check",
+            "id": shared_addr,
+            "key": "f",
+            "wait_ms": 50,
+            "capture": False,
+        })
+        time.sleep(0.3)
+        shared_log = ev.run("cat /tmp/agent-shared.out")
+        ev.check("focusing the shared window without sending keys or buttons does not hold the Agent",
+                 focus_only_reply.get("reply") == "input_done" and "key 33 pressed" in shared_log,
+                 json.dumps(focus_only_reply))
+
+        # 3. Pressing a real QEMU key in the shared window while paced typing is in flight
+        #    aborts that op immediately with stepped_in, refuses subsequent ops during the hold,
+        #    and after the 2-second quiet period Agent input succeeds again without re-sharing.
+        start_agent_driver({
+            "op": "input_text",
+            "thread": "t-check",
+            "id": shared_addr,
+            "text": "b" * 40,
+            "wait_ms": 50,
+            "capture": False,
+        }, "/tmp/agent-abort.out")
+        time.sleep(0.15)
+        qmp.key("z", True)
+        qmp.key("z", False)
+        aborted_reply = finish_agent_driver("/tmp/agent-abort.out", "in-flight Agent input_text abort")
+        held_reply = ask_agent_driver({
+            "op": "input_key",
+            "thread": "t-check",
+            "id": shared_addr,
+            "key": "h",
+            "wait_ms": 50,
+            "capture": False,
+        })
+        shared_during_hold = ev.run("cat /tmp/agent-shared.out")
+        ev.check("person key in the shared window aborts in-flight paced input and refuses further ops with stepped_in",
+                 aborted_reply.get("reply") == "error" and aborted_reply.get("code") == "stepped_in"
+                 and held_reply.get("reply") == "error" and held_reply.get("code") == "stepped_in"
+                 and "key 44 pressed" in shared_during_hold
+                 and shared_during_hold.count("key 48 pressed") < 40
+                 and "key 35 pressed" not in shared_during_hold,
+                 json.dumps({"aborted": aborted_reply, "held": held_reply}))
+        time.sleep(2.4)
+        after_hold_reply = ask_agent_driver({
+            "op": "input_key",
+            "thread": "t-check",
+            "id": shared_addr,
+            "key": "h",
+            "wait_ms": 50,
+            "capture": False,
+        })
+        time.sleep(0.3)
+        shared_after_hold = ev.run("cat /tmp/agent-shared.out")
+        ev.check("after the quiet period elapses, Agent input succeeds again in the shared window",
+                 after_hold_reply.get("reply") == "input_done" and "key 35 pressed" in shared_after_hold,
+                 json.dumps(after_hold_reply))
+
+        # 4. Super+Escape through QEMU stops Agent input across every window, preserves
+        #    allowances, and shell resume_agent lets Agent input continue without re-sharing.
+        qmp.key("meta_l", True)
+        qmp.key("esc", True)
+        qmp.key("esc", False)
+        qmp.key("meta_l", False)
+        time.sleep(0.2)
+        stopped_reply = ask_agent_driver({
+            "op": "input_key",
+            "thread": "t-check",
+            "id": shared_addr,
+            "key": "j",
+            "wait_ms": 50,
+            "capture": False,
+        })
+        shares_after_stop = ask_shell_control({"op": "list_shares"})
+        has_allowance = any(
+            a.get("thread") == "t-check" and a.get("kind") == "use_window" and a.get("target") == shared_addr
+            for a in shares_after_stop.get("allowances", [])
+        )
+        shared_while_stopped = ev.run("cat /tmp/agent-shared.out")
+        ev.check("Super+Escape refuses Agent input with stopped and preserves the active use_window allowance",
+                 stopped_reply.get("reply") == "error" and stopped_reply.get("code") == "stopped"
+                 and shares_after_stop.get("stopped") is True and has_allowance
+                 and "key 36 pressed" not in shared_while_stopped,
+                 json.dumps({"stopped_reply": stopped_reply, "shares": shares_after_stop}))
+
+        resume_reply = ask_shell_control({"op": "resume_agent"})
+        resumed_key_reply = ask_agent_driver({
+            "op": "input_key",
+            "thread": "t-check",
+            "id": shared_addr,
+            "key": "j",
+            "wait_ms": 50,
+            "capture": False,
+        })
+        time.sleep(0.3)
+        shared_after_resume = ev.run("cat /tmp/agent-shared.out")
+        ev.check("resuming after Super+Escape lets Agent input continue without re-sharing",
+                 resume_reply.get("reply") == "ok" and resumed_key_reply.get("reply") == "input_done"
+                 and "key 36 pressed" in shared_after_resume,
+                 json.dumps({"resume": resume_reply, "key": resumed_key_reply}))
+    finally:
+        vm.ssh("pkill -f '[/]tmp/agent-driver.py' || true; pkill -f '[c]rowbar-probe' || true", check=False)
 
 
 if __name__ == "__main__":

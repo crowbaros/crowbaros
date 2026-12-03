@@ -103,8 +103,8 @@ impl State {
             match part.listener.accept() {
                 Ok((stream, _)) => {
                     let (uid, identity) = (part.uid, part.identity);
-                    match peer_uid(&stream) {
-                        Ok(peer) if peer == uid => {
+                    match peer_cred(&stream) {
+                        Ok((peer, pid)) if peer == uid => {
                             if let Err(over) = self.may_connect(identity) {
                                 // Dropping the stream closes it, so it waits
                                 // in no queue. The client sees its
@@ -112,11 +112,11 @@ impl State {
                                 log::warning!("refused a connection ({identity:?}): {over}");
                                 continue;
                             }
-                            self.add_client(stream, identity);
+                            self.add_client(stream, identity, pid);
                         }
                         // Dropping the stream closes it. The peer learns
                         // nothing else.
-                        Ok(peer) => log::warning!("refused a peer with the wrong user ID {peer} ({identity:?})"),
+                        Ok((peer, _)) => log::warning!("refused a peer with the wrong user ID {peer} ({identity:?})"),
                         Err(error) => {
                             log::warning!(
                                 "refused a peer whose user ID the kernel did not report ({identity:?}): {error}"
@@ -147,16 +147,17 @@ impl State {
         }
     }
 
-    fn add_client(&mut self, stream: UnixStream, identity: Identity) {
+    fn add_client(&mut self, stream: UnixStream, identity: Identity, pid: Option<u32>) {
         self.next_client += 1;
         let id = self.next_client;
-        let client = match crate::client::Client::new(id, stream, identity) {
+        let mut client = match crate::client::Client::new(id, stream, identity) {
             Ok(client) => client,
             Err(error) => {
                 log::warning!("could not add a client: {error}");
                 return;
             }
         };
+        client.pid = pid;
         if let Err(error) = self
             .event_loop
             .add(client.conn.stream().as_fd(), Token::Client(id), false)
@@ -169,7 +170,14 @@ impl State {
     }
 }
 
+/// The user ID and process ID of the process at the other end, as the kernel reports them.
+pub(crate) fn peer_cred(stream: &UnixStream) -> io::Result<(u32, Option<u32>)> {
+    let cred = rustix::net::sockopt::socket_peercred(stream)?;
+    let pid = u32::try_from(cred.pid.as_raw_nonzero().get()).ok();
+    Ok((cred.uid.as_raw(), pid))
+}
+
 /// The user ID of the process at the other end, as the kernel reports it.
 pub(crate) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    Ok(rustix::net::sockopt::socket_peercred(stream)?.uid.as_raw())
+    Ok(peer_cred(stream)?.0)
 }

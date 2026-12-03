@@ -6487,3 +6487,173 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
 
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowances() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "foot",
+            "title": "shell",
+            "width": 800,
+            "height": 600,
+            "logical_width": 800,
+            "logical_height": 600,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": png_base64
+        }),
+    );
+
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Start thread 1 with a use_window allowance on 0x1.
+    let send1 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "work in foot" }),
+        &mut log,
+    );
+    let tid1 = send1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    fulcrum.grant_use(&tid1, "0x1", "allowance");
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid1, "ses-stop-1", "ask-first");
+    let (auth, tok1) = mcp_credentials(&handle, &tid1);
+
+    // 1. When Fulcrum refuses with `stepped_in`, Lever surfaces a tool error telling
+    //    the Agent the person stepped in and to look again (and emits no share card).
+    fulcrum.force_next_input_error("stepped_in", "the person stepped in to this window");
+    let stepped = svc.handle_request(
+        90,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "type",
+            "arguments": { "id": "0x1", "text": "ls\n" }
+        }),
+        &mut log,
+    );
+    let stepped_reply = stepped.reply.expect("immediate error reply on stepped_in");
+    assert_eq!(stepped_reply["ok"], false);
+    let stepped_text = stepped_reply["text"].as_str().unwrap_or("").to_lowercase();
+    assert!(
+        stepped_text.contains("stepped in") && stepped_text.contains("look again"),
+        "stepped_in tool error must tell Agent person stepped in and to look again: {stepped_reply}"
+    );
+    assert!(
+        !stepped.broadcasts.iter().any(|b| b.message["event"] == "share-request"),
+        "stepped_in must not raise a share card"
+    );
+
+    // 2. When Fulcrum refuses with `stopped`, Lever surfaces a clear stopped tool error.
+    fulcrum.force_next_input_error("stopped", "the person stopped the Agent's hands");
+    let stopped_tool = svc.handle_request(
+        91,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "key",
+            "arguments": { "id": "0x1", "key": "Return" }
+        }),
+        &mut log,
+    );
+    let stopped_reply = stopped_tool.reply.expect("immediate error reply on stopped");
+    assert_eq!(stopped_reply["ok"], false);
+    let stopped_text = stopped_reply["text"].as_str().unwrap_or("").to_lowercase();
+    assert!(
+        stopped_text.contains("stopped"),
+        "stopped tool error must explain the person stopped the Agent's hands: {stopped_reply}"
+    );
+
+    // 3. Start a second concurrent working thread, then issue `stop-all`:
+    //    both threads' active sessions receive cancel_session, no allowance is revoked,
+    //    and once cancelled, the next message on tid1 continues using 0x1 without re-sharing.
+    let send2 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "second concurrent task" }),
+        &mut log,
+    );
+    let tid2 = send2.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid2, "ses-stop-2", "ask-first");
+
+    let stop_all = svc.handle_request(1, false, false, &json!({ "op": "stop-all" }), &mut log);
+    let stop_reply = stop_all.reply.expect("stop-all reply");
+    assert_eq!(stop_reply["reply"], "ok", "{stop_reply}");
+    let calls = handle.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == "ses-stop-1"))
+            && calls
+                .iter()
+                .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == "ses-stop-2")),
+        "stop-all must cancel every working thread's harness session, got {calls:?}"
+    );
+
+    // Finish both cancelled prompts.
+    handle.push_events([
+        HarnessEvent::PromptFinished {
+            thread_id: tid1.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Stopped,
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: tid2.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Stopped,
+        },
+    ]);
+    let _ = svc.on_harness_readable(&mut log);
+
+    assert!(
+        fulcrum.revoked_threads().is_empty(),
+        "stop-all must never revoke thread allowances: {:?}",
+        fulcrum.revoked_threads()
+    );
+
+    // Send the person's next message on tid1 without re-sharing: allowance stays intact and works.
+    let next_send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid1, "text": "carry on in foot" }),
+        &mut log,
+    );
+    assert_eq!(next_send.reply.unwrap()["reply"], "sent");
+    let (_, tok1_next) = mcp_credentials(&handle, &tid1);
+    let next_type = svc.handle_request(
+        92,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1_next,
+            "tool": "type",
+            "arguments": { "id": "0x1", "text": "pwd\n" }
+        }),
+        &mut log,
+    );
+    assert_eq!(
+        next_type.reply.unwrap()["ok"],
+        true,
+        "allowance must remain intact after stop-all so the next message carries on"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+}

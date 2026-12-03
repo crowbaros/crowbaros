@@ -65,6 +65,7 @@ mod xcursor;
 mod xdg;
 mod xdg_foreign;
 
+pub use agent_input::HUMAN_HOLD_DURATION;
 pub use output::{OUTPUT_VERSION, Output};
 pub use scene::{CAPTURE_OUTLINE_INNER, FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 pub use seat::{REPEAT, SEAT_VERSION};

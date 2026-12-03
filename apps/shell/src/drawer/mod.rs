@@ -13,8 +13,23 @@ mod style;
 
 pub use place::{DrawerPlace, Keeper as PlaceKeeper, WINDOW_APP_ID};
 
+pub(crate) fn mix_color(a: u32, b: u32, t: f32) -> u32 {
+    style::mix(a, b, t)
+}
+
 use gpui::{layer_shell::*, prelude::*, *};
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+/// Monotonic generation bumped synchronously on the UI thread whenever the
+/// person triggers a global stop (mark Stop or `Super+Escape`), so any
+/// earlier queued `SendWithShare` / `ResumeAndSend` still waiting on the share
+/// worker cannot undo the stop by calling `resume_agent` or dispatching `send`.
+static STOP_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction, fullscreen_mark_overlay_output},
@@ -160,6 +175,9 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
         view.mark_overlay = m.mark_overlay.is_some();
         view.mark_overlay_output = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
         view.state = m.agent.state().clone();
+        if !chrome::mark_shows_stop(view.state.mark) {
+            view.mark_stop = None;
+        }
         if !view.drawer_up {
             view.controls.clear();
             view.drawer_output = None;
@@ -167,6 +185,16 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
             view.list = None;
             view.draft.clear();
         }
+    }
+}
+
+/// Stops the Agent's hands across every window and interrupts every active turn
+/// when the person clicks the Stop control beside the mark.
+pub fn stop_all_from_mark(model: &Entity<Model>, cx: &mut App) {
+    log::info!("SHELL agent-mark stop=true");
+    let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::StopAllFromMark));
+    if apply_effects_from_app(model, effects, cx) {
+        cx.refresh_windows();
     }
 }
 
@@ -201,7 +229,7 @@ pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
                     "mark",
                     Layer::Overlay,
                     Anchor::TOP | Anchor::RIGHT,
-                    112.,
+                    176.,
                     28.,
                     Some(-1.),
                     Some((px(8.), px(12.), px(0.), px(0.))),
@@ -243,6 +271,13 @@ enum ShellEffect {
     SendWithShare {
         grants: Vec<agent::ShareGrant>,
         command: agent::types::AgentCommand,
+    },
+    ResumeAndSend {
+        grants: Vec<agent::ShareGrant>,
+        command: agent::types::AgentCommand,
+    },
+    StopAgentHands {
+        notify_fulcrum: bool,
     },
     AnswerShareWithGrant {
         grant: Option<agent::ShareGrant>,
@@ -309,6 +344,12 @@ fn classify_effect(effect: AgentEffect) -> RoutedEffect {
         }
         AgentEffect::SendWithShare { grants, command } => {
             RoutedEffect::Shell(Box::new(ShellEffect::SendWithShare { grants, command }))
+        }
+        AgentEffect::ResumeAndSend { grants, command } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::ResumeAndSend { grants, command }))
+        }
+        AgentEffect::StopAgentHands { notify_fulcrum } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::StopAgentHands { notify_fulcrum }))
         }
         AgentEffect::AnswerShareWithGrant {
             grant,
@@ -377,6 +418,65 @@ fn share_kind_noun(kind: &str) -> &'static str {
         "display" | "use_display" => "display",
         _ => "clipboard",
     }
+}
+
+fn apply_grants(
+    compositor: &compositor::CompositorClient,
+    tx: &crate::events::Sender,
+    grants: &[agent::ShareGrant],
+) -> bool {
+    if grants.len() == 1 {
+        let grant = &grants[0];
+        if let Err(err) = compositor.grant_share(
+            &grant.thread,
+            &grant.kind,
+            grant.target.as_deref(),
+            &grant.scope,
+            grant.token.as_deref(),
+        ) {
+            let noun = share_kind_noun(&grant.kind);
+            log::warn!("Grant share before send failed ({noun}): {err}");
+            let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                thread: Some(grant.thread.clone()),
+                request: None,
+                kind: Some(grant.kind.clone()),
+                target: grant.target.clone(),
+                message: format!("Could not share {noun}: {err}"),
+            });
+            return false;
+        }
+    } else if grants.len() > 1 {
+        let thread = grants[0].thread.clone();
+        let clipboard = grants.iter().find(|g| g.kind == "clipboard");
+        let visual = grants.iter().find(|g| matches!(g.kind.as_str(), "window" | "display"));
+        let use_grant = grants
+            .iter()
+            .find(|g| matches!(g.kind.as_str(), "use_window" | "use_display"));
+        if let Err(err) = compositor.grant_shares(
+            &thread,
+            clipboard.map(|c| c.scope.as_str()),
+            clipboard.and_then(|c| c.token.as_deref()),
+            visual.map(|v| v.kind.as_str()),
+            visual.and_then(|v| v.target.as_deref()),
+            visual.map(|v| v.scope.as_str()),
+            visual.and_then(|v| v.token.as_deref()),
+            use_grant.map(|u| u.kind.as_str()),
+            use_grant.and_then(|u| u.target.as_deref()),
+            use_grant.map(|u| u.scope.as_str()),
+            use_grant.and_then(|u| u.token.as_deref()),
+        ) {
+            log::warn!("Batch grant shares before send failed: {err}");
+            let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                thread: Some(thread),
+                request: None,
+                kind: None,
+                target: None,
+                message: format!("Could not share with this thread: {err}"),
+            });
+            return false;
+        }
+    }
+    true
 }
 
 /// Executes one shell-level (non-drawer-view) effect. Returns `true` when
@@ -451,64 +551,64 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             false
         }
         ShellEffect::SendWithShare { grants, command } => {
+            let epoch = STOP_EPOCH.load(Ordering::Acquire);
             let (compositor, agent_tx, tx) = {
                 let m = model.read(cx);
                 (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
             };
             enqueue_share_work(move || {
-                if grants.len() == 1 {
-                    let grant = &grants[0];
-                    if let Err(err) = compositor.grant_share(
-                        &grant.thread,
-                        &grant.kind,
-                        grant.target.as_deref(),
-                        &grant.scope,
-                        grant.token.as_deref(),
-                    ) {
-                        let noun = share_kind_noun(&grant.kind);
-                        log::warn!("Grant share before send failed ({noun}): {err}");
-                        let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                            thread: Some(grant.thread.clone()),
-                            request: None,
-                            kind: Some(grant.kind.clone()),
-                            target: grant.target.clone(),
-                            message: format!("Could not share {noun}: {err}"),
-                        });
-                        return;
-                    }
-                } else if grants.len() > 1 {
-                    let thread = grants[0].thread.clone();
-                    let clipboard = grants.iter().find(|g| g.kind == "clipboard");
-                    let visual = grants.iter().find(|g| matches!(g.kind.as_str(), "window" | "display"));
-                    let use_grant = grants
-                        .iter()
-                        .find(|g| matches!(g.kind.as_str(), "use_window" | "use_display"));
-                    if let Err(err) = compositor.grant_shares(
-                        &thread,
-                        clipboard.map(|c| c.scope.as_str()),
-                        clipboard.and_then(|c| c.token.as_deref()),
-                        visual.map(|v| v.kind.as_str()),
-                        visual.and_then(|v| v.target.as_deref()),
-                        visual.map(|v| v.scope.as_str()),
-                        visual.and_then(|v| v.token.as_deref()),
-                        use_grant.map(|u| u.kind.as_str()),
-                        use_grant.and_then(|u| u.target.as_deref()),
-                        use_grant.map(|u| u.scope.as_str()),
-                        use_grant.and_then(|u| u.token.as_deref()),
-                    ) {
-                        log::warn!("Batch grant shares before send failed: {err}");
-                        let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                            thread: Some(thread),
-                            request: None,
-                            kind: None,
-                            target: None,
-                            message: format!("Could not share with this thread: {err}"),
-                        });
-                        return;
-                    }
+                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
+                    return;
+                }
+                if !apply_grants(&compositor, &tx, &grants) {
+                    return;
+                }
+                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
+                    return;
                 }
                 if let Some(agent_tx) = agent_tx {
                     agent_tx.dispatch(command);
+                }
+            });
+            false
+        }
+        ShellEffect::ResumeAndSend { grants, command } => {
+            let epoch = STOP_EPOCH.load(Ordering::Acquire);
+            let (compositor, agent_tx, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
+            };
+            enqueue_share_work(move || {
+                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
+                    return;
+                }
+                if let Err(err) = compositor.resume_agent() {
+                    log::warn!("Resume agent hands before send failed: {err}");
+                }
+                if !apply_grants(&compositor, &tx, &grants) {
+                    return;
+                }
+                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
+                    return;
+                }
+                if let Some(agent_tx) = agent_tx {
+                    agent_tx.dispatch(command);
+                }
+            });
+            false
+        }
+        ShellEffect::StopAgentHands { notify_fulcrum } => {
+            STOP_EPOCH.fetch_add(1, Ordering::AcqRel);
+            let (compositor, agent_tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.agent_tx.clone())
+            };
+            enqueue_share_work(move || {
+                if notify_fulcrum && let Err(err) = compositor.stop_agent() {
+                    log::warn!("Stop agent hands failed: {err}");
+                }
+                if let Some(agent_tx) = agent_tx {
+                    agent_tx.dispatch(agent::types::AgentCommand::StopAll);
                 }
             });
             false

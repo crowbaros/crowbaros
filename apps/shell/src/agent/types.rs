@@ -1431,6 +1431,7 @@ pub enum AgentCommand {
         thread: String,
         turn: Option<u64>,
     },
+    StopAll,
     Answer {
         thread: String,
         request: String,
@@ -1484,6 +1485,14 @@ pub struct AgentViewSnapshot {
     pub popped_out: bool,
     pub mark_overlay: bool,
     pub mark_overlay_output: Option<String>,
+    /// Bounds of the stop control on the Agent mark (bar or fullscreen overlay),
+    /// in the display's logical pixels, when shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_stop: Option<ControlBounds>,
+    /// Last rendered width of the top bar (display width), used to compute
+    /// display-relative coordinates for `MarkOverlay`'s right-anchored stop button.
+    #[serde(skip)]
+    pub bar_width: f32,
     /// The list open above the message box, if one is.
     pub list: Option<ListSnapshot>,
     /// What the message box holds.

@@ -102,6 +102,9 @@ pub struct AgentState {
     /// (`shares_changed` / `list_shares` `active_uses`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_uses: Vec<ActiveWindowUse>,
+    /// True while Fulcrum's global stop hold is active (`Super+Escape` or mark stop control).
+    #[serde(default)]
+    pub hands_stopped: bool,
     /// True briefly right after Fulcrum serves a live `share_take`, highlighting the bar mark.
     #[serde(skip)]
     pub take_highlight: bool,
@@ -318,13 +321,20 @@ impl AgentState {
         !self.active_uses.is_empty()
     }
 
-    /// Atomically updates active Fulcrum allowances and active window uses from
-    /// `shares_changed` / `list_shares`.
-    pub fn set_shares_state(&mut self, allowances: Vec<ShareAllowance>, active_uses: Vec<ActiveWindowUse>) -> bool {
+    /// Atomically updates active Fulcrum allowances, active window uses, and
+    /// global stop state from `shares_changed` / `list_shares`.
+    pub fn set_shares_state(
+        &mut self,
+        allowances: Vec<ShareAllowance>,
+        active_uses: Vec<ActiveWindowUse>,
+        stopped: bool,
+    ) -> bool {
         let before_mark = self.mark;
-        let changed = self.active_allowances != allowances || self.active_uses != active_uses;
+        let changed =
+            self.active_allowances != allowances || self.active_uses != active_uses || self.hands_stopped != stopped;
         self.active_allowances = allowances;
         self.active_uses = active_uses;
+        self.hands_stopped = stopped;
         self.refresh_mark();
         changed || self.mark != before_mark
     }

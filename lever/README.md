@@ -330,7 +330,10 @@ ACP today:
   `Allow for this thread` / `Not now` for reads, or `Use once` / `Allow use` /
   `Not now` for `use_window` input tools), completing the same turn once the person
   answers via `answer-share` after the shell grants in Fulcrum (or returning a
-  clear error for `locked`, `in_use`, `not_visible`, `not_found`, or when no
+  clear error for `locked`, `in_use`, `not_visible`, `not_found`, `stepped_in` —
+  telling the Agent the person stepped in and to look again before going on —
+  `stopped` — telling the Agent the person stopped its hands across every window
+  and to wait for the next message — or when no
   surface is attached). Main-thread `desktop_context()`
   calls update Lever's per-session last-seen desktop context so the next turn
   does not repeat what the harness just read (ADR 0044); live subagent calls
@@ -1054,6 +1057,12 @@ Reply:
 ```
 
 Errors: `no-thread`, `invalid-request`.
+
+For global stop (from the mark's Stop control or `Super+Escape`, ADR 0046),
+`{"op":"stop-all"}` interrupts every thread currently working, waiting on a
+request or Share card, queued to drain, or with pending steers across the
+service, without revoking any active Fulcrum Shares or Allowances, and replies
+`{"reply":"ok","stopped":[...]}`.
 
 #### `answer`
 

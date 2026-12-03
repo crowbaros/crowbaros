@@ -45,7 +45,8 @@ const ENTER: [u32; 2] = [28, 96];
 /// Super, Shift, Ctrl, and Alt, each side: held as part of a chord, never
 /// its key.
 const MODIFIERS: [u32; 8] = [125, 126, 42, 54, 29, 97, 56, 100];
-/// The keys 1 and 9 of the top row.
+/// The keys 1 and 9 of the top row, and Escape.
+const KEY_ESC: u32 = 1;
 const KEY_1: u32 = 2;
 const KEY_9: u32 = 10;
 const KEY_W: u32 = 17;
@@ -526,6 +527,9 @@ impl State {
             return;
         };
         if source == InputSource::Human {
+            if !SUPER.contains(&key) {
+                self.note_human_window_input(focus, pressed);
+            }
             self.ensure_human_keyboard_focus(focus);
         }
         self.note_seat_input(source, Some(focus), pressed, is_modifier);
@@ -599,6 +603,7 @@ impl State {
     /// | Super+V | Toggles the shell clipboard history |
     /// | Super+. | Toggles the shell character picker |
     /// | Super+Space | The summon gesture: tells the shell (see `agent.rs`) |
+    /// | Super+Escape | Stops all Agent input across every window and tells the shell (`stop_agent`) |
     ///
     /// Super tapped alone, pressed and let go with nothing else between,
     /// asks the shell for its launcher (see `handle_key`). Every other chord
@@ -606,6 +611,7 @@ impl State {
     fn compositor_key(&mut self, key: u32, shift: bool) {
         use crate::modes::Mode;
         match key {
+            KEY_ESC => return self.trigger_global_stop_from_key(),
             KEY_L => return self.lock("key"),
             KEY_SPACE => return self.summon(),
             KEY_W => return self.close_focused_window(),
@@ -629,6 +635,22 @@ impl State {
         if let Some(window) = self.focused_window() {
             self.move_to_workspace(window, workspace);
         }
+    }
+
+    /// Whether the person is currently holding down a non-Super key or pointer
+    /// button in an app window belonging to `pkey`.
+    pub(crate) fn human_holds_input_on_process(&self, pkey: crate::agent_input::ProcessKey) -> bool {
+        let has_button = !self.seat.buttons.is_empty()
+            && self
+                .seat
+                .pointer_focus
+                .is_some_and(|(s, _)| self.app_surface_process_key(s) == Some(pkey));
+        let has_key = self.seat.keys.iter().any(|k| !SUPER.contains(k))
+            && self
+                .seat
+                .keyboard_focus
+                .is_some_and(|s| self.app_surface_process_key(s) == Some(pkey));
+        has_button || has_key
     }
 
     /// The button held while the pointer is on a window's tree, as when its
@@ -909,6 +931,11 @@ impl State {
             self.seat.super_alone = false;
         }
         if self.data.drag.is_some() {
+            if source == InputSource::Human
+                && let Some((surface, _)) = self.seat.pointer_focus
+            {
+                self.note_human_window_input(surface, true);
+            }
             if pressed {
                 if !self.seat.buttons.contains(&button) {
                     self.seat.buttons.push(button);
@@ -951,6 +978,16 @@ impl State {
             }
         }
         let first_press = pressed && self.seat.buttons.is_empty();
+        if source == InputSource::Human {
+            let target_surface = if first_press {
+                self.surface_under(self.pointer.0, self.pointer.1).map(|(s, _)| s)
+            } else {
+                self.seat.pointer_focus.map(|(s, _)| s)
+            };
+            if let Some(surface) = target_surface {
+                self.note_human_window_input(surface, pressed);
+            }
+        }
         if pressed {
             if first_press {
                 self.focus_under_pointer();

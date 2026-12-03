@@ -393,6 +393,10 @@ pub enum FulcrumError {
     NotVisible(String),
     /// Another thread currently has its hands in the target window.
     InUse(String),
+    /// The person pressed a key or clicked in the target window (or another window of its app process).
+    SteppedIn(String),
+    /// The person stopped the Agent's hands across every window.
+    Stopped(String),
     /// Invalid input arguments (out-of-bounds coordinates, unknown key, unmappable character).
     InvalidRequest(String),
     /// Fulcrum is unavailable, timed out, or returned another error.
@@ -796,6 +800,8 @@ fn parse_fulcrum_error(reply: &Value) -> Option<FulcrumError> {
         "not_found" => FulcrumError::NotFound(msg.to_string()),
         "not_visible" => FulcrumError::NotVisible(msg.to_string()),
         "in_use" => FulcrumError::InUse(msg.to_string()),
+        "stepped_in" => FulcrumError::SteppedIn(msg.to_string()),
+        "stopped" => FulcrumError::Stopped(msg.to_string()),
         "invalid_request" => FulcrumError::InvalidRequest(msg.to_string()),
         _ => FulcrumError::Unavailable(msg.to_string()),
     })

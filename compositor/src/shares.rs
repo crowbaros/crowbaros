@@ -862,6 +862,9 @@ impl State {
         if active_uses != "[]" {
             out.push_str(&format!(r#","active_uses":{active_uses}"#));
         }
+        if self.agent_input.global_stop {
+            out.push_str(r#","stopped":true"#);
+        }
         out.push('}');
         out
     }

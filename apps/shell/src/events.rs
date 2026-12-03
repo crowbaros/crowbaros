@@ -20,6 +20,8 @@ pub enum Event {
     ClipboardChanged,
     /// The person made the summon gesture.
     Summon(crate::compositor::Summon),
+    /// The person pressed the global stop key binding (`Super+Escape`) in Fulcrum.
+    StopAgent,
     /// A hardware volume, mute, or brightness key was pressed.
     MediaKey(MediaKey),
     /// Updated Quick Settings hardware status from the launcher service.

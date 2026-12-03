@@ -29,11 +29,11 @@ use crate::{
         },
     },
     appearance::{Preferences, Theme},
-    composer,
-    compositor::{Client, CompositorClient, ShareAllowance, Snapshot, Summon, Workspace},
+    chrome, composer,
+    compositor::{ActiveWindowUse, Client, CompositorClient, ShareAllowance, Snapshot, Summon, Workspace},
     events,
     launcher_client::LauncherClient,
-    ui::{self, Assets, Model, layer},
+    ui::{self, Assets, BAR_HEIGHT, Model, layer, layer_with_margin},
     unlock::UnlockClient,
 };
 
@@ -47,7 +47,7 @@ impl Render for Nothing {
 }
 
 /// The scenes, by name.
-pub const SCENES: [&str; 22] = [
+pub const SCENES: [&str; 23] = [
     "thread",
     "request",
     "share",
@@ -56,6 +56,7 @@ pub const SCENES: [&str; 22] = [
     "share-both",
     "share-use",
     "share-use-menu",
+    "mark-using",
     "list",
     "empty",
     "first-run",
@@ -208,6 +209,69 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         );
         for event in scene.events {
             handle_agent_event(&model, event, cx);
+        }
+        if options.scene == "mark-using" {
+            let foot = Client {
+                address: "0x2".into(),
+                class: "foot".into(),
+                title: "~/Code/crowbaros".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+            };
+            let snapshot = Snapshot {
+                workspace: 1,
+                clients: vec![foot.clone()],
+                active: foot,
+                connected: true,
+                locked: false,
+            };
+            model.update(cx, |m, _| {
+                m.snapshot = snapshot;
+                m.clock = "09:15".into();
+            });
+            for then in scene.then {
+                match then {
+                    Then::Event(event) => {
+                        handle_agent_event(&model, *event, cx);
+                    }
+                    Then::Intent(intent) => {
+                        let effects = model.update(cx, |m, _| m.agent.handle_intent(intent));
+                        apply_effects_from_app(&model, effects, cx);
+                    }
+                    _ => {}
+                }
+            }
+            let bar_model = model.clone();
+            let _ = cx.open_window(
+                layer(
+                    "bar",
+                    Layer::Top,
+                    Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+                    0.,
+                    BAR_HEIGHT,
+                    Some(BAR_HEIGHT),
+                    KeyboardInteractivity::None,
+                ),
+                move |_, cx| cx.new(|_| chrome::Bar { model: bar_model }),
+            );
+            let overlay_model = model.clone();
+            let _ = cx.open_window(
+                layer_with_margin(
+                    "mark",
+                    Layer::Overlay,
+                    Anchor::TOP | Anchor::RIGHT,
+                    188.,
+                    28.,
+                    Some(-1.),
+                    Some((px(36.), px(12.), px(0.), px(0.))),
+                    KeyboardInteractivity::None,
+                ),
+                move |_, cx| cx.new(|_| chrome::MarkOverlay { model: overlay_model }),
+            );
+            cx.refresh_windows();
+            return;
         }
         summoned(
             &model,
@@ -1208,6 +1272,31 @@ fn scene(name: &str) -> Scene {
                 ],
             }
         }
+        "mark-using" => Scene {
+            events: vec![
+                connected(Some(settled())),
+                home(),
+                threads("working"),
+                offer(),
+                AgentEvent::Activity {
+                    working: vec!["t-1".into()],
+                    waiting: Vec::new(),
+                },
+            ],
+            then: vec![Then::Intent(AgentIntent::SharesState {
+                allowances: vec![ShareAllowance {
+                    thread: "t-1".into(),
+                    kind: "use_window".into(),
+                    target: Some("0x2".into()),
+                    turn_only: false,
+                }],
+                active_uses: vec![ActiveWindowUse {
+                    thread: "t-1".into(),
+                    window: "0x2".into(),
+                }],
+                stopped: false,
+            })],
+        },
         "list" => Scene {
             events: with(chrome_thread()),
             then: vec![action(ThreadAction::List)],

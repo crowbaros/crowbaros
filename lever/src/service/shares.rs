@@ -460,6 +460,8 @@ impl Service {
                         Err(FulcrumError::NotFound(msg))
                         | Err(FulcrumError::NotVisible(msg))
                         | Err(FulcrumError::InUse(msg))
+                        | Err(FulcrumError::SteppedIn(msg))
+                        | Err(FulcrumError::Stopped(msg))
                         | Err(FulcrumError::InvalidRequest(msg))
                         | Err(FulcrumError::Unavailable(msg)) => {
                             return Err(error_outcome(
@@ -590,6 +592,8 @@ impl Service {
                             ));
                         }
                         Err(FulcrumError::InUse(msg))
+                        | Err(FulcrumError::SteppedIn(msg))
+                        | Err(FulcrumError::Stopped(msg))
                         | Err(FulcrumError::InvalidRequest(msg))
                         | Err(FulcrumError::Unavailable(msg)) => {
                             return Err(error_outcome(
@@ -657,6 +661,8 @@ impl Service {
                                 ));
                             }
                             Err(FulcrumError::InUse(msg))
+                            | Err(FulcrumError::SteppedIn(msg))
+                            | Err(FulcrumError::Stopped(msg))
                             | Err(FulcrumError::InvalidRequest(msg))
                             | Err(FulcrumError::Unavailable(msg)) => {
                                 return Err(error_outcome(
@@ -936,6 +942,8 @@ impl Service {
             Err(FulcrumError::NotFound(msg))
             | Err(FulcrumError::NotVisible(msg))
             | Err(FulcrumError::InUse(msg))
+            | Err(FulcrumError::SteppedIn(msg))
+            | Err(FulcrumError::Stopped(msg))
             | Err(FulcrumError::InvalidRequest(msg)) => RequestOutcome {
                 reply: Some(mcp_result_json(false, msg, None)),
                 subscribe: None,
@@ -1624,6 +1632,8 @@ impl Service {
                 outcome
             }
             Err(FulcrumError::InUse(msg))
+            | Err(FulcrumError::SteppedIn(msg))
+            | Err(FulcrumError::Stopped(msg))
             | Err(FulcrumError::InvalidRequest(msg))
             | Err(FulcrumError::Unavailable(msg)) => {
                 let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
@@ -2099,6 +2109,12 @@ fn format_input_refusal(err: &FulcrumError, kind: &str, surface_attached: bool) 
         }
         FulcrumError::InUse(_) => {
             "Another thread is currently using that window. Wait until the other thread finishes before acting there.".to_string()
+        }
+        FulcrumError::SteppedIn(_) => {
+            "The person stepped in to this window; Agent input is held while they are working there. Look again before going on.".to_string()
+        }
+        FulcrumError::Stopped(_) => {
+            "The person stopped the Agent's hands across every window. Do not send further input until the person's next message.".to_string()
         }
         FulcrumError::InvalidRequest(msg) => {
             let trimmed = msg.trim_end_matches('.');

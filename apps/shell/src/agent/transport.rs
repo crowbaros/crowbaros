@@ -197,6 +197,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::FetchEfforts { .. } => "efforts",
                 AgentCommand::FetchCommands { .. } => "commands",
                 AgentCommand::Stop { .. } => "stop",
+                AgentCommand::StopAll => "stop-all",
                 AgentCommand::Answer { .. } => "answer",
                 AgentCommand::AnswerShare { .. } => "answer-share",
                 AgentCommand::Unqueue { .. } => "unqueue",
@@ -272,6 +273,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SetFreeModels { enabled } => ClientRequest::SetFreeModels { enabled },
                 AgentCommand::FetchModes { refresh } => ClientRequest::Models { refresh },
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
+                AgentCommand::StopAll => ClientRequest::StopAll,
                 AgentCommand::RefreshStatus => ClientRequest::Status,
             };
             let frame = encode_frame(&request);
