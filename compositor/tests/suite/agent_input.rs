@@ -2896,3 +2896,245 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
     ));
     assert!(ok_after.contains(r#""reply":"input_done""#), "{ok_after}");
 }
+
+#[test]
+fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_persons() {
+    use fulcrum_wire::protocol::{
+        primary_selection_unstable_v1::{
+            zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1, zwp_primary_selection_source_v1,
+        },
+        wayland::{wl_data_device, wl_data_device_manager, wl_data_source, wl_seat},
+    };
+    use std::io::Write;
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut person_app = compositor.app();
+    person_app.listen_to_keyboard().unwrap();
+    let _person_win = person_app
+        .open_toplevel("PersonApp", "editor", (360, 240), 0xff20_4080)
+        .unwrap();
+    let p_seat = person_app.bind(wl_seat::NAME, 7).unwrap();
+    let p_ddm = person_app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let p_dd = person_app.new_id(wl_data_device::NAME);
+    person_app
+        .request(
+            p_ddm,
+            wl_data_device_manager::Request::GetDataDevice {
+                id: p_dd,
+                seat: ObjectId(p_seat),
+            },
+        )
+        .unwrap();
+    let p_src = person_app.new_id(wl_data_source::NAME);
+    person_app
+        .request(p_ddm, wl_data_device_manager::Request::CreateDataSource { id: p_src })
+        .unwrap();
+    person_app
+        .request(
+            p_src.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .unwrap();
+    person_app
+        .request(
+            p_dd.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(p_src.0)),
+                serial: 1,
+            },
+        )
+        .unwrap();
+    person_app.roundtrip().unwrap();
+
+    // Second app shared for use with thread t-1.
+    let mut shared_app = compositor.app();
+    shared_app.listen_to_keyboard().unwrap();
+    shared_app.listen_to_pointer().unwrap();
+    let _shared_win = shared_app
+        .open_toplevel("SharedTerm", "foot", (400, 260), 0xff30_5070)
+        .unwrap();
+    let s_seat = shared_app.bind(wl_seat::NAME, 7).unwrap();
+    let s_ddm = shared_app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let s_dd = shared_app.new_id(wl_data_device::NAME);
+    shared_app
+        .request(
+            s_ddm,
+            wl_data_device_manager::Request::GetDataDevice {
+                id: s_dd,
+                seat: ObjectId(s_seat),
+            },
+        )
+        .unwrap();
+    let s_pm = shared_app
+        .bind(zwp_primary_selection_device_manager_v1::NAME, 1)
+        .unwrap();
+    let s_pd = shared_app.new_id(zwp_primary_selection_device_v1::NAME);
+    shared_app
+        .request(
+            s_pm,
+            zwp_primary_selection_device_manager_v1::Request::GetDevice {
+                id: s_pd,
+                seat: ObjectId(s_seat),
+            },
+        )
+        .unwrap();
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    shared_app.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let shared_id = snap
+        .split(r#""id":""#)
+        .skip(1)
+        .find_map(|part| {
+            let id = part.split('"').next()?;
+            part.contains("SharedTerm").then(|| id.to_string())
+        })
+        .expect("SharedTerm window id");
+
+    // Grant ONLY use_window on SharedTerm to t-1 (NO Clipboard Share granted).
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{shared_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // Agent presses Ctrl+Shift+C in SharedTerm; capture the Agent keyboard serial.
+    let copy_key = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{shared_id}","key":"Ctrl+Shift+c"}}"#
+    ));
+    assert!(copy_key.contains(r#""reply":"input_done""#), "{copy_key}");
+    shared_app.roundtrip().unwrap();
+    let agent_serial = shared_app
+        .events
+        .iter()
+        .rev()
+        .find_map(|ev| match (ev.interface, ev.name, ev.args.as_slice()) {
+            ("wl_keyboard", "key", [fulcrum_wire::Arg::Uint(serial), _, _, _]) => Some(*serial),
+            _ => None,
+        })
+        .expect("Agent keyboard serial on SharedTerm");
+
+    // SharedTerm sets both its clipboard and primary selection using the Agent serial.
+    let a_src = shared_app.new_id(wl_data_source::NAME);
+    shared_app
+        .request(s_ddm, wl_data_device_manager::Request::CreateDataSource { id: a_src })
+        .unwrap();
+    shared_app
+        .request(
+            a_src.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .unwrap();
+    shared_app
+        .request(
+            s_dd.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(a_src.0)),
+                serial: agent_serial,
+            },
+        )
+        .unwrap();
+    let a_psrc = shared_app.new_id(zwp_primary_selection_source_v1::NAME);
+    shared_app
+        .request(
+            s_pm,
+            zwp_primary_selection_device_manager_v1::Request::CreateSource { id: a_psrc },
+        )
+        .unwrap();
+    shared_app
+        .request(
+            a_psrc.0,
+            zwp_primary_selection_source_v1::Request::Offer {
+                mime_type: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .unwrap();
+    shared_app
+        .request(
+            s_pd.0,
+            zwp_primary_selection_device_v1::Request::SetSelection {
+                source: Some(ObjectId(a_psrc.0)),
+                serial: agent_serial,
+            },
+        )
+        .unwrap();
+    shared_app.roundtrip().unwrap();
+
+    // 1. Default read_clipboard (person's clipboard) is STILL refused without Clipboard Share.
+    let person_refused = agent.ask(r#"{"op":"read_clipboard","thread":"t-1"}"#);
+    assert!(
+        person_refused.contains(r#""code":"not_shared""#),
+        "person clipboard must still require Clipboard Share: {person_refused}"
+    );
+
+    // 2. read_clipboard with source="agent" reads t-1's own isolated clipboard without Clipboard Share.
+    let read_clip_handle = std::thread::spawn(move || {
+        // Wait for wl_data_source.send on shared_app and serve "AGENT_COPIED_TEXT".
+        shared_app
+            .wait_until(|c| c.events.iter().any(|e| e.object == a_src.0 && e.name == "send"))
+            .unwrap();
+        {
+            let ev = shared_app.take_event(a_src.0, "send").unwrap();
+            if let [_, fulcrum_wire::Arg::Fd(fd)] = ev.args.as_slice() {
+                let mut file = std::fs::File::from(fd.try_clone().unwrap());
+                file.write_all(b"AGENT_COPIED_TEXT").unwrap();
+            }
+        }
+        // Then wait for primary selection send and serve "AGENT_SELECTED_TEXT".
+        shared_app
+            .wait_until(|c| c.events.iter().any(|e| e.object == a_psrc.0 && e.name == "send"))
+            .unwrap();
+        {
+            let pev = shared_app.take_event(a_psrc.0, "send").unwrap();
+            if let [_, fulcrum_wire::Arg::Fd(fd)] = pev.args.as_slice() {
+                let mut file = std::fs::File::from(fd.try_clone().unwrap());
+                file.write_all(b"AGENT_SELECTED_TEXT").unwrap();
+            }
+        }
+        shared_app
+    });
+
+    let agent_clip = agent.ask(r#"{"op":"read_clipboard","thread":"t-1","source":"agent"}"#);
+    assert!(
+        agent_clip.contains("AGENT_COPIED_TEXT"),
+        "source=agent must read t-1's isolated clipboard: {agent_clip}"
+    );
+    let agent_sel = agent.ask(r#"{"op":"read_selection","thread":"t-1","source":"agent"}"#);
+    assert!(
+        agent_sel.contains("AGENT_SELECTED_TEXT"),
+        "source=agent must read t-1's isolated primary selection: {agent_sel}"
+    );
+    let _shared_app = read_clip_handle.join().unwrap();
+
+    // 3. Another thread t-2 sees an empty Agent clipboard (strict per-thread isolation)
+    //    and never sees the person's clipboard.
+    let other_clip = agent.ask(r#"{"op":"read_clipboard","thread":"t-2","source":"agent"}"#);
+    assert!(
+        other_clip.contains(r#""empty":true"#),
+        "t-2 must not see t-1's or person's clipboard: {other_clip}"
+    );
+
+    // 4. Invalid source value is rejected cleanly, and lock still blocks source="agent".
+    let bad_source = agent.ask(r#"{"op":"read_clipboard","thread":"t-1","source":"bogus"}"#);
+    assert!(bad_source.contains(r#""code":"invalid_request""#), "{bad_source}");
+
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    let locked_clip = agent.ask(r#"{"op":"read_clipboard","thread":"t-1","source":"agent"}"#);
+    assert!(
+        locked_clip.contains(r#""code":"locked""#),
+        "locked desktop must refuse source=agent clipboard reads: {locked_clip}"
+    );
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+}

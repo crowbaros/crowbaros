@@ -300,8 +300,8 @@ ACP today:
   existing directory as-is) and ties the calling thread to it; read-only
   `desktop_context()`, which returns Fulcrum's full enriched snapshot
   (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
-  displays, `pointer_display`, and `locked`); Fulcrum-gated `read_clipboard()`,
-  `read_selection()`, `capture_window(id)`, `capture_display(name)`, `capture(id)`,
+  displays, `pointer_display`, and `locked`); Fulcrum-gated `read_clipboard(source?)`,
+  `read_selection(source?)` (default `source: "person"` reads the person's shared clipboard/primary selection; `source: "agent"` reads this thread's own isolated Agent clipboard/primary selection copied inside a shared window without requiring a Clipboard Share), `capture_window(id)`, `capture_display(name)`, `capture(id)`,
   and `zoom(id, x, y, width, height)` (native-resolution cropped window capture), which
   read the clipboard (text capped at 64 KiB or `image/png` as an MCP `image`
   content block), primary selection, or a window/display PNG capture (downscaled

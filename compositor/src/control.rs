@@ -403,11 +403,11 @@ impl State {
                     .map(|()| self.agent_snapshot_reply())
                     .unwrap_or_else(|message| error_reply(&message)),
             ),
-            "read_clipboard" => match only(&["thread", "include_selection", "token"]) {
+            "read_clipboard" => match only(&["thread", "include_selection", "token", "source"]) {
                 Ok(()) => self.agent_read_clipboard(id, &parsed),
                 Err(message) => Some(error_reply(&message)),
             },
-            "read_selection" => match only(&["thread", "token"]) {
+            "read_selection" => match only(&["thread", "token", "source"]) {
                 Ok(()) => self.agent_read_selection(id, &parsed),
                 Err(message) => Some(error_reply(&message)),
             },

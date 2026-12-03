@@ -3100,9 +3100,23 @@ impl FakeShareFulcrum {
                                     }
                                     "read_clipboard" | "read_selection" => {
                                         let tid = req["thread"].as_str().unwrap_or("").to_string();
-                                        g.read_calls.push((op.to_string(), tid.clone()));
+                                        let source = req.get("source").and_then(|v| v.as_str()).unwrap_or("person");
+                                        g.read_calls.push((
+                                            if source == "agent" {
+                                                format!("{op}:agent")
+                                            } else {
+                                                op.to_string()
+                                            },
+                                            tid.clone(),
+                                        ));
                                         if g.locked {
                                             json!({ "reply": "error", "code": "locked", "message": "Desktop is locked." })
+                                        } else if source == "agent" {
+                                            if op == "read_clipboard" {
+                                                g.clipboard.clone()
+                                            } else {
+                                                g.selection.clone()
+                                            }
                                         } else if let Some(scope) = g.grants.get(&tid).cloned() {
                                             if scope == "once" {
                                                 g.grants.remove(&tid);
@@ -6653,6 +6667,101 @@ fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowanc
         next_type.reply.unwrap()["ok"],
         true,
         "allowance must remain intact after stop-all so the next message carries on"
+    );
+
+    // Reading the Agent's own isolated clipboard and primary selection via source="agent"
+    // forwards source="agent" to Fulcrum without requiring a Clipboard Share card, while
+    // invalid sources are rejected and default (person) reads still pause for a Share card.
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "AGENT_FOOT_COPIED_OUTPUT",
+        "bytes": 24,
+        "truncated": false
+    }));
+    fulcrum.set_selection(json!({
+        "reply": "selection",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "AGENT_FOOT_SELECTED_OUTPUT",
+        "bytes": 26,
+        "truncated": false
+    }));
+    let agent_clip = svc.handle_request(
+        93,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1_next,
+            "tool": "read_clipboard",
+            "arguments": { "source": "agent" }
+        }),
+        &mut log,
+    );
+    let agent_clip_reply = agent_clip.reply.expect("source=agent clipboard must reply immediately");
+    assert_eq!(agent_clip_reply["ok"], true, "{agent_clip_reply}");
+    assert!(
+        agent_clip_reply["text"]
+            .as_str()
+            .unwrap()
+            .contains("AGENT_FOOT_COPIED_OUTPUT"),
+        "{agent_clip_reply}"
+    );
+    let agent_sel = svc.handle_request(
+        94,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1_next,
+            "tool": "read_selection",
+            "arguments": { "source": "agent" }
+        }),
+        &mut log,
+    );
+    let agent_sel_reply = agent_sel.reply.expect("source=agent selection must reply immediately");
+    assert_eq!(agent_sel_reply["ok"], true, "{agent_sel_reply}");
+    assert!(
+        agent_sel_reply["text"]
+            .as_str()
+            .unwrap()
+            .contains("AGENT_FOOT_SELECTED_OUTPUT"),
+        "{agent_sel_reply}"
+    );
+    let bad_src = svc.handle_request(
+        95,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1_next,
+            "tool": "read_clipboard",
+            "arguments": { "source": "invalid" }
+        }),
+        &mut log,
+    );
+    assert_eq!(bad_src.reply.unwrap()["ok"], false);
+    let person_clip_paused = svc.handle_request(
+        96,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1_next,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(
+        person_clip_paused.reply.is_none(),
+        "default (person) read_clipboard without Clipboard Share must still pause for Share card"
     );
 
     svc.shutdown(&mut log).unwrap();

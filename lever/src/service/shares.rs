@@ -442,8 +442,13 @@ impl Service {
                 .flatten();
             match share.kind.as_str() {
                 "clipboard" => {
-                    let read = match client.read_clipboard(&fulcrum_key, true, once_token, fulcrum::SHARE_READ_TIMEOUT)
-                    {
+                    let read = match client.read_clipboard(
+                        &fulcrum_key,
+                        true,
+                        once_token,
+                        None,
+                        fulcrum::SHARE_READ_TIMEOUT,
+                    ) {
                         Ok(read) => read,
                         Err(FulcrumError::Locked) => {
                             return Err(error_outcome(
@@ -816,24 +821,37 @@ impl Service {
         let now = unix_now();
         match tool {
             mcp::TOOL_READ_CLIPBOARD => {
-                let res = match client.read_clipboard(thread_id, false, token, fulcrum::SHARE_READ_TIMEOUT) {
+                let source = target.filter(|s| *s == "agent");
+                let res = match client.read_clipboard(thread_id, false, token, source, fulcrum::SHARE_READ_TIMEOUT) {
                     Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.read_clipboard(alias.as_deref().unwrap(), false, token, fulcrum::SHARE_READ_TIMEOUT)
-                    }
+                    Err(FulcrumError::NotShared) if alias.is_some() && source.is_none() => client.read_clipboard(
+                        alias.as_deref().unwrap(),
+                        false,
+                        token,
+                        None,
+                        fulcrum::SHARE_READ_TIMEOUT,
+                    ),
                     other => other,
                 }?;
-                Ok(format_mcp_clipboard(res.clipboard, now))
+                let (text, image, mut audit) = format_mcp_clipboard(res.clipboard, now);
+                if source.is_some() {
+                    audit.target = Some("agent".to_string());
+                }
+                Ok((text, image, audit))
             }
             mcp::TOOL_READ_SELECTION => {
-                let res = match client.read_selection(thread_id, token, fulcrum::SHARE_READ_TIMEOUT) {
+                let source = target.filter(|s| *s == "agent");
+                let res = match client.read_selection(thread_id, token, source, fulcrum::SHARE_READ_TIMEOUT) {
                     Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.read_selection(alias.as_deref().unwrap(), token, fulcrum::SHARE_READ_TIMEOUT)
+                    Err(FulcrumError::NotShared) if alias.is_some() && source.is_none() => {
+                        client.read_selection(alias.as_deref().unwrap(), token, None, fulcrum::SHARE_READ_TIMEOUT)
                     }
                     other => other,
                 }?;
-                let (text, audit) = format_mcp_selection(res, now);
+                let (text, mut audit) = format_mcp_selection(res, now);
+                if source.is_some() {
+                    audit.target = Some("agent".to_string());
+                }
                 Ok((text, None, audit))
             }
             mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE => {
