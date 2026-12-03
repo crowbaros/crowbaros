@@ -905,52 +905,28 @@ impl State {
                 "window is not visible on the current workspace and cannot be visibly captured".to_string(),
             ));
         }
-        let Some((scene, scale_120)) = self.window_capture_scene(surface) else {
-            return Err(("capture_failed", "window cannot be captured right now".to_string()));
-        };
-        let mut image = self
-            .render_capture(&scene)
-            .map_err(|err| ("capture_failed", err.to_string()))?;
-        if let Some((cx, cy, cw, ch)) = crop {
-            if cx < 0
+        if let Some((cx, cy, cw, ch)) = crop
+            && (cx < 0
                 || cy < 0
                 || cw <= 0
                 || ch <= 0
                 || i64::from(cx) + i64::from(cw) > i64::from(logical.width)
-                || i64::from(cy) + i64::from(ch) > i64::from(logical.height)
-            {
-                return Err((
-                    "invalid_request",
-                    format!(
-                        "crop ({cx},{cy} {cw}x{ch}) is outside window bounds {}x{}",
-                        logical.width, logical.height
-                    ),
-                ));
-            }
-            let px0 = ((i64::from(cx) * i64::from(image.width)) / i64::from(logical.width).max(1)) as i32;
-            let py0 = ((i64::from(cy) * i64::from(image.height)) / i64::from(logical.height).max(1)) as i32;
-            let px1 = (((i64::from(cx) + i64::from(cw)) * i64::from(image.width) + i64::from(logical.width) - 1)
-                / i64::from(logical.width).max(1)) as i32;
-            let py1 = (((i64::from(cy) + i64::from(ch)) * i64::from(image.height) + i64::from(logical.height) - 1)
-                / i64::from(logical.height).max(1)) as i32;
-            let x0 = px0.clamp(0, image.width.saturating_sub(1));
-            let y0 = py0.clamp(0, image.height.saturating_sub(1));
-            let x1 = px1.clamp(x0 + 1, image.width);
-            let y1 = py1.clamp(y0 + 1, image.height);
-            let dst_w = (x1 - x0) as usize;
-            let dst_h = (y1 - y0) as usize;
-            let src_w = image.width as usize;
-            let mut pixels = Vec::with_capacity(dst_w * dst_h);
-            for row in y0 as usize..y1 as usize {
-                let start = row * src_w + x0 as usize;
-                pixels.extend_from_slice(&image.pixels[start..start + dst_w]);
-            }
-            image = crate::image::Image {
-                width: dst_w as i32,
-                height: dst_h as i32,
-                pixels,
-            };
+                || i64::from(cy) + i64::from(ch) > i64::from(logical.height))
+        {
+            return Err((
+                "invalid_request",
+                format!(
+                    "crop ({cx},{cy} {cw}x{ch}) is outside window bounds {}x{}",
+                    logical.width, logical.height
+                ),
+            ));
         }
+        let Some((scene, scale_120)) = self.window_capture_scene_cropped(surface, crop) else {
+            return Err(("capture_failed", "window cannot be captured right now".to_string()));
+        };
+        let image = self
+            .render_capture(&scene)
+            .map_err(|err| ("capture_failed", err.to_string()))?;
         let (png_bytes, width, height) = encode_capture_image(&image).map_err(|err| ("capture_failed", err))?;
         let canonical_id = window_id(surface);
         let (app_id, title) = self

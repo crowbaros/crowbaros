@@ -299,11 +299,17 @@ impl State {
     }
 
     /// Offscreen scene for capturing a single non-Agent window (its surface tree
-    /// and mapped popups), scaled to the output scale it sits on and bounded to
-    /// at most [`MAX_IMAGE_EDGE`](crate::shares::MAX_IMAGE_EDGE) on its longest
-    /// edge BEFORE rendering so oversized client geometry cannot exhaust memory.
+    /// and mapped popups), optionally cropped to a window-local logical
+    /// rectangle `(x, y, width, height)` BEFORE applying the
+    /// [`MAX_IMAGE_EDGE`](crate::shares::MAX_IMAGE_EDGE) resolution limit so
+    /// zoomed regions of large or HiDPI windows keep their native resolution
+    /// while still bounding the rendered target before allocation.
     /// Returns the bounded pixel scene and its `scale_120`.
-    pub(crate) fn window_capture_scene(&self, surface: SurfaceId) -> Option<(Scene, u32)> {
+    pub(crate) fn window_capture_scene_cropped(
+        &self,
+        surface: SurfaceId,
+        crop: Option<(i32, i32, i32, i32)>,
+    ) -> Option<(Scene, u32)> {
         if self.locked() || self.is_agent_window(surface) {
             return None;
         }
@@ -312,7 +318,25 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return None;
         }
-        let origin = (rect.x, rect.y);
+        let (origin, src_w, src_h) = match crop {
+            Some((cx, cy, cw, ch)) => {
+                if cx < 0
+                    || cy < 0
+                    || cw <= 0
+                    || ch <= 0
+                    || i64::from(cx) + i64::from(cw) > i64::from(rect.width)
+                    || i64::from(cy) + i64::from(ch) > i64::from(rect.height)
+                {
+                    return None;
+                }
+                (
+                    (rect.x.saturating_add(cx), rect.y.saturating_add(cy)),
+                    i64::from(cw),
+                    i64::from(ch),
+                )
+            }
+            None => ((rect.x, rect.y), i64::from(rect.width), i64::from(rect.height)),
+        };
         let to_window = |(x, y): (i32, i32)| (x.saturating_sub(origin.0), y.saturating_sub(origin.1));
         let mut elements = Vec::new();
         self.push_tree(window.surface, to_window(self.window_origin(window)), &mut elements, 0);
@@ -334,20 +358,33 @@ impl State {
             .output_of_window(surface)
             .and_then(|number| self.outputs.iter().find(|o| o.number == number))
             .map_or(crate::output::SCALE_ONE, |o| o.scale_120);
-        // Compute scaled pixel size in i64 and clamp to MAX_IMAGE_EDGE BEFORE
-        // allocating any render target or scaling element rects.
-        let src_w = i64::from(rect.width);
-        let src_h = i64::from(rect.height);
+        // Compute scaled pixel size of the (possibly cropped) region in i64 and
+        // clamp to MAX_IMAGE_EDGE BEFORE allocating any render target or scaling
+        // element rects. When no downscale is needed, use exact scale_120 / 120
+        // so small fractional-scale crops keep 1:1 native physical pixels.
         let pix_w = ((src_w * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let pix_h = ((src_h * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let (dst_w, dst_h) = scaled_dimensions_u64(pix_w, pix_h, u64::from(crate::shares::MAX_IMAGE_EDGE));
+        let downscaled = u64::from(dst_w) != pix_w || u64::from(dst_h) != pix_h;
+        let (map_src_w, map_src_h, map_dst_w, map_dst_h) = if downscaled {
+            (src_w, src_h, i64::from(dst_w), i64::from(dst_h))
+        } else {
+            (120, 120, i64::from(scale_120), i64::from(scale_120))
+        };
+        let bounds = Rect::new(0, 0, dst_w as i32, dst_h as i32);
         for element in &mut elements {
             match element {
                 Element::Surface { rect: r, .. } | Element::Solid { rect: r, .. } | Element::Cursor { rect: r, .. } => {
-                    *r = rescale_rect_i64(*r, src_w, src_h, i64::from(dst_w), i64::from(dst_h));
+                    *r = rescale_rect_i64(*r, map_src_w, map_src_h, map_dst_w, map_dst_h);
                 }
             }
         }
+        elements.retain(|element| {
+            let rect = match element {
+                Element::Surface { rect, .. } | Element::Solid { rect, .. } | Element::Cursor { rect, .. } => rect,
+            };
+            rect.overlaps(&bounds)
+        });
         let scene = Scene {
             size: (dst_w as i32, dst_h as i32),
             background: self.theme_colors[2],

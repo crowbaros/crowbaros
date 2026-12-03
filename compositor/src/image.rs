@@ -153,10 +153,10 @@ impl Image {
         let dw = f64::from(dest.width);
         let dh = f64::from(dest.height);
         for y in y0..y1 {
-            let from_y = (crop_y + f64::from(y - dest.y) * crop_h / dh) as i32;
+            let from_y = (crop_y + (i64::from(y) - i64::from(dest.y)) as f64 * crop_h / dh) as i32;
             let dst_row = y as usize * self.width as usize;
             for x in x0..x1 {
-                let from_x = (crop_x + f64::from(x - dest.x) * crop_w / dw) as i32;
+                let from_x = (crop_x + (i64::from(x) - i64::from(dest.x)) as f64 * crop_w / dw) as i32;
                 let s = source.pixel(from_x, from_y).unwrap_or(0);
                 let d = &mut self.pixels[dst_row + x as usize];
                 *d = over(s, *d);
