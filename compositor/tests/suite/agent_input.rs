@@ -3490,4 +3490,29 @@ fn moving_a_window_holds_the_agent_only_for_the_press_that_began_it() {
         after_move.contains(r#""reply":"input_done""#),
         "letting go of a move must not hold the Agent: {after_move}"
     );
+
+    // Super with the left button moves the window too. The press that begins
+    // that move holds the Agent there, as the app's own move did.
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let (x, y, _, _) = parse_window_rect(&snap, &id);
+    compositor.pointer(x + 20, y + 20);
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 125, true, 3);
+        state.pointer_button_from(InputSource::Human, 0x110, true, 4);
+    });
+    let super_press = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"c"}}"#));
+    assert!(
+        super_press.contains(r#""code":"stepped_in""#),
+        "the press that begins a Super move must hold the Agent: {super_press}"
+    );
+    std::thread::sleep(Duration::from_millis(250));
+    let during_super_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"d"}}"#));
+    assert!(
+        during_super_move.contains(r#""reply":"input_done""#),
+        "a Super move must not hold the Agent for its whole length: {during_super_move}"
+    );
+    compositor.with(|state| {
+        state.pointer_button_from(InputSource::Human, 0x110, false, 5);
+        state.handle_key_from(InputSource::Human, 125, false, 6);
+    });
 }

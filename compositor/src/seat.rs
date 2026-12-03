@@ -967,6 +967,12 @@ impl State {
                 .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel));
             if let Some(window) = window {
                 self.raise(window);
+                // The press that begins the move holds the Agent there, as a
+                // press that begins an app's own move does; the move after it
+                // does not.
+                if source == InputSource::Human && matches!(button, BTN_LEFT | BTN_RIGHT) {
+                    self.note_human_window_press(window, None);
+                }
                 match button {
                     BTN_LEFT => return self.start_move(window, button),
                     BTN_RIGHT => {
