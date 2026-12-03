@@ -796,7 +796,9 @@ impl State {
                             .allowances
                             .retain(|(t, k), _| !(t == &thread && matches_kind(k)));
                         self.cancel_pending_reads(
-                            |p| p.thread == thread && matches_kind(&p.target),
+                            // A read of the Agent's own clipboard needs no share, so
+                            // revoking the person's clipboard leaves it running.
+                            |p| p.thread == thread && p.source == ClipboardSource::Person && matches_kind(&p.target),
                             "not_shared",
                             "share was revoked",
                         );
@@ -809,7 +811,7 @@ impl State {
                         self.shares.once.retain(|(t, k, _), _| !(t == &thread && k == &target));
                         self.shares.allowances.remove(&(thread.clone(), target.clone()));
                         self.cancel_pending_reads(
-                            |p| p.thread == thread && p.target == target,
+                            |p| p.thread == thread && p.source == ClipboardSource::Person && p.target == target,
                             "not_shared",
                             "share was revoked",
                         );

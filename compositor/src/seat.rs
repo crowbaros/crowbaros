@@ -931,8 +931,11 @@ impl State {
             self.seat.super_alone = false;
         }
         if self.data.drag.is_some() {
+            // A drag leaves pointer focus empty, so the window the person
+            // presses or drops on is the one under the pointer. A drop is the
+            // person's input there, so it holds as a press does.
             if source == InputSource::Human
-                && let Some((surface, _)) = self.seat.pointer_focus
+                && let Some((surface, _)) = self.surface_under(self.pointer.0, self.pointer.1)
             {
                 self.note_human_window_input(surface, true);
             }

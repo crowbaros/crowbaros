@@ -330,12 +330,10 @@ pub enum AgentEffect {
         grants: Vec<ShareGrant>,
         command: AgentCommand,
     },
-    /// Stops all Agent input in Fulcrum (when `notify_fulcrum` is true) and
+    /// Stops all Agent input in Fulcrum and
     /// interrupts every active turn in Lever (`stop-all`) on the serialized share
     /// worker without revoking active shares or allowances.
-    StopAgentHands {
-        notify_fulcrum: bool,
-    },
+    StopAgentHands,
     /// Optionally grants a Share in Fulcrum FIRST and then answers Lever's paused Share card.
     AnswerShareWithGrant {
         grant: Option<ShareGrant>,
@@ -592,6 +590,10 @@ pub struct AgentController {
     use_attach_on_next_send: HashMap<String, VisualShareTarget>,
     /// Monotonic counter for new-thread `pending:<hex>` share keys.
     pending_share_seq: u64,
+    /// The person stopped the Agent's hands and Fulcrum has not yet reported
+    /// `stopped: true`, so an earlier `stopped: false` still in flight must
+    /// not clear the stop.
+    stop_unconfirmed: bool,
     /// New-thread pending shares waiting for Lever's `Sent { thread }`.
     pending_new_thread_shares: Option<PendingNewThreadShares>,
     /// Existing-thread one-shot grants (paired with their single-use token)
@@ -665,6 +667,7 @@ impl AgentController {
             visual_attach_on_next_send: HashMap::new(),
             use_attach_on_next_send: HashMap::new(),
             pending_share_seq: 0,
+            stop_unconfirmed: false,
             pending_new_thread_shares: None,
             pending_once_sends: Vec::new(),
             allowance_holders: HashMap::new(),
@@ -1478,11 +1481,11 @@ impl AgentController {
             AgentIntent::StopTurn => {
                 self.stop_turn(&mut effects);
             }
-            AgentIntent::StopAllFromMark => {
-                self.stop_all_hands(true, &mut effects);
-            }
-            AgentIntent::StopAllFromCompositor => {
-                self.stop_all_hands(false, &mut effects);
+            // Fulcrum already stopped for its key, but a resume still queued
+            // on the share worker could clear that stop, so both paths tell
+            // Fulcrum again, in order behind it.
+            AgentIntent::StopAllFromMark | AgentIntent::StopAllFromCompositor => {
+                self.stop_all_hands(&mut effects);
             }
             AgentIntent::AnswerRequest { request, answer } => {
                 self.answer_request(request, answer, &mut effects);
@@ -1799,6 +1802,10 @@ impl AgentController {
             !holders.is_empty()
         });
         let prev_mark = self.state.mark;
+        if stopped {
+            self.stop_unconfirmed = false;
+        }
+        let stopped = stopped || self.stop_unconfirmed;
         let changed = self.state.set_shares_state(allowances, active_uses, stopped) || confirmed_pending;
         let mark_changed = self.state.mark != prev_mark;
         if mark_changed {
@@ -3423,7 +3430,9 @@ impl AgentController {
         if self.state.hands_stopped {
             // Leave `hands_stopped` set until Fulcrum confirms `stopped: false`
             // via `shares_changed`, so a transient `resume_agent` failure is
-            // retried automatically on the next message.
+            // retried automatically on the next message. The resume is queued
+            // behind the stop, so Fulcrum's next `stopped: false` is its answer.
+            self.stop_unconfirmed = false;
             effects.push(AgentEffect::ResumeAndSend {
                 grants: grants_before_send,
                 command: cmd,
@@ -3624,11 +3633,10 @@ impl AgentController {
         }
     }
 
-    fn stop_all_hands(&mut self, notify_fulcrum: bool, effects: &mut Vec<AgentEffect>) {
+    fn stop_all_hands(&mut self, effects: &mut Vec<AgentEffect>) {
         self.state.hands_stopped = true;
-        if notify_fulcrum || self.state.configured {
-            effects.push(AgentEffect::StopAgentHands { notify_fulcrum });
-        }
+        self.stop_unconfirmed = true;
+        effects.push(AgentEffect::StopAgentHands);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::SyncMarkOverlay);
         effects.push(AgentEffect::NotifyMarkOverlay);

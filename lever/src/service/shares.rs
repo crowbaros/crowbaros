@@ -833,6 +833,14 @@ impl Service {
                     ),
                     other => other,
                 }?;
+                // Until the shell binds a new thread's pending share, the
+                // Agent's own clipboard lives under the alias its input used.
+                let res = match (&res.clipboard, source, alias.as_deref()) {
+                    (ClipboardPayload::Empty, Some(_), Some(alias)) => {
+                        client.read_clipboard(alias, false, token, source, fulcrum::SHARE_READ_TIMEOUT)?
+                    }
+                    _ => res,
+                };
                 let (text, image, mut audit) = format_mcp_clipboard(res.clipboard, now);
                 if source.is_some() {
                     audit.target = Some("agent".to_string());
@@ -848,6 +856,12 @@ impl Service {
                     }
                     other => other,
                 }?;
+                let res = match (&res, source, alias.as_deref()) {
+                    (SelectionPayload::Empty, Some(_), Some(alias)) => {
+                        client.read_selection(alias, token, source, fulcrum::SHARE_READ_TIMEOUT)?
+                    }
+                    _ => res,
+                };
                 let (text, mut audit) = format_mcp_selection(res, now);
                 if source.is_some() {
                     audit.target = Some("agent".to_string());
@@ -2129,7 +2143,7 @@ fn format_input_refusal(err: &FulcrumError, kind: &str, surface_attached: bool) 
             "Another thread is currently using that window. Wait until the other thread finishes before acting there.".to_string()
         }
         FulcrumError::SteppedIn(_) => {
-            "The person stepped in to this window; Agent input is held while they are working there. Look again before going on.".to_string()
+            "The person stepped in to this window; Agent input is held while they are working there. Some or all of this input may already have reached the window. Look again before going on.".to_string()
         }
         FulcrumError::Stopped(_) => {
             "The person stopped the Agent's hands across every window. Do not send further input until the person's next message.".to_string()

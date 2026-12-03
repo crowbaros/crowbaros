@@ -3079,7 +3079,16 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
         "person clipboard must still require Clipboard Share: {person_refused}"
     );
 
-    // 2. read_clipboard with source="agent" reads t-1's own isolated clipboard without Clipboard Share.
+    // 2. read_clipboard with source="agent" reads t-1's own isolated clipboard without Clipboard Share,
+    //    and the person revoking t-1's clipboard share while that read waits leaves it running.
+    agent.send(r#"{"op":"read_clipboard","thread":"t-1","source":"agent"}"#);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"revoke_share","thread":"t-1","kind":"clipboard"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
     let read_clip_handle = std::thread::spawn(move || {
         // Wait for wl_data_source.send on shared_app and serve "AGENT_COPIED_TEXT".
         shared_app
@@ -3106,7 +3115,12 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
         shared_app
     });
 
-    let agent_clip = agent.ask(r#"{"op":"read_clipboard","thread":"t-1","source":"agent"}"#);
+    let agent_clip = loop {
+        let msg = agent.message();
+        if msg.starts_with(r#"{"reply":"#) {
+            break msg;
+        }
+    };
     assert!(
         agent_clip.contains("AGENT_COPIED_TEXT"),
         "source=agent must read t-1's isolated clipboard: {agent_clip}"
@@ -3137,4 +3151,99 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
         "locked desktop must refuse source=agent clipboard reads: {locked_clip}"
     );
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+}
+
+#[test]
+fn an_expired_hold_stays_expired_on_a_later_key_release() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(100)));
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    let _win = app.open_toplevel("Term", "foot", (360, 240), 0xff20_4080).unwrap();
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    app.roundtrip().unwrap();
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let id = first_window_id(&snap);
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        ask_reply(&mut shell_control, &format!(r#"{{"op":"focus_window","id":"{id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+
+    // The person types in the window, then nothing reaches it until the hold
+    // has expired, with no Agent op looking in between.
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 45, true, 10);
+        state.handle_key_from(InputSource::Human, 45, false, 11);
+    });
+    std::thread::sleep(Duration::from_millis(200));
+
+    // Releasing a key pressed elsewhere (Escape that closed the drawer) must
+    // not bring the expired hold back.
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 1, false, 12));
+    let reply = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"a"}}"#));
+    assert!(
+        reply.contains(r#""reply":"input_done""#),
+        "a release after the hold expired must not hold the Agent again: {reply}"
+    );
+}
+
+#[test]
+fn a_drop_into_a_window_holds_the_agent_there() {
+    use crate::data_device::{accept_drag, pair, release_drag_button};
+    use fulcrum_wire::protocol::wayland::wl_data_device_manager::dnd_action;
+
+    let compositor = Compositor::start();
+    let mut pair = pair(&compositor);
+    pair.paster.listen_to_pointer().unwrap();
+    pair.paster.roundtrip().unwrap();
+
+    // The person drags from the copier's window and drops on the paster's.
+    pair.start_drag(&compositor, dnd_action::COPY, None);
+    let (serial, offer) = pair.drag_to_paster(&compositor);
+    accept_drag(&mut pair.paster, serial, offer);
+    release_drag_button(&compositor);
+    pair.paster.roundtrip().unwrap();
+
+    // The paster's window is then shared for use. The drop still holds it.
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let paster_id = snap
+        .split(r#""id":""#)
+        .skip(1)
+        .find_map(|part| {
+            part.contains("test.paster")
+                .then(|| part.split('"').next().unwrap().to_string())
+        })
+        .unwrap_or_else(|| panic!("missing the paster's window in {snap}"));
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{paster_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let reply = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{paster_id}","key":"a"}}"#
+    ));
+    assert!(
+        reply.contains(r#""reply":"error""#) && reply.contains(r#""code":"stepped_in""#),
+        "a drop into a window must hold the Agent there: {reply}"
+    );
 }

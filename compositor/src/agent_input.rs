@@ -844,10 +844,17 @@ impl State {
         let Some(pkey) = self.app_surface_process_key(surface) else {
             return;
         };
-        let deadline = Instant::now() + self.agent_input.human_hold_duration;
+        let now = Instant::now();
+        let deadline = now + self.agent_input.human_hold_duration;
         if !pressed {
-            if let Some(until) = self.agent_input.human_holds.get_mut(&pkey) {
-                *until = deadline;
+            // Only a hold still running is refreshed. An expired entry left in
+            // the map (no Agent op looked since) must not come back to life.
+            match self.agent_input.human_holds.get_mut(&pkey) {
+                Some(until) if *until > now => *until = deadline,
+                Some(_) => {
+                    self.agent_input.human_holds.remove(&pkey);
+                }
+                None => {}
             }
             return;
         }

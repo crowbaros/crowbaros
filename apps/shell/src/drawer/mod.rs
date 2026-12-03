@@ -276,9 +276,7 @@ enum ShellEffect {
         grants: Vec<agent::ShareGrant>,
         command: agent::types::AgentCommand,
     },
-    StopAgentHands {
-        notify_fulcrum: bool,
-    },
+    StopAgentHands,
     AnswerShareWithGrant {
         grant: Option<agent::ShareGrant>,
         thread: String,
@@ -348,9 +346,7 @@ fn classify_effect(effect: AgentEffect) -> RoutedEffect {
         AgentEffect::ResumeAndSend { grants, command } => {
             RoutedEffect::Shell(Box::new(ShellEffect::ResumeAndSend { grants, command }))
         }
-        AgentEffect::StopAgentHands { notify_fulcrum } => {
-            RoutedEffect::Shell(Box::new(ShellEffect::StopAgentHands { notify_fulcrum }))
-        }
+        AgentEffect::StopAgentHands => RoutedEffect::Shell(Box::new(ShellEffect::StopAgentHands)),
         AgentEffect::AnswerShareWithGrant {
             grant,
             thread,
@@ -479,6 +475,20 @@ fn apply_grants(
     true
 }
 
+const STOPPED_BEFORE_SEND: &str = "The Agent was stopped before this message was sent. Send it again to carry on.";
+
+/// Tells the controller a queued send never reached Lever, so the composer
+/// stops waiting and the person can send it again.
+fn not_sent(tx: &crate::events::Sender, message: &str) {
+    let _ = tx.send(crate::events::Event::ShareGrantFailed {
+        thread: None,
+        request: None,
+        kind: None,
+        target: None,
+        message: message.to_string(),
+    });
+}
+
 /// Executes one shell-level (non-drawer-view) effect. Returns `true` when
 /// windows should be refreshed.
 fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App) -> bool {
@@ -558,13 +568,13 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             };
             enqueue_share_work(move || {
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return;
+                    return not_sent(&tx, STOPPED_BEFORE_SEND);
                 }
                 if !apply_grants(&compositor, &tx, &grants) {
                     return;
                 }
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return;
+                    return not_sent(&tx, STOPPED_BEFORE_SEND);
                 }
                 if let Some(agent_tx) = agent_tx {
                     agent_tx.dispatch(command);
@@ -580,16 +590,19 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             };
             enqueue_share_work(move || {
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return;
+                    return not_sent(&tx, STOPPED_BEFORE_SEND);
                 }
+                // A turn sent while Fulcrum still holds the Agent's hands
+                // would have every input refused, so it is not sent.
                 if let Err(err) = compositor.resume_agent() {
                     log::warn!("Resume agent hands before send failed: {err}");
+                    return not_sent(&tx, &format!("Could not give the Agent its hands back: {err}"));
                 }
                 if !apply_grants(&compositor, &tx, &grants) {
                     return;
                 }
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return;
+                    return not_sent(&tx, STOPPED_BEFORE_SEND);
                 }
                 if let Some(agent_tx) = agent_tx {
                     agent_tx.dispatch(command);
@@ -597,14 +610,23 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             });
             false
         }
-        ShellEffect::StopAgentHands { notify_fulcrum } => {
+        ShellEffect::StopAgentHands => {
             STOP_EPOCH.fetch_add(1, Ordering::AcqRel);
             let (compositor, agent_tx) = {
                 let m = model.read(cx);
                 (m.compositor.clone(), m.agent_tx.clone())
             };
+            // At once, so the person's Stop never waits behind slow share
+            // work, and again on the worker, so a resume already queued there
+            // cannot clear it. Stopping twice is harmless.
+            let now = compositor.clone();
+            std::thread::spawn(move || {
+                if let Err(err) = now.stop_agent() {
+                    log::warn!("Stop agent hands failed: {err}");
+                }
+            });
             enqueue_share_work(move || {
-                if notify_fulcrum && let Err(err) = compositor.stop_agent() {
+                if let Err(err) = compositor.stop_agent() {
                     log::warn!("Stop agent hands failed: {err}");
                 }
                 if let Some(agent_tx) = agent_tx {

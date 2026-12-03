@@ -756,7 +756,10 @@ def run_agent_input_checks(ev, qmp):
             "wait_ms": 50,
             "capture": False,
         }, "/tmp/agent-abort.out")
-        time.sleep(0.15)
+        # Step in only once the paced typing has begun, so the check sees it cut short.
+        typing_began = wait_for(ev, "the first paced key in the shared window",
+                                lambda: "key 48 pressed" in vm.ssh("cat /tmp/agent-shared.out", check=False).stdout,
+                                timeout=10)
         qmp.key("z", True)
         qmp.key("z", False)
         aborted_reply = finish_agent_driver("/tmp/agent-abort.out", "in-flight Agent input_text abort")
@@ -772,10 +775,29 @@ def run_agent_input_checks(ev, qmp):
         ev.check("person key in the shared window aborts in-flight paced input and refuses further ops with stepped_in",
                  aborted_reply.get("reply") == "error" and aborted_reply.get("code") == "stepped_in"
                  and held_reply.get("reply") == "error" and held_reply.get("code") == "stepped_in"
-                 and "key 44 pressed" in shared_during_hold
-                 and shared_during_hold.count("key 48 pressed") < 40
+                 and bool(typing_began) and "key 44 pressed" in shared_during_hold
+                 and 0 < shared_during_hold.count("key 48 pressed") < 40
                  and "key 35 pressed" not in shared_during_hold,
                  json.dumps({"aborted": aborted_reply, "held": held_reply}))
+
+        # A real QEMU click in the shared window holds the Agent as a key does.
+        snap = ask_shell_control({"op": "snapshot"})
+        rect = next((w.get("rect") for w in snap.get("windows", []) if w.get("id") == shared_addr), None) or {}
+        clicked = bool(rect)
+        if clicked:
+            qmp.pointer((rect["x"] + rect["width"] // 2) / 1280, (rect["y"] + rect["height"] // 2) / 960)
+            qmp.click()
+        clicked_reply = ask_agent_driver({
+            "op": "input_key",
+            "thread": "t-check",
+            "id": shared_addr,
+            "key": "h",
+            "wait_ms": 50,
+            "capture": False,
+        })
+        ev.check("a person's click in the shared window holds Agent input with stepped_in",
+                 clicked and clicked_reply.get("reply") == "error" and clicked_reply.get("code") == "stepped_in",
+                 json.dumps({"rect": rect, "reply": clicked_reply}))
         time.sleep(2.4)
         after_hold_reply = ask_agent_driver({
             "op": "input_key",

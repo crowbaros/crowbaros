@@ -2994,12 +2994,12 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
     assert_eq!(ctrl.state().mark, Mark::Using);
     assert!(!ctrl.state().hands_stopped);
 
-    // 1. Clicking the Stop control on the mark emits StopAgentHands { notify_fulcrum: true }
+    // 1. Clicking the Stop control on the mark emits StopAgentHands
     //    while keeping active allowances intact.
     let mark_stop_effects = ctrl.handle_intent(AgentIntent::StopAllFromMark);
     assert!(
-        mark_stop_effects.contains(&AgentEffect::StopAgentHands { notify_fulcrum: true }),
-        "mark stop control must emit StopAgentHands(notify_fulcrum: true): {mark_stop_effects:?}"
+        mark_stop_effects.contains(&AgentEffect::StopAgentHands),
+        "mark stop control must emit StopAgentHands: {mark_stop_effects:?}"
     );
     assert!(
         !mark_stop_effects
@@ -3009,6 +3009,24 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
     );
     assert!(ctrl.state().hands_stopped);
     assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
+
+    // A `shares_changed` Fulcrum sent before it saw the stop still says
+    // `stopped: false`. It must not clear the stop, or the next message would
+    // skip the resume and race ahead of Lever's stop-all.
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-1".into(),
+            kind: "use_window".into(),
+            target: Some("0x2".into()),
+            turn_only: false,
+        }],
+        active_uses: Vec::new(),
+        stopped: false,
+    });
+    assert!(
+        ctrl.state().hands_stopped,
+        "a stale stopped:false before Fulcrum confirms the stop must not clear it"
+    );
 
     // Fulcrum confirms global stop and cleared active_uses while keeping allowances.
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
@@ -3061,17 +3079,13 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
     });
     assert!(!ctrl.state().hands_stopped);
 
-    // 3. Pressing Super+Escape (StopAllFromCompositor) queues StopAgentHands { notify_fulcrum: false }
-    //    on the share worker (avoiding races with queued sends) without redundantly calling
-    //    Fulcrum stop_agent, and preserves allowances.
+    // 3. Pressing Super+Escape (StopAllFromCompositor) emits the same StopAgentHands, which
+    //    tells Fulcrum to stop again on the share worker: a resume for an earlier message
+    //    still queued there would otherwise clear the stop the key just made.
     let key_stop_effects = ctrl.handle_intent(AgentIntent::StopAllFromCompositor);
     assert!(
-        key_stop_effects.contains(&AgentEffect::StopAgentHands { notify_fulcrum: false }),
-        "Super+Escape must emit StopAgentHands(notify_fulcrum: false): {key_stop_effects:?}"
-    );
-    assert!(
-        !key_stop_effects.contains(&AgentEffect::StopAgentHands { notify_fulcrum: true }),
-        "Super+Escape already stopped Fulcrum; it should not redundantly call stop_agent"
+        key_stop_effects.contains(&AgentEffect::StopAgentHands),
+        "Super+Escape must emit StopAgentHands: {key_stop_effects:?}"
     );
     assert!(ctrl.state().hands_stopped);
     assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);

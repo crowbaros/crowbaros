@@ -301,7 +301,7 @@ ACP today:
   `desktop_context()`, which returns Fulcrum's full enriched snapshot
   (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
   displays, `pointer_display`, and `locked`); Fulcrum-gated `read_clipboard(source?)`,
-  `read_selection(source?)` (default `source: "person"` reads the person's shared clipboard/primary selection; `source: "agent"` reads this thread's own isolated Agent clipboard/primary selection copied inside a shared window without requiring a Clipboard Share), `capture_window(id)`, `capture_display(name)`, `capture(id)`,
+  `read_selection(source?)` (default `source: "person"` reads the person's shared clipboard/primary selection; `source: "agent"` reads this thread's own isolated Agent clipboard/primary selection copied inside a shared window without requiring a Clipboard Share, falling back to a new thread's pending share alias until the shell binds it), `capture_window(id)`, `capture_display(name)`, `capture(id)`,
   and `zoom(id, x, y, width, height)` (native-resolution cropped window capture), which
   read the clipboard (text capped at 64 KiB or `image/png` as an MCP `image`
   content block), primary selection, or a window/display PNG capture (downscaled
@@ -331,7 +331,8 @@ ACP today:
   `Not now` for `use_window` input tools), completing the same turn once the person
   answers via `answer-share` after the shell grants in Fulcrum (or returning a
   clear error for `locked`, `in_use`, `not_visible`, `not_found`, `stepped_in` —
-  telling the Agent the person stepped in and to look again before going on —
+  telling the Agent the person stepped in, that some or all of its input may
+  already have reached the window, and to look again before going on —
   `stopped` — telling the Agent the person stopped its hands across every window
   and to wait for the next message — or when no
   surface is attached). Main-thread `desktop_context()`

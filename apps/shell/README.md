@@ -301,8 +301,10 @@ historical behavior evidence, not a current Fedora workflow.
   Agent's hands across every window in Fulcrum (`stop_agent`) and interrupts
   every active turn in Lever (`stop-all`) without revoking active Shares or
   Allowances; sending the person's next message calls `resume_agent` in Fulcrum
-  before dispatching so the thread continues without re-sharing. The drawer
-  never comes up on its own, not even for a request.
+  before dispatching so the thread continues without re-sharing. If that
+  resume fails, or a Stop comes while a message still waits to be sent, the
+  message is not sent, it stays in the message box, and the drawer says so.
+  The drawer never comes up on its own, not even for a request.
 - The shell's own `crowbar-shell`-only `control.sock` answers `agent` beside
   `snapshot`: whether the drawer is up and on which display, the mark, the
   bounds of the mark's Stop control when shown (`mark_stop`, in display logical

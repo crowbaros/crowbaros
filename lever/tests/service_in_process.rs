@@ -2923,6 +2923,8 @@ struct ShareFulcrumState {
     ended_turns: Vec<String>,
     read_calls: Vec<(String, String)>,
     input_requests: Vec<serde_json::Value>,
+    /// When set, only this Fulcrum thread key holds Agent clipboard and selection state.
+    agent_clipboard_thread: Option<String>,
 }
 
 struct FakeShareFulcrum {
@@ -2972,6 +2974,7 @@ impl FakeShareFulcrum {
             ended_turns: Vec::new(),
             read_calls: Vec::new(),
             input_requests: Vec::new(),
+            agent_clipboard_thread: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let st = Arc::clone(&state);
@@ -3112,10 +3115,12 @@ impl FakeShareFulcrum {
                                         if g.locked {
                                             json!({ "reply": "error", "code": "locked", "message": "Desktop is locked." })
                                         } else if source == "agent" {
-                                            if op == "read_clipboard" {
-                                                g.clipboard.clone()
-                                            } else {
-                                                g.selection.clone()
+                                            let holds = g.agent_clipboard_thread.as_ref().is_none_or(|t| *t == tid);
+                                            match (op == "read_clipboard", holds) {
+                                                (true, true) => g.clipboard.clone(),
+                                                (false, true) => g.selection.clone(),
+                                                (true, false) => json!({ "reply": "clipboard", "empty": true }),
+                                                (false, false) => json!({ "reply": "selection", "empty": true }),
                                             }
                                         } else if let Some(scope) = g.grants.get(&tid).cloned() {
                                             if scope == "once" {
@@ -3222,6 +3227,10 @@ impl FakeShareFulcrum {
 
     fn set_selection(&self, reply: serde_json::Value) {
         self.state.lock().unwrap().selection = reply;
+    }
+
+    fn set_agent_clipboard_thread(&self, thread: &str) {
+        self.state.lock().unwrap().agent_clipboard_thread = Some(thread.to_string());
     }
 
     fn revoked_threads(&self) -> Vec<String> {
@@ -6765,4 +6774,99 @@ fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowanc
     );
 
     svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn agent_clipboard_read_falls_back_to_the_pending_alias_its_input_used() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "foot",
+            "title": "shell",
+            "width": 800,
+            "height": 600,
+            "logical_width": 800,
+            "logical_height": 600,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+        }),
+    );
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // A new thread's use share is still bound under its pending alias, so the
+    // Agent's own clipboard and selection live under that alias in Fulcrum.
+    fulcrum.grant_use("pending:clip-1", "0x1", "once");
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "copy the output in foot",
+            "shares": [{ "kind": "use_window", "scope": "once", "target": "0x1", "share_thread": "pending:clip-1" }]
+        }),
+        &mut log,
+    );
+    let reply = send.reply.unwrap();
+    let tid = reply["thread"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-clip-1", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    fulcrum.set_agent_clipboard_thread("pending:clip-1");
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "COPIED_UNDER_ALIAS",
+        "bytes": 18,
+        "truncated": false
+    }));
+    fulcrum.set_selection(json!({
+        "reply": "selection",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "SELECTED_UNDER_ALIAS",
+        "bytes": 20,
+        "truncated": false
+    }));
+
+    for (id, tool, expected) in [
+        (70, "read_clipboard", "COPIED_UNDER_ALIAS"),
+        (71, "read_selection", "SELECTED_UNDER_ALIAS"),
+    ] {
+        let out = svc.handle_request(
+            id,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": tool,
+                "arguments": { "source": "agent" }
+            }),
+            &mut log,
+        );
+        let reply = out.reply.expect("source=agent read must reply immediately");
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(
+            reply["text"].as_str().unwrap_or("").contains(expected),
+            "{tool} with source=agent must fall back to the pending alias: {reply}"
+        );
+    }
+    let calls = fulcrum.state.lock().unwrap().read_calls.clone();
+    assert!(
+        calls.contains(&("read_clipboard:agent".to_string(), "pending:clip-1".to_string()))
+            && calls.contains(&("read_selection:agent".to_string(), "pending:clip-1".to_string())),
+        "{calls:?}"
+    );
 }

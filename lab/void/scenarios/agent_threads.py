@@ -2067,12 +2067,15 @@ def _foot_use_step_in_and_stop(stub):
     s.wait('foot focused for person step-in', lambda: s.snapshot()['active']['address'] == foot_addr)
     s.type('# person')
     s.run(f'touch {stub.tmp}/foot-step-in-release')
-    stepped = s.wait(
-        'foot-step-in turn finishes with stepped_in tool error',
-        lambda: (v := s.agent_view()) and len(v['state'].get('turns', [])) >= 2
-        and v['state']['turns'][-1]['state']['kind'] == 'done' and v,
-        timeout=45,
-    )
+
+    def stepped_in_turn_done():
+        # The person keeps typing, so the 2-second hold cannot lapse before
+        # the Agent's tool call reaches Fulcrum, however slow the guest is.
+        s.key('spc')
+        v = s.agent_view()
+        return v and len(v['state'].get('turns', [])) >= 2 and v['state']['turns'][-1]['state']['kind'] == 'done' and v
+
+    stepped = s.wait('foot-step-in turn finishes with stepped_in tool error', stepped_in_turn_done, timeout=45)
     stepped_answer = stepped['state']['turns'][-1].get('answer', '').lower()
     marker_absent = not s.guest.ssh(f'test -f {stub.tmp}/foot-step-in-marker && echo YES', check=False).stdout.strip()
     s.check(
