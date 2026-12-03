@@ -932,6 +932,14 @@ impl State {
         }
     }
 
+    /// Forgets which processes the person's held buttons went to, when a move
+    /// or resize takes them over.
+    pub(crate) fn forget_human_button_presses(&mut self) {
+        self.agent_input
+            .human_presses
+            .retain(|input, _| !matches!(input, HumanInput::Button(_)));
+    }
+
     /// Holds all Agent input across every thread and window immediately while
     /// preserving active shares and allowances (ADR 0046).
     pub(crate) fn stop_all_agent_input(&mut self) {

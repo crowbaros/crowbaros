@@ -1633,6 +1633,9 @@ impl AgentController {
                 }
             }
             AgentIntent::SendNotSent { message } => {
+                // Held back by a Stop, or Fulcrum kept the hands: either way
+                // they stay stopped, so the next message resumes them first.
+                self.state.hands_stopped = true;
                 self.revoke_unsent_shares(&mut effects);
                 self.state.share_grant_failed(None, message);
                 if self.drawer_up {

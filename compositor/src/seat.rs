@@ -461,6 +461,10 @@ impl State {
     pub fn handle_key_from(&mut self, source: InputSource, key: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
             self.input_seen();
+            // First, so no early return below can lose the person letting go.
+            if !pressed {
+                self.note_human_release(HumanInput::Key(key));
+            }
         }
         // Super tapped alone, with no other key or button between its press
         // and its release, asks the shell for its launcher.
@@ -523,9 +527,6 @@ impl State {
             .as_mut()
             .is_some_and(|keyboard| keyboard.update(key + 8, pressed));
         let is_modifier = MODIFIERS.contains(&key);
-        if source == InputSource::Human && !pressed {
-            self.note_human_release(HumanInput::Key(key));
-        }
         let Some(focus) = self.seat.keyboard_focus else {
             self.note_seat_input(source, None, pressed, is_modifier);
             return;
@@ -654,6 +655,9 @@ impl State {
     pub(crate) fn end_pointer_focus(&mut self) {
         self.leave_pointer_focus();
         self.seat.buttons.clear();
+        // The person now moves or resizes the window rather than working in
+        // it, so the buttons held stop holding the Agent there.
+        self.forget_human_button_presses();
     }
 
     pub(crate) fn has_drag_press(&self, origin: SurfaceId, serial: u32) -> bool {
@@ -914,6 +918,11 @@ impl State {
     pub fn pointer_button_from(&mut self, source: InputSource, button: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
             self.input_seen();
+            // First, so neither a drag nor a move or resize can lose the
+            // person letting go.
+            if !pressed {
+                self.note_human_release(HumanInput::Button(button));
+            }
         }
         if pressed {
             self.seat.super_alone = false;
@@ -926,9 +935,6 @@ impl State {
                 && let Some((surface, _)) = self.surface_under(self.pointer.0, self.pointer.1)
             {
                 self.note_human_window_press(surface, None);
-            }
-            if source == InputSource::Human && !pressed {
-                self.note_human_release(HumanInput::Button(button));
             }
             if pressed {
                 if !self.seat.buttons.contains(&button) {
@@ -972,18 +978,14 @@ impl State {
             }
         }
         let first_press = pressed && self.seat.buttons.is_empty();
-        if source == InputSource::Human {
-            if pressed {
-                let target_surface = if first_press {
-                    self.surface_under(self.pointer.0, self.pointer.1).map(|(s, _)| s)
-                } else {
-                    self.seat.pointer_focus.map(|(s, _)| s)
-                };
-                if let Some(surface) = target_surface {
-                    self.note_human_window_press(surface, Some(HumanInput::Button(button)));
-                }
+        if source == InputSource::Human && pressed {
+            let target_surface = if first_press {
+                self.surface_under(self.pointer.0, self.pointer.1).map(|(s, _)| s)
             } else {
-                self.note_human_release(HumanInput::Button(button));
+                self.seat.pointer_focus.map(|(s, _)| s)
+            };
+            if let Some(surface) = target_surface {
+                self.note_human_window_press(surface, Some(HumanInput::Button(button)));
             }
         }
         if pressed {

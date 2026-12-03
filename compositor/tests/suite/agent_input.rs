@@ -3430,3 +3430,64 @@ fn two_connections_from_one_process_share_a_hold() {
         "the hold must outlive one of the process's connections: {still_held}"
     );
 }
+
+#[test]
+fn moving_a_window_holds_the_agent_only_for_the_press_that_began_it() {
+    use fulcrum_wire::protocol::{wayland::wl_seat, xdg_shell::xdg_toplevel};
+
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(150)));
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    app.listen_to_keyboard().unwrap();
+    let win = app.open_toplevel("Movable", "foot", (300, 200), 0xff20_4080).unwrap();
+    let seat = app.bind(wl_seat::NAME, 7).unwrap();
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    app.roundtrip().unwrap();
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let id = first_window_id(&snap);
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // The person presses on the window, and the app asks to be moved.
+    let (x, y, _, _) = parse_window_rect(&snap, &id);
+    compositor.pointer(x + 20, y + 20);
+    compositor.with(|state| state.pointer_button_from(InputSource::Human, 0x110, true, 1));
+    app.request(
+        win.toplevel,
+        xdg_toplevel::Request::Move {
+            seat: ObjectId(seat),
+            serial: 0,
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+
+    // Moving the window is not working in it: once the press's own quiet
+    // period has passed, the Agent may go on while the move goes on.
+    std::thread::sleep(Duration::from_millis(250));
+    let during_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"a"}}"#));
+    assert!(
+        during_move.contains(r#""reply":"input_done""#),
+        "a move must not hold the Agent for its whole length: {during_move}"
+    );
+
+    // Letting go ends the move and holds nothing, and leaves no stale press behind.
+    compositor.pointer(x + 60, y + 60);
+    compositor.with(|state| state.pointer_button_from(InputSource::Human, 0x110, false, 2));
+    let after_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"b"}}"#));
+    assert!(
+        after_move.contains(r#""reply":"input_done""#),
+        "letting go of a move must not hold the Agent: {after_move}"
+    );
+}

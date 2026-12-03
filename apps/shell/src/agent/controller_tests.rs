@@ -3203,4 +3203,13 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         "the unsent one-shot grant must be revoked by its token: {effects:?}"
     );
     assert!(!ctrl.state().sending);
+
+    // Fulcrum kept the hands, so the next message must ask for them back first.
+    assert!(ctrl.state().hands_stopped);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("type in editor again".into()));
+    let retry = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        retry.iter().any(|e| matches!(e, AgentEffect::ResumeAndSend { .. })),
+        "after a failed resume the next message must resume first: {retry:?}"
+    );
 }
