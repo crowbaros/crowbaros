@@ -120,8 +120,12 @@ A share that gives the Agent the use of one of the person's windows, or of every
 _Avoid_: Control, remote control, takeover
 
 **Allowance**:
-A share that lasts for one thread: the Agent may take the clipboard, primary selection, or captures of the pinned window or display again without asking, or go on using it. It ends with the thread, when the person switches it off, when a pinned window closes, or when Fulcrum, Lever, or the machine restarts, and nothing of the person's is taken or used while the desktop is locked. Each take shows in the mark, in an outline the compositor draws around what was captured, and in the thread. A window in use keeps its outline for as long as the Agent's pointer is at work in it.
+A share that lasts for one thread: the Agent may take the clipboard, primary selection, or captures of the pinned window or display again without asking, or go on using it. It ends with the thread, when the person switches it off, when a pinned window closes, or when Fulcrum, Lever, or the machine restarts, and nothing of the person's is taken or used while the desktop is locked. Each take shows in the mark, in an outline the compositor draws around what was captured, and in the thread. A window in use keeps its outline for as long as the Agent's pointer is at work in it. A window or display the Agent is watching, frame after frame, keeps its outline for as long as it watches.
 _Avoid_: Permission, consent
+
+**Tree**:
+What an app says of the controls in one of its windows: each control's name, role, state, text, and place. The compositor holds it, and the Agent reads it under any share that lets it see the window.
+_Avoid_: Accessibility tree, UI tree, semantic tree, intent graph
 
 **Agent's workspace**:
 A workspace that belongs to one thread, where the windows that thread opens live. The Agent sees and works in it without a share, and the person can go there, watch, and work in it too. A window the thread opened stays the thread's to use wherever the person moves it.
