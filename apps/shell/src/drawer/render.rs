@@ -1979,6 +1979,10 @@ impl AgentSurface {
 
         // Active Use Shares: Allowances, live turn-uses, and staged once use share.
         let use_open = controller.share_menu == Some(ShareMenuKind::Use);
+        let has_staged_once_use = controller
+            .staged_once_use
+            .as_ref()
+            .is_some_and(|t| !controller.use_allowances.contains(t) && !controller.live_turn_uses.contains(t));
         if controller.use_allowances.len() >= 3 {
             let all_windows = controller
                 .use_allowances
@@ -2004,7 +2008,10 @@ impl AgentSurface {
             for (idx, target) in controller.use_allowances.iter().enumerate() {
                 let label = format!("Use {}", Self::visual_target_short_label(controller, target));
                 let revoke = ThreadAction::RevokeUseShare(target.clone());
-                let clear_control = if controller.use_allowances.len() == 1 && controller.live_turn_uses.is_empty() {
+                let clear_control = if controller.use_allowances.len() == 1
+                    && controller.live_turn_uses.is_empty()
+                    && !has_staged_once_use
+                {
                     "share-use-off".to_string()
                 } else {
                     control_id(&revoke)
@@ -2035,11 +2042,13 @@ impl AgentSurface {
         for (idx, target) in controller.live_turn_uses.iter().enumerate() {
             let label = format!("Use {}", Self::visual_target_short_label(controller, target));
             let revoke = ThreadAction::RevokeUseShare(target.clone());
-            let clear_control = if controller.use_allowances.is_empty() && controller.live_turn_uses.len() == 1 {
-                "share-use-off".to_string()
-            } else {
-                control_id(&revoke)
-            };
+            let clear_control =
+                if controller.use_allowances.is_empty() && controller.live_turn_uses.len() == 1 && !has_staged_once_use
+                {
+                    "share-use-off".to_string()
+                } else {
+                    control_id(&revoke)
+                };
             chips.push(self.active_share_chip_scoped(
                 SharedString::from(format!("agent-share-use-turn-{idx}")),
                 SharedString::from(format!("agent-share-use-turn-clear-{idx}")),
@@ -2068,6 +2077,11 @@ impl AgentSurface {
             && !controller.live_turn_uses.contains(target)
         {
             let label = format!("Use {}", Self::visual_target_short_label(controller, target));
+            let clear_control = if controller.use_allowances.is_empty() && controller.live_turn_uses.is_empty() {
+                "share-use-off".to_string()
+            } else {
+                "share-use-once-off".to_string()
+            };
             chips.push(self.active_share_chip(
                 "agent-share-use-once-active".into(),
                 "agent-share-use-once-clear".into(),
@@ -2079,7 +2093,7 @@ impl AgentSurface {
                 ThreadAction::ToggleUseShareMenu,
                 ThreadAction::RevokeUseShare(target.clone()),
                 "share-use-once-active".into(),
-                "share-use-off".into(),
+                clear_control,
                 p,
                 cx,
             ));
@@ -2524,9 +2538,11 @@ impl AgentSurface {
         } else {
             &controller.visual_allowances
         };
-        let highlighted_is_allowed = capturable_targets
-            .get(highlighted)
-            .is_some_and(|t| active_allowances.contains(t) || (use_mode && controller.live_turn_uses.contains(t)));
+        let highlighted_is_allowed = capturable_targets.get(highlighted).is_some_and(|t| {
+            active_allowances.contains(t)
+                || (use_mode
+                    && (controller.live_turn_uses.contains(t) || controller.staged_once_use.as_ref() == Some(t)))
+        });
         let requested_targets = Self::waiting_visual_request_targets(controller, use_mode);
 
         let active_windows: Vec<_> = controller

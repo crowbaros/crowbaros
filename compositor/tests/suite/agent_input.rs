@@ -17,7 +17,7 @@ use fulcrum_wire::{
         wayland::{wl_data_device, wl_data_device_manager, wl_data_source},
         wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
             anchor::{BOTTOM, LEFT, RIGHT, TOP},
-            keyboard_interactivity::{NONE as NO_KEYBOARD, ON_DEMAND},
+            keyboard_interactivity::{EXCLUSIVE, NONE as NO_KEYBOARD, ON_DEMAND},
         },
     },
 };
@@ -1013,4 +1013,160 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
     compositor.with(|state| state.set_yolo_mode(false));
     let cancelled = agent.message();
     assert!(cancelled.contains(r#""code":"not_shared""#), "{cancelled}");
+}
+
+#[test]
+fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_exposes_clipboard() {
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let _win = app
+        .open_toplevel("WaitTarget", "foot", (240, 180), 0xff33_4455)
+        .unwrap();
+
+    // Another app sets the person's clipboard while holding focus.
+    let mut human_src = compositor.app();
+    let _src_win = human_src
+        .open_toplevel("SrcClip", "editor", (200, 140), 0xff11_2233)
+        .unwrap();
+    let h_seat = human_src
+        .bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5)
+        .unwrap();
+    let h_ddm = human_src.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let h_dd = human_src.new_id(wl_data_device::NAME);
+    human_src
+        .request(
+            h_ddm,
+            wl_data_device_manager::Request::GetDataDevice {
+                id: h_dd,
+                seat: ObjectId(h_seat),
+            },
+        )
+        .unwrap();
+    let src_obj = human_src.new_id(wl_data_source::NAME);
+    human_src
+        .request(h_ddm, wl_data_device_manager::Request::CreateDataSource { id: src_obj })
+        .unwrap();
+    human_src
+        .request(
+            src_obj.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .unwrap();
+    human_src
+        .request(
+            h_dd.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(src_obj.0)),
+                serial: 1,
+            },
+        )
+        .unwrap();
+    human_src.roundtrip().unwrap();
+
+    // Open an exclusive-keyboard top layer (like a launcher) away from WaitTarget.
+    let mut excl_shell = compositor.shell();
+    excl_shell.listen_to_keyboard().unwrap();
+    let _excl_layer = excl_shell
+        .open_layer(
+            LayerRequest {
+                layer: TOP_LAYER,
+                namespace: "launcher",
+                size: (120, 40),
+                anchor: TOP | RIGHT,
+                exclusive_zone: 0,
+                keyboard: EXCLUSIVE,
+            },
+            0xff20_2020,
+        )
+        .unwrap();
+    excl_shell.roundtrip().unwrap();
+
+    // Bind data device on WaitTarget (which does NOT have keyboard focus because
+    // the exclusive layer holds keyboard focus).
+    let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
+    let ddm = app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let dd = app.new_id(wl_data_device::NAME);
+    app.request(
+        ddm,
+        wl_data_device_manager::Request::GetDataDevice {
+            id: dd,
+            seat: ObjectId(seat),
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    while app.take_event(dd.0, "selection").is_some() {}
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = snap
+        .split(r#""id":""#)
+        .skip(1)
+        .filter_map(|rest| {
+            let id = rest.split('"').next()?;
+            rest.contains("WaitTarget").then(|| id.to_string())
+        })
+        .next()
+        .expect("WaitTarget window id");
+    let target_chunk = snap.split(&format!(r#""id":"{win_id}""#)).nth(1).unwrap();
+    let rect_chunk = target_chunk.split(r#""rect":{"x":"#).nth(1).unwrap();
+    let rx: i32 = rect_chunk.split(',').next().unwrap().parse().unwrap();
+    let ry: i32 = rect_chunk
+        .split(r#""y":"#)
+        .nth(1)
+        .unwrap()
+        .split(',')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // 1. Clicking WaitTarget while the exclusive layer holds keyboard focus
+    //    must NOT offer the person's clipboard to WaitTarget.
+    compositor.pointer(rx + 20, ry + 20);
+    compositor.with(|state| {
+        state.pointer_button(0x110, true, 30);
+        state.pointer_button(0x110, false, 31);
+    });
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(dd.0, "selection").is_none(),
+        "clicking a window behind an exclusive keyboard layer must not expose person's clipboard"
+    );
+    drop(excl_shell);
+
+    // 2. Grant use_window allowance on WaitTarget, then start `input_wait` (no prior
+    //    click/key, so thread does NOT hold window_owner) with BOTH capture:false and
+    //    capture:true, and verify `revoke_share` cancels immediately with `not_shared`.
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    for want_capture in [false, true] {
+        human_press_on_agent(&compositor);
+        let grant = ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-wait-rev","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#
+            ),
+        );
+        assert_eq!(grant, r#"{"reply":"ok"}"#);
+
+        agent.send(&format!(
+            r#"{{"op":"input_wait","thread":"t-wait-rev","id":"{win_id}","wait_ms":5000,"capture":{want_capture}}}"#
+        ));
+        std::thread::sleep(Duration::from_millis(40));
+        let revoked = ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"revoke_share","thread":"t-wait-rev","kind":"use_window","target":"{win_id}"}}"#),
+        );
+        assert_eq!(revoked, r#"{"reply":"ok"}"#);
+        let reply = agent.message();
+        assert!(
+            reply.contains(r#""code":"not_shared""#),
+            "revoke_share must immediately cancel unowned input_wait (capture={want_capture}): {reply}"
+        );
+    }
 }

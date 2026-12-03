@@ -58,10 +58,9 @@ const MAX_AGENT_SERIALS: usize = 16384;
 /// Maximum number of recent human input serials kept so human copies are never
 /// misattributed to an Agent thread.
 const MAX_HUMAN_SERIALS: usize = 2048;
-/// Refuse a large `input_text` burst if the target client's outgoing queue is
-/// already above half of `fulcrum_wire::MAX_BYTES_OUT` (avoiding disconnecting
-/// a stalled app).
-const MAX_CLIENT_QUEUE_BEFORE_TEXT: usize = fulcrum_wire::socket::MAX_BYTES_OUT / 2;
+/// Conservative per-stroke wire byte budget for `wl_keyboard.key` +
+/// `wl_keyboard.modifiers` events (covers Shift + AltGr + key press/release).
+const BYTES_PER_KEY_EVENT: usize = 64;
 /// Intermediate motion steps sent during an `input_drag`.
 const DRAG_STEPS: i32 = 8;
 
@@ -180,10 +179,22 @@ impl State {
         }
     }
 
-    /// Ensures `client_id` is currently offered the person's clipboard and
-    /// primary selection (restoring them if an Agent thread last replaced the
-    /// client's selection offer).
+    /// Ensures `client_id` holds the person's clipboard and primary selection
+    /// when `client_id` has the person's keyboard focus. If `client_id` does
+    /// NOT have the person's keyboard focus (e.g., an exclusive layer holds the
+    /// keyboard), clears any prior Agent selection offer without exposing the
+    /// person's clipboard to an unfocused client.
     pub(crate) fn ensure_human_selection_offer(&mut self, client_id: ClientId) {
+        if self.keyboard_client() != Some(client_id) {
+            if matches!(
+                self.agent_input.client_selection_holder.remove(&client_id),
+                Some(FocusHolder::Agent(_))
+            ) {
+                self.offer_source_to_client(client_id, None);
+                self.offer_primary_source_to_client(client_id, None);
+            }
+            return;
+        }
         if self.agent_input.client_selection_holder.get(&client_id) == Some(&FocusHolder::Human) {
             return;
         }
@@ -530,6 +541,38 @@ impl State {
         self.cancel_pending_input_waits(|p| p.surface == surface, "not_found", "window closed");
     }
 
+    fn cancel_unauthorized_waits(&mut self, thread_filter: Option<&str>, message: &str) {
+        let unauthorized_waits: Vec<u64> = self
+            .agent_input
+            .pending_waits
+            .iter()
+            .filter_map(|(&id, p)| {
+                if let Some(tid) = thread_filter
+                    && p.thread != tid
+                {
+                    return None;
+                }
+                let disp = self
+                    .output_of_window(p.surface)
+                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
+                    .map(|o| o.name.clone());
+                matches!(
+                    self.shares
+                        .authorize_use(p.conn_id, &p.thread, p.surface, disp.as_deref()),
+                    UseAuthorization::Denied
+                )
+                .then_some(id)
+            })
+            .collect();
+        for id in unauthorized_waits {
+            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
+                self.event_loop.cancel_timer(pending.timer);
+                let reply = error_reply_with_code("not_shared", message);
+                self.finish_agent_async_reply(pending.conn_id, &reply);
+            }
+        }
+    }
+
     /// Releases windows on a removed display and cancels their waits.
     pub(crate) fn agent_input_display_removed(&mut self) {
         let Some(conn_id) = self.active_agent_conn_id() else {
@@ -554,30 +597,7 @@ impl State {
         for surface in to_release {
             self.release_window_ownership(surface);
         }
-        let unauthorized_waits: Vec<u64> = self
-            .agent_input
-            .pending_waits
-            .iter()
-            .filter_map(|(&id, p)| {
-                let disp = self
-                    .output_of_window(p.surface)
-                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
-                    .map(|o| o.name.clone());
-                matches!(
-                    self.shares
-                        .authorize_use(p.conn_id, &p.thread, p.surface, disp.as_deref()),
-                    UseAuthorization::Denied
-                )
-                .then_some(id)
-            })
-            .collect();
-        for id in unauthorized_waits {
-            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
-                self.event_loop.cancel_timer(pending.timer);
-                let reply = error_reply_with_code("not_shared", "shared display was removed");
-                self.finish_agent_async_reply(pending.conn_id, &reply);
-            }
-        }
+        self.cancel_unauthorized_waits(None, "shared display was removed");
     }
 
     /// Releases unauthorized windows and cancels unauthorized waits when YOLO mode turns off.
@@ -604,33 +624,12 @@ impl State {
         for surface in to_release {
             self.release_window_ownership(surface);
         }
-        let unauthorized_waits: Vec<u64> = self
-            .agent_input
-            .pending_waits
-            .iter()
-            .filter_map(|(&id, p)| {
-                let disp = self
-                    .output_of_window(p.surface)
-                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
-                    .map(|o| o.name.clone());
-                matches!(
-                    self.shares
-                        .authorize_use(p.conn_id, &p.thread, p.surface, disp.as_deref()),
-                    UseAuthorization::Denied
-                )
-                .then_some(id)
-            })
-            .collect();
-        for id in unauthorized_waits {
-            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
-                self.event_loop.cancel_timer(pending.timer);
-                let reply = error_reply_with_code("not_shared", "YOLO mode was disabled");
-                self.finish_agent_async_reply(pending.conn_id, &reply);
-            }
-        }
+        self.cancel_unauthorized_waits(None, "YOLO mode was disabled");
     }
 
-    /// Releases all non-authorized windows owned by `thread` after share revocation.
+    /// Releases all non-authorized windows owned by `thread` and cancels any
+    /// unauthorized pending waits (including wait-only ops without ownership)
+    /// after share revocation.
     pub(crate) fn agent_input_share_revoked(&mut self, thread: &str) {
         let conn_id = self.active_agent_conn_id();
         let owned: Vec<SurfaceId> = self
@@ -653,13 +652,9 @@ impl State {
             });
             if !still_ok {
                 self.release_window_ownership(surface);
-                self.cancel_pending_input_waits(
-                    |p| p.thread == thread && p.surface == surface,
-                    "not_shared",
-                    "use share was revoked",
-                );
             }
         }
+        self.cancel_unauthorized_waits(Some(thread), "use share was revoked");
     }
 
     /// Tears down all Agent state for `thread` when the thread ends.
@@ -1307,9 +1302,6 @@ impl State {
         drawn: bool,
         want_capture: bool,
     ) -> String {
-        if !want_capture {
-            return format!(r#"{{"reply":"input_done","drawn":{drawn}}}"#);
-        }
         if self.locked() {
             return error_reply_with_code("locked", "the desktop is locked");
         }
@@ -1322,6 +1314,9 @@ impl State {
             UseAuthorization::Denied
         ) {
             return error_reply_with_code("not_shared", "window is no longer shared for use with this thread");
+        }
+        if !want_capture {
+            return format!(r#"{{"reply":"input_done","drawn":{drawn}}}"#);
         }
         match self.render_window_capture_fields(thread, surface) {
             Ok(fields) => format!(r#"{{"reply":"input_done","drawn":{drawn},"capture":{{{fields}}}}}"#),
@@ -1475,8 +1470,8 @@ impl State {
         let (_grabbed_surface, grabbed_origin) = self.send_agent_pointer_move(&thread, &target, (fx, fy));
         self.send_agent_pointer_button(&thread, target.client_id, button, true);
         for step in 1..=DRAG_STEPS {
-            let ix = fx + ((tx - fx) * step) / DRAG_STEPS;
-            let iy = fy + ((ty - fy) * step) / DRAG_STEPS;
+            let ix = fx + (((i64::from(tx) - i64::from(fx)) * i64::from(step)) / i64::from(DRAG_STEPS)) as i32;
+            let iy = fy + (((i64::from(ty) - i64::from(fy)) * i64::from(step)) / i64::from(DRAG_STEPS)) as i32;
             self.send_agent_drag_motion(&thread, &target, grabbed_origin, (ix, iy));
         }
         self.send_agent_pointer_button(&thread, target.client_id, button, false);
@@ -1611,20 +1606,11 @@ impl State {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
-        if self.objects_of(target.client_id, true).is_empty() {
+        let keyboard_count = self.objects_of(target.client_id, true).len();
+        if keyboard_count == 0 {
             return Some(error_reply_with_code(
                 "unavailable",
                 "target window client has not bound wl_keyboard",
-            ));
-        }
-        if self
-            .clients
-            .get(&target.client_id)
-            .is_some_and(|c| c.conn.waiting() > MAX_CLIENT_QUEUE_BEFORE_TEXT)
-        {
-            return Some(error_reply_with_code(
-                "unavailable",
-                "target window client is busy and has not finished reading prior events",
             ));
         }
         let mut strokes: Vec<KeyStroke> = Vec::with_capacity(text.len());
@@ -1643,6 +1629,28 @@ impl State {
             }
             (kb.modifiers().locked & XKB_MOD_LOCK_BIT) != 0
         };
+        // Estimate the total wire bytes this typing burst will queue into Fulcrum's
+        // pending output buffer for the client so a stalled or multi-keyboard app
+        // cannot cross `MAX_BYTES_OUT` and get disconnected.
+        let estimated_events: usize = strokes
+            .iter()
+            .map(|s| 2 + usize::from(s.shift) * 2 + usize::from(s.level3) * 2)
+            .sum::<usize>()
+            + if caps_locked { 2 } else { 0 }
+            + 4;
+        let estimated_bytes = estimated_events
+            .saturating_mul(BYTES_PER_KEY_EVENT)
+            .saturating_mul(keyboard_count);
+        if self
+            .clients
+            .get(&target.client_id)
+            .is_some_and(|c| c.conn.waiting().saturating_add(estimated_bytes) > fulcrum_wire::socket::MAX_BYTES_OUT)
+        {
+            return Some(error_reply_with_code(
+                "unavailable",
+                "target window client is busy and has not finished reading prior events",
+            ));
+        }
         self.agent_input.window_owner.insert(target.surface, thread.clone());
         self.ensure_agent_keyboard_focus(&thread, target.client_id, target.surface);
         if caps_locked {

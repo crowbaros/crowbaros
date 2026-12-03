@@ -83,7 +83,7 @@ impl State {
                 )?;
                 if let Some(agent_thread) = self.agent_selection_holder_for_client(client_id) {
                     let src = self.agent_input.threads.get(&agent_thread).and_then(|t| t.primary);
-                    self.offer_primary_source_to_client(client_id, src);
+                    self.offer_specific_primary_on(client_id, id.0, src);
                 } else if self.keyboard_client() == Some(client_id) {
                     self.offer_primary_on(client_id, id.0);
                     self.agent_input
