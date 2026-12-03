@@ -582,9 +582,9 @@ impl AgentState {
         // sees when their answer is needed.
         self.mark = match base {
             Mark::Waiting => Mark::Waiting,
-            _ if self.any_window_in_use() => Mark::Using,
+            _ if self.connected && self.any_window_in_use() => Mark::Using,
             Mark::Working => Mark::Working,
-            Mark::Idle | Mark::Done | Mark::Looking | Mark::Using if self.any_allowance_active() => Mark::Looking,
+            Mark::Idle | Mark::Done | Mark::Looking if self.connected && self.any_allowance_active() => Mark::Looking,
             other => other,
         };
     }

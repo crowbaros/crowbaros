@@ -678,6 +678,16 @@ fn parse_input_tool_args(tool: &str, arguments: &Value) -> Result<PendingInputOp
     if id.len() > 64 {
         return Err(format!("{tool} 'id' exceeds 64 bytes."));
     }
+    if !super::turns::is_valid_window_id(&id) {
+        let guidance = if tool == mcp::TOOL_ZOOM {
+            "Zoom targets an open app window; call desktop_context to find a window ID and capture(id=\"0x...\") first."
+        } else {
+            "Input tools only target open app windows, not displays or bare desktop space; call desktop_context to find a window ID first."
+        };
+        return Err(format!(
+            "{id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context). {guidance}"
+        ));
+    }
 
     let parse_i32 = |key: &str| -> Result<i32, String> {
         let v = map
@@ -845,5 +855,37 @@ fn parse_input_tool_args(tool: &str, arguments: &Value) -> Result<PendingInputOp
             })
         }
         other => Err(format!("Unknown input tool: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_input_tool_args_rejects_display_names_and_bare_hex_prefix_across_all_input_tools() {
+        let cases = [
+            (mcp::TOOL_CLICK, json!({ "id": "HDMI-A-2", "x": 10, "y": 20 })),
+            (mcp::TOOL_TYPE, json!({ "id": "HDMI-A-2", "text": "hi" })),
+            (mcp::TOOL_KEY, json!({ "id": "DP-1", "key": "Return" })),
+            (mcp::TOOL_WAIT, json!({ "id": "HDMI-A-2", "wait_ms": 100 })),
+            (mcp::TOOL_TYPE, json!({ "id": "0x", "text": "hi" })),
+            (mcp::TOOL_KEY, json!({ "id": "0xZZ", "key": "Return" })),
+            (
+                mcp::TOOL_ZOOM,
+                json!({ "id": "HDMI-A-2", "x": 0, "y": 0, "width": 50, "height": 50 }),
+            ),
+        ];
+        for (tool, args) in cases {
+            let err = parse_input_tool_args(tool, &args).unwrap_err();
+            assert!(
+                err.contains("not a window ID"),
+                "{tool} with {args} should reject non-window ID cleanly, got: {err}"
+            );
+        }
+        assert!(parse_input_tool_args(mcp::TOOL_TYPE, &json!({ "id": "0x2a", "text": "ok" })).is_ok());
+        assert!(parse_input_tool_args(mcp::TOOL_KEY, &json!({ "id": "0x2a", "key": "Return" })).is_ok());
+        assert!(parse_input_tool_args(mcp::TOOL_WAIT, &json!({ "id": "0x2a" })).is_ok());
     }
 }

@@ -2425,4 +2425,25 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn format_input_refusal_trims_trailing_period_without_double_period() {
+        let with_dot = format_input_refusal(
+            &FulcrumError::InvalidRequest("point out of bounds.".to_string()),
+            "use_window",
+            true,
+        );
+        assert!(
+            !with_dot.contains(".."),
+            "refusal message must not contain duplicate period: {with_dot}"
+        );
+        assert!(with_dot.contains("Invalid input request: point out of bounds. Check"));
+
+        let without_dot = format_input_refusal(
+            &FulcrumError::InvalidRequest("point out of bounds".to_string()),
+            "use_window",
+            true,
+        );
+        assert!(without_dot.contains("Invalid input request: point out of bounds. Check"));
+    }
 }

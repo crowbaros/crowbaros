@@ -28,9 +28,9 @@ pub const CAPTURE_OUTLINE_WIDTH: i32 = 4;
 pub const CAPTURE_OUTLINE_INNER_WIDTH: i32 = 2;
 /// High-contrast inner highlight colour for the capture outline ring.
 pub const CAPTURE_OUTLINE_INNER: u32 = 0xfff5_fafc;
-/// Outer accent width of the standing outline drawn on a window while the
+/// Outer accent width of the standing outline drawn inside a window while the
 /// Agent's pointer is at work in it (ADR 0046), in logical pixels.
-pub const USE_OUTLINE_OUTER_WIDTH: i32 = 3;
+pub const USE_OUTLINE_OUTER_WIDTH: i32 = 2;
 /// Contrast seam width between the outer and inner rings of the standing use
 /// outline, in logical pixels.
 pub const USE_OUTLINE_GAP_WIDTH: i32 = 1;
@@ -148,6 +148,53 @@ impl State {
         windows(&showing[..split], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::TOP], &mut elements);
         windows(&showing[split..], &mut elements);
+        // Draw each active Agent pointer (and any Agent DnD drag icon) above
+        // sibling app windows so partial overlap never hides where the Agent is
+        // clicking, while skipping fully covered windows and staying below
+        // OVERLAY layers (drawer, asks, lock screen).
+        for window in &showing {
+            let Some(owner) = self.agent_input.window_owner.get(&window.surface) else {
+                continue;
+            };
+            if self.is_window_fully_covered(window.surface) {
+                continue;
+            }
+            let Some(thread_state) = self.agent_input.threads.get(owner) else {
+                continue;
+            };
+            if thread_state.pointer_window != Some(window.surface) {
+                continue;
+            }
+            let Some((lx, ly)) = thread_state.pointer_pos else {
+                continue;
+            };
+            let rect = self.window_rect(window);
+            let (wx, wy) = to_output((rect.x, rect.y));
+            let at = (wx.saturating_add(lx), wy.saturating_add(ly));
+            if let Some(icon_surface) = self.agent_drag_icon(owner)
+                && let Some(icon) = self.surfaces.get(&icon_surface)
+            {
+                let (dx, dy) = icon.current.drag_offset;
+                self.push_tree(
+                    icon_surface,
+                    (at.0.saturating_add(dx), at.1.saturating_add(dy)),
+                    &mut elements,
+                    0,
+                );
+            }
+            let pointer_rect = Rect::new(
+                at.0.saturating_sub(AGENT_POINTER_HOTSPOT.0),
+                at.1.saturating_sub(AGENT_POINTER_HOTSPOT.1),
+                AGENT_POINTER_SIZE,
+                AGENT_POINTER_SIZE,
+            );
+            if pointer_rect.overlaps(&output_bounds) {
+                elements.push(Element::AgentPointer {
+                    rect: pointer_rect,
+                    accent: self.theme_colors[0],
+                });
+            }
+        }
         layers(&[zwlr_layer_shell_v1::layer::OVERLAY], &mut elements);
         for popup in self.layer_popups(number) {
             if let Some(corner) = self.xdg_location(popup, 0) {
@@ -469,7 +516,7 @@ impl State {
         let agent_owner = include_agent_overlays
             .then(|| self.agent_input.window_owner.get(&window.surface))
             .flatten();
-        if !fullscreen && agent_owner.is_none() {
+        if !fullscreen {
             for side in frame_outside(rect) {
                 elements.push(Element::Solid { rect: side, colour });
             }
@@ -489,49 +536,13 @@ impl State {
                 );
             }
         }
-        if let Some(owner) = agent_owner {
-            let expanded = if fullscreen {
-                rect
-            } else {
-                Rect::new(
-                    rect.x.saturating_sub(FRAME_WIDTH),
-                    rect.y.saturating_sub(FRAME_WIDTH),
-                    rect.width.saturating_add(2 * FRAME_WIDTH),
-                    rect.height.saturating_add(2 * FRAME_WIDTH),
-                )
-            };
-            let clamped = expanded.intersection(&output_bounds);
+        if agent_owner.is_some() {
+            // Keep the focus frame outside non-fullscreen windows so keyboard
+            // focus stays unmistakable, and draw the standing double-rail use
+            // outline cleanly inside the window bounds.
+            let clamped = rect.intersection(&output_bounds);
             if !clamped.is_empty() {
                 push_use_outline(clamped, self.theme_colors[0], self.theme_colors[2], elements);
-            }
-            if let Some(thread_state) = self.agent_input.threads.get(owner)
-                && thread_state.pointer_window == Some(window.surface)
-                && let Some((lx, ly)) = thread_state.pointer_pos
-            {
-                let at = (rect.x.saturating_add(lx), rect.y.saturating_add(ly));
-                if let Some(icon_surface) = self.agent_drag_icon(owner)
-                    && let Some(icon) = self.surfaces.get(&icon_surface)
-                {
-                    let (dx, dy) = icon.current.drag_offset;
-                    self.push_tree(
-                        icon_surface,
-                        (at.0.saturating_add(dx), at.1.saturating_add(dy)),
-                        elements,
-                        0,
-                    );
-                }
-                let pointer_rect = Rect::new(
-                    at.0.saturating_sub(AGENT_POINTER_HOTSPOT.0),
-                    at.1.saturating_sub(AGENT_POINTER_HOTSPOT.1),
-                    AGENT_POINTER_SIZE,
-                    AGENT_POINTER_SIZE,
-                );
-                if pointer_rect.overlaps(&output_bounds) {
-                    elements.push(Element::AgentPointer {
-                        rect: pointer_rect,
-                        accent: self.theme_colors[0],
-                    });
-                }
             }
         } else if fullscreen {
             // A fullscreen window keeps its frame, inside the output's edge, so
@@ -655,6 +666,7 @@ pub(crate) fn agent_pointer_image(accent: u32) -> Image {
     let mut image = Image::new(AGENT_POINTER_SIZE, AGENT_POINTER_SIZE);
     let accent = 0xff00_0000 | (accent & 0x00ff_ffff);
     for (y, row) in MASK.iter().enumerate() {
+        debug_assert_eq!(row.len(), AGENT_POINTER_SIZE as usize);
         for (x, ch) in row.bytes().enumerate() {
             let pixel = match ch {
                 b'#' => AGENT_POINTER_OUTLINE,

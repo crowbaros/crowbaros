@@ -2909,4 +2909,24 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_uses: Vec::new(),
     });
     assert_eq!(ctrl.state().mark, Mark::Idle);
+
+    // 7. Disconnecting from Lever while Using or Looking clears the mark to Idle
+    //    instead of stranding it in the bar or fullscreen overlay.
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-use".into(),
+            kind: "use_window".into(),
+            target: Some("0x2".into()),
+            turn_only: false,
+        }],
+        active_uses: vec![ActiveWindowUse {
+            thread: "t-use".into(),
+            window: "0x2".into(),
+        }],
+    });
+    assert_eq!(ctrl.state().mark, Mark::Using);
+    let disc_effects = ctrl.handle_event(AgentEvent::Disconnected);
+    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert!(disc_effects.contains(&AgentEffect::SyncMarkOverlay));
+    assert!(disc_effects.contains(&AgentEffect::NotifyMarkOverlay));
 }

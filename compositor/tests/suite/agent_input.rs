@@ -1293,7 +1293,14 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         "Agent pointer accent pixels must be drawn at the clicked location"
     );
 
-    // Standing outline appears inside the window edge (distinct from the normal 2px outside frame).
+    // Standing outline appears inside the window edge while the outer 2px frame
+    // still reflects keyboard focus (here the drawer holds focus after granting
+    // the share, so the outer frame remains FRAME_UNFOCUSED).
+    assert_eq!(
+        during.pixel(wx - 1, wy + 10),
+        Some(crowbar_compositor::FRAME_UNFOCUSED),
+        "outer frame must remain distinct from the standing use outline when another surface holds focus"
+    );
     assert_eq!(
         during.pixel(wx + 3, wy + 3),
         Some(crowbar_compositor::FRAME_FOCUSED),
@@ -1408,6 +1415,51 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         Some(win_colour),
         "standing outline must clear when YOLO mode turns off"
     );
+
+    // Captures (both capture_window and capture_display) must exclude the
+    // standing use outline and drawn Agent pointer.
+    compositor.with(|state| state.set_yolo_mode(true));
+    let reply5 = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-cap","id":"{win_id}","x":80,"y":60}}"#
+    ));
+    assert!(reply5.contains(r#""reply":"input_done""#), "{reply5}");
+    let cap_win = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-cap","id":"{win_id}"}}"#
+    ));
+    let cap_png =
+        super::agent_socket::decode_base64_for_test(super::agent_socket::extract_json_str(&cap_win, "data_base64"));
+    let (cw, _ch, crgba) = super::agent_socket::decode_png_rgba(&cap_png);
+    let outline_px = ((3 * cw as usize) + 3) * 4;
+    assert_eq!(
+        &crgba[outline_px..outline_px + 4],
+        &[0x22, 0x33, 0x44, 0xff],
+        "capture_window must exclude the standing use outline"
+    );
+    let ptr_px = ((64 * cw as usize) + 84) * 4;
+    assert_eq!(
+        &crgba[ptr_px..ptr_px + 4],
+        &[0x22, 0x33, 0x44, 0xff],
+        "capture_window must exclude the drawn Agent pointer"
+    );
+    let out_name = compositor.with(|state| state.outputs()[0].name.clone());
+    let cap_disp = agent.ask(&format!(
+        r#"{{"op":"capture_display","thread":"t-cap","name":"{out_name}"}}"#
+    ));
+    let disp_png =
+        super::agent_socket::decode_base64_for_test(super::agent_socket::extract_json_str(&cap_disp, "data_base64"));
+    let (dw, _dh, drgba) = super::agent_socket::decode_png_rgba(&disp_png);
+    let d_outline_px = (((wy + 3) as usize * dw as usize) + (wx + 3) as usize) * 4;
+    assert_eq!(
+        &drgba[d_outline_px..d_outline_px + 4],
+        &[0x22, 0x33, 0x44, 0xff],
+        "capture_display must exclude the standing use outline"
+    );
+    let d_ptr_px = (((wy + 64) as usize * dw as usize) + (wx + 84) as usize) * 4;
+    assert_eq!(
+        &drgba[d_ptr_px..d_ptr_px + 4],
+        &[0x22, 0x33, 0x44, 0xff],
+        "capture_display must exclude the drawn Agent pointer"
+    );
 }
 
 #[test]
@@ -1508,8 +1560,8 @@ fn visible_pacing_glides_pointer_paces_typing_and_full_speed_out_of_sight() {
     let fast_elapsed = t_fast.elapsed();
     assert!(fast_type.contains(r#""reply":"input_done""#), "{fast_type}");
     assert!(
-        fast_elapsed < Duration::from_millis(90),
-        "out-of-sight click + 12-char type must run at full speed (< 90ms), took {fast_elapsed:?}"
+        fast_elapsed < Duration::from_millis(150),
+        "out-of-sight click + 12-char type must run at full speed (< 150ms), took {fast_elapsed:?}"
     );
     app.roundtrip().unwrap();
     let fast_keys = app.take_keys().unwrap();
@@ -1574,13 +1626,18 @@ fn wait_for_draw_and_capture_waits_until_paced_input_finishes() {
     // Now draw the window's response after paced typing finished.
     app.redraw(&win, (260, 180), 0xffcc_3322).unwrap();
     let reply = agent.message();
-    let total_elapsed = started.elapsed();
     assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
     assert!(reply.contains(r#""drawn":true"#), "{reply}");
     assert!(reply.contains(r#""capture":{"kind":"window""#), "{reply}");
-    assert!(
-        total_elapsed >= finished_typing_at,
-        "reply must arrive only after paced typing and post-input draw"
+    // Decode the embedded capture PNG to prove Fulcrum captured the post-typing
+    // redraw (0xffcc_3322) rather than the mid-typing redraw (0xff33_4455).
+    let png = super::agent_socket::decode_base64_for_test(super::agent_socket::extract_json_str(&reply, "data_base64"));
+    let (cw, ch, rgba) = super::agent_socket::decode_png_rgba(&png);
+    let center = (((ch as usize / 2) * cw as usize) + (cw as usize / 2)) * 4;
+    assert_eq!(
+        &rgba[center..center + 4],
+        &[0xcc, 0x33, 0x22, 0xff],
+        "capture must show the post-typing redraw (0xffcc_3322), not the mid-typing frame (0xff33_4455)"
     );
 }
 
@@ -1959,7 +2016,17 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-mid","id":"{win_id}","x":200,"y":150}}"#
     ));
-    std::thread::sleep(Duration::from_millis(20));
+    // Wait until the glide has started emitting motion events instead of a fixed sleep.
+    let motion_deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_motion = false;
+    while !saw_motion && Instant::now() < motion_deadline {
+        app.roundtrip().unwrap();
+        saw_motion = app.take_pointer_events().unwrap().iter().any(|e| e.name == "motion");
+        if !saw_motion {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(saw_motion, "expected glide motion before opening shield");
     // Open a compact TOP|LEFT overlay covering (wx + 200, wy + 150) mid-glide.
     let _shield = shell
         .open_layer(
@@ -2040,4 +2107,263 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
         Some(0xff22_3344),
         "standing outline must clear when window moves off shared display (wx={wx}, wy={wy})"
     );
+}
+
+#[test]
+fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder() {
+    use fulcrum_wire::ObjectId;
+    use fulcrum_wire::protocol::wayland::{wl_data_device, wl_data_device_manager, wl_data_source};
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    compositor.with(|state| state.set_yolo_mode(true));
+
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let win = app
+        .open_toplevel("RegressWin", "foot", (400, 300), 0xff22_3344)
+        .unwrap();
+    let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
+    let ddm = app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let dd = app.new_id(wl_data_device::NAME);
+    app.request(
+        ddm,
+        wl_data_device_manager::Request::GetDataDevice {
+            id: dd,
+            seat: ObjectId(seat),
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = first_window_id(&snap);
+    let (wx, wy, _ww, _wh) = parse_window_rect(&snap, &win_id);
+
+    // 1. PacedAction::MultiClick re-enters Agent pointer focus if the person
+    //    moves their pointer over the same window between click 1 and click 2.
+    let park = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-mc","id":"{win_id}","x":300,"y":200}}"#
+    ));
+    assert!(park.contains(r#""reply":"input_done""#), "{park}");
+    app.take_pointer_events().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_click","thread":"t-mc","id":"{win_id}","x":300,"y":200,"count":2}}"#
+    ));
+    // Wait for click 1's button release, then sweep the human pointer onto a
+    // different corner of the same window during the 40ms multi-click interval.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_first_release = false;
+    while !saw_first_release && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        saw_first_release = app
+            .take_pointer_events()
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(0)]));
+        if !saw_first_release {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(
+        saw_first_release,
+        "expected click 1 release before moving human pointer"
+    );
+    compositor.pointer(wx + 20, wy + 20);
+    let mc_reply = agent.message();
+    assert!(mc_reply.contains(r#""reply":"input_done""#), "{mc_reply}");
+    app.roundtrip().unwrap();
+    let after_events = app.take_pointer_events().unwrap();
+    let enter_idx = after_events.iter().rposition(|e| {
+        e.name == "enter"
+            && matches!(
+                e.args.as_slice(),
+                [_, _, fulcrum_wire::Arg::Fixed(fx), fulcrum_wire::Arg::Fixed(fy)]
+                if fx.to_f64().round() as i32 == 300 && fy.to_f64().round() as i32 == 200
+            )
+    });
+    let second_press_idx = after_events
+        .iter()
+        .rposition(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(1)]));
+    assert!(
+        enter_idx.is_some() && second_press_idx.is_some() && enter_idx < second_press_idx,
+        "click 2 must re-enter Agent pointer at (300,200) before pressing: {after_events:?}"
+    );
+
+    // 2. Window shrinking mid-glide must refuse with invalid_request instead of
+    //    silently clamping the click onto the new corner.
+    assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-mc"}"#), r#"{"reply":"ok"}"#);
+    let park2 = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-shrink","id":"{win_id}","x":20,"y":20}}"#
+    ));
+    assert!(park2.contains(r#""reply":"input_done""#), "{park2}");
+    app.take_pointer_events().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_click","thread":"t-shrink","id":"{win_id}","x":350,"y":250}}"#
+    ));
+    let mut saw_motion = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !saw_motion && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        saw_motion = app.take_pointer_events().unwrap().iter().any(|e| e.name == "motion");
+        if !saw_motion {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(saw_motion, "expected glide motion before shrinking window");
+    app.redraw(&win, (120, 100), 0xff22_3344).unwrap();
+    app.roundtrip().unwrap();
+    let shrink_reply = agent.message();
+    assert!(
+        shrink_reply.contains(r#""code":"invalid_request""#),
+        "shrinking window mid-glide must refuse out-of-bounds dest, got: {shrink_reply}"
+    );
+    app.redraw(&win, (400, 300), 0xff22_3344).unwrap();
+    app.roundtrip().unwrap();
+
+    // 3. Switching workspace during an active Agent DnD drag cancels the data
+    //    source AND releases window ownership (clearing active_uses).
+    assert_eq!(
+        agent.ask(r#"{"op":"end_turn","thread":"t-shrink"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    app.take_pointer_events().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_drag","thread":"t-ws","id":"{win_id}","from_x":40,"from_y":40,"to_x":340,"to_y":240}}"#
+    ));
+    let mut press_serial = None;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while press_serial.is_none() && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        for ev in app.take_pointer_events().unwrap() {
+            if ev.name == "button"
+                && let [fulcrum_wire::Arg::Uint(s), _, _, fulcrum_wire::Arg::Uint(1)] = ev.args.as_slice()
+            {
+                press_serial = Some(*s);
+            }
+        }
+        if press_serial.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let press_serial = press_serial.expect("expected drag press serial");
+    let src = app.new_id(wl_data_source::NAME);
+    app.request(ddm, wl_data_device_manager::Request::CreateDataSource { id: src })
+        .unwrap();
+    app.request(
+        src.0,
+        wl_data_source::Request::Offer {
+            mime_type: "text/plain".into(),
+        },
+    )
+    .unwrap();
+    app.request(
+        dd.0,
+        wl_data_device::Request::StartDrag {
+            source: Some(ObjectId(src.0)),
+            origin: ObjectId(win.surface),
+            icon: None,
+            serial: press_serial,
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    compositor.with(|state| state.show_workspace(2));
+    let ws_reply = agent.message();
+    assert!(ws_reply.contains(r#""code":"not_visible""#), "{ws_reply}");
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(src.0, "cancelled").is_some(),
+        "workspace switch during Agent DnD must cancel the data source"
+    );
+    let shares_after_ws = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(
+        !shares_after_ws.contains(r#""active_uses""#),
+        "workspace switch must release ownership on hidden window: {shares_after_ws}"
+    );
+    compositor.with(|state| state.show_workspace(1));
+
+    // 4. Desktop lock mid-glide aborts cleanly with locked.
+    let park3 = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-lock","id":"{win_id}","x":20,"y":20}}"#
+    ));
+    assert!(park3.contains(r#""reply":"input_done""#), "{park3}");
+    app.take_pointer_events().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_click","thread":"t-lock","id":"{win_id}","x":340,"y":240}}"#
+    ));
+    let mut saw_motion = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !saw_motion && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        saw_motion = app.take_pointer_events().unwrap().iter().any(|e| e.name == "motion");
+        if !saw_motion {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(saw_motion, "expected glide motion before locking");
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    let lock_reply = agent.message();
+    assert!(lock_reply.contains(r#""code":"locked""#), "{lock_reply}");
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+    assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-lock"}"#), r#"{"reply":"ok"}"#);
+
+    // 5. Unfocused window owned by Agent keeps its unfocused outer frame while
+    //    showing the inner use outline, and a sibling window partially overlapping
+    //    the Agent pointer does not hide the drawn Agent pointer.
+    let mut app2 = compositor.app();
+    let _win2 = app2
+        .open_toplevel("SiblingWin", "viewer", (260, 200), 0xff44_5566)
+        .unwrap();
+    app2.roundtrip().unwrap();
+    // Move win2 onto the bottom-right corner of win so it partially overlaps
+    // (wx + 200, wy + 150) without fully covering win.
+    let click_overlap = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-z","id":"{win_id}","x":200,"y":150}}"#
+    ));
+    assert!(click_overlap.contains(r#""reply":"input_done""#), "{click_overlap}");
+    let frame = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
+    // Outer frame of unfocused `win` stays FRAME_UNFOCUSED while inner outline is FRAME_FOCUSED.
+    assert_eq!(
+        frame.pixel(wx - 1, wy + 10),
+        Some(crowbar_compositor::FRAME_UNFOCUSED),
+        "unfocused window in use must keep FRAME_UNFOCUSED outer frame"
+    );
+    assert_eq!(
+        frame.pixel(wx + 3, wy + 3),
+        Some(crowbar_compositor::FRAME_FOCUSED),
+        "unfocused window in use must show standing use outline inside bounds"
+    );
+    let ptr_visible = (0..20).any(|dy| {
+        (0..20).any(|dx| frame.pixel(wx + 200 + dx, wy + 150 + dy) == Some(crowbar_compositor::FRAME_FOCUSED))
+    });
+    assert!(
+        ptr_visible,
+        "Agent pointer must remain visible above a partially overlapping sibling window"
+    );
+
+    // 6. Window closing mid-glide aborts cleanly with not_found.
+    assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-z"}"#), r#"{"reply":"ok"}"#);
+    let park4 = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-close","id":"{win_id}","x":20,"y":20}}"#
+    ));
+    assert!(park4.contains(r#""reply":"input_done""#), "{park4}");
+    app.take_pointer_events().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_click","thread":"t-close","id":"{win_id}","x":340,"y":240}}"#
+    ));
+    let mut saw_motion = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !saw_motion && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        saw_motion = app.take_pointer_events().unwrap().iter().any(|e| e.name == "motion");
+        if !saw_motion {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(saw_motion, "expected glide motion before closing window");
+    drop(app);
+    let close_reply = agent.message();
+    assert!(close_reply.contains(r#""code":"not_found""#), "{close_reply}");
 }

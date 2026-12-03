@@ -814,4 +814,13 @@ mod tests {
         );
         assert_eq!(dock_pin_state(Some(&foot), &no_active), DockPinState::Idle);
     }
+
+    #[test]
+    fn render_mark_pill_produces_using_pill_and_hides_unhighlighted_idle() {
+        let palette = crate::appearance::Palette::default();
+        assert!(super::render_mark_pill(crate::agent::Mark::Idle, false, palette).is_none());
+        assert!(super::render_mark_pill(crate::agent::Mark::Idle, true, palette).is_some());
+        assert!(super::render_mark_pill(crate::agent::Mark::Using, false, palette).is_some());
+        assert!(super::render_mark_pill(crate::agent::Mark::Using, true, palette).is_some());
+    }
 }

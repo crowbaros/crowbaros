@@ -978,7 +978,8 @@ impl State {
             wl_subsurface::Request::Destroy => {
                 self.unparent(id);
                 self.drag_surface_unmapped(id);
-                if self.drag_icon() == Some(self.root_of(parent)) {
+                let root = self.root_of(parent);
+                if self.drag_icon() == Some(root) || self.is_agent_drag_icon(root) {
                     self.queue_redraw_all();
                 }
             }
@@ -1018,7 +1019,8 @@ impl State {
                     && let Some(held) = self.surface_mut(id).cached.take()
                 {
                     self.apply(id, held)?;
-                    if self.drag_icon() == Some(self.root_of(id)) {
+                    let root = self.root_of(id);
+                    if self.drag_icon() == Some(root) || self.is_agent_drag_icon(root) {
                         self.queue_redraw_all();
                     }
                 }
@@ -1050,7 +1052,7 @@ impl State {
     /// there to hear of it.
     pub(crate) fn destroy_surface(&mut self, id: SurfaceId, tell: bool) {
         let root = self.root_of(id);
-        let is_icon_child = root != id && self.drag_icon() == Some(root);
+        let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_agent_drag_icon(root));
         let outputs = self
             .surfaces
             .get(&root)

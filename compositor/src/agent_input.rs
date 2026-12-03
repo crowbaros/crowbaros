@@ -134,6 +134,7 @@ pub(crate) enum PacedAction {
         finish: GlideFinish,
     },
     MultiClick {
+        dest: (i32, i32),
         button: u32,
         remaining: u32,
     },
@@ -148,6 +149,7 @@ pub(crate) enum PacedAction {
     TypeText {
         strokes: Vec<KeyStroke>,
         index: usize,
+        chunk_size: usize,
         interval: Duration,
     },
 }
@@ -320,7 +322,7 @@ impl State {
 
     /// Returns `true` when every visible on-screen pixel of `surface` is
     /// covered by mapped windows stacked above it on the active workspace.
-    fn is_window_fully_covered(&self, surface: SurfaceId) -> bool {
+    pub(crate) fn is_window_fully_covered(&self, surface: SurfaceId) -> bool {
         let showing: Vec<&crate::windows::Window> =
             self.windows.iter().filter(|w| w.workspace == self.workspace).collect();
         let Some(pos) = showing.iter().position(|w| w.surface == surface) else {
@@ -1029,14 +1031,17 @@ impl State {
 
     /// Rebinds `from` (`pending:...`) to `thread` on `bind_share`.
     pub(crate) fn agent_input_rebind_thread(&mut self, from: &str, thread: &str) {
-        if let Some(st) = self.agent_input.threads.remove(from)
-            && let Some(prev) = self.agent_input.threads.insert(thread.to_string(), st)
-        {
-            if let Some(src) = prev.clipboard {
-                self.cancel_source(src);
+        if let Some(st) = self.agent_input.threads.remove(from) {
+            if self.agent_input.threads.contains_key(thread) {
+                self.cancel_agent_drag(thread);
             }
-            if let Some(src) = prev.primary {
-                self.cancel_primary_source(src);
+            if let Some(prev) = self.agent_input.threads.insert(thread.to_string(), st) {
+                if let Some(src) = prev.clipboard {
+                    self.cancel_source(src);
+                }
+                if let Some(src) = prev.primary {
+                    self.cancel_primary_source(src);
+                }
             }
         }
         for owner in self.agent_input.window_owner.values_mut() {
@@ -1125,6 +1130,16 @@ impl State {
                 let reply = error_reply_with_code("not_visible", "window is not visible on the current workspace");
                 self.finish_agent_async_reply(pending.conn_id, &reply);
             }
+        }
+        let hidden_owners: Vec<SurfaceId> = self
+            .agent_input
+            .window_owner
+            .keys()
+            .copied()
+            .filter(|&surface| !self.is_window_visibly_on_screen(surface))
+            .collect();
+        for surface in hidden_owners {
+            self.release_window_ownership(surface);
         }
     }
 
@@ -2029,31 +2044,30 @@ impl State {
         if let Some(st) = self.agent_input.threads.get_mut(&paced.thread) {
             st.drag_press = Some((grabbed_surface, press_serial));
         }
-        if !pace {
-            for step in 1..=DRAG_STEPS {
-                let ix =
-                    from.0 + (((i64::from(to.0) - i64::from(from.0)) * i64::from(step)) / i64::from(DRAG_STEPS)) as i32;
-                let iy =
-                    from.1 + (((i64::from(to.1) - i64::from(from.1)) * i64::from(step)) / i64::from(DRAG_STEPS)) as i32;
-                self.send_agent_drag_motion(&paced.thread, target, grabbed_origin, (ix, iy));
-            }
-            self.finish_agent_drag_release(&paced.thread, target.client_id, button);
-            return self.finish_or_wait_input(
-                paced.conn_id,
-                &paced.thread,
-                target.surface,
-                paced.want_capture,
-                paced.wait_ms,
-            );
-        }
-        let points = glide_points(
-            from,
-            to,
-            DRAG_SPEED_PX_PER_SEC,
-            DRAG_MIN_MS,
-            DRAG_MAX_MS,
-            DRAG_STEPS as usize,
-        );
+        // Always hold briefly after pressing so clients using
+        // `wl_data_device.start_drag` can initiate an Agent DnD grab even when
+        // the window is out of sight (where the motion burst itself runs at
+        // full speed on the first tick).
+        let points = if pace {
+            glide_points(
+                from,
+                to,
+                DRAG_SPEED_PX_PER_SEC,
+                DRAG_MIN_MS,
+                DRAG_MAX_MS,
+                DRAG_STEPS as usize,
+            )
+        } else {
+            (1..=DRAG_STEPS)
+                .map(|step| {
+                    let ix = from.0
+                        + (((i64::from(to.0) - i64::from(from.0)) * i64::from(step)) / i64::from(DRAG_STEPS)) as i32;
+                    let iy = from.1
+                        + (((i64::from(to.1) - i64::from(from.1)) * i64::from(step)) / i64::from(DRAG_STEPS)) as i32;
+                    (ix, iy)
+                })
+                .collect()
+        };
         self.schedule_paced_op(
             paced,
             DRAG_HOLD_BEFORE_MOVE,
@@ -2076,14 +2090,6 @@ impl State {
         finish: GlideFinish,
         pace: bool,
     ) {
-        let clamp = |(x, y): (i32, i32)| {
-            (
-                x.clamp(0, target.rect.width.saturating_sub(1)),
-                y.clamp(0, target.rect.height.saturating_sub(1)),
-            )
-        };
-        let dest = clamp(dest);
-        let move_first = !pace;
         match finish {
             GlideFinish::Click { button, count } => {
                 if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, auth, dest) {
@@ -2091,9 +2097,7 @@ impl State {
                     self.finish_agent_async_reply(paced.conn_id, &frame);
                     return;
                 }
-                if move_first {
-                    let _ = self.send_agent_pointer_move(&paced.thread, target, dest);
-                }
+                let _ = self.send_agent_pointer_move(&paced.thread, target, dest);
                 if !pace || count <= 1 {
                     for _ in 0..count {
                         self.send_agent_pointer_button(&paced.thread, target.client_id, button, true);
@@ -2107,6 +2111,7 @@ impl State {
                         paced,
                         MULTI_CLICK_INTERVAL,
                         PacedAction::MultiClick {
+                            dest,
                             button,
                             remaining: count - 1,
                         },
@@ -2119,15 +2124,11 @@ impl State {
                     self.finish_agent_async_reply(paced.conn_id, &frame);
                     return;
                 }
-                if move_first {
-                    let _ = self.send_agent_pointer_move(&paced.thread, target, dest);
-                }
+                let _ = self.send_agent_pointer_move(&paced.thread, target, dest);
                 self.send_agent_pointer_scroll(target.client_id, dx, dy);
                 self.finish_paced_op(&paced);
             }
             GlideFinish::StartDrag { button, from, to } => {
-                let from = clamp(from);
-                let to = clamp(to);
                 if let Err((code, msg)) = self
                     .validate_authorized_point(target.surface, target.rect, auth, from)
                     .and_then(|()| self.validate_authorized_point(target.surface, target.rect, auth, to))
@@ -2179,12 +2180,13 @@ impl State {
                     }
                     return;
                 }
-                if *index < points.len() {
+                // Advance only intermediate glide steps here; the final
+                // destination is validated unclamped inside `complete_glide_finish`
+                // before moving the pointer to `dest`.
+                if *index + 1 < points.len() {
                     let pt = clamp(points[*index]);
                     *index += 1;
                     let _ = self.send_agent_pointer_move(&pending.target.thread, &target, pt);
-                }
-                if *index < points.len() {
                     self.schedule_paced_op(pending.target, PACE_TICK, pending.action);
                     return;
                 }
@@ -2195,19 +2197,19 @@ impl State {
                     self.complete_glide_finish(pending.target, &target, &auth, dest, finish, true);
                 }
             }
-            PacedAction::MultiClick { button, remaining } => {
-                let pos = self
-                    .agent_input
-                    .threads
-                    .get(&pending.target.thread)
-                    .and_then(|st| st.pointer_pos)
-                    .map(clamp);
-                if let Some(pt) = pos
-                    && let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, &auth, pt)
-                {
+            PacedAction::MultiClick {
+                dest,
+                button,
+                remaining,
+            } => {
+                let pt = *dest;
+                if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, &auth, pt) {
                     self.abort_paced_op(pending, Some((code, &msg)));
                     return;
                 }
+                // Re-enter the Agent's pointer focus in case the person moved
+                // their pointer over or off this client between clicks.
+                let _ = self.send_agent_pointer_move(&pending.target.thread, &target, pt);
                 let btn = *button;
                 if !still_paced {
                     for _ in 0..*remaining {
@@ -2239,21 +2241,19 @@ impl State {
                 );
                 if !still_paced {
                     for &pt in &points[*index..] {
-                        let clamped = clamp(pt);
-                        if let Err((code, msg)) =
-                            self.validate_authorized_point(target.surface, target.rect, &auth, clamped)
+                        if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, &auth, pt)
                         {
                             self.abort_paced_op(pending, Some((code, &msg)));
                             return;
                         }
-                        self.send_agent_drag_motion(&pending.target.thread, &target, origin, clamped);
+                        self.send_agent_drag_motion(&pending.target.thread, &target, origin, pt);
                     }
                     self.finish_agent_drag_release(&pending.target.thread, target.client_id, btn);
                     self.finish_paced_op(&pending.target);
                     return;
                 }
                 if *index < points.len() {
-                    let pt = clamp(points[*index]);
+                    let pt = points[*index];
                     if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, &auth, pt) {
                         self.abort_paced_op(pending, Some((code, &msg)));
                         return;
@@ -2271,6 +2271,7 @@ impl State {
             PacedAction::TypeText {
                 strokes,
                 index,
+                chunk_size,
                 interval,
             } => {
                 let keyboard_count = self.objects_of(target.client_id, true).len();
@@ -2285,7 +2286,8 @@ impl State {
                 let batch = if !still_paced {
                     &strokes[*index..]
                 } else if *index < strokes.len() {
-                    &strokes[*index..*index + 1]
+                    let end = (*index + (*chunk_size).max(1)).min(strokes.len());
+                    &strokes[*index..end]
                 } else {
                     &[]
                 };
@@ -2379,6 +2381,7 @@ impl State {
                     paced,
                     MULTI_CLICK_INTERVAL,
                     PacedAction::MultiClick {
+                        dest: (x, y),
                         button,
                         remaining: count - 1,
                     },
@@ -2647,14 +2650,16 @@ impl State {
             (kb.modifiers().locked & XKB_MOD_LOCK_BIT) != 0
         };
         let pace = self.should_pace_window(target.surface);
+        let (chunk_size, interval) = typing_pace_for(strokes.len());
         // For full-speed (out-of-sight) bursts, verify the entire burst fits in
         // Fulcrum's pending output buffer before sending; for paced typing,
-        // verify the initial stroke fits now and re-check on each tick.
-        let initial_batch = if pace && !strokes.is_empty() {
-            &strokes[..1]
+        // verify the initial chunk fits now and re-check on each tick.
+        let initial_len = if pace {
+            chunk_size.min(strokes.len())
         } else {
-            &strokes[..]
+            strokes.len()
         };
+        let initial_batch = &strokes[..initial_len];
         if !self.check_client_key_budget(target.client_id, keyboard_count, initial_batch, caps_locked) {
             return Some(error_reply_with_code(
                 "unavailable",
@@ -2669,14 +2674,15 @@ impl State {
             self.send_agent_evdev_key(&thread, target.client_id, KEY_CAPSLOCK, true);
             self.send_agent_evdev_key(&thread, target.client_id, KEY_CAPSLOCK, false);
         }
-        if !pace || strokes.len() <= 1 {
+        if !pace || initial_len >= strokes.len() {
             for stroke in strokes {
                 self.send_agent_stroke(&thread, target.client_id, stroke);
             }
             return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms);
         }
-        let interval = typing_interval_for(strokes.len());
-        self.send_agent_stroke(&thread, target.client_id, strokes[0]);
+        for &stroke in &strokes[..initial_len] {
+            self.send_agent_stroke(&thread, target.client_id, stroke);
+        }
         self.schedule_paced_op(
             PacedTarget {
                 conn_id,
@@ -2688,7 +2694,8 @@ impl State {
             interval,
             PacedAction::TypeText {
                 strokes,
-                index: 1,
+                index: initial_len,
+                chunk_size,
                 interval,
             },
         );
@@ -2854,21 +2861,31 @@ fn resolve_named_key(kb: &Keyboard, name: &str) -> Option<KeyStroke> {
     kb.lookup_keysym_name(canonical)
 }
 
-/// Computes the per-character typing interval for a visible-workspace `input_text`
-/// burst: nominally 25 ms/char (40 chars/s), smoothly scaled down for very long
-/// bursts so total pacing time never exceeds 10 seconds.
-fn typing_interval_for(char_count: usize) -> Duration {
+/// Computes `(chunk_size, interval)` for a visible-workspace `input_text`
+/// burst: nominally 1 char every 25 ms (40 chars/s), smoothly scaled down above
+/// 401 chars and batched in small chunks above 2,001 chars so total pacing time
+/// is strictly capped at 10 seconds even up to `MAX_INPUT_TEXT_BYTES`.
+fn typing_pace_for(char_count: usize) -> (usize, Duration) {
     if char_count <= 1 {
-        return Duration::ZERO;
+        return (1, Duration::ZERO);
     }
     let gaps = (char_count - 1) as u64;
-    let total = gaps.saturating_mul(TEXT_PACE_CHAR_MS);
-    let ms = if total <= TEXT_PACE_MAX_TOTAL_MS {
-        TEXT_PACE_CHAR_MS
+    if gaps.saturating_mul(TEXT_PACE_CHAR_MS) <= TEXT_PACE_MAX_TOTAL_MS {
+        return (1, Duration::from_millis(TEXT_PACE_CHAR_MS));
+    }
+    let max_gaps = (TEXT_PACE_MAX_TOTAL_MS / TEXT_PACE_MIN_CHAR_MS).max(1);
+    let chunk_size = if gaps <= max_gaps {
+        1
     } else {
-        (TEXT_PACE_MAX_TOTAL_MS / gaps).max(TEXT_PACE_MIN_CHAR_MS)
+        char_count.div_ceil((max_gaps + 1) as usize)
     };
-    Duration::from_millis(ms)
+    let chunks = char_count.div_ceil(chunk_size);
+    if chunks <= 1 {
+        return (chunk_size, Duration::ZERO);
+    }
+    let chunk_gaps = (chunks - 1) as u64;
+    let ms = (TEXT_PACE_MAX_TOTAL_MS / chunk_gaps).clamp(TEXT_PACE_MIN_CHAR_MS, TEXT_PACE_CHAR_MS);
+    (chunk_size, Duration::from_millis(ms))
 }
 
 /// Computes smoothstep-eased intermediate points from `from` to `to` at `~60 Hz`.
@@ -2966,11 +2983,20 @@ mod tests {
 
     #[test]
     fn typing_interval_stays_at_fast_typist_rate_and_caps_long_bursts() {
-        assert_eq!(typing_interval_for(1), Duration::ZERO);
-        assert_eq!(typing_interval_for(40), Duration::from_millis(TEXT_PACE_CHAR_MS));
-        let long = typing_interval_for(2000);
-        assert!(long >= Duration::from_millis(TEXT_PACE_MIN_CHAR_MS));
-        assert!(long.as_millis() as u64 * 1999 <= TEXT_PACE_MAX_TOTAL_MS + 1000);
+        assert_eq!(typing_pace_for(1), (1, Duration::ZERO));
+        assert_eq!(typing_pace_for(40), (1, Duration::from_millis(TEXT_PACE_CHAR_MS)));
+        assert_eq!(typing_pace_for(401), (1, Duration::from_millis(TEXT_PACE_CHAR_MS)));
+        for count in [500usize, 2000, 2001, 2002, 3500, 4000, 4096] {
+            let (chunk, interval) = typing_pace_for(count);
+            assert!(chunk >= 1);
+            assert!(interval >= Duration::from_millis(TEXT_PACE_MIN_CHAR_MS));
+            let chunks = count.div_ceil(chunk);
+            let total_ms = interval.as_millis() as u64 * (chunks.saturating_sub(1) as u64);
+            assert!(
+                total_ms <= TEXT_PACE_MAX_TOTAL_MS,
+                "count={count} chunk={chunk} interval={interval:?} total_ms={total_ms} exceeds cap"
+            );
+        }
     }
 
     #[test]

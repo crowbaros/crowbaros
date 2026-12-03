@@ -126,7 +126,11 @@ impl State {
         }
         // Check if this start_drag matches an active Agent drag press serial on
         // an authorized window, keeping it completely separate from the human seat.
-        let agent_match = if self.clients.contains_key(&client) && !self.locked() {
+        let agent_match = if self.clients.contains_key(&client)
+            && !self.locked()
+            && self.data.drag.is_none()
+            && self.grab.is_none()
+        {
             let root = self.root_of(origin);
             let toplevel = self.toplevel_of(root).unwrap_or(root);
             self.agent_input
@@ -147,6 +151,7 @@ impl State {
             }
             self.leave_client_pointer(client);
             if let Some(st) = self.agent_input.threads.get_mut(&thread) {
+                st.drag_press = None;
                 st.active_drag = Some(AgentDrag {
                     client,
                     origin,

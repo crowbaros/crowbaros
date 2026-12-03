@@ -1949,5 +1949,39 @@ mod tests {
         assert!(use_disp.starts_with("<shared-display>"));
         assert!(use_disp.contains("live display use share active"));
         assert!(use_disp.contains("never the display name"));
+
+        // Volatile-path fallback captions carry the same use-share notes.
+        let path = Path::new("/run/user/1000/crowbar-lever/captures/cap.png");
+        let path_win = format_shared_capture_image_path(
+            CaptureMeta {
+                kind: "use_window",
+                target: Some("0x29"),
+                app_id: Some("foot"),
+                title: Some("foot"),
+                width: Some(700),
+                height: Some(500),
+                scale: Some(120),
+            },
+            path,
+        );
+        assert!(path_win.starts_with("<shared-window>"));
+        assert!(path_win.contains("live use share active"));
+        assert!(path_win.contains("cap.png"));
+
+        let path_disp = format_shared_capture_image_path(
+            CaptureMeta {
+                kind: "use_display",
+                target: Some("HDMI-A-2"),
+                app_id: None,
+                title: None,
+                width: Some(1920),
+                height: Some(1080),
+                scale: Some(120),
+            },
+            path,
+        );
+        assert!(path_disp.starts_with("<shared-display>"));
+        assert!(path_disp.contains("live display use share active"));
+        assert!(path_disp.contains("never the display name"));
     }
 }

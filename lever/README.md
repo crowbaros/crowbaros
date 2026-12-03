@@ -282,7 +282,14 @@ ACP today:
   when `<state>/tools.sock` is occupied, collides, or exceeds the Unix socket
   pathname limit; mode `0600`, `SO_PEERCRED`-checked to the person's UID) using
   credentials passed only in environment variables (`CROWBAR_MCP_SOCKET`,
-  `CROWBAR_MCP_AUTH`, and `CROWBAR_MCP_SESSION`). To work across both
+  `CROWBAR_MCP_AUTH`, and `CROWBAR_MCP_SESSION`). For OpenCode, Lever registers
+  the shared `crowbar` server at spawn time in `OPENCODE_CONFIG_CONTENT` with
+  `codemode: false` (so every Crowbar tool is exposed directly rather than
+  hidden behind OpenCode's Code Mode) and a 300 s tool timeout
+  (`OPENCODE_MCP_TIMEOUT_MS`, so paced input and share-card waits do not hit
+  OpenCode's short default MCP timeout), omitting duplicate ACP `mcpServers`
+  entries that would drop those settings; this keeps `CROWBAR_MCP_AUTH` within
+  the same user-account trust boundary described in ADR 0046. To work across both
   per-session ACP harnesses and harnesses that share one MCP server per working
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown sessions) and otherwise from
@@ -307,7 +314,11 @@ ACP today:
   `scroll(id, x, y, dx?, dy?, wait_ms?, capture?)`,
   `type(id, text, wait_ms?, capture?)`,
   `key(id, key, wait_ms?, capture?)`, and
-  `wait(id, wait_ms?, capture?)` (ADR 0046). Input coordinates are given in
+  `wait(id, wait_ms?, capture?)` (ADR 0046). Every input tool requires a
+  hexadecimal window ID (`0x...` from `desktop_context`, rejecting display names
+  with a clear error) and supports optional `wait_ms` + inline `capture: true`
+  to wait for paced input and the window's redraw before returning a fresh
+  capture. Input coordinates are given in
   pixels of that window's latest capture and mapped by Lever into Fulcrum's
   window-local logical coordinates; every input act (including exact typed text)
   is recorded in the thread's SQLite history and broadcast as an `act` event,

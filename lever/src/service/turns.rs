@@ -249,13 +249,19 @@ impl CaptureCoords {
 /// logical coordinates using the window's last capture dimensions.
 /// Refuses uncached windows or out-of-bounds coordinates instead of silently
 /// clamping clicks onto a window's corner.
+pub(super) fn is_valid_window_id(window_id: &str) -> bool {
+    window_id
+        .strip_prefix("0x")
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 pub(super) fn map_capture_point(
     window_id: &str,
     px: i32,
     py: i32,
     coords: Option<CaptureCoords>,
 ) -> Result<(i32, i32), String> {
-    if !window_id.starts_with("0x") {
+    if !is_valid_window_id(window_id) {
         return Err(format!(
             "{window_id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context). Input tools only target open app windows, not displays or bare desktop space; call desktop_context to find a window ID and capture(id=\"0x...\") first."
         ));
@@ -288,7 +294,7 @@ pub(super) fn map_capture_rect(
     ph: i32,
     coords: Option<CaptureCoords>,
 ) -> Result<(i32, i32, i32, i32), String> {
-    if !window_id.starts_with("0x") {
+    if !is_valid_window_id(window_id) {
         return Err(format!(
             "{window_id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context). Zoom targets an open app window; call desktop_context to find a window ID and capture(id=\"0x...\") first."
         ));
