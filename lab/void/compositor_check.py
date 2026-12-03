@@ -780,24 +780,6 @@ def run_agent_input_checks(ev, qmp):
                  and "key 35 pressed" not in shared_during_hold,
                  json.dumps({"aborted": aborted_reply, "held": held_reply}))
 
-        # A real QEMU click in the shared window holds the Agent as a key does.
-        snap = ask_shell_control({"op": "snapshot"})
-        rect = next((w.get("rect") for w in snap.get("windows", []) if w.get("id") == shared_addr), None) or {}
-        clicked = bool(rect)
-        if clicked:
-            qmp.pointer((rect["x"] + rect["width"] // 2) / 1280, (rect["y"] + rect["height"] // 2) / 960)
-            qmp.click()
-        clicked_reply = ask_agent_driver({
-            "op": "input_key",
-            "thread": "t-check",
-            "id": shared_addr,
-            "key": "h",
-            "wait_ms": 50,
-            "capture": False,
-        })
-        ev.check("a person's click in the shared window holds Agent input with stepped_in",
-                 clicked and clicked_reply.get("reply") == "error" and clicked_reply.get("code") == "stepped_in",
-                 json.dumps({"rect": rect, "reply": clicked_reply}))
         time.sleep(2.4)
         after_hold_reply = ask_agent_driver({
             "op": "input_key",
@@ -812,6 +794,40 @@ def run_agent_input_checks(ev, qmp):
         ev.check("after the quiet period elapses, Agent input succeeds again in the shared window",
                  after_hold_reply.get("reply") == "input_done" and "key 35 pressed" in shared_after_hold,
                  json.dumps(after_hold_reply))
+
+        # With the key's hold over, a real QEMU click in the shared window holds the
+        # Agent on its own, and input succeeds again once that quiet period passes.
+        snap = ask_shell_control({"op": "snapshot"})
+        rect = next((w.get("rect") for w in snap.get("windows", []) if w.get("id") == shared_addr), None) or {}
+        clicked = bool(rect)
+        if clicked:
+            qmp.pointer((rect["x"] + rect["width"] // 2) / 1280, (rect["y"] + rect["height"] // 2) / 960)
+            qmp.click()
+        clicked_reply = ask_agent_driver({
+            "op": "input_key",
+            "thread": "t-check",
+            "id": shared_addr,
+            "key": "k",
+            "wait_ms": 50,
+            "capture": False,
+        })
+        ev.check("a person's click in the shared window holds Agent input with stepped_in",
+                 clicked and clicked_reply.get("reply") == "error" and clicked_reply.get("code") == "stepped_in",
+                 json.dumps({"rect": rect, "reply": clicked_reply}))
+        time.sleep(2.4)
+        after_click_reply = ask_agent_driver({
+            "op": "input_key",
+            "thread": "t-check",
+            "id": shared_addr,
+            "key": "k",
+            "wait_ms": 50,
+            "capture": False,
+        })
+        time.sleep(0.3)
+        shared_after_click = ev.run("cat /tmp/agent-shared.out")
+        ev.check("after the click's quiet period, Agent input succeeds again in the shared window",
+                 after_click_reply.get("reply") == "input_done" and "key 37 pressed" in shared_after_click,
+                 json.dumps(after_click_reply))
 
         # 4. Super+Escape through QEMU stops Agent input across every window, preserves
         #    allowances, and shell resume_agent lets Agent input continue without re-sharing.

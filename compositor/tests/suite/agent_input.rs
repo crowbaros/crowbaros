@@ -3208,7 +3208,7 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
 }
 
 #[test]
-fn an_expired_hold_stays_expired_on_a_later_key_release() {
+fn a_release_holds_only_where_its_press_went_however_long_it_was_held() {
     let compositor = Compositor::start();
     compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(100)));
     let mut shell_control = Control::connect(&compositor);
@@ -3250,6 +3250,24 @@ fn an_expired_hold_stays_expired_on_a_later_key_release() {
     assert!(
         reply.contains(r#""reply":"input_done""#),
         "a release after the hold expired must not hold the Agent again: {reply}"
+    );
+
+    // A key the person holds down longer than the quiet period, with no Agent
+    // op looking meanwhile, still holds the Agent for a quiet period after it
+    // is let go.
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 14, true, 20));
+    std::thread::sleep(Duration::from_millis(200));
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 14, false, 21));
+    let after_long_press = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"b"}}"#));
+    assert!(
+        after_long_press.contains(r#""code":"stepped_in""#),
+        "letting go of a long press must start the quiet period again: {after_long_press}"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let quiet = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"c"}}"#));
+    assert!(
+        quiet.contains(r#""reply":"input_done""#),
+        "input resumes once the quiet period after the release has passed: {quiet}"
     );
 }
 

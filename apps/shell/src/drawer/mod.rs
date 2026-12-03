@@ -31,6 +31,11 @@ use std::{
 /// worker cannot undo the stop by calling `resume_agent` or dispatching `send`.
 static STOP_EPOCH: AtomicU64 = AtomicU64::new(0);
 
+/// Counts each `resume_agent` the share worker sends. The immediate stop
+/// sends only if no resume has started since its Stop, under this lock, so it
+/// can never land after the person's next message gave the hands back.
+static RESUMES: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
 use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction, fullscreen_mark_overlay_output},
     chrome,
@@ -594,7 +599,12 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 }
                 // A turn sent while Fulcrum still holds the Agent's hands
                 // would have every input refused, so it is not sent.
-                if let Err(err) = compositor.resume_agent() {
+                let resumed = {
+                    let mut resumes = RESUMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *resumes += 1;
+                    compositor.resume_agent()
+                };
+                if let Err(err) = resumed {
                     log::warn!("Resume agent hands before send failed: {err}");
                     return not_sent(&tx, &format!("Could not give the Agent its hands back: {err}"));
                 }
@@ -618,13 +628,23 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             };
             // At once, so the person's Stop never waits behind slow share
             // work, and again on the worker, so a resume already queued there
-            // cannot clear it. Stopping twice is harmless.
+            // cannot clear it. Stopping twice is harmless. Lever's stop-all
+            // goes at once too, and again behind any send already past its
+            // Stop check on the worker.
+            let resumes_at_stop = *RESUMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let now = compositor.clone();
             std::thread::spawn(move || {
-                if let Err(err) = now.stop_agent() {
+                let resumes = RESUMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if *resumes == resumes_at_stop
+                    && let Err(err) = now.stop_agent()
+                {
                     log::warn!("Stop agent hands failed: {err}");
                 }
+                drop(resumes);
             });
+            if let Some(agent_tx) = &agent_tx {
+                agent_tx.dispatch(agent::types::AgentCommand::StopAll);
+            }
             enqueue_share_work(move || {
                 if let Err(err) = compositor.stop_agent() {
                     log::warn!("Stop agent hands failed: {err}");

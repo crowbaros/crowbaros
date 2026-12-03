@@ -102,6 +102,13 @@ pub(crate) enum ProcessKey {
     Client(ClientId),
 }
 
+/// A key or pointer button the person pressed, by its evdev code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum HumanInput {
+    Key(u32),
+    Button(u32),
+}
+
 /// Who currently owns a client's wire `wl_keyboard` or `wl_pointer` focus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FocusHolder {
@@ -209,6 +216,9 @@ pub(crate) struct AgentInput {
     pub(crate) client_selection_holder: HashMap<ClientId, FocusHolder>,
     /// Per-process quiet deadlines while the person stepped in with a key or click.
     pub(crate) human_holds: HashMap<ProcessKey, Instant>,
+    /// The app process each key or button the person holds down went to, so
+    /// its release starts the quiet period there however long it was held.
+    human_presses: HashMap<HumanInput, ProcessKey>,
     /// Quiet period duration for human-input holds (defaults to [`HUMAN_HOLD_DURATION`]).
     pub(crate) human_hold_duration: Duration,
     /// Global stop latch set by `Super+Escape` or the shell mark's stop control.
@@ -233,6 +243,7 @@ impl Default for AgentInput {
             client_pointer_focus: HashMap::new(),
             client_selection_holder: HashMap::new(),
             human_holds: HashMap::new(),
+            human_presses: HashMap::new(),
             human_hold_duration: HUMAN_HOLD_DURATION,
             global_stop: false,
             agent_serials: VecDeque::new(),
@@ -850,30 +861,22 @@ impl State {
         false
     }
 
-    /// Records real human key or pointer-button input in an app window: on a
-    /// press, stops any in-flight Agent paced input or wait on that app process
+    /// Records the person pressing a key or pointer button in an app window:
+    /// stops any in-flight Agent paced input or wait on that app process
     /// immediately, releases Agent ownership there while keeping shares intact,
     /// and holds further Agent input until the quiet period elapses (ADR 0046).
-    /// On a release (`pressed == false`), only refreshes an already-active hold
-    /// so releasing a key/button that dismissed an overlay (such as the Agent
-    /// drawer or launcher) never spuriously holds the window underneath.
-    pub(crate) fn note_human_window_input(&mut self, surface: SurfaceId, pressed: bool) {
+    /// `input` is `None` for a drop at the end of the person's drag, which
+    /// holds as a press does.
+    pub(crate) fn note_human_window_press(&mut self, surface: SurfaceId, input: Option<HumanInput>) {
+        let deadline = Instant::now() + self.agent_input.human_hold_duration;
         let Some(pkey) = self.app_surface_process_key(surface) else {
-            return;
-        };
-        let now = Instant::now();
-        let deadline = now + self.agent_input.human_hold_duration;
-        if !pressed {
-            // Only a hold still running is refreshed. An expired entry left in
-            // the map (no Agent op looked since) must not come back to life.
-            match self.agent_input.human_holds.get_mut(&pkey) {
-                Some(until) if *until > now => *until = deadline,
-                Some(_) => {
-                    self.agent_input.human_holds.remove(&pkey);
-                }
-                None => {}
+            if let Some(input) = input {
+                self.agent_input.human_presses.remove(&input);
             }
             return;
+        };
+        if let Some(input) = input {
+            self.agent_input.human_presses.insert(input, pkey);
         }
         self.agent_input.human_holds.insert(pkey, deadline);
 
@@ -912,6 +915,18 @@ impl State {
             .collect();
         for win in owned {
             self.release_window_ownership(win);
+        }
+    }
+
+    /// Records the person letting go of a key or button: the quiet period
+    /// starts again in the process the matching press went to, however long
+    /// it was held, wherever focus is now. A release whose press went
+    /// elsewhere (such as the Escape that put the Agent's drawer away) holds
+    /// nothing.
+    pub(crate) fn note_human_release(&mut self, input: HumanInput) {
+        if let Some(pkey) = self.agent_input.human_presses.remove(&input) {
+            let deadline = Instant::now() + self.agent_input.human_hold_duration;
+            self.agent_input.human_holds.insert(pkey, deadline);
         }
     }
 
@@ -972,6 +987,7 @@ impl State {
             .map(|cid| self.process_key_for_client(cid))
             .collect();
         self.agent_input.human_holds.retain(|pk, _| live_pkeys.contains(pk));
+        self.agent_input.human_presses.retain(|_, pk| live_pkeys.contains(pk));
     }
 
     /// Releases window ownership and cancels waits when a window closes.

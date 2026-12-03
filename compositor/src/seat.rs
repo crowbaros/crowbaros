@@ -22,6 +22,7 @@ use fulcrum_wire::{
 
 use crate::{
     State,
+    agent_input::HumanInput,
     client::{ClientId, ObjectKind, ProtocolError},
     log,
     shares::InputSource,
@@ -522,13 +523,16 @@ impl State {
             .as_mut()
             .is_some_and(|keyboard| keyboard.update(key + 8, pressed));
         let is_modifier = MODIFIERS.contains(&key);
+        if source == InputSource::Human && !pressed {
+            self.note_human_release(HumanInput::Key(key));
+        }
         let Some(focus) = self.seat.keyboard_focus else {
             self.note_seat_input(source, None, pressed, is_modifier);
             return;
         };
         if source == InputSource::Human {
-            if !SUPER.contains(&key) {
-                self.note_human_window_input(focus, pressed);
+            if pressed && !SUPER.contains(&key) {
+                self.note_human_window_press(focus, Some(HumanInput::Key(key)));
             }
             self.ensure_human_keyboard_focus(focus);
         }
@@ -937,7 +941,10 @@ impl State {
             if source == InputSource::Human
                 && let Some((surface, _)) = self.surface_under(self.pointer.0, self.pointer.1)
             {
-                self.note_human_window_input(surface, true);
+                self.note_human_window_press(surface, None);
+            }
+            if source == InputSource::Human && !pressed {
+                self.note_human_release(HumanInput::Button(button));
             }
             if pressed {
                 if !self.seat.buttons.contains(&button) {
@@ -982,13 +989,17 @@ impl State {
         }
         let first_press = pressed && self.seat.buttons.is_empty();
         if source == InputSource::Human {
-            let target_surface = if first_press {
-                self.surface_under(self.pointer.0, self.pointer.1).map(|(s, _)| s)
+            if pressed {
+                let target_surface = if first_press {
+                    self.surface_under(self.pointer.0, self.pointer.1).map(|(s, _)| s)
+                } else {
+                    self.seat.pointer_focus.map(|(s, _)| s)
+                };
+                if let Some(surface) = target_surface {
+                    self.note_human_window_press(surface, Some(HumanInput::Button(button)));
+                }
             } else {
-                self.seat.pointer_focus.map(|(s, _)| s)
-            };
-            if let Some(surface) = target_surface {
-                self.note_human_window_input(surface, pressed);
+                self.note_human_release(HumanInput::Button(button));
             }
         }
         if pressed {
