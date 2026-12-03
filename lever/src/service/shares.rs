@@ -136,6 +136,7 @@ pub(super) struct WaitingShare {
 #[derive(Clone)]
 pub(super) struct AttachedShareImage {
     pub(super) kind: String,
+    pub(super) use_share: bool,
     pub(super) target: Option<String>,
     pub(super) app_id: Option<String>,
     pub(super) title: Option<String>,
@@ -511,6 +512,7 @@ impl Service {
                         } => {
                             out.images.push(AttachedShareImage {
                                 kind: "clipboard".to_string(),
+                                use_share: false,
                                 target: None,
                                 app_id: None,
                                 title: None,
@@ -599,6 +601,7 @@ impl Service {
                     self.turns.remember_window_capture(thread_id, &cap.target, &cap);
                     out.images.push(AttachedShareImage {
                         kind: "window".to_string(),
+                        use_share: share.kind == "use_window",
                         target: Some(cap.target.clone()),
                         app_id: cap.app_id.clone(),
                         title: cap.title.clone(),
@@ -664,6 +667,7 @@ impl Service {
                         };
                     out.images.push(AttachedShareImage {
                         kind: "display".to_string(),
+                        use_share: share.kind == "use_display",
                         target: Some(cap.target.clone()),
                         app_id: None,
                         title: None,
@@ -738,8 +742,13 @@ impl Service {
             let mut captions = Vec::new();
             for img in images {
                 if img.kind != "clipboard" {
+                    let meta_kind = match (img.kind.as_str(), img.use_share) {
+                        ("window", true) => "use_window",
+                        ("display", true) => "use_display",
+                        (k, _) => k,
+                    };
                     captions.push(fulcrum::format_shared_capture_caption(fulcrum::CaptureMeta {
-                        kind: &img.kind,
+                        kind: meta_kind,
                         target: img.target.as_deref(),
                         app_id: img.app_id.as_deref(),
                         title: img.title.as_deref(),
@@ -755,9 +764,14 @@ impl Service {
         let mut fallback_blocks = Vec::new();
         for img in images {
             if let Some(path) = self.write_volatile_capture(thread_id, &img.image.data_base64) {
+                let meta_kind = match (img.kind.as_str(), img.use_share) {
+                    ("window", true) => "use_window",
+                    ("display", true) => "use_display",
+                    (k, _) => k,
+                };
                 fallback_blocks.push(fulcrum::format_shared_capture_image_path(
                     fulcrum::CaptureMeta {
-                        kind: &img.kind,
+                        kind: meta_kind,
                         target: img.target.as_deref(),
                         app_id: img.app_id.as_deref(),
                         title: img.title.as_deref(),

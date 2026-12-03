@@ -500,9 +500,21 @@ impl Service {
             .ok_or_else(|| "No harness is available.".to_string())?
             .clone();
         let free_hosted_models = self.free_hosted_models();
-        let harness = self
-            .harness_factory
-            .spawn(&cfg, HarnessLaunchOptions { free_hosted_models })?;
+        self.mcp.reset_for_harness();
+        let mcp_server = self.mcp.shared_server();
+        let harness = match self.harness_factory.spawn(
+            &cfg,
+            HarnessLaunchOptions {
+                free_hosted_models,
+                mcp_server,
+            },
+        ) {
+            Ok(harness) => harness,
+            Err(err) => {
+                self.mcp.clear();
+                return Err(err);
+            }
+        };
         let started_msg = match harness.pid() {
             Some(pid) => format!("started {} (process {pid})", cfg.name),
             None => format!("started {}", cfg.name),
@@ -510,7 +522,6 @@ impl Service {
         let _ = log.write(Event::Harness, &started_msg);
         self.harness = Some(harness);
         self.harness_gen = self.harness_gen.wrapping_add(1);
-        self.mcp.reset_for_harness();
         self.turns.pending_session_resets.clear();
         self.catalog.reset_on_harness_start();
         self.harness_env_stale = false;

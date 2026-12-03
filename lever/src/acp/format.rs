@@ -175,6 +175,7 @@ pub(super) fn request_detail(
 pub(super) fn to_acp_mcp_servers(specs: &[McpServerSpec], dialect: &dyn AcpDialect) -> Vec<McpServer> {
     specs
         .iter()
+        .filter(|spec| dialect.include_acp_mcp_server(spec))
         .map(|spec| {
             let spec = dialect.enrich_mcp_server(spec);
             let env: Vec<EnvVariable> = spec

@@ -14,6 +14,7 @@
 
 use crate::discovery::{Classified, KnownSessions, Listing, SessionDiscoverer, spec_has_data, watch_specs_from_paths};
 use crate::harness::{ExternalSession, HarnessConfig};
+use crate::mcp::{self, McpServerSpec};
 use crate::sys;
 use crate::watcher::WatchSpec;
 use serde_json::{Map, Value, json};
@@ -22,6 +23,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// OpenCode MCP request timeout (5 minutes) so inline Share ask cards and
+/// paced Agent input ops never trip OpenCode's 5-second default timeout.
+const OPENCODE_MCP_TIMEOUT_MS: u64 = 300_000;
+/// OpenCode `_meta` key identifying the calling native session on shared MCP servers.
+const OPENCODE_MCP_META_SESSION_KEY: &str = "ai.opencode/sessionID";
 
 /// The OpenCode agent that is Lever's Ask first mode.
 pub const ASK_FIRST_AGENT: &str = "crowbar-ask-first";
@@ -376,11 +383,26 @@ fn database_watch(db: &Path) -> Option<WatchSpec> {
 /// Builds OpenCode's spawn environment with self-update disabled, the Ask first
 /// agent injected via `OPENCODE_CONFIG_CONTENT`, and free hosted Models gated
 /// behind `free_hosted_models`.
+#[cfg(test)]
 pub fn build_harness_env(
     extra: &[(String, String)],
     existing_config_content: Option<&str>,
     person: &[Value],
     free_hosted_models: bool,
+) -> (Vec<(String, String)>, Vec<&'static str>) {
+    build_harness_env_with_mcp(extra, existing_config_content, person, free_hosted_models, None)
+}
+
+/// Like [`build_harness_env`], also registering Lever's `crowbar` MCP server
+/// directly in `OPENCODE_CONFIG_CONTENT` with `codemode: false` so OpenCode
+/// exposes all `crowbar_*` tools as direct native tool calls (never truncated
+/// out of OpenCode's Code Mode catalog) with a generous timeout.
+pub fn build_harness_env_with_mcp(
+    extra: &[(String, String)],
+    existing_config_content: Option<&str>,
+    person: &[Value],
+    free_hosted_models: bool,
+    mcp_server: Option<&McpServerSpec>,
 ) -> (Vec<(String, String)>, Vec<&'static str>) {
     let mut env_set: Vec<(String, String)> = extra
         .iter()
@@ -393,7 +415,7 @@ pub fn build_harness_env(
         .collect();
     env_set.push((
         "OPENCODE_CONFIG_CONTENT".to_string(),
-        opencode_config_content(existing_config_content, person),
+        opencode_config_content_with_mcp(existing_config_content, person, mcp_server),
     ));
     let mut env_remove = Vec::new();
     if free_hosted_models {
@@ -493,7 +515,19 @@ fn deny_ask_first_subagents(agents: &mut Map<String, Value>, name: &str) {
 /// their settings documents). It merges into any existing JSON object from
 /// the environment, keeping the other agents there, and touches no file in
 /// the person's home.
+#[cfg(test)]
 pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> String {
+    opencode_config_content_with_mcp(existing, person, None)
+}
+
+/// Like [`opencode_config_content`], also configuring `mcp_server` (when
+/// provided) under `"mcp"` with `"codemode": false` so all Lever tools stay
+/// directly callable rather than hidden behind OpenCode's Code Mode catalog.
+pub fn opencode_config_content_with_mcp(
+    existing: Option<&str>,
+    person: &[Value],
+    mcp_server: Option<&McpServerSpec>,
+) -> String {
     let existing_doc = existing.and_then(parse_jsonc);
     let mut map = existing_doc
         .as_ref()
@@ -537,6 +571,32 @@ pub fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> Stri
     deny_ask_first_subagents(&mut agents, "build");
     deny_ask_first_subagents(&mut agents, "plan");
     map.insert("agent".to_string(), Value::Object(agents));
+    if let Some(spec) = mcp_server {
+        let mut mcp_map = map.get("mcp").and_then(Value::as_object).cloned().unwrap_or_default();
+        let mut command = Vec::with_capacity(1 + spec.args.len());
+        command.push(spec.command.display().to_string());
+        command.extend(spec.args.iter().cloned());
+        let mut environment = Map::new();
+        for (k, v) in &spec.env {
+            if !v.is_empty() {
+                environment.insert(k.clone(), Value::String(v.clone()));
+            }
+        }
+        environment
+            .entry(mcp::ENV_MCP_META_SESSION_KEY.to_string())
+            .or_insert_with(|| Value::String(OPENCODE_MCP_META_SESSION_KEY.to_string()));
+        mcp_map.insert(
+            spec.name.clone(),
+            json!({
+                "type": "local",
+                "command": command,
+                "environment": Value::Object(environment),
+                "codemode": false,
+                "timeout": OPENCODE_MCP_TIMEOUT_MS,
+            }),
+        );
+        map.insert("mcp".to_string(), Value::Object(mcp_map));
+    }
     Value::Object(map).to_string()
 }
 
@@ -1794,6 +1854,38 @@ mod tests {
         assert!(
             discoverer.failures().get("ses_old").is_none(),
             "running out of the pass's time is no failure"
+        );
+    }
+
+    #[test]
+    fn opencode_config_injects_crowbar_mcp_with_codemode_disabled_and_preserves_other_servers() {
+        let spec = McpServerSpec::crowbar(
+            PathBuf::from("/usr/local/bin/crowbar-lever"),
+            Path::new("/tmp/tools.sock"),
+            "secret-auth",
+            "",
+        );
+        let existing = r#"{"mcp":{"other":{"type":"local","command":["foo"]}}}"#;
+        let out: Value = serde_json::from_str(&opencode_config_content_with_mcp(Some(existing), &[], Some(&spec)))
+            .expect("valid JSON");
+        assert_eq!(out["mcp"]["other"]["command"], json!(["foo"]));
+        let crowbar = &out["mcp"]["crowbar"];
+        assert_eq!(crowbar["type"], "local");
+        assert_eq!(
+            crowbar["command"],
+            json!(["/usr/local/bin/crowbar-lever", "mcp-bridge"])
+        );
+        assert_eq!(crowbar["codemode"], false);
+        assert_eq!(crowbar["timeout"], OPENCODE_MCP_TIMEOUT_MS);
+        assert_eq!(crowbar["environment"]["CROWBAR_MCP_SOCKET"], "/tmp/tools.sock");
+        assert_eq!(crowbar["environment"]["CROWBAR_MCP_AUTH"], "secret-auth");
+        assert_eq!(
+            crowbar["environment"]["CROWBAR_MCP_META_SESSION_KEY"],
+            "ai.opencode/sessionID"
+        );
+        assert!(
+            crowbar["environment"].get("CROWBAR_MCP_SESSION").is_none(),
+            "empty per-session token should be omitted on shared OpenCode server"
         );
     }
 }

@@ -53,6 +53,21 @@ impl McpTools {
         self.sessions.retain(|_, tid| tid != thread_id);
     }
 
+    /// Builds a harness-wide shared MCP server specification (without a single
+    /// thread's session token; the harness supplies per-session identity via
+    /// `_meta`). Used for spawn-time configuration on harnesses such as OpenCode.
+    pub(super) fn shared_server(&self) -> Option<McpServerSpec> {
+        if self.auth.is_empty() {
+            return None;
+        }
+        Some(McpServerSpec::crowbar(
+            self.self_exe.clone(),
+            &self.tool_socket,
+            &self.auth,
+            "",
+        ))
+    }
+
     /// Builds the harness-agnostic MCP server configuration for `thread_id`,
     /// minting a per-session token bound to `thread_id` while keeping the
     /// harness-lifetime auth secret in the bridge's environment.

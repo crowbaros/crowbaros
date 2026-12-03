@@ -181,6 +181,14 @@ pub(crate) trait AcpDialect {
         spec.clone()
     }
 
+    /// Whether `spec` should be passed in ACP `session/new` / `session/load`
+    /// `mcpServers`. Return `false` when the dialect already registered the
+    /// server in spawn-time configuration and ACP `mcpServers` would overwrite
+    /// dialect-specific flags (such as OpenCode's `codemode: false`).
+    fn include_acp_mcp_server(&self, _spec: &McpServerSpec) -> bool {
+        true
+    }
+
     /// Whether sending a parent prompt while a subagent has a waiting request
     /// strands that request.
     fn holds_prompt_during_subagent_request(&self) -> bool {
@@ -225,8 +233,12 @@ impl AcpDialect for GenericAcpDialect {
 #[derive(Default)]
 pub(crate) struct OpenCodeAcpDialect {
     /// True when the harness's `initialize` response named itself `opencode`,
-    /// gating OpenCode's legacy `task` subagent launcher heuristic.
+    /// gating OpenCode's legacy `task` subagent launcher heuristic and
+    /// spawn-time MCP configuration.
     is_opencode_agent: bool,
+    /// True when `prepare_spawn_env` injected Lever's `crowbar` MCP server
+    /// into `OPENCODE_CONFIG_CONTENT` with `codemode: false`.
+    has_config_mcp: std::sync::atomic::AtomicBool,
 }
 
 impl OpenCodeAcpDialect {
@@ -251,6 +263,13 @@ impl AcpDialect for OpenCodeAcpDialect {
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
     ) -> (Vec<(String, String)>, Vec<&'static str>) {
+        self.has_config_mcp.store(
+            options
+                .mcp_server
+                .as_ref()
+                .is_some_and(|s| s.name == mcp::MCP_SERVER_NAME),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let existing_config = config
             .env
             .iter()
@@ -259,11 +278,12 @@ impl AcpDialect for OpenCodeAcpDialect {
             .map(|(_, v)| v.clone())
             .or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok());
         let person = opencode::person_settings(&config.env, existing_config.as_deref());
-        opencode::build_harness_env(
+        opencode::build_harness_env_with_mcp(
             &config.env,
             existing_config.as_deref(),
             &person,
             options.free_hosted_models,
+            options.mcp_server.as_ref(),
         )
     }
 
@@ -509,6 +529,12 @@ impl AcpDialect for OpenCodeAcpDialect {
             ));
         }
         enriched
+    }
+
+    fn include_acp_mcp_server(&self, spec: &McpServerSpec) -> bool {
+        !(self.is_opencode_agent
+            && self.has_config_mcp.load(std::sync::atomic::Ordering::Relaxed)
+            && spec.name == mcp::MCP_SERVER_NAME)
     }
 
     fn holds_prompt_during_subagent_request(&self) -> bool {
