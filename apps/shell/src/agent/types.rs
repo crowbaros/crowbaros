@@ -866,6 +866,8 @@ pub enum Mark {
     #[default]
     Idle,
     Working,
+    /// One or more threads have the Agent's pointer at work in a window.
+    Using,
     /// One or more threads hold a live Share Allowance in Fulcrum.
     Looking,
     /// A request of some thread waits for the person.
@@ -878,6 +880,7 @@ impl Mark {
         match self {
             Mark::Idle => "idle",
             Mark::Working => "working",
+            Mark::Using => "using",
             Mark::Looking => "looking",
             Mark::Waiting => "waiting",
             Mark::Done => "done",

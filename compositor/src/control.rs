@@ -239,7 +239,7 @@ impl State {
                     output: Vec::new(),
                     writing: false,
                     told: None,
-                    told_shares: "[];[]".to_string(),
+                    told_shares: "[];[];[]".to_string(),
                     held: None,
                 },
             );
@@ -604,7 +604,8 @@ impl State {
                 self.close_control(id);
             }
         }
-        let shares_key = self.shares.shares_state_key();
+        let active_uses = self.agent_input.active_uses_json();
+        let shares_key = format!("{};{active_uses}", self.shares.shares_state_key());
         let share_ids: Vec<u64> = self
             .controls
             .connections
@@ -615,7 +616,9 @@ impl State {
         if !share_ids.is_empty() {
             let allowances = self.shares.allowances_json();
             let turn_uses = self.shares.turn_uses_json();
-            let event = format!(r#"{{"event":"shares_changed","allowances":{allowances},"turn_uses":{turn_uses}}}"#);
+            let event = format!(
+                r#"{{"event":"shares_changed","allowances":{allowances},"turn_uses":{turn_uses},"active_uses":{active_uses}}}"#
+            );
             for id in share_ids {
                 self.send_control(id, &event);
                 if let Some(connection) = self.controls.connections.get_mut(&id) {

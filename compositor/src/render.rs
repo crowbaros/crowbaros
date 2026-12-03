@@ -30,6 +30,9 @@ pub struct Renderer {
     textures: HashMap<SurfaceId, (u64, u64, Texture)>,
     /// Each cursor shape's texture, with the image it was uploaded from.
     cursors: HashMap<u32, (Rc<CursorImage>, Texture)>,
+    /// Cached GPU texture for the compositor-drawn Agent's pointer, keyed by
+    /// its accent colour.
+    agent_pointer: Option<(u32, Texture)>,
 }
 
 impl Renderer {
@@ -38,6 +41,7 @@ impl Renderer {
             gles,
             textures: HashMap::new(),
             cursors: HashMap::new(),
+            agent_pointer: None,
         }
     }
 
@@ -75,6 +79,21 @@ impl Renderer {
                     self.cursors.insert(*shape, (image, texture));
                 }
                 Err(error) => crate::log::warning!("could not upload a cursor: {error}"),
+            }
+        }
+        for element in &scene.elements {
+            let Element::AgentPointer { accent, .. } = element else {
+                continue;
+            };
+            if self.agent_pointer.as_ref().is_some_and(|(cached, _)| cached == accent) {
+                continue;
+            }
+            let sprite = crate::scene::agent_pointer_image(*accent);
+            match self.gles.upload(sprite.width, sprite.height, &sprite.pixels) {
+                Ok(texture) => {
+                    self.agent_pointer = Some((*accent, texture));
+                }
+                Err(error) => crate::log::warning!("could not upload the Agent's pointer: {error}"),
             }
         }
         for element in &scene.elements {
@@ -160,6 +179,23 @@ impl Renderer {
                     }
                     Element::Cursor { shape, rect } => {
                         let Some((_, texture)) = self.cursors.get(shape).filter(|_| rect.overlaps(clip)) else {
+                            continue;
+                        };
+                        frame.draw(
+                            texture,
+                            (0.0, 0.0, texture.width as f32, texture.height as f32),
+                            (rect.x, rect.y, rect.width, rect.height),
+                            clip_box,
+                            false,
+                            1.0,
+                        );
+                    }
+                    Element::AgentPointer { rect, accent } => {
+                        let Some((_, texture)) = self
+                            .agent_pointer
+                            .as_ref()
+                            .filter(|(cached, _)| cached == accent && rect.overlaps(clip))
+                        else {
                             continue;
                         };
                         frame.draw(

@@ -16,7 +16,7 @@ use super::types::{
     AgentCommand, AgentEvent, DirEntry, DirListing, ListSnapshot, Mark, RequestView, SendShare, draft_after_send,
     human_app_name, request_view, share_request_view,
 };
-use crate::compositor::{ShareAllowance, Snapshot};
+use crate::compositor::{ActiveWindowUse, ShareAllowance, Snapshot};
 use crate::drawer::WINDOW_APP_ID;
 use crate::slash::{self, Menu, MenuKind, Resolve, Run, Take, Wants};
 
@@ -263,7 +263,13 @@ pub enum AgentIntent {
     Pick(Run),
     SignInLaunchResult(Result<(), String>),
     /// Fulcrum reported the current set of live thread Allowances.
+    #[cfg(any(test, feature = "gallery"))]
     SharesChanged(Vec<ShareAllowance>),
+    /// Fulcrum reported both live thread Allowances and active window uses atomically.
+    SharesState {
+        allowances: Vec<ShareAllowance>,
+        active_uses: Vec<ActiveWindowUse>,
+    },
     /// Live `share_take` highlight turned on or off for the bar mark.
     ShareTakeHighlight(bool),
     /// Fulcrum desktop snapshot / display list changed (for Window/Display Share picker & auto-clear).
@@ -1465,119 +1471,16 @@ impl AgentController {
             AgentIntent::Action(action) => {
                 self.apply_action(action, &mut effects);
             }
+            #[cfg(any(test, feature = "gallery"))]
             AgentIntent::SharesChanged(allowances) => {
-                // Only clear pending allowances that Fulcrum has actually confirmed
-                // in this snapshot so a stale earlier `SharesChanged` (e.g. from a
-                // prior revoke or another thread) cannot defeat a queued grant.
-                let before_clip_len = self.pending_clipboard_allowance.len();
-                let mut confirmed_keys = Vec::new();
-                self.pending_clipboard_allowance.retain(|tid| {
-                    let confirmed = allowances
-                        .iter()
-                        .any(|a| a.thread == *tid && a.kind == "clipboard" && a.target.is_none());
-                    if confirmed {
-                        confirmed_keys.push(AllowanceKey::clipboard(tid.clone()));
-                    }
-                    !confirmed
-                });
-                let before_vis_len = self.pending_visual_allowance.len();
-                self.pending_visual_allowance.retain(|tid, target| {
-                    let confirmed = allowances.iter().any(|a| {
-                        !a.turn_only
-                            && a.thread == *tid
-                            && a.kind == target.kind()
-                            && a.target.as_deref() == Some(target.target())
-                    });
-                    if confirmed {
-                        confirmed_keys.push(AllowanceKey::visual(tid.clone(), target));
-                    }
-                    !confirmed
-                });
-                let before_use_len = self.pending_use_allowance.len();
-                self.pending_use_allowance.retain(|tid, target| {
-                    let confirmed = allowances.iter().any(|a| {
-                        !a.turn_only
-                            && a.thread == *tid
-                            && a.kind == target.use_kind()
-                            && a.target.as_deref() == Some(target.target())
-                    });
-                    if confirmed {
-                        confirmed_keys.push(AllowanceKey::use_target(tid.clone(), target));
-                    }
-                    !confirmed
-                });
-                let confirmed_pending = self.pending_clipboard_allowance.len() != before_clip_len
-                    || self.pending_visual_allowance.len() != before_vis_len
-                    || self.pending_use_allowance.len() != before_use_len;
-                for key in &confirmed_keys {
-                    // Composer Allowance confirmed: any deferred orphan is now owned by Composer.
-                    self.orphaned_allowances.remove(key);
-                }
-                // Keep `allowance_holders` synchronized with Fulcrum's snapshot:
-                // adopt externally/pre-existing allowances as `Composer` when no
-                // card holds them, and drop confirmed holders no longer present
-                // unless they are still provisional/in-flight.
-                for a in &allowances {
-                    if !a.turn_only
-                        && matches!(
-                            a.kind.as_str(),
-                            "clipboard" | "window" | "display" | "use_window" | "use_display"
-                        )
-                    {
-                        let key = AllowanceKey {
-                            thread: a.thread.clone(),
-                            kind: a.kind.clone(),
-                            target: a.target.clone(),
-                        };
-                        if !self.has_allowance_holder(&key) {
-                            self.add_allowance_holder(key, AllowanceHolder::Composer);
-                        }
-                    }
-                }
-                let pending_cards: HashSet<&str> = self.pending_share_answers.keys().map(String::as_str).collect();
-                let pending_clip = &self.pending_clipboard_allowance;
-                let pending_vis = &self.pending_visual_allowance;
-                let pending_use = &self.pending_use_allowance;
-                self.allowance_holders.retain(|key, holders| {
-                    let live_in_fulcrum = allowances.iter().any(|a| {
-                        !a.turn_only && a.thread == key.thread && a.kind == key.kind && a.target == key.target
-                    });
-                    if !live_in_fulcrum {
-                        let composer_pending = match key.kind.as_str() {
-                            "clipboard" => key.target.is_none() && pending_clip.contains(&key.thread),
-                            "window" | "display" => pending_vis
-                                .get(&key.thread)
-                                .is_some_and(|t| t.kind() == key.kind && Some(t.target()) == key.target.as_deref()),
-                            "use_window" | "use_display" => pending_use
-                                .get(&key.thread)
-                                .is_some_and(|t| t.use_kind() == key.kind && Some(t.target()) == key.target.as_deref()),
-                            _ => false,
-                        };
-                        holders.retain(|h| match h {
-                            AllowanceHolder::Composer => composer_pending,
-                            AllowanceHolder::Card(req) => pending_cards.contains(req.as_str()),
-                        });
-                    }
-                    !holders.is_empty()
-                });
-                let prev_mark = self.state.mark;
-                let changed = self.state.set_allowances(allowances) || confirmed_pending;
-                let mark_changed = self.state.mark != prev_mark;
-                if mark_changed {
-                    effects.push(AgentEffect::LogMarkChange {
-                        prev: prev_mark,
-                        next: self.state.mark,
-                    });
-                }
-                effects.push(AgentEffect::SyncMarkOverlay);
-                if mark_changed {
-                    effects.push(AgentEffect::NotifyMarkOverlay);
-                    effects.push(AgentEffect::RefreshWindows);
-                }
-                if changed && self.drawer_up {
-                    effects.push(AgentEffect::SyncAgentView);
-                    effects.push(AgentEffect::NotifyDrawer);
-                }
+                let active_uses = self.state.active_uses.clone();
+                self.apply_shares_state(allowances, active_uses, &mut effects);
+            }
+            AgentIntent::SharesState {
+                allowances,
+                active_uses,
+            } => {
+                self.apply_shares_state(allowances, active_uses, &mut effects);
             }
             AgentIntent::ShareTakeHighlight(highlight) => {
                 if self.state.set_take_highlight(highlight) {
@@ -1765,6 +1668,126 @@ impl AgentController {
             }
         }
         effects
+    }
+
+    fn apply_shares_state(
+        &mut self,
+        allowances: Vec<ShareAllowance>,
+        active_uses: Vec<ActiveWindowUse>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        // Only clear pending allowances that Fulcrum has actually confirmed
+        // in this snapshot so a stale earlier `SharesChanged` (e.g. from a
+        // prior revoke or another thread) cannot defeat a queued grant.
+        let before_clip_len = self.pending_clipboard_allowance.len();
+        let mut confirmed_keys = Vec::new();
+        self.pending_clipboard_allowance.retain(|tid| {
+            let confirmed = allowances
+                .iter()
+                .any(|a| a.thread == *tid && a.kind == "clipboard" && a.target.is_none());
+            if confirmed {
+                confirmed_keys.push(AllowanceKey::clipboard(tid.clone()));
+            }
+            !confirmed
+        });
+        let before_vis_len = self.pending_visual_allowance.len();
+        self.pending_visual_allowance.retain(|tid, target| {
+            let confirmed = allowances.iter().any(|a| {
+                !a.turn_only
+                    && a.thread == *tid
+                    && a.kind == target.kind()
+                    && a.target.as_deref() == Some(target.target())
+            });
+            if confirmed {
+                confirmed_keys.push(AllowanceKey::visual(tid.clone(), target));
+            }
+            !confirmed
+        });
+        let before_use_len = self.pending_use_allowance.len();
+        self.pending_use_allowance.retain(|tid, target| {
+            let confirmed = allowances.iter().any(|a| {
+                !a.turn_only
+                    && a.thread == *tid
+                    && a.kind == target.use_kind()
+                    && a.target.as_deref() == Some(target.target())
+            });
+            if confirmed {
+                confirmed_keys.push(AllowanceKey::use_target(tid.clone(), target));
+            }
+            !confirmed
+        });
+        let confirmed_pending = self.pending_clipboard_allowance.len() != before_clip_len
+            || self.pending_visual_allowance.len() != before_vis_len
+            || self.pending_use_allowance.len() != before_use_len;
+        for key in &confirmed_keys {
+            // Composer Allowance confirmed: any deferred orphan is now owned by Composer.
+            self.orphaned_allowances.remove(key);
+        }
+        // Keep `allowance_holders` synchronized with Fulcrum's snapshot:
+        // adopt externally/pre-existing allowances as `Composer` when no
+        // card holds them, and drop confirmed holders no longer present
+        // unless they are still provisional/in-flight.
+        for a in &allowances {
+            if !a.turn_only
+                && matches!(
+                    a.kind.as_str(),
+                    "clipboard" | "window" | "display" | "use_window" | "use_display"
+                )
+            {
+                let key = AllowanceKey {
+                    thread: a.thread.clone(),
+                    kind: a.kind.clone(),
+                    target: a.target.clone(),
+                };
+                if !self.has_allowance_holder(&key) {
+                    self.add_allowance_holder(key, AllowanceHolder::Composer);
+                }
+            }
+        }
+        let pending_cards: HashSet<&str> = self.pending_share_answers.keys().map(String::as_str).collect();
+        let pending_clip = &self.pending_clipboard_allowance;
+        let pending_vis = &self.pending_visual_allowance;
+        let pending_use = &self.pending_use_allowance;
+        self.allowance_holders.retain(|key, holders| {
+            let live_in_fulcrum = allowances
+                .iter()
+                .any(|a| !a.turn_only && a.thread == key.thread && a.kind == key.kind && a.target == key.target);
+            if !live_in_fulcrum {
+                let composer_pending = match key.kind.as_str() {
+                    "clipboard" => key.target.is_none() && pending_clip.contains(&key.thread),
+                    "window" | "display" => pending_vis
+                        .get(&key.thread)
+                        .is_some_and(|t| t.kind() == key.kind && Some(t.target()) == key.target.as_deref()),
+                    "use_window" | "use_display" => pending_use
+                        .get(&key.thread)
+                        .is_some_and(|t| t.use_kind() == key.kind && Some(t.target()) == key.target.as_deref()),
+                    _ => false,
+                };
+                holders.retain(|h| match h {
+                    AllowanceHolder::Composer => composer_pending,
+                    AllowanceHolder::Card(req) => pending_cards.contains(req.as_str()),
+                });
+            }
+            !holders.is_empty()
+        });
+        let prev_mark = self.state.mark;
+        let changed = self.state.set_shares_state(allowances, active_uses) || confirmed_pending;
+        let mark_changed = self.state.mark != prev_mark;
+        if mark_changed {
+            effects.push(AgentEffect::LogMarkChange {
+                prev: prev_mark,
+                next: self.state.mark,
+            });
+        }
+        effects.push(AgentEffect::SyncMarkOverlay);
+        if mark_changed {
+            effects.push(AgentEffect::NotifyMarkOverlay);
+            effects.push(AgentEffect::RefreshWindows);
+        }
+        if changed && self.drawer_up {
+            effects.push(AgentEffect::SyncAgentView);
+            effects.push(AgentEffect::NotifyDrawer);
+        }
     }
 
     fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {

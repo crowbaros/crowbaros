@@ -117,6 +117,8 @@ pub enum TimerKey {
     CaptureOutline(u64),
     /// An Agent input op waiting for a window commit timed out.
     AgentInputWait(u64),
+    /// The next paced pointer glide, drag, multi-click, or typing step for an Agent input op.
+    AgentInputPace(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

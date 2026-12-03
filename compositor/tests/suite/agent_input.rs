@@ -628,7 +628,21 @@ fn input_wait_and_capture_waits_for_window_commit_and_returns_fresh_capture() {
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-wait","id":"{win_id}","x":40,"y":40,"wait_ms":2000,"capture":true}}"#
     ));
-    std::thread::sleep(Duration::from_millis(40));
+    // Wait until the paced glide finishes and delivers the click, then commit a new frame.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_release = false;
+    while !saw_release && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        saw_release = app
+            .take_pointer_events()
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(0)]));
+        if !saw_release {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert!(saw_release, "app must receive paced click release before redrawing");
     // Now commit a new frame on the window; Fulcrum should wake and return drawn:true + capture immediately.
     app.redraw(&win, (240, 160), 0xffcc_3322).unwrap();
     let reply = agent.message();
@@ -1202,5 +1216,625 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
     assert!(
         elapsed < Duration::from_secs(1),
         "workspace switch must cancel pending input_wait immediately, took {elapsed:?}"
+    );
+}
+
+fn parse_window_rect(snap: &str, id: &str) -> (i32, i32, i32, i32) {
+    let needle = format!(r#""id":"{id}""#);
+    let idx = snap.find(&needle).expect("window in snapshot");
+    let rest = &snap[idx..];
+    let rect_idx = rest.find(r#""rect":{"x":"#).expect("rect in snapshot");
+    let rect_str = &rest[rect_idx + r#""rect":{"x":"#.len()..];
+    let mut nums = Vec::new();
+    for part in rect_str.split(&[',', '}'][..]).take(4) {
+        let val_str = part.rsplit(':').next().unwrap();
+        nums.push(val_str.parse::<i32>().expect("rect coord"));
+    }
+    (nums[0], nums[1], nums[2], nums[3])
+}
+
+#[test]
+fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    app.listen_to_keyboard().unwrap();
+    let win_colour = 0xff22_3344;
+    let _win = app.open_toplevel("DrawnWin", "foot", (300, 200), win_colour).unwrap();
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    app.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = first_window_id(&snap);
+    let (wx, wy, ww, wh) = parse_window_rect(&snap, &win_id);
+
+    // Put the person's pointer somewhere far away from the Agent's click targets.
+    compositor.pointer(10, 10);
+    let human_before = compositor.with(|state| state.pointer_position_for_tests());
+
+    // Baseline frame before Agent use: interior of window at (80, 60) and inner outline band are plain window colour.
+    let before = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
+    assert_eq!(before.pixel(wx + 80, wy + 60), Some(win_colour));
+    assert_eq!(before.pixel(wx + 3, wy + 3), Some(win_colour));
+
+    // Grant a use_window allowance and click inside the window at (80, 60).
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-draw","kind":"use_window","scope":"allowance","target":"{win_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let reply = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-draw","id":"{win_id}","x":80,"y":60}}"#
+    ));
+    assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
+
+    // Person's pointer never moved.
+    assert_eq!(
+        compositor.with(|state| state.pointer_position_for_tests()),
+        human_before,
+        "Agent pointer must never move the person's pointer"
+    );
+
+    // Drawn Agent pointer appears at (wx + 80, wy + 60) with accent pixels distinct from window and human pointer.
+    let during = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
+    let has_pointer_pixels = (0..20).any(|dy| {
+        (0..20).any(|dx| during.pixel(wx + 80 + dx, wy + 60 + dy) == Some(crowbar_compositor::FRAME_FOCUSED))
+    });
+    assert!(
+        has_pointer_pixels,
+        "Agent pointer accent pixels must be drawn at the clicked location"
+    );
+
+    // Standing outline appears inside the window edge (distinct from the normal 2px outside frame).
+    assert_eq!(
+        during.pixel(wx + 3, wy + 3),
+        Some(crowbar_compositor::FRAME_FOCUSED),
+        "standing use outline inner accent band must be drawn while Agent owns the window"
+    );
+    // And the person's own pointer still renders at its original location (10, 10).
+    assert_ne!(
+        during.pixel(10, 10),
+        Some(crowbar_compositor::BACKGROUND),
+        "person's pointer must remain drawn at its own position"
+    );
+
+    // Moving the Agent's pointer to (180, 110) moves the drawn pointer there and clears the old spot.
+    let reply2 = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-draw","id":"{win_id}","x":180,"y":110}}"#
+    ));
+    assert!(reply2.contains(r#""reply":"input_done""#), "{reply2}");
+    let moved = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
+    assert_eq!(
+        moved.pixel(wx + 84, wy + 66),
+        Some(win_colour),
+        "old Agent pointer position must be cleared after moving"
+    );
+    let has_moved_pointer = (0..20).any(|dy| {
+        (0..20).any(|dx| moved.pixel(wx + 180 + dx, wy + 110 + dy) == Some(crowbar_compositor::FRAME_FOCUSED))
+    });
+    assert!(has_moved_pointer, "Agent pointer must appear at the new position");
+    assert_eq!(
+        compositor.with(|state| state.pointer_position_for_tests()),
+        human_before
+    );
+
+    // GLES renderer parity (when EGL is available).
+    compositor.with(move |state| {
+        let Ok(gles) = fulcrum_sys::gles::Gles::surfaceless() else {
+            return;
+        };
+        let mut renderer = crowbar_compositor::render::Renderer::new(gles);
+        let output = state.outputs()[0].number;
+        let cpu = state.render_output(output).unwrap();
+        let gpu = crowbar_compositor::render::render_output_offscreen(state, output, &mut renderer).unwrap();
+        assert_eq!((cpu.width, cpu.height), (gpu.width, gpu.height));
+        for y in (wy.max(0))..((wy + wh).min(cpu.height)) {
+            for x in (wx.max(0))..((wx + ww).min(cpu.width)) {
+                let a = cpu.pixel(x, y).unwrap();
+                let b = gpu.pixel(x, y).unwrap();
+                let close = (0..4).all(|ch| ((a >> (ch * 8)) & 0xff).abs_diff((b >> (ch * 8)) & 0xff) <= 2);
+                assert!(close, "CPU/GPU mismatch at ({x},{y}): CPU {a:#010x} vs GPU {b:#010x}");
+            }
+        }
+    });
+
+    // Ending the turn clears both the standing outline and the drawn Agent pointer.
+    assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-draw"}"#), r#"{"reply":"ok"}"#);
+    let after_end = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
+    assert_eq!(
+        after_end.pixel(wx + 3, wy + 3),
+        Some(win_colour),
+        "standing outline must clear on end_turn"
+    );
+    assert_eq!(
+        after_end.pixel(wx + 184, wy + 116),
+        Some(win_colour),
+        "Agent pointer must clear on end_turn"
+    );
+
+    // Revoking a use share while active also clears the standing outline and pointer.
+    let reply3 = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-draw","id":"{win_id}","x":90,"y":70}}"#
+    ));
+    assert!(reply3.contains(r#""reply":"input_done""#), "{reply3}");
+    let active_again = compositor.with(|state| state.render_output(state.outputs()[0].number).unwrap());
+    assert_eq!(
+        active_again.pixel(wx + 3, wy + 3),
+        Some(crowbar_compositor::FRAME_FOCUSED)
+    );
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"revoke_share","thread":"t-draw","kind":"use_window","target":"{win_id}"}}"#),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let after_revoke = compositor.with(|state| state.render_output(state.outputs()[0].number).unwrap());
+    assert_eq!(
+        after_revoke.pixel(wx + 3, wy + 3),
+        Some(win_colour),
+        "standing outline must clear when use share is revoked"
+    );
+    assert_eq!(
+        after_revoke.pixel(wx + 94, wy + 76),
+        Some(win_colour),
+        "Agent pointer must clear when use share is revoked"
+    );
+
+    // Under YOLO mode without any share, the standing outline still appears and clears when YOLO turns off.
+    compositor.with(|state| state.set_yolo_mode(true));
+    let reply4 = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-yolo","id":"{win_id}","x":70,"y":50}}"#
+    ));
+    assert!(reply4.contains(r#""reply":"input_done""#), "{reply4}");
+    let yolo_on = compositor.with(|state| state.render_output(state.outputs()[0].number).unwrap());
+    assert_eq!(
+        yolo_on.pixel(wx + 3, wy + 3),
+        Some(crowbar_compositor::FRAME_FOCUSED),
+        "standing outline must show under YOLO mode"
+    );
+    compositor.with(|state| state.set_yolo_mode(false));
+    let yolo_off = compositor.with(|state| state.render_output(state.outputs()[0].number).unwrap());
+    assert_eq!(
+        yolo_off.pixel(wx + 3, wy + 3),
+        Some(win_colour),
+        "standing outline must clear when YOLO mode turns off"
+    );
+}
+
+#[test]
+fn visible_pacing_glides_pointer_paces_typing_and_full_speed_out_of_sight() {
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    app.listen_to_keyboard().unwrap();
+    let _win = app.open_toplevel("PacedWin", "foot", (400, 300), 0xff20_3040).unwrap();
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    app.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = first_window_id(&snap);
+
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-pace","kind":"use_window","scope":"allowance","target":"{win_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // 1. Visible click glides from start to target across multiple motion events over >= 90ms.
+    app.take_pointer_events().unwrap();
+    let t0 = Instant::now();
+    let click1 = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-pace","id":"{win_id}","x":340,"y":240}}"#
+    ));
+    let click_elapsed = t0.elapsed();
+    assert!(click1.contains(r#""reply":"input_done""#), "{click1}");
+    assert!(
+        click_elapsed >= Duration::from_millis(90),
+        "visible pointer glide should take >= 90ms, took {click_elapsed:?}"
+    );
+    app.roundtrip().unwrap();
+    let ptr_events = app.take_pointer_events().unwrap();
+    let motion_count = ptr_events.iter().filter(|e| e.name == "motion").count();
+    assert!(
+        motion_count >= 4,
+        "visible pointer glide should emit multiple intermediate motion events, got {motion_count}: {ptr_events:?}"
+    );
+
+    // 2. Visible typing arrives at a paced typist's rate (~25ms/char for 10 chars => >= 150ms).
+    app.take_keys().unwrap();
+    let t_type = Instant::now();
+    let typed = agent.ask(&format!(
+        r#"{{"op":"input_text","thread":"t-pace","id":"{win_id}","text":"echo hello"}}"#
+    ));
+    let type_elapsed = t_type.elapsed();
+    assert!(typed.contains(r#""reply":"input_done""#), "{typed}");
+    assert!(
+        type_elapsed >= Duration::from_millis(150),
+        "visible typing of 10 chars should be paced (>= 150ms), took {type_elapsed:?}"
+    );
+    app.roundtrip().unwrap();
+    let keys = app.take_keys().unwrap();
+    let pressed = keys
+        .iter()
+        .filter(|k| matches!(k, KeyEvent::Key { pressed: true, .. }))
+        .count();
+    assert_eq!(pressed, 10, "all 10 typed characters should arrive");
+
+    // 3. Cover the window completely with a fullscreen window (out of sight on the same workspace).
+    let mut cover_app = compositor.app();
+    let cover_win = cover_app
+        .open_toplevel("CoverWin", "viewer", (400, 300), 0xff10_1010)
+        .unwrap();
+    cover_app
+        .request(
+            cover_win.toplevel,
+            fulcrum_wire::protocol::xdg_shell::xdg_toplevel::Request::SetFullscreen { output: None },
+        )
+        .unwrap();
+    cover_app.roundtrip().unwrap();
+    // Acknowledge configure and commit fullscreen buffer so it covers the whole output.
+    let (cw, ch) = compositor.with(|state| state.outputs()[0].logical_size());
+    cover_app.redraw(&cover_win, (cw, ch), 0xff10_1010).unwrap();
+    cover_app.roundtrip().unwrap();
+
+    // Out of sight: click and 12-char typing run at full speed with no pacing delay (< 90ms combined).
+    app.take_pointer_events().unwrap();
+    app.take_keys().unwrap();
+    let t_fast = Instant::now();
+    let fast_click = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-pace","id":"{win_id}","x":40,"y":40}}"#
+    ));
+    assert!(fast_click.contains(r#""reply":"input_done""#), "{fast_click}");
+    let fast_type = agent.ask(&format!(
+        r#"{{"op":"input_text","thread":"t-pace","id":"{win_id}","text":"fast typing!"}}"#
+    ));
+    let fast_elapsed = t_fast.elapsed();
+    assert!(fast_type.contains(r#""reply":"input_done""#), "{fast_type}");
+    assert!(
+        fast_elapsed < Duration::from_millis(90),
+        "out-of-sight click + 12-char type must run at full speed (< 90ms), took {fast_elapsed:?}"
+    );
+    app.roundtrip().unwrap();
+    let fast_keys = app.take_keys().unwrap();
+    // 12 chars + Shift for '!' = 13 pressed keys.
+    assert!(
+        fast_keys
+            .iter()
+            .filter(|k| matches!(k, KeyEvent::Key { pressed: true, .. }))
+            .count()
+            >= 12,
+        "all out-of-sight characters must be delivered"
+    );
+}
+
+#[test]
+fn wait_for_draw_and_capture_waits_until_paced_input_finishes() {
+    let compositor = Compositor::start();
+    let mut agent = agent_connect(&compositor);
+    compositor.with(|state| state.set_yolo_mode(true));
+
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    let win = app
+        .open_toplevel("PacedWaitWin", "foot", (260, 180), 0xff10_2030)
+        .unwrap();
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = first_window_id(&snap);
+    app.roundtrip().unwrap();
+    app.take_keys().unwrap();
+
+    // Send 10 chars (~225ms paced typing) with wait_ms=2000 and capture=true.
+    let started = Instant::now();
+    agent.send(&format!(
+        r#"{{"op":"input_text","thread":"t-pwait","id":"{win_id}","text":"abcdefghij","wait_ms":2000,"capture":true}}"#
+    ));
+    // Commit an early frame mid-typing; Fulcrum must NOT treat this as post-input draw!
+    std::thread::sleep(Duration::from_millis(50));
+    app.redraw(&win, (260, 180), 0xff33_4455).unwrap();
+
+    // Wait until all 10 key presses have arrived at the app, then commit the post-input frame.
+    let mut total_pressed = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while total_pressed < 10 && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        total_pressed += app
+            .take_keys()
+            .unwrap()
+            .iter()
+            .filter(|k| matches!(k, KeyEvent::Key { pressed: true, .. }))
+            .count();
+        if total_pressed < 10 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert_eq!(total_pressed, 10, "expected all 10 paced keystrokes");
+    let finished_typing_at = started.elapsed();
+    assert!(
+        finished_typing_at >= Duration::from_millis(150),
+        "typing should have been paced before completing: {finished_typing_at:?}"
+    );
+
+    // Now draw the window's response after paced typing finished.
+    app.redraw(&win, (260, 180), 0xffcc_3322).unwrap();
+    let reply = agent.message();
+    let total_elapsed = started.elapsed();
+    assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
+    assert!(reply.contains(r#""drawn":true"#), "{reply}");
+    assert!(reply.contains(r#""capture":{"kind":"window""#), "{reply}");
+    assert!(
+        total_elapsed >= finished_typing_at,
+        "reply must arrive only after paced typing and post-input draw"
+    );
+}
+
+#[test]
+fn paced_agent_drag_supports_wl_data_device_start_drag_without_human_seat() {
+    let compositor = Compositor::start();
+    let mut agent = agent_connect(&compositor);
+    compositor.with(|state| state.set_yolo_mode(true));
+    compositor.pointer(10, 10);
+    let human_before = compositor.with(|state| state.pointer_position_for_tests());
+
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let win = app.open_toplevel("DragWin", "files", (320, 220), 0xff22_4466).unwrap();
+    let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
+    let ddm = app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let dd = app.new_id(wl_data_device::NAME);
+    app.request(
+        ddm,
+        wl_data_device_manager::Request::GetDataDevice {
+            id: dd,
+            seat: ObjectId(seat),
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    app.take_pointer_events().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = first_window_id(&snap);
+
+    // Start a paced Agent drag across the window.
+    agent.send(&format!(
+        r#"{{"op":"input_drag","thread":"t-dnd","id":"{win_id}","from_x":40,"from_y":40,"to_x":240,"to_y":160}}"#
+    ));
+
+    // Wait for the button press event, then immediately call wl_data_device.start_drag with its serial!
+    let mut press_serial = None;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while press_serial.is_none() && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        for ev in app.take_pointer_events().unwrap() {
+            if ev.name == "button"
+                && let [
+                    fulcrum_wire::Arg::Uint(s),
+                    fulcrum_wire::Arg::Uint(_),
+                    fulcrum_wire::Arg::Uint(_),
+                    fulcrum_wire::Arg::Uint(1),
+                ] = ev.args.as_slice()
+            {
+                press_serial = Some(*s);
+            }
+        }
+        if press_serial.is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let press_serial = press_serial.expect("app must receive Agent drag press serial");
+
+    let src = app.new_id(wl_data_source::NAME);
+    app.request(ddm, wl_data_device_manager::Request::CreateDataSource { id: src })
+        .unwrap();
+    app.request(
+        src.0,
+        wl_data_source::Request::Offer {
+            mime_type: "text/plain".into(),
+        },
+    )
+    .unwrap();
+    app.request(
+        src.0,
+        wl_data_source::Request::SetActions {
+            dnd_actions: wl_data_device_manager::dnd_action::COPY,
+        },
+    )
+    .unwrap();
+    app.request(
+        dd.0,
+        wl_data_device::Request::StartDrag {
+            source: Some(ObjectId(src.0)),
+            origin: ObjectId(win.surface),
+            icon: None,
+            serial: press_serial,
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+
+    // Accept the drag offer as soon as wl_data_device.enter arrives.
+    let mut entered_offer = None;
+    let mut saw_drop = false;
+    let mut saw_dnd_performed = false;
+    let dnd_deadline = Instant::now() + Duration::from_secs(2);
+    while (!saw_drop || !saw_dnd_performed) && Instant::now() < dnd_deadline {
+        app.roundtrip().unwrap();
+        if entered_offer.is_none()
+            && let Some(ev) = app.take_event(dd.0, "enter")
+            && let [
+                fulcrum_wire::Arg::Uint(enter_serial),
+                _,
+                _,
+                _,
+                fulcrum_wire::Arg::Object(Some(offer_id)),
+            ] = ev.args.as_slice()
+        {
+            entered_offer = Some(offer_id.0);
+            app.request(
+                offer_id.0,
+                fulcrum_wire::protocol::wayland::wl_data_offer::Request::Accept {
+                    serial: *enter_serial,
+                    mime_type: Some("text/plain".into()),
+                },
+            )
+            .unwrap();
+            app.request(
+                offer_id.0,
+                fulcrum_wire::protocol::wayland::wl_data_offer::Request::SetActions {
+                    dnd_actions: wl_data_device_manager::dnd_action::COPY,
+                    preferred_action: wl_data_device_manager::dnd_action::COPY,
+                },
+            )
+            .unwrap();
+            app.roundtrip().unwrap();
+        }
+        if app.take_event(dd.0, "drop").is_some() {
+            saw_drop = true;
+        }
+        if app.take_event(src.0, "dnd_drop_performed").is_some() {
+            saw_dnd_performed = true;
+        }
+        if !saw_drop || !saw_dnd_performed {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let reply = agent.message();
+    assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
+    assert!(entered_offer.is_some(), "Agent drag must enter wl_data_device target");
+    assert!(saw_drop, "Agent drag release must deliver wl_data_device.drop");
+    assert!(saw_dnd_performed, "Agent drag source must receive dnd_drop_performed");
+    assert_eq!(
+        compositor.with(|state| state.pointer_position_for_tests()),
+        human_before,
+        "Agent DnD drag must never move the person's pointer"
+    );
+}
+
+#[test]
+fn active_uses_reported_to_shell_and_aborted_paced_drag_releases_button() {
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let _win = app
+        .open_toplevel("UseMarkWin", "foot", (360, 240), 0xff22_3344)
+        .unwrap();
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    app.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = first_window_id(&snap);
+
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-mark","kind":"use_window","scope":"allowance","target":"{win_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // Before any input op, list_shares has no active_uses.
+    let before_list = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(!before_list.contains(r#""active_uses""#), "{before_list}");
+
+    // Clicking claims the window -> list_shares and shares_changed report active_uses.
+    let click = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-mark","id":"{win_id}","x":60,"y":60}}"#
+    ));
+    assert!(click.contains(r#""reply":"input_done""#), "{click}");
+    let during_list = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(
+        during_list.contains(&format!(r#""active_uses":[{{"thread":"t-mark","window":"{win_id}"}}]"#)),
+        "expected active_uses in list_shares while Agent uses window: {during_list}"
+    );
+
+    // Start a long paced drag, wait for button press, then revoke the share mid-drag!
+    // Fulcrum must cancel the drag with not_shared, deliver button release, and clear active_uses.
+    app.take_pointer_events().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_drag","thread":"t-mark","id":"{win_id}","from_x":40,"from_y":40,"to_x":300,"to_y":200}}"#
+    ));
+    let mut saw_press = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !saw_press && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        saw_press = app
+            .take_pointer_events()
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(1)]));
+        if !saw_press {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert!(saw_press, "expected drag button press before revoke");
+
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"revoke_share","thread":"t-mark","kind":"use_window","target":"{win_id}"}}"#),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let drag_reply = agent.message();
+    assert!(
+        drag_reply.contains(r#""code":"not_shared""#),
+        "revoking share mid-drag must abort with not_shared: {drag_reply}"
+    );
+    app.roundtrip().unwrap();
+    let post_events = app.take_pointer_events().unwrap();
+    assert!(
+        post_events
+            .iter()
+            .any(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(0)])),
+        "aborted paced drag must release held pointer button: {post_events:?}"
+    );
+    let after_revoke = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(
+        !after_revoke.contains(r#""active_uses""#),
+        "active_uses must clear when use share is revoked: {after_revoke}"
+    );
+
+    // Under YOLO mode, active_uses still reports the window in use and clears when YOLO turns off.
+    compositor.with(|state| state.set_yolo_mode(true));
+    let yolo_click = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-yolo-mark","id":"{win_id}","x":80,"y":80}}"#
+    ));
+    assert!(yolo_click.contains(r#""reply":"input_done""#), "{yolo_click}");
+    let yolo_list = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(
+        yolo_list.contains(&format!(
+            r#""active_uses":[{{"thread":"t-yolo-mark","window":"{win_id}"}}]"#
+        )),
+        "expected active_uses under YOLO mode: {yolo_list}"
+    );
+    compositor.with(|state| state.set_yolo_mode(false));
+    let yolo_off_list = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(
+        !yolo_off_list.contains(r#""active_uses""#),
+        "active_uses must clear when YOLO turns off: {yolo_off_list}"
     );
 }

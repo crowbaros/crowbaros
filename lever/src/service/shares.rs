@@ -1134,7 +1134,13 @@ impl Service {
             if capture {
                 req["capture"] = json!(true);
             }
-            let timeout = Duration::from_millis(wait_ms.unwrap_or(500) + 4000);
+            let pacing_budget_ms = match op {
+                PendingInputOp::Type { text, .. } => ((text.chars().count() as u64).saturating_mul(30)).min(12_000),
+                PendingInputOp::Drag { .. } => 1_200,
+                PendingInputOp::Click { .. } | PendingInputOp::Scroll { .. } => 800,
+                PendingInputOp::Key { .. } | PendingInputOp::Wait { .. } | PendingInputOp::Zoom { .. } => 0,
+            };
+            let timeout = Duration::from_millis(wait_ms.unwrap_or(500) + pacing_budget_ms + 4000);
             (req, timeout)
         };
 

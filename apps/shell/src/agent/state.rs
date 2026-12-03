@@ -8,7 +8,7 @@ use super::types::{
     StatusInfo, Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, calm_turn_error,
     request_view, share_request_view, unix_now,
 };
-use crate::compositor::ShareAllowance;
+use crate::compositor::{ActiveWindowUse, ShareAllowance};
 
 /// The shell's held state for the Agent drawer and mark.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -98,6 +98,10 @@ pub struct AgentState {
     /// Active Fulcrum Allowances across all threads (`shares_changed` / `list_shares`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_allowances: Vec<ShareAllowance>,
+    /// Windows where an Agent thread's pointer is currently at work in Fulcrum
+    /// (`shares_changed` / `list_shares` `active_uses`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_uses: Vec<ActiveWindowUse>,
     /// True briefly right after Fulcrum serves a live `share_take`, highlighting the bar mark.
     #[serde(skip)]
     pub take_highlight: bool,
@@ -309,11 +313,18 @@ impl AgentState {
         self.active_allowances.iter().any(|a| !a.turn_only)
     }
 
-    /// Updates active Fulcrum allowances from `shares_changed` / `list_shares`.
-    pub fn set_allowances(&mut self, allowances: Vec<ShareAllowance>) -> bool {
+    /// Whether any thread's Agent pointer is currently at work in a window.
+    pub fn any_window_in_use(&self) -> bool {
+        !self.active_uses.is_empty()
+    }
+
+    /// Atomically updates active Fulcrum allowances and active window uses from
+    /// `shares_changed` / `list_shares`.
+    pub fn set_shares_state(&mut self, allowances: Vec<ShareAllowance>, active_uses: Vec<ActiveWindowUse>) -> bool {
         let before_mark = self.mark;
-        let changed = self.active_allowances != allowances;
+        let changed = self.active_allowances != allowances || self.active_uses != active_uses;
         self.active_allowances = allowances;
+        self.active_uses = active_uses;
         self.refresh_mark();
         changed || self.mark != before_mark
     }
@@ -564,11 +575,16 @@ impl AgentState {
         } else {
             self.thread_mark
         };
-        // While any thread holds a live Allowance in Fulcrum, the bar mark
-        // shows `Looking` unless a higher-urgency Waiting/Working state applies.
+        // Mark precedence: Waiting > Using > Working > Looking > Done > Idle.
+        // While any thread's Agent pointer is actively working in a window,
+        // the mark shows `Using` (even over `Working` so the person notices
+        // when looking elsewhere). A waiting request still wins so the person
+        // sees when their answer is needed.
         self.mark = match base {
-            Mark::Waiting | Mark::Working => base,
-            Mark::Idle | Mark::Done | Mark::Looking if self.any_allowance_active() => Mark::Looking,
+            Mark::Waiting => Mark::Waiting,
+            _ if self.any_window_in_use() => Mark::Using,
+            Mark::Working => Mark::Working,
+            Mark::Idle | Mark::Done | Mark::Looking | Mark::Using if self.any_allowance_active() => Mark::Looking,
             other => other,
         };
     }

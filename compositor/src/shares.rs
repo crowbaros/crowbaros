@@ -858,11 +858,16 @@ impl State {
     pub(crate) fn control_list_shares_reply(&self) -> String {
         let allowances = self.shares.allowances_json();
         let turn_uses = self.shares.turn_uses_json();
-        if turn_uses == "[]" {
-            format!(r#"{{"reply":"shares","allowances":{allowances}}}"#)
-        } else {
-            format!(r#"{{"reply":"shares","allowances":{allowances},"turn_uses":{turn_uses}}}"#)
+        let active_uses = self.agent_input.active_uses_json();
+        let mut out = format!(r#"{{"reply":"shares","allowances":{allowances}"#);
+        if turn_uses != "[]" {
+            out.push_str(&format!(r#","turn_uses":{turn_uses}"#));
         }
+        if active_uses != "[]" {
+            out.push_str(&format!(r#","active_uses":{active_uses}"#));
+        }
+        out.push('}');
+        out
     }
 
     /// Agent socket op `revoke_thread_shares` (strictly privilege-reducing, so
