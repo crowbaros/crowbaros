@@ -2101,7 +2101,8 @@ fn format_input_refusal(err: &FulcrumError, kind: &str, surface_attached: bool) 
             "Another thread is currently using that window. Wait until the other thread finishes before acting there.".to_string()
         }
         FulcrumError::InvalidRequest(msg) => {
-            format!("Invalid input request: {msg}. Check the window's latest capture size or key name and try again.")
+            let trimmed = msg.trim_end_matches('.');
+            format!("Invalid input request: {trimmed}. Check the window's latest capture size or key name and try again.")
         }
         FulcrumError::Unavailable(msg) => {
             format!("Window input is not available right now: {msg}")

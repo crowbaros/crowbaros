@@ -239,11 +239,11 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CLICK,
-            "description": "Click inside a shared window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window. Requires a live use share; if not yet shared for use, pauses on an inline share card in the Agent's surface.",
+            "description": "Click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (id must be a window ID like '0x5' from desktop_context, never a display name). Requires a live use share (window or display); if not yet shared for use, pauses on an inline share card in the Agent's surface.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Window ID from desktop_context." },
+                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
                     "x": { "type": "integer", "description": "X coordinate in pixels of the window's last capture." },
                     "y": { "type": "integer", "description": "Y coordinate in pixels of the window's last capture." },
                     "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Pointer button (defaults to 'left')." },
