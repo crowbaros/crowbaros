@@ -7,6 +7,7 @@
 use crate::fs_model::{self, Entry, SortField, SortOrder};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
@@ -152,6 +153,7 @@ pub enum Overlay {
     SortMenu,
     ContextMenu(Entry),
     ConfirmDelete(Entry),
+    Compress(Vec<PathBuf>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +171,8 @@ pub struct Pane {
     pub location: Location,
     pub entries: Vec<Entry>,
     pub selected: Option<usize>,
+    marked: HashSet<PathBuf>,
+    anchor: Option<usize>,
     pub back: Vec<Location>,
     pub forward: Vec<Location>,
     pub error: Option<String>,
@@ -186,6 +190,8 @@ impl Pane {
             location: Location::Directory(initial),
             entries: Vec::new(),
             selected: None,
+            marked: HashSet::new(),
+            anchor: None,
             back: Vec::new(),
             forward: Vec::new(),
             error: None,
@@ -199,6 +205,49 @@ impl Pane {
         self.selected.and_then(|i| self.entries.get(i))
     }
 
+    pub fn is_selected(&self, idx: usize) -> bool {
+        self.selected == Some(idx) || self.entries.get(idx).is_some_and(|e| self.marked.contains(&e.path))
+    }
+
+    pub fn select(&mut self, idx: usize, toggle: bool, range: bool) {
+        if idx >= self.entries.len() {
+            return;
+        }
+        if range {
+            let anchor = *self.anchor.get_or_insert(self.selected.unwrap_or(idx));
+            self.marked = self.entries[idx.min(anchor)..=idx.max(anchor)]
+                .iter()
+                .map(|e| e.path.clone())
+                .collect();
+        } else if toggle {
+            self.anchor = Some(idx);
+            if let Some(active) = self.selected_entry().map(|e| e.path.clone()) {
+                self.marked.insert(active);
+            }
+            let path = self.entries[idx].path.clone();
+            if !self.marked.insert(path.clone()) {
+                self.marked.remove(&path);
+                self.selected = self.entries.iter().position(|e| self.marked.contains(&e.path));
+                return;
+            }
+        } else {
+            self.marked.clear();
+            self.anchor = Some(idx);
+        }
+        self.selected = Some(idx);
+    }
+
+    pub fn extend_selection(&mut self, delta: isize) {
+        if !self.entries.is_empty() {
+            let next = self
+                .selected
+                .unwrap_or(0)
+                .saturating_add_signed(delta)
+                .min(self.entries.len() - 1);
+            self.select(next, false, true);
+        }
+    }
+
     /// Navigate to `target` without performing disk I/O, returning the new load generation.
     pub fn navigate(&mut self, target: Location, select_path: Option<PathBuf>) -> u64 {
         let changed = self.location != target;
@@ -210,6 +259,8 @@ impl Pane {
             self.forward.clear();
             self.location = target;
             self.entries.clear();
+            self.marked.clear();
+            self.anchor = None;
             self.selected = None;
         }
         self.begin_load(select_path, !changed)
@@ -220,6 +271,8 @@ impl Pane {
         let current = std::mem::replace(&mut self.location, prev);
         self.forward.push(current);
         self.entries.clear();
+        self.marked.clear();
+        self.anchor = None;
         self.selected = None;
         Some(self.begin_load(None, false))
     }
@@ -229,6 +282,8 @@ impl Pane {
         let current = std::mem::replace(&mut self.location, next);
         self.back.push(current);
         self.entries.clear();
+        self.marked.clear();
+        self.anchor = None;
         self.selected = None;
         Some(self.begin_load(None, false))
     }
@@ -260,7 +315,11 @@ impl Pane {
         self.loading = true;
         self.error = None;
         self.pending_select = match prefer_select {
-            Some(path) => Some(PendingSelect::Explicit(path)),
+            Some(path) => {
+                self.marked.clear();
+                self.anchor = None;
+                Some(PendingSelect::Explicit(path))
+            }
             None if keep_selection_fallback => {
                 if matches!(self.pending_select, Some(PendingSelect::Explicit(_))) {
                     self.pending_select.take()
@@ -292,6 +351,8 @@ impl Pane {
             }
             Err(e) => {
                 self.entries.clear();
+                self.marked.clear();
+                self.anchor = None;
                 self.error = Some(e);
             }
         }
@@ -302,6 +363,11 @@ impl Pane {
         } else {
             Some(0)
         };
+        self.anchor = None;
+        if !self.marked.is_empty() {
+            let listed: HashSet<_> = self.entries.iter().map(|e| &e.path).collect();
+            self.marked.retain(|p| listed.contains(p));
+        }
         true
     }
 
@@ -313,15 +379,15 @@ impl Pane {
         let len = self.entries.len() as isize;
         let current = self.selected.map(|i| i as isize).unwrap_or(0);
         let next = (current + delta).clamp(0, len - 1) as usize;
-        self.selected = Some(next);
+        self.select(next, false, false);
     }
 
     pub fn select_first(&mut self) {
-        self.selected = (!self.entries.is_empty()).then_some(0);
+        self.select(0, false, false);
     }
 
     pub fn select_last(&mut self) {
-        self.selected = self.entries.len().checked_sub(1);
+        self.select(self.entries.len().saturating_sub(1), false, false);
     }
 }
 

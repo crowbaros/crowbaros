@@ -15,7 +15,10 @@ use controller::{
     QuickPreviewResult, ReloadBatch, SidebarLoadJob,
 };
 use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle, bind_text_input_keys, bootstrap_app, spawn_theme_watcher};
-use fs_model::{Entry, SortField};
+use fs_model::{
+    Entry, SortField,
+    archive::{Action as ArchiveAction, Format},
+};
 use gpui::{
     App, Application, Bounds, Context, Entity, FocusHandle, Focusable, ImgResourceLoader, KeyBinding, Resource,
     ScrollHandle, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px,
@@ -55,6 +58,10 @@ actions!(
         PasteItem,
         DuplicateItem,
         CompressItem,
+        ChooseZip,
+        ChooseTar,
+        ExtendUp,
+        ExtendDown,
         ExtractItem,
         CancelArchive,
         RenameItem,
@@ -94,6 +101,7 @@ pub(crate) struct FilesApp {
 impl FilesApp {
     fn new(
         initial_dir: PathBuf,
+        open_archive: bool,
         active_theme: ActiveTheme,
         saved: SavedState,
         window: &mut Window,
@@ -101,6 +109,7 @@ impl FilesApp {
     ) -> Self {
         let home = fs_model::home_dir();
         let launcher = Arc::new(SystemLauncher);
+
         let (controller, initial_job, sidebar_job) = FilesController::new(home, saved, initial_dir, launcher);
 
         let focus = cx.focus_handle();
@@ -153,8 +162,9 @@ impl FilesApp {
         // executor a hung mount during drive discovery never delays opening the initial folder.
         app.run_bg(
             move || initial_job.run(),
-            |this, result, cx| match result {
+            move |this, result, cx| match result {
                 Ok(result) => {
+                    let archive_path = result.requested_archive().filter(|_| open_archive).map(Path::to_owned);
                     let (changed, follow_up) = this.controller.apply_initial_open(result);
                     if let Some(job) = follow_up {
                         this.spawn_pane_load(job, cx);
@@ -165,6 +175,9 @@ impl FilesApp {
                             this.controller.pane().location.title(&this.controller.home),
                             this.controller.saved.view_mode
                         );
+                        if let Some(path) = archive_path {
+                            this.run_archive(ArchiveAction::Extract, vec![path], cx);
+                        }
                         this.sync_caches(cx);
                         cx.notify();
                     }
@@ -535,14 +548,15 @@ impl FilesApp {
         &mut self,
         pane_idx: usize,
         row_idx: usize,
-        double_click: bool,
+        event: &gpui::MouseDownEvent,
         entry: Entry,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.controller.select_entry(pane_idx, row_idx);
+        self.controller
+            .select_entry(pane_idx, row_idx, event.modifiers.control, event.modifiers.shift);
         self.sync_selection_caches(cx);
-        if double_click {
+        if event.click_count >= 2 && !event.modifiers.control && !event.modifiers.shift {
             self.open_entry(entry, window, cx);
         } else {
             self.sync_title(window);
@@ -569,6 +583,10 @@ impl FilesApp {
     }
 
     pub(crate) fn open_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.controller.pane().location.is_trash() && ArchiveAction::Extract.available(&entry) {
+            self.run_archive(ArchiveAction::Extract, vec![entry.path], cx);
+            return;
+        }
         let had_prompt = self.controller.prompt.is_some();
         match self.controller.open_entry(entry) {
             OpenEntryAction::Navigate(job) => {
@@ -999,14 +1017,50 @@ impl FilesApp {
         }
     }
 
-    fn archive_selected(&mut self, action: fs_model::archive::Action, cx: &mut Context<Self>) {
-        if let Some(entry) = self.controller.pane().selected_entry().cloned() {
-            self.archive_entry(action, entry, cx);
+    fn choose_compression(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        if self.controller.pane().location.is_trash() {
+            return;
+        }
+        let pane = self.controller.pane();
+        let mut entries: Vec<_> = pane
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| pane.is_selected(*i))
+            .map(|(_, e)| e)
+            .collect();
+        if !entries.iter().any(|e| e.path == entry.path) {
+            entries = vec![&entry];
+        }
+        if entries
+            .iter()
+            .all(|e| ArchiveAction::Compress(Format::Zip).available(e))
+        {
+            self.controller.overlay = Some(Overlay::Compress(entries.iter().map(|e| e.path.clone()).collect()));
+        } else {
+            self.controller.error = Some("Select regular files or folders to compress.".into());
+        }
+        cx.notify();
+    }
+
+    fn compress_as(&mut self, format: Format, cx: &mut Context<Self>) {
+        if matches!(self.controller.overlay, Some(Overlay::Compress(_)))
+            && let Some(Overlay::Compress(paths)) = self.controller.overlay.take()
+        {
+            self.run_archive(ArchiveAction::Compress(format), paths, cx);
         }
     }
 
-    fn archive_entry(&mut self, action: fs_model::archive::Action, entry: Entry, cx: &mut Context<Self>) {
-        if let Some(job) = self.controller.start_archive(action, entry) {
+    fn extend_selection(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let step = direction * self.row_step() as isize;
+        self.controller.pane_mut().extend_selection(step);
+        self.sync_selection_caches(cx);
+        self.scroll_selected_into_view();
+        cx.notify();
+    }
+
+    fn run_archive(&mut self, action: ArchiveAction, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(job) = self.controller.start_archive(action, paths) {
             let progress = self.controller.archive_progress.as_ref().unwrap().clone();
             self.spawn_mutation(job, cx);
             cx.spawn(async move |this, cx| {
@@ -1142,15 +1196,26 @@ impl Render for FilesApp {
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(|this, _: &PasteItem, _, cx| this.paste_into_active(cx)))
+            .on_action(cx.listener(|this, _: &ChooseZip, _, cx| this.compress_as(Format::Zip, cx)))
+            .on_action(cx.listener(|this, _: &ChooseTar, _, cx| this.compress_as(Format::TarZst, cx)))
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.extend_selection(1, cx)))
             .on_action(cx.listener(Self::on_duplicate))
             .on_action(cx.listener(|this, _: &CompressItem, _, cx| {
-                this.archive_selected(fs_model::archive::Action::Compress, cx)
+                if let Some(e) = this.controller.pane().selected_entry().cloned() {
+                    this.choose_compression(e, cx);
+                }
             }))
-            .on_action(
-                cx.listener(|this, _: &ExtractItem, _, cx| {
-                    this.archive_selected(fs_model::archive::Action::Extract, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &ExtractItem, _, cx| {
+                if let Some(e) = this
+                    .controller
+                    .pane()
+                    .selected_entry()
+                    .filter(|e| ArchiveAction::Extract.available(e))
+                {
+                    this.run_archive(ArchiveAction::Extract, vec![e.path.clone()], cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CancelArchive, _, _| this.cancel_archive()))
             .on_action(cx.listener(Self::on_rename))
             .on_action(cx.listener(|this, _: &TrashItem, _, cx| this.trash_selected(cx)))
@@ -1212,10 +1277,19 @@ impl Render for FilesApp {
 enum CliAction {
     ExitOk,
     Launch(PathBuf),
+    Open(PathBuf),
 }
 
 fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
     match args {
+        [flag, tail @ ..]
+            if flag == "--open" && tail.len() <= 1 && tail.first().is_none_or(|p| !p.as_bytes().starts_with(b"-")) =>
+        {
+            match parse_cli(tail, home)? {
+                CliAction::Launch(path) => Ok(CliAction::Open(path)),
+                _ => Err("Expected a path or file URI.".into()),
+            }
+        }
         [] => Ok(CliAction::Launch(home.to_path_buf())),
         [arg] if *arg == "--version" || *arg == "-V" => {
             println!("crowbaros-files {} (GPUI 0.2.2; Wayland)", env!("CARGO_PKG_VERSION"));
@@ -1260,6 +1334,10 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-c", CopyItem, Some("FilesBrowser")),
         KeyBinding::new("ctrl-x", CutItem, Some("FilesBrowser")),
         KeyBinding::new("ctrl-v", PasteItem, Some("FilesBrowser")),
+        KeyBinding::new("shift-up", ExtendUp, Some("FilesBrowser")),
+        KeyBinding::new("shift-down", ExtendDown, Some("FilesBrowser")),
+        KeyBinding::new("z", ChooseZip, Some("FilesOverlay")),
+        KeyBinding::new("t", ChooseTar, Some("FilesOverlay")),
         KeyBinding::new("ctrl-shift-c", CompressItem, Some("FilesBrowser")),
         KeyBinding::new("ctrl-shift-e", ExtractItem, Some("FilesBrowser")),
         KeyBinding::new("ctrl-escape", CancelArchive, Some("FilesBrowser")),
@@ -1305,9 +1383,10 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let home = fs_model::home_dir();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let initial_dir = match parse_cli(&args, &home) {
+    let (initial_dir, open_archive) = match parse_cli(&args, &home) {
         Ok(CliAction::ExitOk) => return,
-        Ok(CliAction::Launch(path)) => path,
+        Ok(CliAction::Launch(path)) => (path, false),
+        Ok(CliAction::Open(path)) => (path, true),
         Err(e) => {
             eprintln!("Files: {e}");
             std::process::exit(1);
@@ -1337,7 +1416,7 @@ fn main() {
                 ..Default::default()
             },
             |w, cx| {
-                let entity = cx.new(|cx| FilesApp::new(initial_dir, active_theme, saved, w, cx));
+                let entity = cx.new(|cx| FilesApp::new(initial_dir, open_archive, active_theme, saved, w, cx));
                 let weak = entity.downgrade();
                 w.on_window_should_close(cx, move |_window, cx| {
                     weak.update(cx, |this, cx| this.request_window_close(cx))
@@ -1456,9 +1535,10 @@ mod tests {
         // 1. Path prompt input, 2. Breadcrumb "/" separator, 3. Breadcrumb path segment,
         // 4. List size/count column, 5. List date column, 6. Split-pane directory path header,
         // 7. Inspector text snippet, 8. Inspector metadata values, 9. View menu shortcut hints,
-        // 10. Context menu shortcut hints, 11. Quick preview text body, 12. Help shortcut keys.
+        // 10. Context menu shortcut hints, 11. Quick preview text body, 12. Help shortcut keys,
+        // 13. Compression format shortcut keys.
         assert_eq!(
-            mono_sites, 12,
+            mono_sites, 13,
             "unexpected FONT_MONO call count ({mono_sites}); update this list only for genuine technical data"
         );
         assert!(
@@ -1533,7 +1613,7 @@ mod tests {
             CliAction::Launch(path) => {
                 assert_eq!(path.as_os_str().as_bytes(), b"/tmp/dir-\xff- ");
             }
-            CliAction::ExitOk => panic!("expected Launch"),
+            _ => panic!("expected Launch"),
         }
     }
 }

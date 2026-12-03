@@ -6,7 +6,7 @@ use std::{
     cell::Cell,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     os::{
         fd::AsRawFd,
         unix::{
@@ -19,8 +19,23 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
+pub enum Format {
+    Zip,
+    TarZst,
+}
+
+impl Format {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Zip => ".zip",
+            Self::TarZst => ".tar.zst",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub enum Action {
-    Compress,
+    Compress(Format),
     Extract,
 }
 
@@ -48,13 +63,17 @@ impl Progress {
     }
 }
 
-fn tar_suffix(name: &OsStr) -> Option<&'static [u8]> {
-    [b".tar.zst".as_slice(), b".tar.gz", b".tgz", b".tar"]
+fn archive_suffix(name: &OsStr) -> Option<&'static [u8]> {
+    [b".tar.zst".as_slice(), b".tar.gz", b".tgz", b".tar", b".zip"]
         .into_iter()
         .find(|suffix| {
             name.as_bytes().len() > suffix.len()
                 && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
         })
+}
+
+pub fn supported(path: &Path) -> bool {
+    path.file_name().and_then(archive_suffix).is_some()
 }
 
 impl Action {
@@ -63,16 +82,17 @@ impl Action {
             return false;
         }
         match self {
-            Self::Compress => entry.is_dir || entry.mode & libc::S_IFMT == libc::S_IFREG,
-            Self::Extract => {
-                entry.mode & libc::S_IFMT == libc::S_IFREG && entry.path.file_name().and_then(tar_suffix).is_some()
-            }
+            Self::Compress(_) => entry.is_dir || entry.mode & libc::S_IFMT == libc::S_IFREG,
+            Self::Extract => entry.mode & libc::S_IFMT == libc::S_IFREG && supported(&entry.path),
         }
     }
 }
 
-pub fn run(action: Action, src: &Path, progress: &Progress) -> io::Result<PathBuf> {
+pub fn run(action: Action, sources: &[PathBuf], progress: &Progress) -> io::Result<PathBuf> {
     progress.check()?;
+    let src = sources
+        .first()
+        .ok_or_else(|| io::Error::other("Select an item to archive."))?;
     let parent = src
         .parent()
         .ok_or_else(|| io::Error::other("Select a file or folder."))?;
@@ -85,33 +105,55 @@ pub fn run(action: Action, src: &Path, progress: &Progress) -> io::Result<PathBu
         .tempdir_in(parent)?;
     let staged = stage.path().join("output");
     let target = match action {
-        Action::Compress => {
+        Action::Compress(format) => {
             let output = File::options().write(true).create_new(true).mode(0o600).open(&staged)?;
-            let encoder = zstd::Encoder::new(output, 3)?;
-            let mut archive = tar::Builder::new(encoder);
-            append(&mut archive, &File::open(parent)?, Path::new(name), name, progress, 0)?;
-            archive.into_inner()?.finish()?;
-            let mut target = name.to_owned();
-            target.push(".tar.zst");
+            let mut writer = ArchiveWriter::new(output, format)?;
+            let mut names = std::collections::HashSet::new();
+            for source in sources {
+                let folder = source
+                    .parent()
+                    .ok_or_else(|| io::Error::other("Select a named item."))?;
+                if parent.starts_with(source) {
+                    return Err(io::Error::other("Select the containing folder on its own."));
+                }
+                let name = source
+                    .file_name()
+                    .ok_or_else(|| io::Error::other("Select a named item."))?;
+                if !names.insert(name) {
+                    return Err(io::Error::other("Duplicate archive member name."));
+                }
+                append(&mut writer, &File::open(folder)?, Path::new(name), name, progress, 0)?;
+            }
+            writer.finish()?;
+            let mut target = if sources.len() == 1 {
+                name.to_owned()
+            } else {
+                OsString::from("Archive")
+            };
+            target.push(format.extension());
             target
         }
         Action::Extract => {
-            let suffix = tar_suffix(name).ok_or_else(|| io::Error::other("Unsupported archive format."))?;
+            let suffix = archive_suffix(name).ok_or_else(|| io::Error::other("Unsupported archive format."))?;
             let file = open_source(&File::open(parent)?, name)?;
             if !file.metadata()?.is_file() {
                 return Err(io::Error::other("Select a regular archive file."));
             }
-            let reader: Box<dyn Read> = match suffix {
-                b".tar.gz" | b".tgz" => Box::new(flate2::read::MultiGzDecoder::new(file)),
-                b".tar.zst" => {
-                    let mut decoder = zstd::Decoder::new(file)?;
-                    decoder.window_log_max(27)?;
-                    Box::new(decoder)
-                }
-                _ => Box::new(file),
-            };
             fs::create_dir(&staged)?;
-            extract(reader, &staged, progress)?;
+            if suffix == b".zip" {
+                extract_zip(file, &staged, progress)?;
+            } else {
+                let reader: Box<dyn Read> = match suffix {
+                    b".tar.gz" | b".tgz" => Box::new(flate2::read::MultiGzDecoder::new(file)),
+                    b".tar.zst" => {
+                        let mut decoder = zstd::Decoder::new(file)?;
+                        decoder.window_log_max(27)?;
+                        Box::new(decoder)
+                    }
+                    _ => Box::new(file),
+                };
+                extract(reader, &staged, progress)?;
+            }
             let stem = OsStr::from_bytes(&name.as_bytes()[..name.len() - suffix.len()]);
             if Path::new(stem).file_name() == Some(stem) {
                 stem.to_owned()
@@ -127,7 +169,7 @@ pub fn run(action: Action, src: &Path, progress: &Progress) -> io::Result<PathBu
         Action::Extract => super::ops::place_new(parent, &target, true, |path| {
             Ok(renameat_with(CWD, &staged, CWD, path, RenameFlags::NOREPLACE)?)
         }),
-        Action::Compress => {
+        Action::Compress(_) => {
             let dest = parent.join(target);
             renameat_with(CWD, staged, CWD, &dest, RenameFlags::NOREPLACE)?;
             Ok(dest)
@@ -169,8 +211,103 @@ impl<R: Read> Read for Counted<'_, R> {
     }
 }
 
-fn append<W: Write>(
-    tar: &mut tar::Builder<W>,
+enum ArchiveWriter {
+    Tar(tar::Builder<zstd::Encoder<'static, File>>),
+    Zip(Box<zip::ZipWriter<File>>),
+}
+
+impl ArchiveWriter {
+    fn new(file: File, format: Format) -> io::Result<Self> {
+        Ok(match format {
+            Format::TarZst => Self::Tar(tar::Builder::new(zstd::Encoder::new(file, 3)?)),
+            Format::Zip => Self::Zip(Box::new(zip::ZipWriter::new(file))),
+        })
+    }
+
+    fn entry(&mut self, path: &Path, meta: &fs::Metadata, mut body: impl Read) -> io::Result<()> {
+        match self {
+            Self::Tar(tar) => {
+                let mut header = tar::Header::new_gnu();
+                header.set_metadata(meta);
+                header.set_mode(meta.permissions().mode() & 0o777);
+                tar.append_data(&mut header, path, body)?;
+            }
+            Self::Zip(zip) => {
+                let name = path
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("Use tar.zst for names that are not UTF-8."))?;
+                zip_member_path(Path::new(""), name)?;
+                let options = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated)
+                    .unix_permissions(meta.permissions().mode())
+                    .large_file(meta.len() >= u32::MAX as u64);
+                if meta.is_dir() {
+                    zip.add_directory(name, options)?;
+                } else {
+                    zip.start_file(name, options)?;
+                    io::copy(&mut body, zip)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> io::Result<()> {
+        match self {
+            Self::Tar(tar) => {
+                tar.into_inner()?.finish()?;
+            }
+            Self::Zip(zip) => {
+                zip.finish()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn zip_member_path(root: &Path, name: &str) -> io::Result<PathBuf> {
+    if name.contains(['\\', '\0']) || name.as_bytes().get(1) == Some(&b':') || name.is_empty() {
+        return Err(io::Error::other("Invalid ZIP member path."));
+    }
+    member_path(root, Path::new(name))
+}
+
+fn extract_zip(input: File, dest: &Path, progress: &Progress) -> io::Result<()> {
+    let mut zip = zip::ZipArchive::new(input)?;
+    for index in 0..zip.len() {
+        progress.check()?;
+        let mut entry = zip.by_index(index)?;
+        let path = zip_member_path(dest, entry.name())?;
+        let mode = entry.unix_mode().unwrap_or(0);
+        let kind = mode & libc::S_IFMT;
+        if entry.is_dir() && matches!(kind, 0 | libc::S_IFDIR) && entry.size() == 0 {
+            fs::create_dir_all(path)?;
+        } else if !entry.is_dir() && matches!(kind, 0 | libc::S_IFREG) {
+            let expected = entry.size();
+            fs::create_dir_all(path.parent().ok_or_else(|| io::Error::other("Missing parent."))?)?;
+            let mut output = File::create_new(path)?;
+            if io::copy(
+                &mut Counted {
+                    reader: &mut entry,
+                    progress,
+                },
+                &mut output,
+            )? != expected
+            {
+                return Err(io::Error::other("Invalid ZIP member size."));
+            }
+            output.set_permissions(fs::Permissions::from_mode(0o600 | (mode & 0o100)))?;
+        } else {
+            return Err(io::Error::other(
+                "ZIP contains a link, special file, or unsupported entry.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn append(
+    archive: &mut ArchiveWriter,
     parent: &File,
     path: &Path,
     name: &OsStr,
@@ -183,27 +320,23 @@ fn append<W: Write>(
     }
     let file = open_source(parent, name)?;
     let meta = file.metadata()?;
-    let mut header = tar::Header::new_gnu();
-    header.set_metadata(&meta);
-    header.set_mode(meta.permissions().mode() & 0o777);
     if meta.is_file() {
         let mut reader = Counted {
             reader: file.take(meta.len()),
             progress,
         };
-        tar.append_data(&mut header, path, &mut reader)?;
+        archive.entry(path, &meta, &mut reader)?;
         let after = reader.reader.get_ref().metadata()?;
         if reader.reader.limit() != 0 || meta.len() != after.len() || meta.modified()? != after.modified()? {
             return Err(io::Error::other("A file changed during compression."));
         }
     } else {
-        header.set_size(0);
-        tar.append_data(&mut header, path, io::empty())?;
+        archive.entry(path, &meta, io::empty())?;
         for entry in Dir::read_from(&file)? {
             let entry = entry?;
             let child = OsStr::from_bytes(entry.file_name().to_bytes());
             if child != "." && child != ".." {
-                append(tar, &file, &path.join(child), child, progress, depth + 1)?;
+                append(archive, &file, &path.join(child), child, progress, depth + 1)?;
             }
         }
     }
@@ -307,6 +440,7 @@ fn extract(input: impl Read, dest: &Path, progress: &Progress) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use tempfile::tempdir;
 
     #[test]
@@ -316,18 +450,66 @@ mod tests {
         fs::create_dir_all(folder.join("empty")).unwrap();
         fs::write(folder.join("notes.txt"), b"first draft").unwrap();
         let progress = Progress::default();
-        let archive = run(Action::Compress, &folder, &progress).unwrap();
+        let archive = run(
+            Action::Compress(Format::TarZst),
+            std::slice::from_ref(&folder),
+            &progress,
+        )
+        .unwrap();
         assert_eq!(progress.bytes(), 11);
         fs::write(folder.join("notes.txt"), b"second draft").unwrap();
         assert_eq!(
-            run(Action::Compress, &folder, &progress).unwrap_err().kind(),
+            run(
+                Action::Compress(Format::TarZst),
+                std::slice::from_ref(&folder),
+                &progress
+            )
+            .unwrap_err()
+            .kind(),
             io::ErrorKind::AlreadyExists
         );
-        let extracted = run(Action::Extract, &archive, &progress).unwrap();
+        let extracted = run(Action::Extract, std::slice::from_ref(&archive), &progress).unwrap();
         assert_eq!(extracted, tmp.path().join("Sketches (copy)"));
         assert!(extracted.join("Sketches/empty").is_dir());
         assert_eq!(fs::read(extracted.join("Sketches/notes.txt")).unwrap(), b"first draft");
         assert_eq!(fs::read(folder.join("notes.txt")).unwrap(), b"second draft");
+    }
+
+    #[test]
+    fn multiple_roots_round_trip_in_both_formats() {
+        for format in [Format::Zip, Format::TarZst] {
+            let tmp = tempdir().unwrap();
+            let sources = [tmp.path().join("Plans"), tmp.path().join("notes.txt")];
+            fs::create_dir(&sources[0]).unwrap();
+            fs::write(sources[0].join("draft"), b"folder member").unwrap();
+            fs::write(&sources[1], b"top-level member").unwrap();
+            let archive = run(Action::Compress(format), &sources, &Progress::default()).unwrap();
+            assert_eq!(
+                archive.file_name().unwrap().to_str().unwrap(),
+                format!("Archive{}", format.extension())
+            );
+            let taken = tmp.path().join("Archive");
+            fs::write(&taken, b"keep").unwrap();
+            let output = run(Action::Extract, &[archive], &Progress::default()).unwrap();
+            assert_eq!(fs::read(taken).unwrap(), b"keep");
+            assert_eq!(fs::read(output.join("Plans/draft")).unwrap(), b"folder member");
+            assert_eq!(fs::read(output.join("notes.txt")).unwrap(), b"top-level member");
+        }
+    }
+
+    #[test]
+    fn zip_refuses_links_and_ambiguous_paths() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("links.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+        zip.add_symlink("shortcut", "notes.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.finish().unwrap();
+        assert!(run(Action::Extract, &[archive], &Progress::default()).is_err());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        for name in ["/absolute", "a/../b", r"folder\file", "C:/folder"] {
+            assert!(zip_member_path(tmp.path(), name).is_err());
+        }
     }
 
     fn directory_archive() -> Vec<u8> {
@@ -350,7 +532,7 @@ mod tests {
             let tmp = tempdir().unwrap();
             let input = tmp.path().join(name);
             fs::write(&input, contents).unwrap();
-            let out = run(Action::Extract, &input, &Progress::default()).unwrap();
+            let out = run(Action::Extract, std::slice::from_ref(&input), &Progress::default()).unwrap();
             assert!(out.join("documents").is_dir());
         }
     }
@@ -385,7 +567,7 @@ mod tests {
             header.set_link_name("target").unwrap();
             writer.append_data(&mut header, "entry", io::empty()).unwrap();
             writer.finish().unwrap();
-            assert!(run(Action::Extract, &archive, &Progress::default()).is_err());
+            assert!(run(Action::Extract, std::slice::from_ref(&archive), &Progress::default()).is_err());
             assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
         }
     }
@@ -396,7 +578,7 @@ mod tests {
         let path = tmp.path().join("cut.tar");
         fs::write(&path, &directory_archive()[..512]).unwrap();
         let progress = Progress::default();
-        assert!(run(Action::Extract, &path, &progress).is_err());
+        assert!(run(Action::Extract, std::slice::from_ref(&path), &progress).is_err());
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
         let mut reader = Counted {
             reader: io::repeat(0),
@@ -405,7 +587,7 @@ mod tests {
         assert_eq!(reader.read(&mut [0; 1024]).unwrap(), 1024);
         progress.cancel();
         assert!(reader.read(&mut [0; 1024]).is_err());
-        assert!(run(Action::Compress, &path, &progress).is_err());
+        assert!(run(Action::Compress(Format::TarZst), std::slice::from_ref(&path), &progress).is_err());
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 }
