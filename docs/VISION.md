@@ -7,6 +7,8 @@ and the open questions. That vision replaced the [substrate vision](archive/subs
 which replaced the [Fedora blueprint](archive/fedora-blueprint/README.md). The
 decisions are [ADR 0030](adr/0030-crowbaros-starts-again-with-an-agent-at-the-persons-side.md)
 and [ADR 0036](adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md).
+Jim Martin changed it on December 3, 2026: the Agent is a user of the OS in
+its own right ([ADR 0048](adr/0048-the-agent-is-a-user-of-the-os-in-its-own-right.md)).
 Terms are in the [glossary](../GLOSSARY.md).
 
 ## What CrowbarOS is
@@ -27,6 +29,11 @@ Code, and Pi. CrowbarOS gives every one of them the OS to work with: its
 windows, its settings, its software, a pointer and a keyboard of the Agent's
 own, and the person's other machines. The OS is the Agent's home, whichever
 harness is at work.
+
+The Agent is a user of the OS in its own right, as the person is. Whatever
+the person can do on CrowbarOS the Agent can do, through the same action
+underneath, and it has room of its own to try things. It has full power where
+what it does can be undone, and waits for the person's yes where it cannot.
 
 From there each person grows CrowbarOS into what they need, with the Agent's
 help or by hand.
@@ -57,10 +64,14 @@ Nothing else is installed.
    threads.
    The Agent can do what the OS can do: open and arrange windows, change
    settings, install and remove software, work with the person's files, and
-   run commands.
+   run commands. Each of these is an action with a name. The shell, the
+   default apps, and the person at a terminal call the same ones
+   ([ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)).
 3. **One Agent, many threads.** A thread is one piece of work. Each has a
    harness and a Model, which the person picks as they pick anything else
-   about it, and many threads work at once. A thread needs no project: it
+   about it, and many threads work at once. The OS knows what is each
+   thread's: its processes, its windows, and its copies
+   ([ADR 0050](adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)). A thread needs no project: it
    starts as talk, and becomes a project when the work needs a place, with a
    folder or a git repository the Agent sets up.
    The Agent's surface is a drawer. It lists the threads and shows the one in
@@ -79,8 +90,9 @@ Nothing else is installed.
    Lever keeps its own record of every thread, so the person can read one
    whose harness is not running, and a thread can change harness partway.
 5. **Not intrusive.** The Agent's surface never comes up on its own. The
-   Agent may work unseen on what the person set up: a long thread, or a
-   schedule. A mark shows whenever it is working, looking, or waiting for the
+   Agent may work unseen on what the person set up: a long thread, a
+   schedule, or a wait on something that happens on the machine
+   ([ADR 0052](adr/0052-a-thread-waits-on-what-happens-on-the-machine.md)). A mark shows whenever it is working, looking, or waiting for the
    person, and that is how the person finds out.
    It does not look at the person's windows unless the person asks. A message
    sent from the drawer carries the desktop context: the windows' titles and
@@ -98,7 +110,9 @@ Nothing else is installed.
    compositor can tell it apart from input an app or the Agent made. One
    switch for the whole machine, YOLO mode, lets acts as root through without
    an ask, and only a yes turns it on.
-   A person can take a thread back to before any of its turns.
+   A person can take a thread back to before any of its turns. Lever keeps
+   the thread's project as it was before each one
+   ([ADR 0051](adr/0051-a-thread-tries-a-change-on-a-copy-and-its-project-is-kept-before-each-turn.md)).
 7. **Hands of its own.** The Agent can use any app, as a person does. A
    thread that opens a window gets a workspace of its own, and a pointer and
    a keyboard of its own to work there, so the Agent and the person never
@@ -114,6 +128,12 @@ Nothing else is installed.
    The compositor holds that tree for each window, and every app of ours
    gives one
    ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)).
+   Where an app offers its acts by name, the Agent may take one in a window
+   it has the use of, and the person sees its pointer go there
+   ([ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)).
+   An Agent's workspace needs no display, so the Agent has hands on a
+   machine with no monitor
+   ([ADR 0053](adr/0053-an-agents-workspace-needs-no-display.md)).
 8. **One home.** What the person has given the Agent is kept once, in the
    Agent's home: their instructions, its skills, and its tool servers, sorted
    by where they apply, which is everywhere, one machine, one harness, or one
@@ -132,6 +152,10 @@ Nothing else is installed.
    machine the person is sitting at.
    The fleet is CrowbarOS machines first. Nothing in it may rule out another
    Linux desktop, then macOS, then Windows.
+10. **Room to try.** A thread can make a copy of its project, or of the
+    whole system, and work there. In a copy of the system it acts as root
+    with no ask, and one ask brings what it did to the real system
+    ([ADR 0051](adr/0051-a-thread-tries-a-change-on-a-copy-and-its-project-is-kept-before-each-turn.md)).
 
 ## What we build first
 
@@ -142,10 +166,14 @@ Each milestone ends in something a person can use.
 | **1. Base boots** | Plain Void Linux, built without root, boots under UEFI. Jason Alexander started this in [`base/`](../base/) |
 | **2. A desktop** | Our compositor runs the shell and Studio Settings on Base, in the VM and on real hardware |
 | **3. The Agent at hand** | The person summons the Agent from anywhere, starts a thread, and it answers and acts as the person. Lever, the drawer with its list of threads, and OpenCode, driven through the Agent Client Protocol. A session started in a terminal shows up as a thread |
-| **4. The Agent acts on the OS** | Every harness gets CrowbarOS's tools: windows and workspaces, apps, settings, and acts as root behind an ask. Codex and Claude Code are driven through their own protocols. The Agent's home. A thread starts from a schedule, or from a window, a file, or a selection |
+| **4. The Agent acts on the OS** | Every act has a name: the actions for windows and workspaces, apps, settings, software, and services, with the `crowbar` command, and acts as root behind an ask. The shell and Studio Settings call them, and every harness gets them as tools. Our apps offer their own actions. A thread waits on what happens on the machine. Codex and Claude Code are driven through their own protocols. The Agent's home. A thread starts from a schedule, or from a window, a file, or a selection |
 | **5. Installable** | An image a person installs on their own machine, with the default apps. The release process gets an ADR before it is published |
 | **6. Hands of its own** | The use share, the Agent's pointer and keyboard, a terminal's text and the tree of an app's controls, and a workspace for each thread that needs one. Built ahead of its number, beside Milestone 3 ([ADR 0046](adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)) |
 | **7. The fleet** | Pairing, every machine's threads in one list, handing work to another machine, and moving a thread |
+| **8. Room to try** | A harness process and a process group for each thread. A thread's project kept before each turn, and taken back. A copy of a project, and a copy of the system entered as a container, with one ask to bring its acts to the real system. An Agent's workspace with no display. Later, a copy booted in a virtual machine |
+
+The milestones are built in this order: 3 and 6 together, then 4, 8, 5, and
+7.
 
 The substrate vision's security architecture, with its broker, gate, labels,
 and compartments, is not part of this plan. It stays in the archive. If the
@@ -169,13 +197,17 @@ Agent's reach makes a real risk, a new record decides what to do about it.
   ([ADR 0046](adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)).
   Our own apps must each give a tree
   ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)).
-  When may the Agent act through one, and when does CrowbarOS have a screen
-  reader?
-- **Taking it back.** By what means does a person take a thread back, and
-  what can never be taken back? Base's root is Btrfs, so snapshots are one
-  answer, and git is another inside a project.
-- **What starts a thread.** A schedule and a thing on the desktop are
-  decided. Something that happens on the machine, or a call from outside it?
+  The Agent may act through one in a window it has the use of
+  ([ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)).
+  When does CrowbarOS have a screen reader?
+- **Taking it back.** A thread's project is kept before each turn, and the
+  system before a turn's first act as root
+  ([ADR 0051](adr/0051-a-thread-tries-a-change-on-a-copy-and-its-project-is-kept-before-each-turn.md)).
+  What can never be taken back?
+- **What starts a thread.** A schedule, a thing on the desktop, and
+  something that happens on the machine are decided
+  ([ADR 0052](adr/0052-a-thread-waits-on-what-happens-on-the-machine.md)).
+  A call from outside it?
 - **Away from the desk.** Whether the person can watch and answer threads
   from a phone or a browser.
 - **What leaves the machine.** Where threads and the Agent's memory live,
