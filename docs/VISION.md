@@ -111,6 +111,9 @@ Nothing else is installed.
    say what it shows, as a terminal's text or the tree of its controls, the
    Agent reads that and not a picture
    ([ADR 0046](adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)).
+   The compositor holds that tree for each window, and every app of ours
+   gives one
+   ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)).
 8. **One home.** What the person has given the Agent is kept once, in the
    Agent's home: their instructions, its skills, and its tool servers, sorted
    by where they apply, which is everywhere, one machine, one harness, or one
@@ -164,8 +167,10 @@ Agent's reach makes a real risk, a new record decides what to do about it.
 - **The accessibility interface.** Base runs the accessibility bus, and the
   Agent reads the tree of a window it may see
   ([ADR 0046](adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)).
-  When do our own apps offer a tree, when may the Agent act through one, and
-  when does CrowbarOS have a screen reader?
+  Our own apps must each give a tree
+  ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)).
+  When may the Agent act through one, and when does CrowbarOS have a screen
+  reader?
 - **Taking it back.** By what means does a person take a thread back, and
   what can never be taken back? Base's root is Btrfs, so snapshots are one
   answer, and git is another inside a project.
