@@ -1636,6 +1636,11 @@ impl AgentController {
                 // Held back by a Stop, or Fulcrum kept the hands: either way
                 // they stay stopped, so the next message resumes them first.
                 self.state.hands_stopped = true;
+                self.submitted = None;
+                // The message stays in the composer with the shares picked
+                // for it, so sending it again carries them; the grants made
+                // for this attempt go.
+                self.restore_unsent_picks();
                 self.revoke_unsent_shares(&mut effects);
                 self.state.share_grant_failed(None, message);
                 if self.drawer_up {
@@ -3651,6 +3656,55 @@ impl AgentController {
                     target: key.target,
                     token,
                 });
+            }
+        }
+    }
+
+    /// Picks the composer again for a send that never reached Lever: a new
+    /// thread's share modes and an existing thread's one-shot picks.
+    fn restore_unsent_picks(&mut self) {
+        fn target_of(kind: &str, target: Option<&String>) -> Option<VisualShareTarget> {
+            let target = target?.clone();
+            match kind {
+                "window" | "use_window" => Some(VisualShareTarget::Window(target)),
+                "display" | "use_display" => Some(VisualShareTarget::Display(target)),
+                _ => None,
+            }
+        }
+        if let Some(pending) = &self.pending_new_thread_shares {
+            for (kind, target, is_allowance) in &pending.grants {
+                if kind == "clipboard" {
+                    self.new_thread_clipboard = if *is_allowance {
+                        ClipboardShareMode::Allowance
+                    } else {
+                        ClipboardShareMode::Once
+                    };
+                    continue;
+                }
+                let Some(target) = target_of(kind, target.as_ref()) else {
+                    continue;
+                };
+                let mode = if *is_allowance {
+                    VisualShareMode::Allowance(target)
+                } else {
+                    VisualShareMode::Once(target)
+                };
+                if kind.starts_with("use_") {
+                    self.new_thread_use = mode;
+                } else {
+                    self.new_thread_visual = mode;
+                }
+            }
+        }
+        for (key, _) in &self.pending_once_sends {
+            if key.kind == "clipboard" {
+                self.pending_once_clipboard.insert(key.thread.clone());
+            } else if let Some(target) = target_of(&key.kind, key.target.as_ref()) {
+                if key.kind.starts_with("use_") {
+                    self.pending_once_use.insert(key.thread.clone(), target);
+                } else {
+                    self.pending_once_visual.insert(key.thread.clone(), target);
+                }
             }
         }
     }

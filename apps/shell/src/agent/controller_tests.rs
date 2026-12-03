@@ -3152,6 +3152,18 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     );
     assert!(ctrl.state().error.as_deref().is_some_and(|e| e.contains("stopped")));
     assert!(ctrl.state().can_send(), "the person can send the message again");
+    let retry = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        retry.iter().any(|e| matches!(
+            e,
+            AgentEffect::ResumeAndSend { grants, .. }
+                if grants.iter().any(|g| g.kind == "use_window"
+                    && g.scope == "once"
+                    && g.target.as_deref() == Some("0x2")
+                    && g.thread != pending_key)
+        )),
+        "sending again must carry the use share picked for the unsent message: {retry:?}"
+    );
 
     // On a thread that already exists, the unsent message's one-shot use grant
     // is revoked by its token, so it cannot outlive the send it was made for.
@@ -3209,7 +3221,14 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("type in editor again".into()));
     let retry = ctrl.handle_intent(AgentIntent::Enter);
     assert!(
-        retry.iter().any(|e| matches!(e, AgentEffect::ResumeAndSend { .. })),
-        "after a failed resume the next message must resume first: {retry:?}"
+        retry.iter().any(|e| matches!(
+            e,
+            AgentEffect::ResumeAndSend { grants, .. }
+                if grants.iter().any(|g| g.thread == "t-1"
+                    && g.kind == "use_window"
+                    && g.target.as_deref() == Some("0x2")
+                    && g.token.as_ref().is_some_and(|t| *t != token))
+        )),
+        "after a failed resume the next message must resume first and carry its use share: {retry:?}"
     );
 }

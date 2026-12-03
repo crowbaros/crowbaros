@@ -303,7 +303,8 @@ historical behavior evidence, not a current Fedora workflow.
   Allowances; sending the person's next message calls `resume_agent` in Fulcrum
   before dispatching so the thread continues without re-sharing. If that
   resume fails, or a Stop comes while a message still waits to be sent, the
-  message is not sent, it stays in the message box, and the drawer says so.
+  message is not sent, it stays in the message box with the shares picked for
+  it, and the drawer says so.
   The drawer never comes up on its own, not even for a request.
 - The shell's own `crowbar-shell`-only `control.sock` answers `agent` beside
   `snapshot`: whether the drawer is up and on which display, the mark, the

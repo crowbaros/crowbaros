@@ -31,10 +31,13 @@ use std::{
 /// worker cannot undo the stop by calling `resume_agent` or dispatching `send`.
 static STOP_EPOCH: AtomicU64 = AtomicU64::new(0);
 
-/// Counts each `resume_agent` the share worker sends. The immediate stop
-/// sends only if no resume has started since its Stop, under this lock, so it
-/// can never land after the person's next message gave the hands back.
-static RESUMES: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+/// The `STOP_EPOCH` the share worker last gave the Agent its hands back under.
+/// A resume checks the epoch and calls `resume_agent` holding this lock; the
+/// immediate stop calls `stop_agent` holding it too, unless a resume for a
+/// message sent after its Stop has already begun. So a resume from before a
+/// Stop never lands after it, and a Stop never lands after the person's next
+/// message gave the hands back. The UI thread never takes this lock.
+static RESUMED_EPOCH: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
 use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction, fullscreen_mark_overlay_output},
@@ -591,19 +594,24 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
                     return not_sent(&tx, STOPPED_BEFORE_SEND);
                 }
+                // The shares first, so a grant that fails leaves the hands
+                // stopped rather than given back for a message never sent.
+                if !apply_grants(&compositor, &tx, &grants) {
+                    return;
+                }
                 // A turn sent while Fulcrum still holds the Agent's hands
                 // would have every input refused, so it is not sent.
                 let resumed = {
-                    let mut resumes = RESUMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *resumes += 1;
+                    let mut resumed_epoch = RESUMED_EPOCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if STOP_EPOCH.load(Ordering::Acquire) != epoch {
+                        return not_sent(&tx, STOPPED_BEFORE_SEND);
+                    }
+                    *resumed_epoch = epoch;
                     compositor.resume_agent()
                 };
                 if let Err(err) = resumed {
                     log::warn!("Resume agent hands before send failed: {err}");
                     return not_sent(&tx, &format!("Could not give the Agent its hands back: {err}"));
-                }
-                if !apply_grants(&compositor, &tx, &grants) {
-                    return;
                 }
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
                     return not_sent(&tx, STOPPED_BEFORE_SEND);
@@ -615,7 +623,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             false
         }
         ShellEffect::StopAgentHands => {
-            STOP_EPOCH.fetch_add(1, Ordering::AcqRel);
+            let stop_epoch = STOP_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
             let (compositor, agent_tx) = {
                 let m = model.read(cx);
                 (m.compositor.clone(), m.agent_tx.clone())
@@ -625,16 +633,15 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
             // cannot clear it. Stopping twice is harmless. Lever's stop-all
             // goes at once too, and again behind any send already past its
             // Stop check on the worker.
-            let resumes_at_stop = *RESUMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let now = compositor.clone();
             std::thread::spawn(move || {
-                let resumes = RESUMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *resumes == resumes_at_stop
+                let resumed_epoch = RESUMED_EPOCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if *resumed_epoch < stop_epoch
                     && let Err(err) = now.stop_agent()
                 {
                     log::warn!("Stop agent hands failed: {err}");
                 }
-                drop(resumes);
+                drop(resumed_epoch);
             });
             if let Some(agent_tx) = &agent_tx {
                 agent_tx.dispatch(agent::types::AgentCommand::StopAll);
