@@ -619,6 +619,7 @@ fn input_wait_and_capture_waits_for_window_commit_and_returns_fresh_capture() {
     compositor.with(|state| state.set_yolo_mode(true));
 
     let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
     let win = app.open_toplevel("WaitWin", "foot", (240, 160), 0xff10_2030).unwrap();
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
     let win_id = first_window_id(&snap);
@@ -785,10 +786,231 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
         let ex = fx.to_f64();
         let ey = fy.to_f64();
         assert!(
-            (ex - 150.0).abs() > 10.0 && (ey - 120.0).abs() > 10.0,
-            "re-enter must be at person's pointer, not Agent's (150, 120): got ({ex}, {ey})"
+            (ex - 24.0).abs() < 0.01 && (ey - 24.0).abs() < 0.01,
+            "re-enter must be at person's exact surface-local pointer (24, 24), got ({ex}, {ey})"
         );
     } else {
         panic!("unexpected wl_pointer.enter args: {:?}", enter_ev.args);
     }
+
+    // 4. After the person's click on TargetApp, TargetApp MUST receive the person's
+    //    clipboard offer back (non-None), never stuck on the Agent's cleared offer!
+    app.roundtrip().unwrap();
+    let restored_sel = app
+        .take_event(dd.0, "selection")
+        .expect("human click after Agent click must restore person's clipboard offer");
+    assert!(
+        matches!(restored_sel.args.as_slice(), [fulcrum_wire::Arg::Object(Some(_))]),
+        "expected person's clipboard offer restored on human click, got {:?}",
+        restored_sel.args
+    );
+}
+
+#[test]
+fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() {
+    let compositor = Compositor::start();
+    let mut agent = agent_connect(&compositor);
+    compositor.with(|state| state.set_yolo_mode(true));
+
+    // Human source app sets a clipboard selection.
+    let mut human_app = compositor.app();
+    let _human_win = human_app
+        .open_toplevel("HumanClip", "editor", (200, 140), 0xff22_3344)
+        .unwrap();
+    let h_seat = human_app
+        .bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5)
+        .unwrap();
+    let h_ddm = human_app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let h_dd = human_app.new_id(wl_data_device::NAME);
+    human_app
+        .request(
+            h_ddm,
+            wl_data_device_manager::Request::GetDataDevice {
+                id: h_dd,
+                seat: ObjectId(h_seat),
+            },
+        )
+        .unwrap();
+    let h_src = human_app.new_id(wl_data_source::NAME);
+    human_app
+        .request(h_ddm, wl_data_device_manager::Request::CreateDataSource { id: h_src })
+        .unwrap();
+    human_app
+        .request(
+            h_src.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .unwrap();
+    human_app
+        .request(
+            h_dd.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(h_src.0)),
+                serial: 1,
+            },
+        )
+        .unwrap();
+    human_app.roundtrip().unwrap();
+
+    // Target app with both keyboard and pointer + data device.
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    app.listen_to_pointer().unwrap();
+    let _win = app
+        .open_toplevel("TargetTerm", "foot", (240, 180), 0xff44_5566)
+        .unwrap();
+    let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
+    let ddm = app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let dd = app.new_id(wl_data_device::NAME);
+    app.request(
+        ddm,
+        wl_data_device_manager::Request::GetDataDevice {
+            id: dd,
+            seat: ObjectId(seat),
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    while app.take_event(dd.0, "selection").is_some() {}
+    app.take_keys().unwrap();
+    app.take_pointer_events().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = snap
+        .split(r#""id":""#)
+        .skip(1)
+        .filter_map(|rest| {
+            let id = rest.split('"').next()?;
+            rest.contains("TargetTerm").then(|| id.to_string())
+        })
+        .next()
+        .expect("TargetTerm window id");
+
+    // 1. Invalid wait_ms must be rejected BEFORE delivering events or claiming window_owner.
+    let bad_wait = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-bad-wait","id":"{win_id}","x":30,"y":30,"wait_ms":99999}}"#
+    ));
+    assert!(bad_wait.contains(r#""code":"invalid_request""#), "{bad_wait}");
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_pointer_events().unwrap().is_empty(),
+        "invalid wait_ms must not deliver pointer events"
+    );
+
+    // 2. input_wait does not claim exclusive window_owner, so another thread can act right away.
+    let wait_reply = agent.ask(&format!(
+        r#"{{"op":"input_wait","thread":"t-waiter","id":"{win_id}","wait_ms":0}}"#
+    ));
+    assert!(wait_reply.contains(r#""reply":"input_done""#), "{wait_reply}");
+
+    // 3. Agent types a key (acquiring Agent keyboard focus and Agent's empty clipboard).
+    let k1 = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-owner","id":"{win_id}","key":"Ctrl+A"}}"#
+    ));
+    assert!(k1.contains(r#""reply":"input_done""#), "{k1}");
+    app.roundtrip().unwrap();
+    let sel_agent = app.take_event(dd.0, "selection").expect("Agent selection offer");
+    assert!(
+        matches!(sel_agent.args.as_slice(), [fulcrum_wire::Arg::Object(None)]),
+        "Agent key must offer Agent clipboard (None), got {:?}",
+        sel_agent.args
+    );
+    // Verify Ctrl+A did NOT add Shift (only Ctrl=29 and A=30 pressed).
+    let keys = app.take_keys().unwrap();
+    let pressed: Vec<u32> = keys
+        .iter()
+        .filter_map(|e| match e {
+            KeyEvent::Key { key, pressed: true } => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !pressed.contains(&42),
+        "Ctrl+A must not implicitly press Shift (42): {pressed:?}"
+    );
+
+    // 4. Person moves pointer into TargetTerm and clicks (restoring person's clipboard offer),
+    //    then Agent sends Ctrl+v -> Agent MUST re-offer Agent's clipboard (None) before key!
+    let target_chunk = snap.split(&format!(r#""id":"{win_id}""#)).nth(1).unwrap();
+    let rect_chunk = target_chunk.split(r#""rect":{"x":"#).nth(1).unwrap();
+    let rx: i32 = rect_chunk.split(',').next().unwrap().parse().unwrap();
+    let ry: i32 = rect_chunk
+        .split(r#""y":"#)
+        .nth(1)
+        .unwrap()
+        .split(',')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    compositor.pointer(rx + 20, ry + 20);
+    compositor.with(|state| {
+        state.pointer_button(0x110, true, 20);
+        state.pointer_button(0x110, false, 21);
+    });
+    app.roundtrip().unwrap();
+    let sel_human = app
+        .take_event(dd.0, "selection")
+        .expect("human click must restore person's clipboard");
+    assert!(
+        matches!(sel_human.args.as_slice(), [fulcrum_wire::Arg::Object(Some(_))]),
+        "expected person's clipboard offer on human click, got {:?}",
+        sel_human.args
+    );
+
+    let paste = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-owner","id":"{win_id}","key":"Ctrl+v"}}"#
+    ));
+    assert!(paste.contains(r#""reply":"input_done""#), "{paste}");
+    app.roundtrip().unwrap();
+    let sel_reoffered = app
+        .take_event(dd.0, "selection")
+        .expect("Agent key after human click must re-offer Agent clipboard");
+    assert!(
+        matches!(sel_reoffered.args.as_slice(), [fulcrum_wire::Arg::Object(None)]),
+        "Agent Ctrl+v must not see person's clipboard, got {:?}",
+        sel_reoffered.args
+    );
+
+    // 5. Caps_Lock toggled via input_key must not corrupt subsequent input_text case.
+    assert!(
+        agent
+            .ask(&format!(
+                r#"{{"op":"input_key","thread":"t-owner","id":"{win_id}","key":"Caps_Lock"}}"#
+            ))
+            .contains(r#""reply":"input_done""#)
+    );
+    app.take_keys().unwrap();
+    assert!(
+        agent
+            .ask(&format!(
+                r#"{{"op":"input_text","thread":"t-owner","id":"{win_id}","text":"hi"}}"#
+            ))
+            .contains(r#""reply":"input_done""#)
+    );
+    app.roundtrip().unwrap();
+    let text_keys = app.take_keys().unwrap();
+    assert!(
+        text_keys
+            .iter()
+            .any(|e| matches!(e, KeyEvent::Key { key: 58, pressed: true })),
+        "input_text should clear Caps Lock (evdev 58) before typing lowercase: {text_keys:?}"
+    );
+
+    // 6. Crop overflow in capture_window must return invalid_request without panicking.
+    let bad_crop = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-owner","id":"{win_id}","crop_x":2147483647,"crop_y":0,"crop_w":1,"crop_h":1}}"#
+    ));
+    assert!(bad_crop.contains(r#""code":"invalid_request""#), "{bad_crop}");
+
+    // 7. Turning off YOLO while a wait-for-draw capture is pending cancels the wait cleanly.
+    agent.send(&format!(
+        r#"{{"op":"input_wait","thread":"t-owner","id":"{win_id}","wait_ms":2000,"capture":true}}"#
+    ));
+    std::thread::sleep(Duration::from_millis(40));
+    compositor.with(|state| state.set_yolo_mode(false));
+    let cancelled = agent.message();
+    assert!(cancelled.contains(r#""code":"not_shared""#), "{cancelled}");
 }

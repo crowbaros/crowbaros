@@ -303,9 +303,10 @@ impl AgentState {
             .collect()
     }
 
-    /// Whether any thread currently holds a live Allowance in Fulcrum.
+    /// Whether any thread currently holds a live Allowance in Fulcrum
+    /// (excluding turn-scoped `once` use shares).
     pub fn any_allowance_active(&self) -> bool {
-        !self.active_allowances.is_empty()
+        self.active_allowances.iter().any(|a| !a.turn_only)
     }
 
     /// Updates active Fulcrum allowances from `shares_changed` / `list_shares`.

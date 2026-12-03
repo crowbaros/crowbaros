@@ -220,13 +220,19 @@ impl State {
                     );
                 }
                 // A keyboard made while its client has the keyboard hears so.
-                if let Some(focus) = self.seat.keyboard_focus
+                // Do not clobber an active Agent wire keyboard focus on this client.
+                if let Some((agent_surface, crate::agent_input::FocusHolder::Agent(thread))) =
+                    self.agent_input.client_keyboard_focus.get(&client_id).cloned()
+                {
+                    self.send_agent_keyboard_enter_on(&thread, client_id, id.0, agent_surface);
+                } else if let Some(focus) = self.seat.keyboard_focus
                     && self
                         .surfaces
                         .get(&focus)
                         .is_some_and(|surface| surface.client == client_id)
                 {
                     let serial = self.next_serial();
+                    self.agent_input.record_human_serial(serial);
                     self.send_keyboard_enter(client_id, id.0, focus, serial);
                     self.agent_input
                         .client_keyboard_focus
@@ -260,14 +266,17 @@ impl State {
         request: wl_pointer::Request,
     ) -> Result<(), ProtocolError> {
         let wl_pointer::Request::SetCursor {
+            serial,
             surface,
             hotspot_x,
             hotspot_y,
-            ..
         } = request
         else {
             return Ok(());
         };
+        if self.agent_input.thread_for_serial(serial).is_some() {
+            return Ok(());
+        }
         if self.cursor_client() != Some(client_id) {
             return Ok(());
         }
@@ -524,6 +533,9 @@ impl State {
             return;
         };
         let serial = self.next_serial();
+        if source == InputSource::Human {
+            self.agent_input.record_human_serial(serial);
+        }
         let modifiers = self.seat.modifiers();
         let state = if pressed {
             wl_keyboard::key_state::PRESSED
@@ -681,10 +693,6 @@ impl State {
         self.agent_input
             .client_pointer_focus
             .insert(client_id, (surface, crate::agent_input::FocusHolder::Human));
-        if self.keyboard_client() == Some(client_id) {
-            self.offer_selection(client_id);
-            self.offer_primary_selection(client_id);
-        }
     }
 
     /// Looks again at what is under the pointer, as after what is shown
@@ -871,6 +879,7 @@ impl State {
             return None;
         }
         let serial = self.next_serial();
+        self.agent_input.record_human_serial(serial);
         for pointer in pointers {
             if let Some(client) = self.clients.get_mut(&client_id) {
                 let version = client.objects.get(&pointer).map_or(1, |object| object.version);
@@ -954,7 +963,14 @@ impl State {
         }
         self.note_seat_input(source, self.seat.pointer_focus.map(|(s, _)| s), pressed, false);
         if let Some((surface, origin)) = self.seat.pointer_focus {
-            self.ensure_human_pointer_wire_focus(surface, origin);
+            let local = (self.pointer.0 - origin.0, self.pointer.1 - origin.1);
+            self.ensure_human_pointer_wire_focus(surface, local);
+            if source == InputSource::Human
+                && pressed
+                && let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client)
+            {
+                self.ensure_human_selection_offer(client_id);
+            }
             let state = if pressed {
                 wl_pointer::button_state::PRESSED
             } else {
@@ -983,7 +999,8 @@ impl State {
         let Some((surface, origin)) = self.seat.pointer_focus else {
             return;
         };
-        self.ensure_human_pointer_wire_focus(surface, origin);
+        let local = (self.pointer.0 - origin.0, self.pointer.1 - origin.1);
+        self.ensure_human_pointer_wire_focus(surface, local);
         let sign = if self.seat.input.natural_scroll { -1.0 } else { 1.0 };
         for (axis, value) in [
             (wl_pointer::axis::HORIZONTAL_SCROLL, horizontal * sign),

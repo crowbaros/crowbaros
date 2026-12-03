@@ -174,7 +174,7 @@ historical behavior evidence, not a current Fedora workflow.
   **Share once** attaches the clipboard (and primary selection) or a window/display
   to the next message only (or, for Use, grants a turn-scoped use share that ends
   when that turn finishes), while **Allow in thread** grants a memory-only
-  Allowance in Fulcrum. Active shares — including active Use Allowances and live
+  Allowance in Fulcrum. Active shares — including active use allowances and live
   turn-scoped use shares — appear in a dedicated chip strip at the top
   of the composer (`Clipboard · Allowed ×`, `Editor · Allowed ×`, `Use Editor · Allowed ×`,
   collapsing at three or more) and switch off in one click. Both the capture and
@@ -186,7 +186,7 @@ historical behavior evidence, not a current Fedora workflow.
   `read_clipboard`, `read_selection`, `capture_window`, `capture_display`, or an
   input tool (`click`, `type`, `key`, etc.) without an active Share, an inline
   Share card appears in the thread (**Share once** / **Allow in thread** / **Not now**,
-  or **Use once** / **Allow use** / **Not now** for window/display use, also
+  or **Use this turn** / **Allow use** / **Not now** for window/display use, also
   keyboard-accessible with Tab/Enter and `Alt+1/2/3`); the shell grants to Fulcrum
   over its trusted control channel before answering Lever (using atomic `grant_shares`
   when multiple shares are granted together on one press). Turn-attached

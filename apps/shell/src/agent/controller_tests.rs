@@ -2630,3 +2630,152 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
     assert_eq!(typed_act.display_kind_label(), "Use");
     assert_eq!(typed_act.formatted_detail().as_deref(), Some("cargo test"));
 }
+
+#[test]
+fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused() {
+    use super::controller::{ShareScope, VisualShareTarget};
+    use super::types::Queued;
+    use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
+
+    let editor = Client {
+        address: "0x2".into(),
+        class: "com.crowbaros.Editor".into(),
+        title: "notes.txt".into(),
+        workspace: Workspace { id: 1 },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+    };
+    let terminal = Client {
+        address: "0x3".into(),
+        class: "com.crowbaros.Terminal".into(),
+        title: "~/Code/crowbaros".into(),
+        workspace: Workspace { id: 1 },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor.clone(), terminal.clone()],
+            active: editor,
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("start".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-use2".into(),
+        turn: 1,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-use2".into(),
+        turn: 1,
+    });
+
+    // 1. Live turn-only use share must NOT make `any_allowance_active()` true.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-use2".into(),
+        kind: "use_window".into(),
+        target: Some("0x2".into()),
+        turn_only: true,
+    }]));
+    assert!(
+        !ctrl.state().any_allowance_active(),
+        "turn-only use shares must not count as live Allowances for the bar mark"
+    );
+
+    // 2. Thread holds a live use Allowance on Display Virtual-1; staging Once on 0x3
+    //    must expose `staged_once_use == Some(Window(0x3))` and unstaging it via
+    //    `RevokeUseShare(0x3)` must clear ONLY the staged share without revoking Virtual-1.
+    let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
+        thread: "t-use2".into(),
+        kind: "use_display".into(),
+        target: Some("Virtual-1".into()),
+        turn_only: false,
+    }]));
+    assert!(ctrl.state().any_allowance_active());
+
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x3".into()),
+        scope: ShareScope::Once,
+    }));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_once_use, Some(VisualShareTarget::Window("0x3".into())));
+    assert_eq!(
+        snap.use_allowances,
+        vec![VisualShareTarget::Display("Virtual-1".into())]
+    );
+
+    // Opening Use menu highlights the staged use target (0x3) rather than capture target (0x2).
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickVisualShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Once,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+    assert_eq!(
+        ctrl.render_snapshot().visual_picker_target,
+        Some(VisualShareTarget::Window("0x3".into()))
+    );
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+
+    // Unstaging 0x3 must NOT emit RevokeShare (it was never granted in Fulcrum) and keeps Virtual-1.
+    let unstage = ctrl.handle_intent(AgentIntent::Action(ThreadAction::RevokeUseShare(
+        VisualShareTarget::Window("0x3".into()),
+    )));
+    assert!(
+        !unstage.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+        "unstaging a never-granted Once use share must not send RevokeShare: {unstage:?}"
+    );
+    assert_eq!(ctrl.render_snapshot().staged_once_use, None);
+    assert_eq!(
+        ctrl.render_snapshot().use_allowances,
+        vec![VisualShareTarget::Display("Virtual-1".into())]
+    );
+
+    // 3. While working with steering enabled AND a queued message already waiting,
+    //    sending with a staged `Once` use share must be refused instead of leaking into the active turn.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("turn 2".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-use2".into(),
+        turn: 2,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Queued {
+        thread: "t-use2".into(),
+        turn: 2,
+        queued: Queued {
+            id: "q-1".into(),
+            text: "already queued".into(),
+            state: "queued".into(),
+        },
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x3".into()),
+        scope: ShareScope::Once,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("run next".into()));
+    let refused = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        ctrl.state()
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Wait for the current turn")),
+        "queued send with staged Once use must be refused even when steering is enabled: {:?}",
+        ctrl.state().error
+    );
+    assert!(
+        !refused.iter().any(|e| matches!(
+            e,
+            AgentEffect::SendWithShare { .. } | AgentEffect::SendLeverCommand(AgentCommand::Send { .. })
+        )),
+        "refused send must not emit Send effect"
+    );
+}

@@ -430,6 +430,9 @@ pub struct AgentRenderSnapshot {
     pub use_allowances: Vec<VisualShareTarget>,
     /// All live turn-scoped (`once`) use shares held in Fulcrum for the current thread.
     pub live_turn_uses: Vec<VisualShareTarget>,
+    /// Unsent staged `Once` use share for the next message, visible even when
+    /// the thread already holds a use Allowance on another target.
+    pub staged_once_use: Option<VisualShareTarget>,
     pub share_menu: Option<ShareMenuKind>,
     pub visual_picker_target: Option<VisualShareTarget>,
     pub shareable_windows: Vec<ShareableWindow>,
@@ -802,6 +805,19 @@ impl AgentController {
             .collect()
     }
 
+    /// Unsent staged `Once` use share for the current thread (or new thread),
+    /// kept independent of `current_use_share()` so it stays visible and
+    /// clearable even when the thread already holds a use Allowance.
+    pub fn staged_once_use(&self) -> Option<VisualShareTarget> {
+        match self.state.thread.as_deref() {
+            Some(tid) => self.pending_once_use.get(tid).cloned(),
+            None => match &self.new_thread_use {
+                VisualShareMode::Once(target) => Some(target.clone()),
+                _ => None,
+            },
+        }
+    }
+
     /// Default visual Share target: the active window behind the Agent's surface
     /// on the current workspace, falling back to the topmost shareable window on
     /// the current workspace. Never silently defaults to a window on another
@@ -834,7 +850,7 @@ impl AgentController {
     /// Checks whether `target` can be visibly captured right now: displays must
     /// be connected, and windows must be open AND on `self.active_workspace`
     /// (Fulcrum refuses off-workspace captures with `not_visible`).
-    fn check_visual_target_capturable(&self, target: &VisualShareTarget) -> Result<(), String> {
+    fn check_visual_target_capturable_for(&self, target: &VisualShareTarget, for_use: bool) -> Result<(), String> {
         if !self.desktop_known {
             return Ok(());
         }
@@ -844,7 +860,8 @@ impl AgentController {
                     return Err("That window or display is no longer available.".to_string());
                 };
                 if win.workspace != self.active_workspace {
-                    return Err(format!("Switch to workspace W{} to share that window.", win.workspace));
+                    let verb = if for_use { "use" } else { "share" };
+                    return Err(format!("Switch to workspace W{} to {verb} that window.", win.workspace));
                 }
                 Ok(())
             }
@@ -858,13 +875,28 @@ impl AgentController {
         }
     }
 
+    fn check_visual_target_capturable(&self, target: &VisualShareTarget) -> Result<(), String> {
+        self.check_visual_target_capturable_for(target, false)
+    }
+
     fn effective_visual_picker_target(&self) -> Option<VisualShareTarget> {
         if let Some(target) = self.visual_picker_target.as_ref()
             && self.check_visual_target_capturable(target).is_ok()
         {
             return Some(target.clone());
         }
-        if let Some(active) = self.current_visual_share().target().cloned()
+        if self.share_menu == Some(ShareMenuKind::Use) {
+            if let Some(staged) = self.staged_once_use()
+                && self.check_visual_target_capturable(&staged).is_ok()
+            {
+                return Some(staged);
+            }
+            if let Some(active) = self.current_use_share().target().cloned()
+                && self.check_visual_target_capturable(&active).is_ok()
+            {
+                return Some(active);
+            }
+        } else if let Some(active) = self.current_visual_share().target().cloned()
             && self.check_visual_target_capturable(&active).is_ok()
         {
             return Some(active);
@@ -897,6 +929,7 @@ impl AgentController {
             use_share: self.current_use_share(),
             use_allowances: self.active_use_allowances(),
             live_turn_uses: self.active_live_turn_uses(),
+            staged_once_use: self.staged_once_use(),
             share_menu: self.share_menu,
             visual_picker_target: self.effective_visual_picker_target(),
             shareable_windows: self.shareable_windows.clone(),
@@ -2579,7 +2612,7 @@ impl AgentController {
                 self.share_menu = None;
                 self.visual_picker_target = None;
                 self.state.error = None;
-                if let Err(msg) = self.check_visual_target_capturable(&target) {
+                if let Err(msg) = self.check_visual_target_capturable_for(&target, true) {
                     self.state.error = Some(msg);
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 } else {
@@ -2639,24 +2672,39 @@ impl AgentController {
                         }
                     }
                     Some(tid) => {
-                        if self.pending_once_use.get(&tid) == Some(&target) {
+                        let was_staged = if self.pending_once_use.get(&tid) == Some(&target) {
                             self.pending_once_use.remove(&tid);
-                        }
+                            true
+                        } else {
+                            false
+                        };
                         let key = AllowanceKey::use_target(tid.clone(), &target);
-                        self.allowance_holders.remove(&key);
+                        let had_holder = self.allowance_holders.remove(&key).is_some();
                         self.orphaned_allowances.remove(&key);
-                        if self.pending_use_allowance.get(&tid) == Some(&target) {
+                        let was_pending_allow = if self.pending_use_allowance.get(&tid) == Some(&target) {
                             self.pending_use_allowance.remove(&tid);
-                        }
+                            true
+                        } else {
+                            false
+                        };
                         if self.use_attach_on_next_send.get(&tid) == Some(&target) {
                             self.use_attach_on_next_send.remove(&tid);
                         }
-                        effects.push(AgentEffect::RevokeShare {
-                            thread: tid,
-                            kind: Some(target.use_kind().to_string()),
-                            target: Some(target.target().to_string()),
-                            token: None,
-                        });
+                        let is_live_in_fulcrum =
+                            self.state.has_allowance(&tid, target.use_kind(), Some(target.target()))
+                                || self
+                                    .state
+                                    .turn_uses(&tid)
+                                    .iter()
+                                    .any(|(k, t)| k == target.use_kind() && t == target.target());
+                        if !was_staged || had_holder || was_pending_allow || is_live_in_fulcrum {
+                            effects.push(AgentEffect::RevokeShare {
+                                thread: tid,
+                                kind: Some(target.use_kind().to_string()),
+                                target: Some(target.target().to_string()),
+                                token: None,
+                            });
+                        }
                     }
                 }
             }
@@ -3045,14 +3093,19 @@ impl AgentController {
                 }),
         };
         if let Some(target) = staged_use_to_attach.as_ref()
-            && let Err(msg) = self.check_visual_target_capturable(target)
+            && let Err(msg) = self.check_visual_target_capturable_for(target, true)
         {
             self.refuse(msg, effects);
             return;
         }
+        let has_queued_or_steering = self.state.turns.iter().any(|t| {
+            t.queued
+                .iter()
+                .any(|q| matches!(q.state.as_str(), "queued" | "steering"))
+        });
         if let Some(tid) = thread.as_deref()
             && self.state.working()
-            && !self.state.steering
+            && (!self.state.steering || has_queued_or_steering)
             && self.pending_once_use.contains_key(tid)
         {
             self.refuse(

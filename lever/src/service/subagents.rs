@@ -247,6 +247,11 @@ impl Service {
                         thread_id: thread_id.to_string(),
                         message: subagent_event_json(thread_id, active.turn, &synthetic),
                     });
+                    if !self.turns.working_turns.contains_key(thread_id)
+                        && !self.turns.working_subagents.values().any(|s| s.thread_id == thread_id)
+                    {
+                        self.end_turn_in_fulcrum(thread_id);
+                    }
                 }
                 return Effects {
                     broadcasts,
@@ -273,6 +278,12 @@ impl Service {
                 |w| w.thread_id == thread_id && w.record.subagent.as_deref() == Some(record.id.as_str()),
                 log,
             ));
+            if was_working
+                && !self.turns.working_turns.contains_key(thread_id)
+                && !self.turns.working_subagents.values().any(|s| s.thread_id == thread_id)
+            {
+                self.end_turn_in_fulcrum(thread_id);
+            }
             was_working
         };
         let unchanged = before.is_some_and(|(title, state, error)| {

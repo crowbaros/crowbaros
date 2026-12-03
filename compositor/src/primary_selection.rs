@@ -81,11 +81,14 @@ impl State {
                     version,
                     ObjectKind::PrimaryDevice,
                 )?;
-                if let Some(agent_thread) = self.agent_focus_holder_for_client(client_id) {
+                if let Some(agent_thread) = self.agent_selection_holder_for_client(client_id) {
                     let src = self.agent_input.threads.get(&agent_thread).and_then(|t| t.primary);
                     self.offer_primary_source_to_client(client_id, src);
                 } else if self.keyboard_client() == Some(client_id) {
                     self.offer_primary_on(client_id, id.0);
+                    self.agent_input
+                        .client_selection_holder
+                        .insert(client_id, crate::agent_input::FocusHolder::Human);
                 }
             }
             zwp_primary_selection_device_manager_v1::Request::Destroy => {}
@@ -162,12 +165,12 @@ impl State {
             self.cancel_primary_source(old);
         }
         if let Some(client_id) = self.keyboard_client()
-            && !matches!(
-                self.agent_input.client_keyboard_focus.get(&client_id),
-                Some((_, crate::agent_input::FocusHolder::Agent(_)))
-            )
+            && self.agent_selection_holder_for_client(client_id).is_none()
         {
             self.offer_primary_selection(client_id);
+            self.agent_input
+                .client_selection_holder
+                .insert(client_id, crate::agent_input::FocusHolder::Human);
         }
         Ok(())
     }
@@ -313,12 +316,12 @@ impl State {
         if self.primary.selection == Some(source) {
             self.primary.selection = None;
             if let Some(client_id) = self.keyboard_client()
-                && !matches!(
-                    self.agent_input.client_keyboard_focus.get(&client_id),
-                    Some((_, crate::agent_input::FocusHolder::Agent(_)))
-                )
+                && self.agent_selection_holder_for_client(client_id).is_none()
             {
                 self.offer_primary_selection(client_id);
+                self.agent_input
+                    .client_selection_holder
+                    .insert(client_id, crate::agent_input::FocusHolder::Human);
             }
         }
     }

@@ -419,7 +419,11 @@ impl State {
     /// Sets machine-wide YOLO mode in Fulcrum's memory (for Ask/YOLO wiring and tests).
     /// Even when enabled, reads are always refused while the desktop is locked.
     pub fn set_yolo_mode(&mut self, enabled: bool) {
+        let was_enabled = self.shares.yolo_mode;
         self.shares.yolo_mode = enabled;
+        if was_enabled && !enabled {
+            self.agent_input_yolo_disabled();
+        }
     }
 
     /// Whether an Agent connection currently has an in-flight asynchronous
@@ -908,7 +912,13 @@ impl State {
             .render_capture(&scene)
             .map_err(|err| ("capture_failed", err.to_string()))?;
         if let Some((cx, cy, cw, ch)) = crop {
-            if cx < 0 || cy < 0 || cw <= 0 || ch <= 0 || cx + cw > logical.width || cy + ch > logical.height {
+            if cx < 0
+                || cy < 0
+                || cw <= 0
+                || ch <= 0
+                || i64::from(cx) + i64::from(cw) > i64::from(logical.width)
+                || i64::from(cy) + i64::from(ch) > i64::from(logical.height)
+            {
                 return Err((
                     "invalid_request",
                     format!(
@@ -919,9 +929,9 @@ impl State {
             }
             let px0 = ((i64::from(cx) * i64::from(image.width)) / i64::from(logical.width).max(1)) as i32;
             let py0 = ((i64::from(cy) * i64::from(image.height)) / i64::from(logical.height).max(1)) as i32;
-            let px1 = (((i64::from(cx + cw) * i64::from(image.width)) + i64::from(logical.width) - 1)
+            let px1 = (((i64::from(cx) + i64::from(cw)) * i64::from(image.width) + i64::from(logical.width) - 1)
                 / i64::from(logical.width).max(1)) as i32;
-            let py1 = (((i64::from(cy + ch) * i64::from(image.height)) + i64::from(logical.height) - 1)
+            let py1 = (((i64::from(cy) + i64::from(ch)) * i64::from(image.height) + i64::from(logical.height) - 1)
                 / i64::from(logical.height).max(1)) as i32;
             let x0 = px0.clamp(0, image.width.saturating_sub(1));
             let y0 = py0.clamp(0, image.height.saturating_sub(1));

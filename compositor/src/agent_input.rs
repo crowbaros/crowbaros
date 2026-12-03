@@ -38,18 +38,30 @@ const BTN_MIDDLE: u32 = 0x112;
 const KEY_LEFTCTRL: u32 = 29;
 const KEY_LEFTSHIFT: u32 = 42;
 const KEY_LEFTALT: u32 = 56;
+const KEY_CAPSLOCK: u32 = 58;
 const KEY_RIGHTALT: u32 = 100;
 const KEY_LEFTMETA: u32 = 125;
 
-/// Maximum UTF-8 bytes accepted in one `input_text` request (comfortably fits
-/// within `control::MAX_FRAME`).
+/// XKB standard Lock modifier mask bit for Caps Lock.
+const XKB_MOD_LOCK_BIT: u32 = 1 << 1;
+
+/// Maximum UTF-8 bytes accepted in one `input_text` request (serialized frames
+/// are bounded by `control::MAX_FRAME`).
 const MAX_INPUT_TEXT_BYTES: usize = 2048;
 /// Maximum time an input op may wait for the target window to commit a frame.
 pub const MAX_WAIT_MS: u64 = 5000;
 /// Default wait when `"capture": true` is requested without an explicit `wait_ms`.
 const DEFAULT_CAPTURE_WAIT_MS: u64 = 300;
 /// Maximum number of recent Agent input serials kept for selection isolation.
-const MAX_AGENT_SERIALS: usize = 512;
+/// Large enough to cover an entire 2048-char `input_text` burst with Shift.
+const MAX_AGENT_SERIALS: usize = 16384;
+/// Maximum number of recent human input serials kept so human copies are never
+/// misattributed to an Agent thread.
+const MAX_HUMAN_SERIALS: usize = 2048;
+/// Refuse a large `input_text` burst if the target client's outgoing queue is
+/// already above half of `fulcrum_wire::MAX_BYTES_OUT` (avoiding disconnecting
+/// a stalled app).
+const MAX_CLIENT_QUEUE_BEFORE_TEXT: usize = fulcrum_wire::socket::MAX_BYTES_OUT / 2;
 /// Intermediate motion steps sent during an `input_drag`.
 const DRAG_STEPS: i32 = 8;
 
@@ -89,8 +101,12 @@ pub(crate) struct AgentInput {
     pub(crate) client_keyboard_focus: HashMap<ClientId, (SurfaceId, FocusHolder)>,
     /// Actual wire `wl_pointer` focus currently entered on each client.
     pub(crate) client_pointer_focus: HashMap<ClientId, (SurfaceId, FocusHolder)>,
+    /// Which side's clipboard/primary selection was last offered to each client.
+    pub(crate) client_selection_holder: HashMap<ClientId, FocusHolder>,
     /// Recent Wayland serials issued for Agent input events -> thread ID.
     agent_serials: VecDeque<(u32, String)>,
+    /// Recent Wayland serials issued for real human input events.
+    human_serials: VecDeque<u32>,
     next_wait: u64,
     pub(crate) pending_waits: HashMap<u64, PendingInputWait>,
 }
@@ -103,12 +119,23 @@ impl AgentInput {
         self.agent_serials.push_back((serial, thread.to_string()));
     }
 
+    pub(crate) fn record_human_serial(&mut self, serial: u32) {
+        if self.human_serials.len() >= MAX_HUMAN_SERIALS {
+            self.human_serials.pop_front();
+        }
+        self.human_serials.push_back(serial);
+    }
+
     pub(crate) fn thread_for_serial(&self, serial: u32) -> Option<&str> {
         self.agent_serials
             .iter()
             .rev()
             .find(|(s, _)| *s == serial)
             .map(|(_, t)| t.as_str())
+    }
+
+    pub(crate) fn is_human_serial(&self, serial: u32) -> bool {
+        self.human_serials.iter().rev().any(|&s| s == serial)
     }
 }
 
@@ -131,10 +158,80 @@ impl State {
         if let Some(thread) = self.agent_input.thread_for_serial(serial) {
             return Some(thread.to_string());
         }
-        match self.agent_input.client_keyboard_focus.get(&client_id) {
-            Some((_, FocusHolder::Agent(thread))) => Some(thread.clone()),
-            _ => None,
+        if self.agent_input.is_human_serial(serial) {
+            return None;
         }
+        if serial == 0 {
+            return self.agent_selection_holder_for_client(client_id);
+        }
+        None
+    }
+
+    /// Returns the Agent thread currently owning `client_id`'s offered
+    /// clipboard/primary selection, if any.
+    pub(crate) fn agent_selection_holder_for_client(&self, client_id: ClientId) -> Option<String> {
+        match self.agent_input.client_selection_holder.get(&client_id) {
+            Some(FocusHolder::Agent(thread)) => Some(thread.clone()),
+            Some(FocusHolder::Human) => None,
+            None => match self.agent_input.client_keyboard_focus.get(&client_id) {
+                Some((_, FocusHolder::Agent(thread))) => Some(thread.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    /// Ensures `client_id` is currently offered the person's clipboard and
+    /// primary selection (restoring them if an Agent thread last replaced the
+    /// client's selection offer).
+    pub(crate) fn ensure_human_selection_offer(&mut self, client_id: ClientId) {
+        if self.agent_input.client_selection_holder.get(&client_id) == Some(&FocusHolder::Human) {
+            return;
+        }
+        self.offer_selection(client_id);
+        self.offer_primary_selection(client_id);
+        self.agent_input
+            .client_selection_holder
+            .insert(client_id, FocusHolder::Human);
+    }
+
+    /// Ensures `client_id` is currently offered ONLY `thread`'s isolated
+    /// clipboard and primary selection (never the person's).
+    pub(crate) fn ensure_agent_selection_offer(&mut self, thread: &str, client_id: ClientId) {
+        let wanted = FocusHolder::Agent(thread.to_string());
+        if self.agent_input.client_selection_holder.get(&client_id) == Some(&wanted) {
+            return;
+        }
+        let (clip, prim) = self
+            .agent_input
+            .threads
+            .get(thread)
+            .map(|t| (t.clipboard, t.primary))
+            .unwrap_or((None, None));
+        self.offer_source_to_client(client_id, clip);
+        self.offer_primary_source_to_client(client_id, prim);
+        self.agent_input.client_selection_holder.insert(client_id, wanted);
+    }
+
+    fn clients_holding_agent_selection(&self, thread: &str) -> Vec<ClientId> {
+        let mut clients: Vec<ClientId> = self
+            .agent_input
+            .client_selection_holder
+            .iter()
+            .filter(|(_, holder)| matches!(holder, FocusHolder::Agent(t) if t == thread))
+            .map(|(cid, _)| *cid)
+            .collect();
+        for (cid, (_, holder)) in &self.agent_input.client_keyboard_focus {
+            if matches!(holder, FocusHolder::Agent(t) if t == thread)
+                && !matches!(
+                    self.agent_input.client_selection_holder.get(cid),
+                    Some(FocusHolder::Human)
+                )
+                && !clients.contains(cid)
+            {
+                clients.push(*cid);
+            }
+        }
+        clients
     }
 
     /// Stores a new clipboard `SourceId` on `thread`'s isolated Agent clipboard
@@ -147,15 +244,7 @@ impl State {
         if let Some(old) = old.filter(|old| Some(*old) != new) {
             self.cancel_source(old);
         }
-        // Re-offer to any client whose keyboard is currently held by this Agent thread.
-        let clients: Vec<ClientId> = self
-            .agent_input
-            .client_keyboard_focus
-            .iter()
-            .filter(|(_, (_, holder))| matches!(holder, FocusHolder::Agent(t) if t == thread))
-            .map(|(cid, _)| *cid)
-            .collect();
-        for client_id in clients {
+        for client_id in self.clients_holding_agent_selection(thread) {
             self.offer_source_to_client(client_id, new);
         }
     }
@@ -170,14 +259,7 @@ impl State {
         if let Some(old) = old.filter(|old| Some(*old) != new) {
             self.cancel_primary_source(old);
         }
-        let clients: Vec<ClientId> = self
-            .agent_input
-            .client_keyboard_focus
-            .iter()
-            .filter(|(_, (_, holder))| matches!(holder, FocusHolder::Agent(t) if t == thread))
-            .map(|(cid, _)| *cid)
-            .collect();
-        for client_id in clients {
+        for client_id in self.clients_holding_agent_selection(thread) {
             self.offer_primary_source_to_client(client_id, new);
         }
     }
@@ -198,14 +280,7 @@ impl State {
             })
             .collect();
         for thread in affected {
-            let clients: Vec<ClientId> = self
-                .agent_input
-                .client_keyboard_focus
-                .iter()
-                .filter(|(_, (_, holder))| matches!(holder, FocusHolder::Agent(t) if t == &thread))
-                .map(|(cid, _)| *cid)
-                .collect();
-            for client_id in clients {
+            for client_id in self.clients_holding_agent_selection(&thread) {
                 self.offer_source_to_client(client_id, None);
             }
         }
@@ -227,14 +302,7 @@ impl State {
             })
             .collect();
         for thread in affected {
-            let clients: Vec<ClientId> = self
-                .agent_input
-                .client_keyboard_focus
-                .iter()
-                .filter(|(_, (_, holder))| matches!(holder, FocusHolder::Agent(t) if t == &thread))
-                .map(|(cid, _)| *cid)
-                .collect();
-            for client_id in clients {
+            for client_id in self.clients_holding_agent_selection(&thread) {
                 self.offer_primary_source_to_client(client_id, None);
             }
         }
@@ -292,18 +360,23 @@ impl State {
 
     /// Ensures the person's seat keyboard focus surface is entered on its client
     /// with the person's clipboard/primary selection offered (restoring from any
-    /// prior Agent keyboard hold on that same client).
+    /// prior Agent keyboard or pointer hold on that same client).
     pub(crate) fn ensure_human_keyboard_focus(&mut self, focus: SurfaceId) {
         let Some(client_id) = self.surfaces.get(&focus).map(|s| s.client) else {
             return;
         };
         if self.agent_input.client_keyboard_focus.get(&client_id) == Some(&(focus, FocusHolder::Human)) {
+            self.ensure_human_selection_offer(client_id);
             return;
         }
         self.leave_client_keyboard(client_id);
         self.offer_selection(client_id);
         self.offer_primary_selection(client_id);
+        self.agent_input
+            .client_selection_holder
+            .insert(client_id, FocusHolder::Human);
         let serial = self.next_serial();
+        self.agent_input.record_human_serial(serial);
         for keyboard in self.objects_of(client_id, true) {
             self.send_keyboard_enter(client_id, keyboard, focus, serial);
         }
@@ -312,13 +385,58 @@ impl State {
             .insert(client_id, (focus, FocusHolder::Human));
     }
 
+    /// Sends Agent `wl_keyboard.enter` + `modifiers` on a single newly created
+    /// `wl_keyboard` object when an Agent thread already holds wire focus on
+    /// `client_id`.
+    pub(crate) fn send_agent_keyboard_enter_on(
+        &mut self,
+        thread: &str,
+        client_id: ClientId,
+        keyboard: u32,
+        surface: SurfaceId,
+    ) {
+        let Some(object) = self.surfaces.get(&surface).map(|s| s.object) else {
+            return;
+        };
+        let modifiers = self
+            .ensure_agent_keyboard(thread)
+            .map(|kb| kb.modifiers())
+            .unwrap_or_default();
+        let serial = self.next_serial();
+        self.agent_input.record_serial(serial, thread);
+        if let Some(client) = self.clients.get_mut(&client_id) {
+            client.send(
+                keyboard,
+                wl_keyboard::Event::Enter {
+                    serial,
+                    surface: ObjectId(object),
+                    keys: Vec::new(),
+                },
+            );
+            client.send(
+                keyboard,
+                wl_keyboard::Event::Modifiers {
+                    serial,
+                    mods_depressed: modifiers.depressed,
+                    mods_latched: modifiers.latched,
+                    mods_locked: modifiers.locked,
+                    group: modifiers.group,
+                },
+            );
+        }
+    }
+
     /// Ensures `client_id` has wire keyboard focus on `surface` for Agent
     /// `thread`, sending a true `leave` if another surface (human or Agent) was
     /// entered on that client and offering ONLY `thread`'s isolated clipboard
     /// and primary selection.
     fn ensure_agent_keyboard_focus(&mut self, thread: &str, client_id: ClientId, surface: SurfaceId) {
+        let Some(object) = self.surfaces.get(&surface).map(|s| s.object) else {
+            return;
+        };
         let wanted = (surface, FocusHolder::Agent(thread.to_string()));
         if self.agent_input.client_keyboard_focus.get(&client_id) == Some(&wanted) {
+            self.ensure_agent_selection_offer(thread, client_id);
             return;
         }
         self.leave_client_keyboard(client_id);
@@ -330,9 +448,9 @@ impl State {
             .unwrap_or((None, None));
         self.offer_source_to_client(client_id, clip);
         self.offer_primary_source_to_client(client_id, prim);
-        let Some(object) = self.surfaces.get(&surface).map(|s| s.object) else {
-            return;
-        };
+        self.agent_input
+            .client_selection_holder
+            .insert(client_id, FocusHolder::Agent(thread.to_string()));
         let modifiers = self
             .ensure_agent_keyboard(thread)
             .map(|kb| kb.modifiers())
@@ -396,6 +514,7 @@ impl State {
     pub(crate) fn agent_input_client_disconnected(&mut self, client_id: ClientId) {
         self.agent_input.client_keyboard_focus.remove(&client_id);
         self.agent_input.client_pointer_focus.remove(&client_id);
+        self.agent_input.client_selection_holder.remove(&client_id);
     }
 
     /// Releases window ownership and cancels waits when a window closes.
@@ -409,18 +528,6 @@ impl State {
             }
         }
         self.cancel_pending_input_waits(|p| p.surface == surface, "not_found", "window closed");
-    }
-
-    /// Returns the Agent thread currently holding wire keyboard or pointer focus
-    /// on `client_id`, if any.
-    pub(crate) fn agent_focus_holder_for_client(&self, client_id: ClientId) -> Option<String> {
-        if let Some((_, FocusHolder::Agent(tid))) = self.agent_input.client_keyboard_focus.get(&client_id) {
-            return Some(tid.clone());
-        }
-        if let Some((_, FocusHolder::Agent(tid))) = self.agent_input.client_pointer_focus.get(&client_id) {
-            return Some(tid.clone());
-        }
-        None
     }
 
     /// Releases windows on a removed display and cancels their waits.
@@ -446,6 +553,80 @@ impl State {
             .collect();
         for surface in to_release {
             self.release_window_ownership(surface);
+        }
+        let unauthorized_waits: Vec<u64> = self
+            .agent_input
+            .pending_waits
+            .iter()
+            .filter_map(|(&id, p)| {
+                let disp = self
+                    .output_of_window(p.surface)
+                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
+                    .map(|o| o.name.clone());
+                matches!(
+                    self.shares
+                        .authorize_use(p.conn_id, &p.thread, p.surface, disp.as_deref()),
+                    UseAuthorization::Denied
+                )
+                .then_some(id)
+            })
+            .collect();
+        for id in unauthorized_waits {
+            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
+                self.event_loop.cancel_timer(pending.timer);
+                let reply = error_reply_with_code("not_shared", "shared display was removed");
+                self.finish_agent_async_reply(pending.conn_id, &reply);
+            }
+        }
+    }
+
+    /// Releases unauthorized windows and cancels unauthorized waits when YOLO mode turns off.
+    pub(crate) fn agent_input_yolo_disabled(&mut self) {
+        let conn_id = self.active_agent_conn_id();
+        let to_release: Vec<SurfaceId> = self
+            .agent_input
+            .window_owner
+            .iter()
+            .filter_map(|(&surface, thread)| {
+                let disp = self
+                    .output_of_window(surface)
+                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
+                    .map(|o| o.name.clone());
+                let still_ok = conn_id.is_some_and(|cid| {
+                    !matches!(
+                        self.shares.authorize_use(cid, thread, surface, disp.as_deref()),
+                        UseAuthorization::Denied
+                    )
+                });
+                (!still_ok).then_some(surface)
+            })
+            .collect();
+        for surface in to_release {
+            self.release_window_ownership(surface);
+        }
+        let unauthorized_waits: Vec<u64> = self
+            .agent_input
+            .pending_waits
+            .iter()
+            .filter_map(|(&id, p)| {
+                let disp = self
+                    .output_of_window(p.surface)
+                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
+                    .map(|o| o.name.clone());
+                matches!(
+                    self.shares
+                        .authorize_use(p.conn_id, &p.thread, p.surface, disp.as_deref()),
+                    UseAuthorization::Denied
+                )
+                .then_some(id)
+            })
+            .collect();
+        for id in unauthorized_waits {
+            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
+                self.event_loop.cancel_timer(pending.timer);
+                let reply = error_reply_with_code("not_shared", "YOLO mode was disabled");
+                self.finish_agent_async_reply(pending.conn_id, &reply);
+            }
         }
     }
 
@@ -521,13 +702,35 @@ impl State {
                 self.cancel_primary_source(src);
             }
         }
+        self.agent_input.agent_serials.retain(|(_, t)| t != thread);
+        let sel_clients: Vec<ClientId> = self
+            .agent_input
+            .client_selection_holder
+            .iter()
+            .filter(|(_, h)| matches!(h, FocusHolder::Agent(t) if t == thread))
+            .map(|(cid, _)| *cid)
+            .collect();
+        for cid in sel_clients {
+            if self.keyboard_client() == Some(cid) {
+                self.ensure_human_selection_offer(cid);
+            } else {
+                self.agent_input.client_selection_holder.remove(&cid);
+            }
+        }
         self.cancel_pending_input_waits(|p| p.thread == thread, "not_shared", "thread ended");
     }
 
     /// Rebinds `from` (`pending:...`) to `thread` on `bind_share`.
     pub(crate) fn agent_input_rebind_thread(&mut self, from: &str, thread: &str) {
-        if let Some(st) = self.agent_input.threads.remove(from) {
-            self.agent_input.threads.insert(thread.to_string(), st);
+        if let Some(st) = self.agent_input.threads.remove(from)
+            && let Some(prev) = self.agent_input.threads.insert(thread.to_string(), st)
+        {
+            if let Some(src) = prev.clipboard {
+                self.cancel_source(src);
+            }
+            if let Some(src) = prev.primary {
+                self.cancel_primary_source(src);
+            }
         }
         for owner in self.agent_input.window_owner.values_mut() {
             if owner == from {
@@ -540,6 +743,11 @@ impl State {
             }
         }
         for (_, holder) in self.agent_input.client_pointer_focus.values_mut() {
+            if matches!(holder, FocusHolder::Agent(t) if t == from) {
+                *holder = FocusHolder::Agent(thread.to_string());
+            }
+        }
+        for holder in self.agent_input.client_selection_holder.values_mut() {
             if matches!(holder, FocusHolder::Agent(t) if t == from) {
                 *holder = FocusHolder::Agent(thread.to_string());
             }
@@ -600,11 +808,22 @@ impl State {
                     self.ensure_human_keyboard_focus(human_focus);
                 }
             }
+            if let Some((s, FocusHolder::Agent(t))) = self.agent_input.client_pointer_focus.get(&client_id).cloned() {
+                let root = self.root_of(s);
+                let top = self.toplevel_of(root).unwrap_or(root);
+                if top == surface && t == thread {
+                    self.leave_client_pointer(client_id);
+                }
+            }
             if matches!(
-                self.agent_input.client_pointer_focus.get(&client_id),
-                Some((s, FocusHolder::Agent(t))) if self.root_of(*s) == surface && t == &thread
+                self.agent_input.client_selection_holder.get(&client_id),
+                Some(FocusHolder::Agent(t)) if t == &thread
             ) {
-                self.leave_client_pointer(client_id);
+                if self.keyboard_client() == Some(client_id) {
+                    self.ensure_human_selection_offer(client_id);
+                } else {
+                    self.agent_input.client_selection_holder.remove(&client_id);
+                }
             }
         }
     }
@@ -634,7 +853,7 @@ impl State {
     /// later validation failure (such as a bad drag endpoint or unknown key)
     /// never leaks window ownership.
     fn validate_authorized_window(
-        &self,
+        &mut self,
         conn_id: u64,
         thread: &str,
         id_val: Option<&Value>,
@@ -674,10 +893,18 @@ impl State {
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is not shared for use with this thread".into()));
         }
-        if let Some(owner) = self.agent_input.window_owner.get(&surface)
+        if let Some(owner) = self.agent_input.window_owner.get(&surface).cloned()
             && owner != thread
         {
-            return Err(("in_use", "another thread is currently using this window".into()));
+            let owner_still_authorized = !matches!(
+                self.shares
+                    .authorize_use(conn_id, &owner, surface, window_display.as_deref()),
+                UseAuthorization::Denied
+            );
+            if owner_still_authorized {
+                return Err(("in_use", "another thread is currently using this window".into()));
+            }
+            self.release_window_ownership(surface);
         }
         for &(x, y) in points {
             if x < 0 || y < 0 || x >= rect.width || y >= rect.height {
@@ -735,45 +962,62 @@ impl State {
         })
     }
 
-    fn resolve_authorized_window(
-        &mut self,
-        conn_id: u64,
-        thread: &str,
-        id_val: Option<&Value>,
-        points: &[(i32, i32)],
-    ) -> Result<AuthorizedWindow, (&'static str, String)> {
-        let target = self.validate_authorized_window(conn_id, thread, id_val, points)?;
-        self.agent_input.window_owner.insert(target.surface, thread.to_string());
-        Ok(target)
-    }
-
     /// Resolves `(x, y)` in window-local logical coordinates to the hit surface
-    /// within `window`'s tree and surface-local coordinates `(sx, sy)`.
-    fn hit_window_local(&self, window: SurfaceId, rect: Rect, local: (i32, i32)) -> (SurfaceId, (f64, f64)) {
-        let Some(win) = self.windows.iter().find(|w| w.surface == window) else {
-            return (window, (f64::from(local.0), f64::from(local.1)));
-        };
+    /// within `window`'s popups or surface tree, returning `(surface, surface_desktop_origin, (sx, sy))`.
+    fn hit_window_local(
+        &self,
+        window: SurfaceId,
+        rect: Rect,
+        local: (i32, i32),
+    ) -> (SurfaceId, (i32, i32), (f64, f64)) {
         let desktop = (rect.x + local.0, rect.y + local.1);
+        for popup in self.popups.iter().rev() {
+            if !self.xdg.get(popup).is_some_and(|xdg| xdg.mapped) || self.toplevel_of(*popup) != Some(window) {
+                continue;
+            }
+            if let Some(corner) = self.xdg_location(*popup, 0) {
+                let geometry = self.window_geometry(*popup);
+                let pop_origin = (corner.0 - geometry.x, corner.1 - geometry.y);
+                if let Some((hit, hit_origin)) = self.tree_hit(*popup, pop_origin, desktop, 0) {
+                    return (
+                        hit,
+                        hit_origin,
+                        (f64::from(desktop.0 - hit_origin.0), f64::from(desktop.1 - hit_origin.1)),
+                    );
+                }
+            }
+        }
+        let Some(win) = self.windows.iter().find(|w| w.surface == window) else {
+            return (window, (rect.x, rect.y), (f64::from(local.0), f64::from(local.1)));
+        };
         let origin = self.window_origin(win);
         if let Some((hit, hit_origin)) = self.tree_hit(window, origin, desktop, 0) {
             return (
                 hit,
+                hit_origin,
                 (f64::from(desktop.0 - hit_origin.0), f64::from(desktop.1 - hit_origin.1)),
             );
         }
         (
             window,
+            origin,
             (f64::from(desktop.0 - origin.0), f64::from(desktop.1 - origin.1)),
         )
     }
 
     /// Moves thread's Agent pointer to `(x, y)` in window-local coordinates,
     /// sending `wl_pointer.enter` / `motion` + `frame` without touching the
-    /// person's pointer.
-    fn send_agent_pointer_move(&mut self, thread: &str, target: &AuthorizedWindow, local: (i32, i32)) {
-        let (hit_surface, (sx, sy)) = self.hit_window_local(target.surface, target.rect, local);
+    /// person's pointer. Returns `(hit_surface, hit_origin)` so drags can keep
+    /// Wayland's implicit grab on the pressed surface.
+    fn send_agent_pointer_move(
+        &mut self,
+        thread: &str,
+        target: &AuthorizedWindow,
+        local: (i32, i32),
+    ) -> (SurfaceId, (i32, i32)) {
+        let (hit_surface, hit_origin, (sx, sy)) = self.hit_window_local(target.surface, target.rect, local);
         let Some((client_id, object)) = self.surfaces.get(&hit_surface).map(|s| (s.client, s.object)) else {
-            return;
+            return (hit_surface, hit_origin);
         };
         let time = self.start_time.elapsed().as_millis() as u32;
         let fx = Fixed::from_f64(sx);
@@ -823,16 +1067,48 @@ impl State {
         let st = self.agent_input.threads.entry(thread.to_string()).or_default();
         st.pointer_window = Some(target.surface);
         st.pointer_pos = Some(local);
+        (hit_surface, hit_origin)
+    }
+
+    /// Sends pointer motion during an active Agent drag without leaving the
+    /// implicitly grabbed surface (Wayland implicit pointer grab).
+    fn send_agent_drag_motion(
+        &mut self,
+        thread: &str,
+        target: &AuthorizedWindow,
+        grabbed_origin: (i32, i32),
+        local: (i32, i32),
+    ) {
+        let desktop = (target.rect.x + local.0, target.rect.y + local.1);
+        let fx = Fixed::from_f64(f64::from(desktop.0 - grabbed_origin.0));
+        let fy = Fixed::from_f64(f64::from(desktop.1 - grabbed_origin.1));
+        let time = self.start_time.elapsed().as_millis() as u32;
+        for pointer in self.objects_of(target.client_id, false) {
+            if let Some(client) = self.clients.get_mut(&target.client_id) {
+                let version = client.objects.get(&pointer).map_or(1, |o| o.version);
+                client.send(
+                    pointer,
+                    wl_pointer::Event::Motion {
+                        time,
+                        surface_x: fx,
+                        surface_y: fy,
+                    },
+                );
+                if version >= 5 {
+                    client.send(pointer, wl_pointer::Event::Frame);
+                }
+            }
+        }
+        let st = self.agent_input.threads.entry(thread.to_string()).or_default();
+        st.pointer_window = Some(target.surface);
+        st.pointer_pos = Some(local);
     }
 
     fn send_agent_pointer_button(&mut self, thread: &str, client_id: ClientId, button: u32, pressed: bool) {
         if pressed {
             // Ensure pointer-only paste (Edit -> Paste or middle-click) sees only
             // this Agent thread's own clipboard and primary selection, never the person's.
-            let clip = self.agent_input.threads.get(thread).and_then(|t| t.clipboard);
-            let prim = self.agent_input.threads.get(thread).and_then(|t| t.primary);
-            self.offer_source_to_client(client_id, clip);
-            self.offer_primary_source_to_client(client_id, prim);
+            self.ensure_agent_selection_offer(thread, client_id);
         }
         let time = self.start_time.elapsed().as_millis() as u32;
         let serial = self.next_serial();
@@ -964,6 +1240,33 @@ impl State {
         }
     }
 
+    /// Parses and validates `capture` and `wait_ms` before any side effect or
+    /// ownership claim occurs.
+    fn parse_wait_and_capture(
+        request: &BTreeMap<String, Value>,
+        default_wait_override: Option<u64>,
+    ) -> Result<(bool, u64), String> {
+        let want_capture = match request.get("capture") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            _ => return Err("capture must be a boolean".into()),
+        };
+        let wait_ms = match request.get("wait_ms") {
+            None | Some(Value::Null) => {
+                if let Some(ms) = default_wait_override {
+                    ms
+                } else if want_capture {
+                    DEFAULT_CAPTURE_WAIT_MS
+                } else {
+                    0
+                }
+            }
+            Some(Value::Number(n)) if *n >= 0 && (*n as u64) <= MAX_WAIT_MS => *n as u64,
+            _ => return Err(format!("wait_ms must be 0..={MAX_WAIT_MS}")),
+        };
+        Ok((want_capture, wait_ms))
+    }
+
     /// Finishes an input op: either returns immediately or defers the reply
     /// until `surface` commits a frame (or `wait_ms` expires).
     fn finish_or_wait_input(
@@ -971,31 +1274,11 @@ impl State {
         conn_id: u64,
         thread: &str,
         surface: SurfaceId,
-        request: &BTreeMap<String, Value>,
+        want_capture: bool,
+        wait_ms: u64,
     ) -> Option<String> {
-        let want_capture = match request.get("capture") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            _ => return Some(error_reply_with_code("invalid_request", "capture must be a boolean")),
-        };
-        let wait_ms = match request.get("wait_ms") {
-            None | Some(Value::Null) => {
-                if want_capture {
-                    DEFAULT_CAPTURE_WAIT_MS
-                } else {
-                    0
-                }
-            }
-            Some(Value::Number(n)) if *n >= 0 && (*n as u64) <= MAX_WAIT_MS => *n as u64,
-            _ => {
-                return Some(error_reply_with_code(
-                    "invalid_request",
-                    &format!("wait_ms must be 0..={MAX_WAIT_MS}"),
-                ));
-            }
-        };
         if wait_ms == 0 {
-            return Some(self.build_input_done_reply(thread, surface, false, want_capture));
+            return Some(self.build_input_done_reply(conn_id, thread, surface, false, want_capture));
         }
         self.agent_input.next_wait += 1;
         let wait_id = self.agent_input.next_wait;
@@ -1016,9 +1299,29 @@ impl State {
         None
     }
 
-    fn build_input_done_reply(&mut self, thread: &str, surface: SurfaceId, drawn: bool, want_capture: bool) -> String {
+    fn build_input_done_reply(
+        &mut self,
+        conn_id: u64,
+        thread: &str,
+        surface: SurfaceId,
+        drawn: bool,
+        want_capture: bool,
+    ) -> String {
         if !want_capture {
             return format!(r#"{{"reply":"input_done","drawn":{drawn}}}"#);
+        }
+        if self.locked() {
+            return error_reply_with_code("locked", "the desktop is locked");
+        }
+        let disp = self
+            .output_of_window(surface)
+            .and_then(|n| self.outputs.iter().find(|o| o.number == n))
+            .map(|o| o.name.clone());
+        if matches!(
+            self.shares.authorize_use(conn_id, thread, surface, disp.as_deref()),
+            UseAuthorization::Denied
+        ) {
+            return error_reply_with_code("not_shared", "window is no longer shared for use with this thread");
         }
         match self.render_window_capture_fields(thread, surface) {
             Ok(fields) => format!(r#"{{"reply":"input_done","drawn":{drawn},"capture":{{{fields}}}}}"#),
@@ -1041,7 +1344,13 @@ impl State {
         for id in ready {
             if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
                 self.event_loop.cancel_timer(pending.timer);
-                let reply = self.build_input_done_reply(&pending.thread, pending.surface, true, pending.want_capture);
+                let reply = self.build_input_done_reply(
+                    pending.conn_id,
+                    &pending.thread,
+                    pending.surface,
+                    true,
+                    pending.want_capture,
+                );
                 self.finish_agent_async_reply(pending.conn_id, &reply);
             }
         }
@@ -1052,7 +1361,13 @@ impl State {
         let Some(pending) = self.agent_input.pending_waits.remove(&wait_id) else {
             return;
         };
-        let reply = self.build_input_done_reply(&pending.thread, pending.surface, false, pending.want_capture);
+        let reply = self.build_input_done_reply(
+            pending.conn_id,
+            &pending.thread,
+            pending.surface,
+            false,
+            pending.want_capture,
+        );
         self.finish_agent_async_reply(pending.conn_id, &reply);
     }
 
@@ -1098,16 +1413,27 @@ impl State {
             Some(Value::Number(n)) if (1..=3).contains(n) => *n as u32,
             _ => return Some(error_reply_with_code("invalid_request", "count must be 1, 2, or 3")),
         };
-        let target = match self.resolve_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)]) {
+        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, None) {
+            Ok(parsed) => parsed,
+            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
+        };
+        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)]) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
-        self.send_agent_pointer_move(&thread, &target, (x, y));
+        if self.objects_of(target.client_id, false).is_empty() {
+            return Some(error_reply_with_code(
+                "unavailable",
+                "target window client has not bound wl_pointer",
+            ));
+        }
+        self.agent_input.window_owner.insert(target.surface, thread.clone());
+        let _ = self.send_agent_pointer_move(&thread, &target, (x, y));
         for _ in 0..count {
             self.send_agent_pointer_button(&thread, target.client_id, button, true);
             self.send_agent_pointer_button(&thread, target.client_id, button, false);
         }
-        self.finish_or_wait_input(conn_id, &thread, target.surface, request)
+        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms)
     }
 
     pub(crate) fn agent_input_drag(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
@@ -1130,20 +1456,31 @@ impl State {
                 Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
             },
         };
+        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, None) {
+            Ok(parsed) => parsed,
+            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
+        };
         // Validate both endpoints before claiming window ownership or delivering any event.
-        let target = match self.resolve_authorized_window(conn_id, &thread, request.get("id"), &[(fx, fy), (tx, ty)]) {
+        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(fx, fy), (tx, ty)]) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
-        self.send_agent_pointer_move(&thread, &target, (fx, fy));
+        if self.objects_of(target.client_id, false).is_empty() {
+            return Some(error_reply_with_code(
+                "unavailable",
+                "target window client has not bound wl_pointer",
+            ));
+        }
+        self.agent_input.window_owner.insert(target.surface, thread.clone());
+        let (_grabbed_surface, grabbed_origin) = self.send_agent_pointer_move(&thread, &target, (fx, fy));
         self.send_agent_pointer_button(&thread, target.client_id, button, true);
         for step in 1..=DRAG_STEPS {
             let ix = fx + ((tx - fx) * step) / DRAG_STEPS;
             let iy = fy + ((ty - fy) * step) / DRAG_STEPS;
-            self.send_agent_pointer_move(&thread, &target, (ix, iy));
+            self.send_agent_drag_motion(&thread, &target, grabbed_origin, (ix, iy));
         }
         self.send_agent_pointer_button(&thread, target.client_id, button, false);
-        self.finish_or_wait_input(conn_id, &thread, target.surface, request)
+        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms)
     }
 
     pub(crate) fn agent_input_scroll(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
@@ -1181,13 +1518,24 @@ impl State {
                 "scroll requires non-zero dx or dy",
             ));
         }
-        let target = match self.resolve_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)]) {
+        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, None) {
+            Ok(parsed) => parsed,
+            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
+        };
+        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)]) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
-        self.send_agent_pointer_move(&thread, &target, (x, y));
+        if self.objects_of(target.client_id, false).is_empty() {
+            return Some(error_reply_with_code(
+                "unavailable",
+                "target window client has not bound wl_pointer",
+            ));
+        }
+        self.agent_input.window_owner.insert(target.surface, thread.clone());
+        let _ = self.send_agent_pointer_move(&thread, &target, (x, y));
         self.send_agent_pointer_scroll(target.client_id, dx, dy);
-        self.finish_or_wait_input(conn_id, &thread, target.surface, request)
+        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms)
     }
 
     pub(crate) fn agent_input_key(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
@@ -1196,18 +1544,28 @@ impl State {
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
         let key_spec = match request.get("key") {
-            Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+            Some(Value::String(s)) if !s.trim().is_empty() && s.len() <= 128 => s.clone(),
             _ => {
                 return Some(error_reply_with_code(
                     "invalid_request",
-                    "key must be a non-empty string",
+                    "key must be a non-empty string (at most 128 bytes)",
                 ));
             }
+        };
+        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, None) {
+            Ok(parsed) => parsed,
+            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
         let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[]) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
+        if self.objects_of(target.client_id, true).is_empty() {
+            return Some(error_reply_with_code(
+                "unavailable",
+                "target window client has not bound wl_keyboard",
+            ));
+        }
         let (modifiers, main_evdev) = match self.resolve_key_chord(&thread, &key_spec) {
             Ok(parsed) => parsed,
             Err(err) => return Some(error_reply_with_code("invalid_request", &err)),
@@ -1224,7 +1582,7 @@ impl State {
         for &m in modifiers.iter().rev() {
             self.send_agent_evdev_key(&thread, target.client_id, m, false);
         }
-        self.finish_or_wait_input(conn_id, &thread, target.surface, request)
+        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms)
     }
 
     pub(crate) fn agent_input_text(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
@@ -1245,12 +1603,32 @@ impl State {
             }
             _ => return Some(error_reply_with_code("invalid_request", "text must be a UTF-8 string")),
         };
+        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, None) {
+            Ok(parsed) => parsed,
+            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
+        };
         let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[]) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
-        let mut strokes: Vec<KeyStroke> = Vec::with_capacity(text.len());
+        if self.objects_of(target.client_id, true).is_empty() {
+            return Some(error_reply_with_code(
+                "unavailable",
+                "target window client has not bound wl_keyboard",
+            ));
+        }
+        if self
+            .clients
+            .get(&target.client_id)
+            .is_some_and(|c| c.conn.waiting() > MAX_CLIENT_QUEUE_BEFORE_TEXT)
         {
+            return Some(error_reply_with_code(
+                "unavailable",
+                "target window client is busy and has not finished reading prior events",
+            ));
+        }
+        let mut strokes: Vec<KeyStroke> = Vec::with_capacity(text.len());
+        let caps_locked = {
             let Some(kb) = self.ensure_agent_keyboard(&thread) else {
                 return Some(error_reply_with_code("unavailable", "no keymap available"));
             };
@@ -1263,9 +1641,16 @@ impl State {
                 };
                 strokes.push(stroke);
             }
-        }
+            (kb.modifiers().locked & XKB_MOD_LOCK_BIT) != 0
+        };
         self.agent_input.window_owner.insert(target.surface, thread.clone());
         self.ensure_agent_keyboard_focus(&thread, target.client_id, target.surface);
+        if caps_locked {
+            // Clear Caps Lock on the thread's keyboard so plain UTF-8 typing
+            // arrives with the exact requested case.
+            self.send_agent_evdev_key(&thread, target.client_id, KEY_CAPSLOCK, true);
+            self.send_agent_evdev_key(&thread, target.client_id, KEY_CAPSLOCK, false);
+        }
         for stroke in strokes {
             if stroke.level3 {
                 self.send_agent_evdev_key(&thread, target.client_id, KEY_RIGHTALT, true);
@@ -1282,7 +1667,7 @@ impl State {
                 self.send_agent_evdev_key(&thread, target.client_id, KEY_RIGHTALT, false);
             }
         }
-        self.finish_or_wait_input(conn_id, &thread, target.surface, request)
+        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms)
     }
 
     pub(crate) fn agent_input_wait(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
@@ -1290,15 +1675,17 @@ impl State {
             Ok(t) => t,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
-        let target = match self.resolve_authorized_window(conn_id, &thread, request.get("id"), &[]) {
+        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, Some(DEFAULT_CAPTURE_WAIT_MS)) {
+            Ok(parsed) => parsed,
+            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
+        };
+        // Read-only wait does not claim exclusive window_owner (while still
+        // checking authorization, lock, visibility, and another thread's active use).
+        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[]) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
-        let mut adjusted = request.clone();
-        if !adjusted.contains_key("wait_ms") {
-            adjusted.insert("wait_ms".into(), Value::Number(DEFAULT_CAPTURE_WAIT_MS as i64));
-        }
-        self.finish_or_wait_input(conn_id, &thread, target.surface, &adjusted)
+        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms)
     }
 
     /// Parses a key or chord specification like `"Return"`, `"Ctrl+c"`,
@@ -1328,8 +1715,19 @@ impl State {
         let Some(kb) = self.ensure_agent_keyboard(thread) else {
             return Err("no keymap available".into());
         };
+        // When modifiers are explicitly present (e.g. `Ctrl+A`), resolve single
+        // ASCII letters in lowercase so `Ctrl+A` does not implicitly add Shift
+        // unless `Shift` was named in the chord (`Ctrl+Shift+A`).
+        let normalized_letter;
+        let lookup_name =
+            if !modifiers.is_empty() && main_name.len() == 1 && main_name.as_bytes()[0].is_ascii_uppercase() {
+                normalized_letter = main_name.to_ascii_lowercase();
+                normalized_letter.as_str()
+            } else {
+                main_name
+            };
         let stroke =
-            resolve_named_key(kb, main_name).ok_or_else(|| format!("unknown key {main_name:?} in {spec:?}"))?;
+            resolve_named_key(kb, lookup_name).ok_or_else(|| format!("unknown key {main_name:?} in {spec:?}"))?;
         if stroke.level3 && !modifiers.contains(&KEY_RIGHTALT) {
             modifiers.push(KEY_RIGHTALT);
         }

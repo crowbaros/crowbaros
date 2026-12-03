@@ -6090,8 +6090,180 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     );
     fulcrum.set_locked(false);
 
-    // 6. Calling an input tool on an unshared window (`0x2`) pauses on a `use_window` share card,
-    //    and answering `"once"` replays the click once Fulcrum holds the grant.
+    // 6. Pointer op on an uncached window (`0x2`) refuses cleanly asking for capture first;
+    //    out-of-bounds coordinates on cached `0x1` refuse cleanly instead of clamping;
+    //    heavily-escaped text exceeding Fulcrum's 4096-byte frame refuses cleanly;
+    //    invalid-arg input call records a failed input act in the work list.
+    let uncached = svc.handle_request(
+        196,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "click",
+            "arguments": { "id": "0x2", "x": 50, "y": 50 }
+        }),
+        &mut log,
+    );
+    let uncached_reply = uncached.reply.unwrap();
+    assert_eq!(uncached_reply["ok"], false);
+    assert!(
+        uncached_reply["text"].as_str().unwrap_or("").contains("capture"),
+        "uncached click should instruct caller to capture first: {uncached_reply}"
+    );
+
+    let oob = svc.handle_request(
+        197,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "click",
+            "arguments": { "id": "0x1", "x": 9999, "y": -5 }
+        }),
+        &mut log,
+    );
+    let oob_reply = oob.reply.unwrap();
+    assert_eq!(oob_reply["ok"], false);
+    assert!(
+        oob_reply["text"].as_str().unwrap_or("").contains("outside"),
+        "out-of-bounds click must be rejected instead of clamped: {oob_reply}"
+    );
+
+    let escaped_huge = svc.handle_request(
+        198,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "type",
+            "arguments": { "id": "0x1", "text": "\"".repeat(2000) }
+        }),
+        &mut log,
+    );
+    let escaped_reply = escaped_huge.reply.unwrap();
+    assert_eq!(escaped_reply["ok"], false);
+    assert!(
+        escaped_reply["text"].as_str().unwrap_or("").contains("JSON escaping"),
+        "heavily-escaped text must be rejected before Fulcrum frame overflow: {escaped_reply}"
+    );
+
+    let bad_args = svc.handle_request(
+        199,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "key",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(bad_args.reply.unwrap()["ok"], false);
+    assert!(
+        bad_args
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "act" && b.message["kind"] == "input" && b.message["state"] == "failed"),
+        "invalid-arg input call must record a failed input act"
+    );
+
+    // Queuing a message with a turn-scoped `once` use share while a turn is working
+    // (when steering is already occupied so the new message would queue for a later turn)
+    // must be refused cleanly so it cannot leak into the current turn or disappear.
+    let _steer = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "steer in flight" }),
+        &mut log,
+    );
+    let steer_id = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .expect("steer call");
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: steer_id,
+        taken: Err("busy".into()),
+    });
+    let queued_eff = svc.on_harness_readable(&mut log);
+    let queued_id = queued_eff
+        .replies
+        .iter()
+        .find(|r| r.message["reply"] == "queued")
+        .and_then(|r| r.message["queued"].as_str())
+        .expect("queued message id")
+        .to_string();
+    let bad_queue_use = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "text": "next turn with use",
+            "shares": [{ "kind": "use_window", "target": "0x2", "scope": "once" }]
+        }),
+        &mut log,
+    );
+    assert_eq!(bad_queue_use.reply.as_ref().unwrap()["reply"], "error");
+    assert_eq!(bad_queue_use.reply.as_ref().unwrap()["code"], "working");
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "unqueue", "thread": tid, "id": queued_id }),
+        &mut log,
+    );
+
+    // Capture `0x2` (read-only share) so its capture coords are cached, then calling `click`
+    // pauses on a `use_window` share card, and answering `"once"` replays the click.
+    fulcrum.set_window_capture(
+        "0x2",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x2",
+            "app_id": "editor",
+            "title": "notes.txt",
+            "width": 1200,
+            "height": 900,
+            "logical_width": 800,
+            "logical_height": 600,
+            "scale": 180,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": png_base64
+        }),
+    );
+    fulcrum.grant_visual(&tid, "window", "0x2", "allowance");
+    let cap2 = svc.handle_request(
+        200,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture",
+            "arguments": { "id": "0x2" }
+        }),
+        &mut log,
+    );
+    assert_eq!(cap2.reply.unwrap()["ok"], true);
+
     let paused = svc.handle_request(
         96,
         false,
@@ -6101,7 +6273,7 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
             "auth": auth,
             "session": session_tok,
             "tool": "click",
-            "arguments": { "id": "0x2", "x": 50, "y": 50 }
+            "arguments": { "id": "0x2", "x": 150, "y": 150 }
         }),
         &mut log,
     );
@@ -6139,6 +6311,73 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         .find(|p| p.peer_id == 96)
         .expect("replayed click reply to MCP peer 96");
     assert_eq!(resumed_click.message["ok"], true, "{:?}", resumed_click.message);
+
+    // If the person grants `"allowance"` on a share card and the replayed act itself fails
+    // (e.g. `in_use`), Lever must still reply `ok` and mark the card `answered` so the shell
+    // does NOT revoke the Allowance the person just granted.
+    let paused_allow_err = svc.handle_request(
+        201,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "type",
+            "arguments": { "id": "0x4", "text": "retry me" }
+        }),
+        &mut log,
+    );
+    assert!(paused_allow_err.reply.is_none());
+    let req_id_allow_err = paused_allow_err
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .unwrap()
+        .message["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fulcrum.grant_use(&tid, "0x4", "allowance");
+    fulcrum.force_next_input_error("in_use", "another thread is currently using this window");
+    let answered_allow_err = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "answer-share",
+            "thread": tid,
+            "request": req_id_allow_err,
+            "answer": "allowance"
+        }),
+        &mut log,
+    );
+    assert_eq!(
+        answered_allow_err.reply.unwrap()["reply"],
+        "ok",
+        "post-grant act error must still reply ok so the shell preserves the new Allowance"
+    );
+    assert!(
+        answered_allow_err
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "share-request" && b.message["state"] == "answered"),
+        "post-grant act error must mark share card answered"
+    );
+    let deferred_allow_err = svc.take_peer_replies();
+    let failed_replay = deferred_allow_err
+        .iter()
+        .find(|p| p.peer_id == 201)
+        .expect("replayed failure reply to MCP peer 201");
+    assert_eq!(failed_replay.message["ok"], false);
+    assert!(
+        failed_replay.message["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Another thread"),
+        "{:?}",
+        failed_replay.message
+    );
 
     // Answering "no" on another unshared window returns a clear refusal error.
     let paused_no = svc.handle_request(

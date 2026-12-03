@@ -247,31 +247,61 @@ impl CaptureCoords {
 
 /// Maps a point `(px, py)` in capture pixel coordinates into window-local
 /// logical coordinates using the window's last capture dimensions.
-pub(super) fn map_capture_point(px: i32, py: i32, coords: Option<CaptureCoords>) -> (i32, i32) {
+/// Refuses uncached windows or out-of-bounds coordinates instead of silently
+/// clamping clicks onto a window's corner.
+pub(super) fn map_capture_point(
+    window_id: &str,
+    px: i32,
+    py: i32,
+    coords: Option<CaptureCoords>,
+) -> Result<(i32, i32), String> {
     let Some(c) = coords else {
-        return (px, py);
+        return Err(format!(
+            "No capture is cached for window {window_id}; call capture(id={window_id:?}) first so coordinates match its scale."
+        ));
     };
-    let lx = ((i64::from(px) * i64::from(c.logical_width)) / i64::from(c.capture_width))
+    if px < 0 || py < 0 || i64::from(px) >= i64::from(c.capture_width) || i64::from(py) >= i64::from(c.capture_height) {
+        return Err(format!(
+            "Coordinates ({px}, {py}) are outside the last capture bounds {}x{} for window {window_id}.",
+            c.capture_width, c.capture_height
+        ));
+    }
+    let lx = (((i64::from(px) * 2 + 1) * i64::from(c.logical_width)) / (2 * i64::from(c.capture_width)))
         .clamp(0, i64::from(c.logical_width) - 1) as i32;
-    let ly = ((i64::from(py) * i64::from(c.logical_height)) / i64::from(c.capture_height))
+    let ly = (((i64::from(py) * 2 + 1) * i64::from(c.logical_height)) / (2 * i64::from(c.capture_height)))
         .clamp(0, i64::from(c.logical_height) - 1) as i32;
-    (lx, ly)
+    Ok((lx, ly))
 }
 
 /// Maps a rectangle `(px, py, pw, ph)` in capture pixel coordinates into
 /// window-local logical `(x, y, w, h)` for `zoom`.
 pub(super) fn map_capture_rect(
+    window_id: &str,
     px: i32,
     py: i32,
     pw: i32,
     ph: i32,
     coords: Option<CaptureCoords>,
-) -> (i32, i32, i32, i32) {
+) -> Result<(i32, i32, i32, i32), String> {
     let Some(c) = coords else {
-        return (px, py, pw, ph);
+        return Err(format!(
+            "No capture is cached for window {window_id}; call capture(id={window_id:?}) first so zoom coordinates match its scale."
+        ));
     };
     let cw = i64::from(c.capture_width);
     let ch = i64::from(c.capture_height);
+    if px < 0
+        || py < 0
+        || pw <= 0
+        || ph <= 0
+        || i64::from(px) + i64::from(pw) > cw
+        || i64::from(py) + i64::from(ph) > ch
+    {
+        return Err(format!(
+            "Zoom rectangle ({px}, {py}, {pw}x{ph}) is outside the last capture bounds {}x{} for window {window_id}.",
+            c.capture_width, c.capture_height
+        ));
+    }
     let lw = i64::from(c.logical_width);
     let lh = i64::from(c.logical_height);
     let x0 = ((i64::from(px) * lw) / cw).clamp(0, lw - 1);
@@ -280,7 +310,7 @@ pub(super) fn map_capture_rect(
     let y1 = ((i64::from(py) + i64::from(ph)) * lh + ch - 1) / ch;
     let x1 = x1.clamp(x0 + 1, lw);
     let y1 = y1.clamp(y0 + 1, lh);
-    (x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32)
+    Ok((x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32))
 }
 
 #[derive(Default)]
@@ -2022,9 +2052,9 @@ mod tests {
 
     #[test]
     fn maps_capture_pixel_coordinates_and_zoom_rects_across_scales() {
-        // Without a cached capture, coordinates pass through unchanged.
-        assert_eq!(map_capture_point(120, 80, None), (120, 80));
-        assert_eq!(map_capture_rect(10, 20, 100, 50, None), (10, 20, 100, 50));
+        // Without a cached capture, pointer and zoom ops are refused cleanly.
+        assert!(map_capture_point("0x1", 120, 80, None).is_err());
+        assert!(map_capture_rect("0x1", 10, 20, 100, 50, None).is_err());
 
         // 1.5x HiDPI capture (1200x900 pixels for an 800x600 logical window).
         let hidpi = Some(CaptureCoords {
@@ -2033,9 +2063,17 @@ mod tests {
             logical_width: 800,
             logical_height: 600,
         });
-        assert_eq!(map_capture_point(600, 450, hidpi), (400, 300));
-        assert_eq!(map_capture_point(-20, 2000, hidpi), (0, 599));
-        assert_eq!(map_capture_rect(300, 150, 300, 300, hidpi), (200, 100, 200, 200));
+        assert_eq!(map_capture_point("0x1", 600, 450, hidpi).unwrap(), (400, 300));
+        // Out-of-bounds and negative coordinates must be rejected instead of clamped.
+        assert!(map_capture_point("0x1", -1, 10, hidpi).is_err());
+        assert!(map_capture_point("0x1", 1200, 10, hidpi).is_err());
+        assert!(map_capture_point("0x1", 10, 900, hidpi).is_err());
+        assert_eq!(
+            map_capture_rect("0x1", 300, 150, 300, 300, hidpi).unwrap(),
+            (200, 100, 200, 200)
+        );
+        assert!(map_capture_rect("0x1", 1100, 100, 200, 100, hidpi).is_err());
+        assert!(map_capture_rect("0x1", -5, 10, 100, 100, hidpi).is_err());
 
         // Downscaled capture (1920x1080 pixels for a 3840x2160 logical window).
         let downscaled = Some(CaptureCoords {
@@ -2044,7 +2082,10 @@ mod tests {
             logical_width: 3840,
             logical_height: 2160,
         });
-        assert_eq!(map_capture_point(960, 540, downscaled), (1920, 1080));
-        assert_eq!(map_capture_rect(100, 50, 200, 100, downscaled), (200, 100, 400, 200));
+        assert_eq!(map_capture_point("0x1", 960, 540, downscaled).unwrap(), (1921, 1081));
+        assert_eq!(
+            map_capture_rect("0x1", 100, 50, 200, 100, downscaled).unwrap(),
+            (200, 100, 400, 200)
+        );
     }
 }

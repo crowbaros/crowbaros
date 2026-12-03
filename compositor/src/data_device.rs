@@ -107,12 +107,15 @@ impl State {
             wl_data_device_manager::Request::GetDataDevice { id, .. } => {
                 self.create_data_object(client_id, id, wl_data_device::NAME, version, ObjectKind::DataDevice)?;
                 // A client that holds keyboard focus learns the matching selection
-                // (never offering the person's clipboard while an Agent owns wire focus).
-                if let Some(agent_thread) = self.agent_focus_holder_for_client(client_id) {
+                // (never offering the person's clipboard while an Agent owns selection or wire focus).
+                if let Some(agent_thread) = self.agent_selection_holder_for_client(client_id) {
                     let src = self.agent_input.threads.get(&agent_thread).and_then(|t| t.clipboard);
                     self.offer_source_to_client(client_id, src);
                 } else if self.keyboard_client() == Some(client_id) {
                     self.offer_selection_on(client_id, id.0);
+                    self.agent_input
+                        .client_selection_holder
+                        .insert(client_id, crate::agent_input::FocusHolder::Human);
                 }
             }
             // A destructor, from a version Fulcrum does not offer.
@@ -343,12 +346,12 @@ impl State {
     /// (and is not currently held by an Agent thread), is offered the new one.
     fn offer_selection_to_keyboard(&mut self) {
         if let Some(client_id) = self.keyboard_client()
-            && !matches!(
-                self.agent_input.client_keyboard_focus.get(&client_id),
-                Some((_, crate::agent_input::FocusHolder::Agent(_)))
-            )
+            && self.agent_selection_holder_for_client(client_id).is_none()
         {
             self.offer_selection(client_id);
+            self.agent_input
+                .client_selection_holder
+                .insert(client_id, crate::agent_input::FocusHolder::Human);
         }
     }
 

@@ -500,32 +500,43 @@ impl Service {
             | mcp::TOOL_KEY
             | mcp::TOOL_WAIT
             | mcp::TOOL_ZOOM => {
-                let turn = if is_subagent {
-                    let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
+                let (turn, subagent_id) = if is_subagent {
+                    let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
                             .working_subagents
                             .values()
                             .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                            .map(|s| s.turn)
+                            .map(|s| (s.turn, s.subagent_id.clone()))
                     }) else {
                         return mcp_error("Could not identify an active subagent for this tool call.");
                     };
-                    sub_turn
+                    (sub_turn, Some(sub_id))
                 } else {
                     if let Err(msg) = require_active_main_turn("This turn was stopped.") {
                         return mcp_error(&msg);
                     }
-                    self.turns
+                    let turn = self
+                        .turns
                         .working_turns
                         .get(&thread_id)
                         .map(|active| active.turn)
-                        .unwrap_or(1)
+                        .unwrap_or(1);
+                    (turn, None)
                 };
                 let op = match parse_input_tool_args(tool, arguments) {
                     Ok(op) => op,
-                    Err(msg) => return mcp_error(&msg),
+                    Err(msg) => {
+                        let broadcasts = if tool == mcp::TOOL_ZOOM {
+                            Vec::new()
+                        } else {
+                            self.record_failed_input_parse_act(&thread_id, turn, subagent_id.as_deref(), tool, &msg)
+                        };
+                        let mut outcome = mcp_error(&msg);
+                        outcome.broadcasts = broadcasts;
+                        return outcome;
+                    }
                 };
-                self.handle_mcp_input_tool(peer_id, &thread_id, turn, tool, op)
+                self.handle_mcp_input_tool(peer_id, &thread_id, turn, subagent_id, tool, op)
             }
             other => mcp_error(&format!("Unknown tool: {other}")),
         }
@@ -649,6 +660,9 @@ fn parse_input_tool_args(tool: &str, arguments: &Value) -> Result<PendingInputOp
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("{tool} requires a non-empty string 'id' argument."))?
         .to_string();
+    if id.len() > 64 {
+        return Err(format!("{tool} 'id' exceeds 64 bytes."));
+    }
 
     let parse_i32 = |key: &str| -> Result<i32, String> {
         let v = map
@@ -758,6 +772,12 @@ fn parse_input_tool_args(tool: &str, arguments: &Value) -> Result<PendingInputOp
             if text.len() > 2048 {
                 return Err("type 'text' exceeds 2048 bytes per call; split longer text into chunks.".to_string());
             }
+            if serde_json::to_string(&text).map_or(usize::MAX, |s| s.len()) > 3584 {
+                return Err(
+                    "type 'text' is too large after JSON escaping for Fulcrum's 4096-byte frame limit; split into smaller chunks."
+                        .to_string(),
+                );
+            }
             Ok(PendingInputOp::Type {
                 id,
                 text,
@@ -774,6 +794,9 @@ fn parse_input_tool_args(tool: &str, arguments: &Value) -> Result<PendingInputOp
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "key requires a non-empty string 'key' argument.".to_string())?
                 .to_string();
+            if key.len() > 128 {
+                return Err("key 'key' exceeds 128 bytes.".to_string());
+            }
             Ok(PendingInputOp::Key {
                 id,
                 key,

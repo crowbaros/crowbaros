@@ -727,7 +727,7 @@ impl AgentSurface {
         let answerable = waiting && self.reachable;
         let is_use = req.is_use();
         let choices = if is_use {
-            [("once", "Use once"), ("allowance", "Allow use"), ("no", "Not now")]
+            [("once", "Use this turn"), ("allowance", "Allow use"), ("no", "Not now")]
         } else {
             [
                 ("once", "Share once"),
@@ -1683,24 +1683,60 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.active_share_chip_scoped(
+            chip_id,
+            clear_id,
+            kind_icon,
+            label,
+            allowance,
+            if allowance { "Allowed" } else { "Once" },
+            menu_open,
+            live,
+            open_action,
+            clear_action,
+            open_control,
+            clear_control,
+            p,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn active_share_chip_scoped(
+        &self,
+        chip_id: SharedString,
+        clear_id: SharedString,
+        kind_icon: &'static str,
+        label: String,
+        accent: bool,
+        scope_text: &'static str,
+        menu_open: bool,
+        live: bool,
+        open_action: ThreadAction,
+        clear_action: ThreadAction,
+        open_control: String,
+        clear_control: String,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ink = style::accent_ink(p);
         let _ = menu_open;
-        let bg = if allowance {
+        let bg = if accent {
             style::mix(field_fill(p), ink, if p.is_dark() { 0.14 } else { 0.09 })
         } else {
             field_fill(p)
         };
-        let border = if allowance {
+        let border = if accent {
             style::mix(field_fill(p), ink, if p.is_dark() { 0.50 } else { 0.40 })
         } else {
             p.line
         };
-        let divider = if allowance {
+        let divider = if accent {
             style::mix(bg, border, 0.45)
         } else {
             style::hairline(p)
         };
-        let scope_text = if allowance { "Allowed" } else { "Once" };
+        let allowance = accent;
         let open_click = open_action.clone();
         let open_enter = open_action;
         let clear_click = clear_action.clone();
@@ -2004,12 +2040,13 @@ impl AgentSurface {
             } else {
                 control_id(&revoke)
             };
-            chips.push(self.active_share_chip(
+            chips.push(self.active_share_chip_scoped(
                 SharedString::from(format!("agent-share-use-turn-{idx}")),
                 SharedString::from(format!("agent-share-use-turn-clear-{idx}")),
                 "pointer",
                 label,
-                false,
+                true,
+                "This turn",
                 use_open,
                 live,
                 ThreadAction::ToggleUseShareMenu,
@@ -2026,7 +2063,7 @@ impl AgentSurface {
         }
 
         // Staged one-shot use share (for next message) not already shown as live turn-use or allowance.
-        if let VisualShareMode::Once(target) = &controller.use_share
+        if let Some(target) = controller.staged_once_use.as_ref()
             && !controller.use_allowances.contains(target)
             && !controller.live_turn_uses.contains(target)
         {
@@ -2091,6 +2128,7 @@ impl AgentSurface {
 
         let use_open = controller.share_menu == Some(ShareMenuKind::Use);
         let use_active = controller.use_share != VisualShareMode::Off
+            || controller.staged_once_use.is_some()
             || !controller.use_allowances.is_empty()
             || !controller.live_turn_uses.is_empty();
         let use_allowed = controller.use_share.is_allowance()
@@ -2947,7 +2985,7 @@ impl AgentSurface {
                 let is_allowed = active_allowances.contains(&target);
                 let is_turn_live = use_mode && controller.live_turn_uses.contains(&target);
                 let is_once = if use_mode {
-                    matches!(&controller.use_share, VisualShareMode::Once(t) if *t == target)
+                    controller.staged_once_use.as_ref() == Some(&target)
                 } else {
                     matches!(&controller.visual_share, VisualShareMode::Once(t) if *t == target)
                 };
@@ -3001,7 +3039,7 @@ impl AgentSurface {
                 let is_allowed = active_allowances.contains(&target);
                 let is_turn_live = use_mode && controller.live_turn_uses.contains(&target);
                 let is_once = if use_mode {
-                    matches!(&controller.use_share, VisualShareMode::Once(t) if *t == target)
+                    controller.staged_once_use.as_ref() == Some(&target)
                 } else {
                     matches!(&controller.visual_share, VisualShareMode::Once(t) if *t == target)
                 };
@@ -6132,7 +6170,7 @@ impl AgentSurface {
                 if let Some(target) = targets.get(self.share_menu_row.min(targets.len().saturating_sub(1)))
                     && (snap.use_allowances.contains(target)
                         || snap.live_turn_uses.contains(target)
-                        || matches!(&snap.use_share, VisualShareMode::Once(t) if t == target))
+                        || snap.staged_once_use.as_ref() == Some(target))
                 {
                     self.action(ThreadAction::RevokeUseShare(target.clone()), window, cx);
                     return true;

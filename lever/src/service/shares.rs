@@ -6,13 +6,13 @@ use super::Service;
 use super::turns::{ShareActState, ShareAuditMatch, map_capture_point, map_capture_rect};
 use super::wire::{
     Broadcast, PeerReply, RequestOutcome, act_event_json, error_outcome, error_outcome_for_request,
-    share_request_event_json, to_wire, unix_now,
+    share_request_event_json, subagent_act_event_json, to_wire, unix_now,
 };
 use crate::fulcrum::{self, CapturePayload, ClipboardPayload, FulcrumError, InputDonePayload, SelectionPayload};
 use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::mcp;
-use crate::store::ActPatch;
+use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
 use crowbar_ipc::protocol::{McpImageBlock, Reply as WireReply, SendShare, ShareAudit, ShareRequestWire};
 use serde_json::{Value, json};
@@ -122,6 +122,7 @@ pub(super) struct WaitingShare {
     pub(super) peer_id: u64,
     pub(super) thread_id: String,
     pub(super) turn: u64,
+    pub(super) subagent_id: Option<String>,
     pub(super) kind: String,
     pub(super) target: Option<String>,
     pub(super) tool: String,
@@ -968,6 +969,7 @@ impl Service {
                         peer_id,
                         thread_id: thread_id.to_string(),
                         turn,
+                        subagent_id: None,
                         kind: kind.to_string(),
                         target,
                         tool: tool.to_string(),
@@ -1011,7 +1013,7 @@ impl Service {
             height,
         } = op
         {
-            let crop = map_capture_rect(*x, *y, *width, *height, coords);
+            let crop = map_capture_rect(id, *x, *y, *width, *height, coords).map_err(FulcrumError::InvalidRequest)?;
             let res = match client.capture_window_cropped(thread_id, id, token, Some(crop), fulcrum::SHARE_READ_TIMEOUT)
             {
                 Ok(ok) => Ok(ok),
@@ -1029,17 +1031,34 @@ impl Service {
             return Ok((text, image, Some(audit)));
         }
 
+        // Map pixel coordinates before talking to Fulcrum so out-of-bounds or
+        // uncached coordinates are cleanly refused instead of silently clamped.
+        let mapped_point = match op {
+            PendingInputOp::Click { id, x, y, .. } | PendingInputOp::Scroll { id, x, y, .. } => {
+                Some(map_capture_point(id, *x, *y, coords).map_err(FulcrumError::InvalidRequest)?)
+            }
+            _ => None,
+        };
+        let mapped_drag = match op {
+            PendingInputOp::Drag {
+                id,
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+                ..
+            } => {
+                let from = map_capture_point(id, *from_x, *from_y, coords).map_err(FulcrumError::InvalidRequest)?;
+                let to = map_capture_point(id, *to_x, *to_y, coords).map_err(FulcrumError::InvalidRequest)?;
+                Some((from, to))
+            }
+            _ => None,
+        };
+
         let build_req = |tid: &str| -> (Value, Duration) {
             let mut req = match op {
-                PendingInputOp::Click {
-                    id,
-                    x,
-                    y,
-                    button,
-                    count,
-                    ..
-                } => {
-                    let (lx, ly) = map_capture_point(*x, *y, coords);
+                PendingInputOp::Click { id, button, count, .. } => {
+                    let (lx, ly) = mapped_point.unwrap();
                     json!({
                         "op": "input_click",
                         "thread": tid,
@@ -1050,17 +1069,8 @@ impl Service {
                         "count": count,
                     })
                 }
-                PendingInputOp::Drag {
-                    id,
-                    from_x,
-                    from_y,
-                    to_x,
-                    to_y,
-                    button,
-                    ..
-                } => {
-                    let (lfx, lfy) = map_capture_point(*from_x, *from_y, coords);
-                    let (ltx, lty) = map_capture_point(*to_x, *to_y, coords);
+                PendingInputOp::Drag { id, button, .. } => {
+                    let ((lfx, lfy), (ltx, lty)) = mapped_drag.unwrap();
                     json!({
                         "op": "input_drag",
                         "thread": tid,
@@ -1072,8 +1082,8 @@ impl Service {
                         "button": button,
                     })
                 }
-                PendingInputOp::Scroll { id, x, y, dx, dy, .. } => {
-                    let (lx, ly) = map_capture_point(*x, *y, coords);
+                PendingInputOp::Scroll { id, dx, dy, .. } => {
+                    let (lx, ly) = mapped_point.unwrap();
                     json!({
                         "op": "input_scroll",
                         "thread": tid,
@@ -1154,6 +1164,7 @@ impl Service {
         &mut self,
         thread_id: &str,
         turn: u64,
+        subagent_id: Option<&str>,
         op: &PendingInputOp,
         ok: bool,
         error_text: Option<&str>,
@@ -1163,6 +1174,26 @@ impl Service {
             .unwrap_or_else(|| op.window_id().to_string());
         let (title, detail) = format_input_act_record(op, &win_label, error_text);
         let call_id = format!("input-{}", sys::random_hex(6));
+        let state = if ok { "done" } else { "failed" };
+        if let Some(sub_id) = subagent_id {
+            let patch = SubagentActPatch {
+                subagent_id: sub_id,
+                thread_id,
+                harness_call_id: &call_id,
+                kind: Some("input"),
+                title: Some(&title),
+                state: Some(state),
+                detail: detail.as_deref(),
+                replace_detail: true,
+            };
+            return match self.store.upsert_subagent_act(&patch, unix_now()) {
+                Ok(record) => vec![Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: subagent_act_event_json(thread_id, turn, sub_id, &record),
+                }],
+                Err(_) => Vec::new(),
+            };
+        }
         let patch = ActPatch {
             thread_id,
             turn_number: turn,
@@ -1170,8 +1201,59 @@ impl Service {
             is_new: true,
             kind: Some("input"),
             title: Some(&title),
-            state: Some(if ok { "done" } else { "failed" }),
+            state: Some(state),
             detail: detail.as_deref(),
+            replace_detail: true,
+        };
+        match self.store.upsert_act(&patch, unix_now()) {
+            Ok((actual_turn, record)) => vec![Broadcast {
+                thread_id: thread_id.to_string(),
+                message: act_event_json(thread_id, actual_turn, &record),
+            }],
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Records a failed input tool call whose arguments were rejected before
+    /// constructing a `PendingInputOp`, so it does not vanish from the work list.
+    pub(super) fn record_failed_input_parse_act(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<&str>,
+        tool: &str,
+        error_text: &str,
+    ) -> Vec<Broadcast> {
+        let title = format!("Input {tool} failed");
+        let call_id = format!("input-{}", sys::random_hex(6));
+        if let Some(sub_id) = subagent_id {
+            let patch = SubagentActPatch {
+                subagent_id: sub_id,
+                thread_id,
+                harness_call_id: &call_id,
+                kind: Some("input"),
+                title: Some(&title),
+                state: Some("failed"),
+                detail: Some(error_text),
+                replace_detail: true,
+            };
+            return match self.store.upsert_subagent_act(&patch, unix_now()) {
+                Ok(record) => vec![Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: subagent_act_event_json(thread_id, turn, sub_id, &record),
+                }],
+                Err(_) => Vec::new(),
+            };
+        }
+        let patch = ActPatch {
+            thread_id,
+            turn_number: turn,
+            harness_call_id: &call_id,
+            is_new: true,
+            kind: Some("input"),
+            title: Some(&title),
+            state: Some("failed"),
+            detail: Some(error_text),
             replace_detail: true,
         };
         match self.store.upsert_act(&patch, unix_now()) {
@@ -1190,6 +1272,7 @@ impl Service {
         peer_id: u64,
         thread_id: &str,
         turn: u64,
+        subagent_id: Option<String>,
         tool: &str,
         op: PendingInputOp,
     ) -> RequestOutcome {
@@ -1206,7 +1289,7 @@ impl Service {
                 let broadcasts = if matches!(op, PendingInputOp::Zoom { .. }) {
                     Vec::new()
                 } else {
-                    self.record_input_act(thread_id, turn, &op, true, None)
+                    self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, true, None)
                 };
                 RequestOutcome {
                     reply: Some(mcp_result_json(true, text, image)),
@@ -1220,7 +1303,7 @@ impl Service {
                     let broadcasts = if matches!(op, PendingInputOp::Zoom { .. }) {
                         Vec::new()
                     } else {
-                        self.record_input_act(thread_id, turn, &op, false, Some(&msg))
+                        self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg))
                     };
                     return RequestOutcome {
                         reply: Some(mcp_result_json(false, msg, None)),
@@ -1245,6 +1328,7 @@ impl Service {
                         peer_id,
                         thread_id: thread_id.to_string(),
                         turn,
+                        subagent_id,
                         kind: kind.to_string(),
                         target,
                         tool: tool.to_string(),
@@ -1267,7 +1351,7 @@ impl Service {
                 let broadcasts = if matches!(op, PendingInputOp::Zoom { .. }) {
                     Vec::new()
                 } else {
-                    self.record_input_act(thread_id, turn, &op, false, Some(&msg))
+                    self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg))
                 };
                 RequestOutcome {
                     reply: Some(mcp_result_json(false, msg, None)),
@@ -1297,7 +1381,7 @@ impl Service {
             );
         }
         self.turns.fulcrum_turn_active.insert(thread_id.to_string());
-        let Some((tool, kind, target, turn, input_op)) = self
+        let Some((tool, kind, target, turn, subagent_id, input_op)) = self
             .turns
             .waiting_shares
             .get(request_id)
@@ -1308,6 +1392,7 @@ impl Service {
                     w.kind.clone(),
                     w.target.clone(),
                     w.turn,
+                    w.subagent_id.clone(),
                     w.input_op.clone(),
                 )
             })
@@ -1329,7 +1414,14 @@ impl Service {
             if let Some(op) = input_op.as_ref()
                 && !matches!(op, PendingInputOp::Zoom { .. })
             {
-                broadcasts.extend(self.record_input_act(thread_id, turn, op, false, Some(&refusal)));
+                broadcasts.extend(self.record_input_act(
+                    thread_id,
+                    turn,
+                    subagent_id.as_deref(),
+                    op,
+                    false,
+                    Some(&refusal),
+                ));
             }
             self.pending_peer_replies.push(PeerReply {
                 peer_id: waiting.peer_id,
@@ -1371,7 +1463,7 @@ impl Service {
                     let mut broadcasts = if matches!(op, PendingInputOp::Zoom { .. }) {
                         Vec::new()
                     } else {
-                        self.record_input_act(thread_id, turn, &op, true, None)
+                        self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, true, None)
                     };
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: waiting.peer_id,
@@ -1392,38 +1484,44 @@ impl Service {
                         broadcasts,
                     }
                 }
-                Err(FulcrumError::NotShared) => error_outcome_for_request(
-                    "not-shared",
-                    "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first.",
-                    request_id,
-                ),
+                Err(FulcrumError::NotShared) => {
+                    let msg = if matches!(op, PendingInputOp::Zoom { .. }) {
+                        "Fulcrum has no active capture or use share for this thread; answer the share card in the Agent's surface first."
+                    } else {
+                        "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first."
+                    };
+                    error_outcome_for_request("not-shared", msg, request_id)
+                }
                 Err(err) => {
+                    // The person's share grant itself succeeded in Fulcrum (it was not
+                    // `NotShared`), so mark the card answered and return `ok` to the shell
+                    // so the shell does NOT revoke the grant/allowance the person just gave.
+                    // Report the act failure cleanly to the waiting MCP tool call.
                     let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
                     let msg = format_input_refusal(&err, &kind, true);
                     let mut broadcasts = if matches!(op, PendingInputOp::Zoom { .. }) {
                         Vec::new()
                     } else {
-                        self.record_input_act(thread_id, turn, &op, false, Some(&msg))
+                        self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg))
                     };
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: waiting.peer_id,
-                        message: mcp_result_json(false, msg.clone(), None),
+                        message: mcp_result_json(false, msg, None),
                         subscribe: None,
                     });
                     let mut record = waiting.record;
-                    record.state = "withdrawn".to_string();
-                    let code = match err {
-                        FulcrumError::Locked => "locked",
-                        FulcrumError::NotFound(_) | FulcrumError::NotVisible(_) => "not-found",
-                        _ => "unavailable",
-                    };
-                    let mut outcome = error_outcome_for_request(code, &msg, request_id);
+                    record.state = "answered".to_string();
+                    record.answer = Some(answer.to_string());
+                    self.turns.heard_from(thread_id);
                     broadcasts.push(Broadcast {
                         thread_id: thread_id.to_string(),
                         message: share_request_event_json(thread_id, turn, &record),
                     });
-                    outcome.broadcasts.extend(broadcasts);
-                    outcome
+                    RequestOutcome {
+                        reply: Some(json!({ "reply": "ok" })),
+                        subscribe: None,
+                        broadcasts,
+                    }
                 }
             };
         }
@@ -1544,6 +1642,18 @@ impl Service {
         let mut broadcasts = Vec::new();
         for id in ids {
             if let Some(mut waiting) = self.turns.waiting_shares.remove(&id) {
+                if let Some(op) = waiting.input_op.as_ref()
+                    && !matches!(op, PendingInputOp::Zoom { .. })
+                {
+                    broadcasts.extend(self.record_input_act(
+                        &waiting.thread_id,
+                        waiting.turn,
+                        waiting.subagent_id.as_deref(),
+                        op,
+                        false,
+                        Some(reason),
+                    ));
+                }
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result_json(false, reason.to_string(), None),
@@ -1614,9 +1724,13 @@ impl Service {
         }
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
         if let Some(client) = self.fulcrum.as_mut() {
-            client.end_turn(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
+            let mut ok = client.end_turn(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
             if let Some(alias) = alias {
-                client.end_turn(&alias, fulcrum::SNAPSHOT_TIMEOUT);
+                ok &= client.end_turn(&alias, fulcrum::SNAPSHOT_TIMEOUT);
+            }
+            if !ok {
+                // Keep thread marked active so the next turn end or cleanup retries.
+                self.turns.fulcrum_turn_active.insert(thread_id.to_string());
             }
         }
     }

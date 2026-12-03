@@ -751,6 +751,13 @@ impl FulcrumClient {
     /// Sends one Agent input op to Fulcrum (`input_click`, `input_drag`,
     /// `input_scroll`, `input_key`, `input_text`, `input_wait`, etc.).
     pub fn send_input_op(&mut self, req: &Value, timeout: Duration) -> Result<InputDonePayload, FulcrumError> {
+        let serialized_len = serde_json::to_vec(req).map_or(usize::MAX, |v| v.len());
+        if serialized_len > 4096 {
+            return Err(FulcrumError::InvalidRequest(
+                "Input request exceeds Fulcrum's 4096-byte frame limit after JSON encoding; split longer text into smaller chunks."
+                    .to_string(),
+            ));
+        }
         let reply = self.exchange(req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_input_done_reply(&reply)
     }
@@ -1279,14 +1286,12 @@ pub fn share_tool_kind(title: &str) -> Option<&'static str> {
 
 /// Returns true when an ACP tool call title names one of Lever's Agent input
 /// MCP tools (`click`, `double_click`, `drag`, `scroll`, `type`, `key`, `wait`).
-/// Lever records the canonical `kind: "input"` act directly (with resolved
-/// window label and exact typed text), so duplicate harness `ToolCall` rows
-/// for these tools are suppressed.
+/// Only matches Crowbar-prefixed names so unrelated harness tools named `type`
+/// or `wait` are never suppressed.
 pub fn is_input_tool_title(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
     let matches_tool = |tool: &str| {
-        lower == tool
-            || lower == format!("mcp__crowbar__{tool}")
+        lower == format!("mcp__crowbar__{tool}")
             || lower
                 .strip_prefix("crowbar")
                 .and_then(|rest| rest.strip_suffix(tool))
