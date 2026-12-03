@@ -793,6 +793,23 @@ impl State {
         self.agent_input.human_hold_duration = duration;
     }
 
+    /// Gives every client with a window titled `title` the peer process ID
+    /// `pid` (for tests: in-process test clients all share the test's own
+    /// PID, which Fulcrum groups by connection instead).
+    pub fn set_peer_pid_of_window(&mut self, title: &str, pid: u32) {
+        let clients: Vec<ClientId> = self
+            .windows
+            .iter()
+            .filter(|w| self.xdg.get(&w.surface).is_some_and(|xdg| xdg.toplevel.title == title))
+            .filter_map(|w| self.surfaces.get(&w.surface).map(|s| s.client))
+            .collect();
+        for id in clients {
+            if let Some(client) = self.clients.get_mut(&id) {
+                client.pid = Some(pid);
+            }
+        }
+    }
+
     pub(crate) fn process_key_for_client(&self, client_id: ClientId) -> ProcessKey {
         match self.clients.get(&client_id).and_then(|c| c.pid) {
             Some(pid) if pid > 0 && pid != std::process::id() => ProcessKey::Pid(pid),
@@ -1380,7 +1397,8 @@ impl State {
         }
         self.agent_input.window_owner.clear();
         self.agent_input.agent_serials.clear();
-        self.agent_input.global_stop = false;
+        // The person's Stop outlives Lever's connection: only their next
+        // message, through the shell's `resume_agent`, gives the hands back.
     }
 
     fn release_window_ownership(&mut self, surface: SurfaceId) {

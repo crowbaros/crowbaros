@@ -2656,6 +2656,15 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "Agent input during quiet period must be refused with stepped_in: {held}"
     );
 
+    // Waiting for the window to draw is looking, not input, so it is not held.
+    let waited = agent.ask(&format!(
+        r#"{{"op":"input_wait","thread":"t-1","id":"{main_id}","wait_ms":0}}"#
+    ));
+    assert!(
+        waited.contains(r#""reply":"input_done""#),
+        "input_wait must remain allowed during human hold: {waited}"
+    );
+
     // Read-only capture still works during hold so the Agent can look again.
     let cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{main_id}"}}"#));
     assert!(
@@ -2887,6 +2896,19 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
         "shell stop_agent must preserve allowances: {listed2}"
     );
 
+    // Nothing gives the hands back while the desktop is locked.
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    let locked_resume = ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#);
+    assert!(
+        locked_resume.contains(r#""reply":"error""#),
+        "resume_agent must be refused while locked: {locked_resume}"
+    );
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+    assert!(
+        ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#).contains(r#""stopped":true"#),
+        "a refused resume must leave the stop in place"
+    );
+
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#),
         r#"{"reply":"ok"}"#
@@ -2895,6 +2917,38 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
         r#"{{"op":"input_key","thread":"t-2","id":"{win_b_id}","key":"e"}}"#
     ));
     assert!(ok_after.contains(r#""reply":"input_done""#), "{ok_after}");
+
+    // 3. A stop outlives Lever's connection: a new Agent connection is still
+    //    refused until the shell resumes for the person's next message.
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"stop_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    drop(agent);
+    let mut agent = agent_connect(&compositor);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let listed = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+        if !listed.contains(&win_b_id) {
+            assert!(
+                listed.contains(r#""stopped":true"#),
+                "the stop must survive Lever's disconnect: {listed}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the old Agent connection's shares never cleared: {listed}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let after_reconnect = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-2","id":"{win_b_id}","key":"f"}}"#
+    ));
+    assert!(
+        after_reconnect.contains(r#""code":"stopped""#),
+        "a reconnected Agent must still be stopped: {after_reconnect}"
+    );
 }
 
 #[test]
@@ -3245,5 +3299,98 @@ fn a_drop_into_a_window_holds_the_agent_there() {
     assert!(
         reply.contains(r#""reply":"error""#) && reply.contains(r#""code":"stepped_in""#),
         "a drop into a window must hold the Agent there: {reply}"
+    );
+}
+
+#[test]
+fn two_connections_from_one_process_share_a_hold() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_secs(1)));
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    // Two connections from one app process, and one from another.
+    let mut first = compositor.app();
+    first.listen_to_keyboard().unwrap();
+    let _first_win = first.open_toplevel("ProcA-1", "foot", (300, 200), 0xff20_4080).unwrap();
+    let mut second = compositor.app();
+    second.listen_to_keyboard().unwrap();
+    let _second_win = second
+        .open_toplevel("ProcA-2", "foot", (300, 200), 0xff30_5090)
+        .unwrap();
+    let mut other = compositor.app();
+    other.listen_to_keyboard().unwrap();
+    let _other_win = other.open_toplevel("ProcB", "editor", (300, 200), 0xff40_6020).unwrap();
+    compositor.with(|state| {
+        state.set_peer_pid_of_window("ProcA-1", 424_242);
+        state.set_peer_pid_of_window("ProcA-2", 424_242);
+        state.set_peer_pid_of_window("ProcB", 434_343);
+    });
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let find_id = |title: &str| {
+        snap.split(r#""id":""#)
+            .skip(1)
+            .find_map(|part| {
+                part.contains(title)
+                    .then(|| part.split('"').next().unwrap().to_string())
+            })
+            .unwrap_or_else(|| panic!("missing window {title} in {snap}"))
+    };
+    let (first_id, second_id, other_id) = (find_id("ProcA-1"), find_id("ProcA-2"), find_id("ProcB"));
+    for (thread, id) in [("t-1", &second_id), ("t-2", &other_id)] {
+        human_press_on_agent(&compositor);
+        assert_eq!(
+            ask_reply(
+                &mut shell_control,
+                &format!(
+                    r#"{{"op":"grant_share","thread":"{thread}","kind":"use_window","scope":"allowance","target":"{id}"}}"#
+                ),
+            ),
+            r#"{"reply":"ok"}"#
+        );
+    }
+
+    // The person types in the first connection's window.
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"focus_window","id":"{first_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 45, true, 10);
+        state.handle_key_from(InputSource::Human, 45, false, 11);
+    });
+    let held = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{second_id}","key":"a"}}"#
+    ));
+    assert!(
+        held.contains(r#""code":"stepped_in""#),
+        "a key in one connection's window must hold the same process's other connection: {held}"
+    );
+    let free = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-2","id":"{other_id}","key":"b"}}"#
+    ));
+    assert!(
+        free.contains(r#""reply":"input_done""#),
+        "another process must not be held: {free}"
+    );
+
+    // The connection the person typed in goes away; the process still has
+    // the other one, so its hold stays.
+    drop(first);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while agent.ask(r#"{"op":"snapshot"}"#).contains("ProcA-1") {
+        assert!(Instant::now() < deadline, "the first connection's window never closed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let still_held = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{second_id}","key":"c"}}"#
+    ));
+    assert!(
+        still_held.contains(r#""code":"stepped_in""#),
+        "the hold must outlive one of the process's connections: {still_held}"
     );
 }

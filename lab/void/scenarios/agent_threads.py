@@ -2113,6 +2113,10 @@ def _foot_use_step_in_and_stop(stub):
     )
     s.check('clicking Stop on the bar mark halts the turn while preserving the foot use_window allowance',
             has_foot_allowance, json.dumps(stopped_view['state'].get('active_allowances', [])))
+    # Give the released stub time to try its tool call, then see that nothing ran in foot.
+    time.sleep(2)
+    s.check('nothing the stopped turn would type reaches foot after the mark Stop',
+            not s.guest.ssh(f'test -f {stub.tmp}/foot-stop-mark-marker && echo YES', check=False).stdout.strip())
 
     # Sending the next message clears global stop automatically and types into foot without re-sharing.
     s.type('please foot-after-stop')
@@ -2149,6 +2153,9 @@ def _foot_use_step_in_and_stop(stub):
     )
     s.check('Super+Escape halts the active turn and preserves the foot use_window allowance',
             still_shared, json.dumps(key_stopped['state'].get('active_allowances', [])))
+    time.sleep(2)
+    s.check('nothing the stopped turn would type reaches foot after Super+Escape',
+            not s.guest.ssh(f'test -f {stub.tmp}/foot-stop-key-marker && echo YES', check=False).stdout.strip())
 
     s.key('meta_l', 'spc')
     s.wait('drawer closes after foot use and stop checks', lambda: not s.agent_view()['drawer_up'])

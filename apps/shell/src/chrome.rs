@@ -281,7 +281,13 @@ impl Render for MarkOverlay {
         let show_stop = mark_shows_stop(mark_state);
         let pill = render_mark_pill(mark_state, m.agent.state().take_highlight, p);
         let agent_view = m.agent_view.clone();
-        let display_width = agent_view.lock().ok().map(|v| v.bar_width).unwrap_or(0.);
+        // The overlay may be on another display than the bar, so the width
+        // its Stop bounds are measured from is that of its own display.
+        let display_width = window
+            .display(cx)
+            .map(|display| display.bounds().size.width.into())
+            .or_else(|| agent_view.lock().ok().map(|v| v.bar_width))
+            .unwrap_or(0.);
         let overlay_w: f32 = window.viewport_size().width.into();
         let offset_x = (display_width - overlay_w - 12.).max(0.);
         div()
