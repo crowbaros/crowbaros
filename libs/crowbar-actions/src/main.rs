@@ -3,8 +3,11 @@
 
 use crowbar_actions::appearance::{AppearancePaths, Theme, Wallpaper};
 use crowbar_actions::describe::{ActionId, describe};
-use crowbar_actions::dispatch::{format_human, run_json_with};
+use crowbar_actions::dispatch::{DispatchContext, format_human, run_json_in};
 use crowbar_actions::error::ActionError;
+use crowbar_actions::fulcrum::SocketFulcrumBridge;
+use crowbar_actions::input::{self, InputPaths};
+use crowbar_actions::power::{self, PowerPaths};
 use crowbar_actions::root_helper;
 use serde_json::{Map, Value, json};
 use std::io::{self, Read};
@@ -39,6 +42,23 @@ fn action_help(id: ActionId) -> String {
              \x20                            [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::InputGet => format!("Usage: crowbar input get [--json]\n\n{}\n", desc.description),
+        ActionId::InputSet => format!(
+            "Usage: crowbar input set [--layout <code>] \\\n\
+             \x20                       [--repeat-rate <10..80>] \\\n\
+             \x20                       [--repeat-delay <150..1000>] \\\n\
+             \x20                       [--pointer-speed <-10..10>] \\\n\
+             \x20                       [--natural-scroll <true|false>] \\\n\
+             \x20                       [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::PowerGet => format!("Usage: crowbar power get [--json]\n\n{}\n", desc.description),
+        ActionId::PowerSet => format!(
+            "Usage: crowbar power set [--lock-after-secs <0..7200>] \\\n\
+             \x20                       [--suspend-after-secs <0..14400>] \\\n\
+             \x20                       [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::SnapshotsList => format!(
             "Usage: crowbar snapshots list [--json] [--input <json|->]\n\n{}\n",
             desc.description
@@ -54,6 +74,22 @@ fn parse_bool(flag: &str, value: &str) -> Result<bool, ActionError> {
             "Invalid boolean for {flag}: '{other}'. Expected 'true' or 'false'."
         ))),
     }
+}
+
+fn parse_i32(flag: &str, value: &str) -> Result<i32, ActionError> {
+    value.parse::<i32>().map_err(|_| {
+        ActionError::invalid_input(format!(
+            "Invalid integer for {flag}: '{value}'. Expected a whole number."
+        ))
+    })
+}
+
+fn parse_u32(flag: &str, value: &str) -> Result<u32, ActionError> {
+    value.parse::<u32>().map_err(|_| {
+        ActionError::invalid_input(format!(
+            "Invalid non-negative integer for {flag}: '{value}'. Expected a whole number >= 0."
+        ))
+    })
 }
 
 fn read_stdin_json() -> Result<Value, ActionError> {
@@ -216,15 +252,30 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         parse_action_flags(id, &rest).map_err(|e| (e, json_requested))?
     };
 
-    let paths = match id {
+    let appearance_paths = match id {
         ActionId::AppearanceGet | ActionId::AppearanceSet => {
             Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?)
         }
-        ActionId::SnapshotsList => None,
+        _ => None,
     };
+    let input_paths = match id {
+        ActionId::InputGet | ActionId::InputSet => Some(InputPaths::for_user().map_err(|e| (e, json_requested))?),
+        _ => None,
+    };
+    let power_paths = match id {
+        ActionId::PowerGet | ActionId::PowerSet => Some(PowerPaths::for_user().map_err(|e| (e, json_requested))?),
+        _ => None,
+    };
+    let fulcrum = SocketFulcrumBridge::from_env();
     let socket = root_helper::default_socket_path();
-    let (id, output) =
-        run_json_with(thing, act, args_value, paths.as_ref(), &socket).map_err(|e| (e, json_requested))?;
+    let ctx = DispatchContext {
+        appearance_paths: appearance_paths.as_ref(),
+        input_paths: input_paths.as_ref(),
+        power_paths: power_paths.as_ref(),
+        fulcrum: &fulcrum,
+        root_helper_socket: &socket,
+    };
+    let (id, output) = run_json_in(thing, act, args_value, &ctx).map_err(|e| (e, json_requested))?;
     if json_requested {
         let encoded = serde_json::to_string_pretty(&output)
             .map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
@@ -236,18 +287,12 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
 
 fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     match id {
-        ActionId::AppearanceGet => {
+        ActionId::AppearanceGet | ActionId::InputGet | ActionId::PowerGet | ActionId::SnapshotsList => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
-                    "Unexpected argument '{unexpected}' for appearance get."
-                )));
-            }
-            Ok(json!({}))
-        }
-        ActionId::SnapshotsList => {
-            if let Some(unexpected) = flags.first() {
-                return Err(ActionError::invalid_input(format!(
-                    "Unexpected argument '{unexpected}' for snapshots list."
+                    "Unexpected argument '{unexpected}' for {} {}.",
+                    id.thing(),
+                    id.act()
                 )));
             }
             Ok(json!({}))
@@ -290,6 +335,99 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
                     other => {
                         return Err(ActionError::invalid_input(format!(
                             "Unknown option '{other}' for appearance set."
+                        )));
+                    }
+                }
+                i += 1;
+            }
+            Ok(Value::Object(map))
+        }
+        ActionId::InputSet => {
+            let mut map = Map::new();
+            let mut i = 0;
+            while i < flags.len() {
+                let (flag, inline_val) = split_flag(&flags[i]);
+                let take_val = |i: &mut usize| -> Result<String, ActionError> {
+                    if let Some(v) = inline_val {
+                        Ok(v.to_string())
+                    } else {
+                        *i += 1;
+                        flags
+                            .get(*i)
+                            .cloned()
+                            .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+                    }
+                };
+                match flag {
+                    "--layout" => {
+                        let val = take_val(&mut i)?;
+                        input::validate_layout(&val)?;
+                        map.insert("layout".to_string(), Value::from(val));
+                    }
+                    "--repeat-rate" => {
+                        let val = take_val(&mut i)?;
+                        let rate = parse_i32(flag, &val)?;
+                        input::validate_repeat_rate(rate)?;
+                        map.insert("repeat_rate".to_string(), Value::from(rate));
+                    }
+                    "--repeat-delay" => {
+                        let val = take_val(&mut i)?;
+                        let delay = parse_i32(flag, &val)?;
+                        input::validate_repeat_delay(delay)?;
+                        map.insert("repeat_delay".to_string(), Value::from(delay));
+                    }
+                    "--pointer-speed" => {
+                        let val = take_val(&mut i)?;
+                        let speed = parse_i32(flag, &val)?;
+                        input::validate_pointer_speed(speed)?;
+                        map.insert("pointer_speed".to_string(), Value::from(speed));
+                    }
+                    "--natural-scroll" => {
+                        let val = take_val(&mut i)?;
+                        map.insert("natural_scroll".to_string(), Value::from(parse_bool(flag, &val)?));
+                    }
+                    other => {
+                        return Err(ActionError::invalid_input(format!(
+                            "Unknown option '{other}' for input set."
+                        )));
+                    }
+                }
+                i += 1;
+            }
+            Ok(Value::Object(map))
+        }
+        ActionId::PowerSet => {
+            let mut map = Map::new();
+            let mut i = 0;
+            while i < flags.len() {
+                let (flag, inline_val) = split_flag(&flags[i]);
+                let take_val = |i: &mut usize| -> Result<String, ActionError> {
+                    if let Some(v) = inline_val {
+                        Ok(v.to_string())
+                    } else {
+                        *i += 1;
+                        flags
+                            .get(*i)
+                            .cloned()
+                            .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+                    }
+                };
+                match flag {
+                    "--lock-after-secs" => {
+                        let val = take_val(&mut i)?;
+                        let secs = parse_u32(flag, &val)?;
+                        power::validate_lock_after_secs(secs)?;
+                        map.insert("lock_after_secs".to_string(), Value::from(secs));
+                    }
+                    "--suspend-after-secs" => {
+                        let val = take_val(&mut i)?;
+                        let secs = parse_u32(flag, &val)?;
+                        power::validate_suspend_after_secs(secs)?;
+                        map.insert("suspend_after_secs".to_string(), Value::from(secs));
+                    }
+                    other => {
+                        return Err(ActionError::invalid_input(format!(
+                            "Unknown option '{other}' for power set."
                         )));
                     }
                 }
