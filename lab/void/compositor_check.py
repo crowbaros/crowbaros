@@ -42,9 +42,11 @@ SHELL_SOCKET = "/run/crowbar/compositor-shell/wayland"
 CONTROL_SOCKET = "/run/crowbar/compositor-shell/control"
 APPS_SOCKET = "/run/crowbar-apps/wayland-0"
 AGENT_SOCKET = "/run/crowbar/compositor-agent/compositor"
+AGENT_WAYLAND_SOCKET = "/run/crowbar/compositor-agent/wayland"
 SHELL_DIR, APPS_DIR, AGENT_DIR = (
     path.rsplit("/", 1)[0] for path in (SHELL_SOCKET, APPS_SOCKET, AGENT_SOCKET)
 )
+AGENT_THREADS_DIR = f"{AGENT_DIR}/threads"
 # LIBSEAT_BACKEND names the seat manager outright. Void builds libseat with an
 # elogind backend as well; this guest runs no elogind. The compositor logs
 # each frame it draws at the debug level.
@@ -59,9 +61,12 @@ AS_CLIENT = f"{AS_APP} WAYLAND_DISPLAY={APPS_SOCKET}"
 
 # What each client is offered (compositor/src/policy.rs): every global the
 # compositor makes, less a short list. An app is refused layer shell, session
-# lock, and security contexts; the shell is refused security contexts. Of the
-# globals the compositor makes, an app is offered all but layer shell, the
-# GPU's buffers included: explicit sync where the display's device has
+# lock, security contexts, the thread-only capture and foreign toplevel list
+# globals, and Lever's manager global; the shell is refused security contexts,
+# the thread-only capture and foreign toplevel list globals, and Lever's
+# manager global; Lever's manager connection is offered only its manager global.
+# Of the globals the compositor makes, an app is offered the standard desktop
+# set, the GPU's buffers included: explicit sync where the display's device has
 # timeline syncobjs, as the guest's does. compositor/tests/suite/table.rs holds
 # the same lists.
 EVERY_CLIENT = {"wl_compositor", "wl_data_device_manager", "wl_output", "wl_seat", "wl_shm",
@@ -71,6 +76,17 @@ EVERY_CLIENT = {"wl_compositor", "wl_data_device_manager", "wl_output", "wl_seat
 GPU = {"wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1"}
 APP_ROW = EVERY_CLIENT | GPU
 SHELL_ALONE = {"zwlr_layer_shell_v1"}
+LEVER_ROW = {"crowbar_agent_manager_v1"}
+CAPTURE_AND_AGENT = {
+    "ext_foreign_toplevel_list_v1",
+    "ext_image_copy_capture_manager_v1",
+    "ext_output_image_capture_source_manager_v1",
+    "ext_foreign_toplevel_image_capture_source_manager_v1",
+    "crowbar_agent_manager_v1",
+}
+APPS_REFUSED_EXPECTED = {"zwlr_layer_shell_v1", "ext_session_lock_manager_v1",
+                         "wp_security_context_manager_v1"} | CAPTURE_AND_AGENT
+SHELL_REFUSED_EXPECTED = {"wp_security_context_manager_v1"} | CAPTURE_AND_AGENT
 
 # Asks the shell's control channel for a snapshot, and prints the reply:
 # nothing when the compositor closes the connection without one.
@@ -78,14 +94,26 @@ ASK_CONTROL = guest.ask_fulcrum(CONTROL_SOCKET, '{"op":"snapshot"}')
 ASK_AGENT = guest.ask_fulcrum(AGENT_SOCKET, '{"op":"snapshot"}')
 
 
+def _policy_list(const_name, expected):
+    """Read a refused-globals list from compositor/src/policy.rs and check it matches."""
+    source = (guest.ROOT / "compositor/src/policy.rs").read_text()
+    row = re.search(rf"pub const {const_name}: &\[&str\] = &\[(.*?)\];", source, re.S)
+    names = re.findall(r'"([a-z0-9_]+)"', row.group(1)) if row else []
+    if set(names) != expected:
+        raise RuntimeError(
+            f"compositor/src/policy.rs {const_name} is {names}, not {sorted(expected)}"
+        )
+    return names
+
+
 def apps_refused():
     """What an app is refused, read from the source of the compositor that was built."""
-    source = (guest.ROOT / "compositor/src/policy.rs").read_text()
-    row = re.search(r"pub const APPS_REFUSED: &\[&str\] = &\[(.*?)\];", source, re.S)
-    names = re.findall(r'"([a-z0-9_]+)"', row.group(1)) if row else []
-    if set(names) != {"zwlr_layer_shell_v1", "ext_session_lock_manager_v1", "wp_security_context_manager_v1"}:
-        raise RuntimeError(f"compositor/src/policy.rs refuses apps {names}, not the three this check knows")
-    return names
+    return _policy_list("APPS_REFUSED", APPS_REFUSED_EXPECTED)
+
+
+def shell_refused():
+    """What the shell is refused, read from the source of the compositor that was built."""
+    return _policy_list("SHELL_REFUSED", SHELL_REFUSED_EXPECTED)
 
 
 class Evidence:
@@ -256,14 +284,15 @@ def run_checks(ev, built):
                "install -d -m 755 /run/crowbar; "
                f"install -d -o {COMPOSITOR} -g {SHELL} -m 2750 {SHELL_DIR}; "
                f"install -d -o {COMPOSITOR} -g {PERSON} -m 2750 {APPS_DIR}; "
-               f"install -d -o {COMPOSITOR} -g {PERSON} -m 2750 {AGENT_DIR}")
+               f"install -d -o {COMPOSITOR} -g {PERSON} -m 2750 {AGENT_DIR}; "
+               f"install -d -o {COMPOSITOR} -g {PERSON} -m 2750 {AGENT_THREADS_DIR}")
         # The shell that becomes the compositor first lists the descriptors it was
         # started with, so that a later check can tell them from the ones the
         # compositor opened.
         ev.run(f"openvt -c 2 -s -f -- {AS_COMPOSITOR} sh -c "
                f"'echo /proc/$$/fd/* >/tmp/started-with; exec crowbar-compositor --backend tty --shell-socket {SHELL_SOCKET} --shell-uid {SHELL_UID} "
                f"--shell-control-socket {CONTROL_SOCKET} --apps-socket {APPS_SOCKET} --apps-uid {PERSON_UID} "
-               f"--agent-socket {AGENT_SOCKET} "
+               f"--agent-socket {AGENT_SOCKET} --agent-wayland-socket {AGENT_WAYLAND_SOCKET} "
                ">/tmp/compositor.log 2>&1'")
         up = wait_for(ev, "the compositor", lambda: "compositor is up" in ev.compositor_log())
         log = ev.compositor_log()
@@ -325,20 +354,22 @@ def run_checks(ev, built):
         ev.run("cat /proc/sys/kernel/yama/ptrace_scope 2>&1 || echo 'no Yama ptrace_scope'", check=False)
 
         ev.log()
-        ev.log("== the compositor's sockets: only the apps' socket answers the person's account")
+        ev.log("== the compositor's sockets: only the apps' and Lever manager sockets answer the person's account")
         sockets = ev.run("find / -xdev -type s 2>/dev/null; find /run /tmp /dev -type s 2>/dev/null").split()
         sockets = sorted(set(sockets))
-        ours = (SHELL_SOCKET, CONTROL_SOCKET, APPS_SOCKET, AGENT_SOCKET)
-        ev.check("the compositor made its four sockets and no other",
+        ours = (SHELL_SOCKET, CONTROL_SOCKET, APPS_SOCKET, AGENT_SOCKET, AGENT_WAYLAND_SOCKET)
+        ev.check("the compositor made its five sockets and no other",
                  all(path in sockets for path in ours)
                  and not ev.run("ls -A /run/user/1000").strip()
                  and not [path for path in sockets if "wayland" in path and path not in ours])
         # Each socket on the machine, asked for a Wayland registry by the person's
-        # account. Only the apps' socket may answer.
+        # account. Only the apps' socket and Lever's manager socket may answer.
         answered = ev.run("for s in " + " ".join(sockets) + f"; do {AS_APP} WAYLAND_DISPLAY=$s timeout 3 "
                           "crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED $s; done; echo asked", check=False)
-        ev.check(f"of the {len(sockets)} sockets on the machine, only the apps' socket answers the person's account",
-                 f"ANSWERED {APPS_SOCKET}" in answered and answered.count("ANSWERED") == 1 and "asked" in answered)
+        ev.check(f"of the {len(sockets)} sockets on the machine, only the apps' and Lever manager sockets answer the person's account",
+                 f"ANSWERED {APPS_SOCKET}" in answered
+                 and f"ANSWERED {AGENT_WAYLAND_SOCKET}" in answered
+                 and answered.count("ANSWERED") == 2 and "asked" in answered)
         # The shell's directory keeps the person's account out. Open it, to test the
         # check behind it: the peer's user ID, as the kernel reports it.
         try:
@@ -371,27 +402,44 @@ def run_checks(ev, built):
         refused = ev.compositor_log().count("refused a peer with the wrong user ID") - before
         ev.check("a peer that is not the person, root or the shell, is refused at the apps' socket",
                  "ANSWERED" not in others and "asked" in others and refused >= 2, f"the compositor logged {refused}")
-        # Fulcrum's Harness socket: serves the person's user ID alone, and
-        # refuses root and the shell even with its path exposed.
+        # Fulcrum's Harness sockets: serve the person's user ID alone, and
+        # refuse root and the shell even with their paths exposed.
         agent_snap = ev.run(f"{AS_APP} {ASK_AGENT} 2>&1", check=False)
         ev.check("the person's user ID is served on Fulcrum's Harness socket",
                  '"reply":"snapshot"' in agent_snap, agent_snap.strip())
+        lever_wl = interfaces(ev.run(f"{AS_APP} WAYLAND_DISPLAY={AGENT_WAYLAND_SOCKET} wayland-info | grep ^interface"))
+        exactly(ev, "Lever's manager connection", lever_wl, LEVER_ROW)
         try:
-            ev.run(f"chmod o+rx {AGENT_DIR}; chmod o+rw {AGENT_SOCKET}")
+            ev.run(f"chmod o+rx {AGENT_DIR}; chmod o+rw {AGENT_SOCKET} {AGENT_WAYLAND_SOCKET}")
             before = ev.compositor_log().count("refused a peer with the wrong user ID")
             agent_root = ev.run(f"{ASK_AGENT} 2>&1", check=False)
             agent_shell = ev.run(f"chpst -u {SHELL}:{SHELL} {ASK_AGENT} 2>&1", check=False)
+            agent_wl_others = ev.run(
+                f"for as in '' 'chpst -u {SHELL}:{SHELL}'; do $as env WAYLAND_DISPLAY={AGENT_WAYLAND_SOCKET} "
+                "timeout 3 crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED \"$as\"; done; echo asked",
+                check=False,
+            )
         finally:
-            ev.run(f"chmod 2750 {AGENT_DIR}; chmod 660 {AGENT_SOCKET}")
+            ev.run(f"chmod 2750 {AGENT_DIR}; chmod 660 {AGENT_SOCKET} {AGENT_WAYLAND_SOCKET}")
         refused = ev.compositor_log().count("refused a peer with the wrong user ID") - before
-        ev.check("a peer that is not the person, root or the shell, is refused at Fulcrum's Harness socket",
-                 "snapshot" not in agent_root and "snapshot" not in agent_shell and refused >= 2,
+        ev.check("a peer that is not the person, root or the shell, is refused at Fulcrum's Harness sockets",
+                 "snapshot" not in agent_root and "snapshot" not in agent_shell
+                 and "ANSWERED" not in agent_wl_others and "asked" in agent_wl_others
+                 and refused >= 4,
                  f"the compositor logged {refused}")
 
         ev.log()
         ev.log("== what the shell is offered, and its control channel (wayland-info inside the guest)")
         shell = interfaces(ev.run(f"{AS_SHELL} wayland-info | grep -E \"^interface|name:\""))
         exactly(ev, "the shell", shell, APP_ROW | SHELL_ALONE)
+        shell_forbidden = shell_refused()
+        ev.check("none of the shell's refused globals is offered to it", not set(shell_forbidden) & shell,
+                 ", ".join(sorted(set(shell_forbidden) & shell)))
+        shell_guessed = ev.run(f"{AS_SHELL} crowbar-probe guess " + " ".join(shell_forbidden) + " 2>&1; echo exit $?",
+                               check=False)
+        ev.check(f"each of the {len(shell_forbidden)} shell-refused globals is refused at every global number it could guess",
+                 "exit 0" in shell_guessed and "BOUND" not in shell_guessed
+                 and shell_guessed.count(": refused at every number it could guess") == len(shell_forbidden))
         ev.check("the shell can create a layer surface",
                  "layer surface created" in ev.run(f"{AS_SHELL} crowbar-probe layer 2>&1 || true"))
         snapshot = ev.run(f"chpst -u {SHELL}:{SHELL} {ASK_CONTROL} 2>&1", check=False)
@@ -405,7 +453,7 @@ def run_checks(ev, built):
                  ", ".join(sorted((shell - SHELL_ALONE) ^ client)))
 
         ev.log()
-        ev.log("== an app asks for layer shell, session lock, and security contexts, which it is refused")
+        ev.log("== an app asks for layer shell, session lock, security contexts, capture, and agent manager, which it is refused")
         forbidden = apps_refused()
         ev.check("none of them is offered to it", not set(forbidden) & client,
                  ", ".join(sorted(set(forbidden) & client)))
@@ -699,7 +747,6 @@ def run_agent_input_checks(ev, qmp):
             "x": 100,
             "y": 100,
             "wait_ms": 50,
-            "capture": False,
         })
         start_agent_driver({
             "op": "input_text",
@@ -707,7 +754,6 @@ def run_agent_input_checks(ev, qmp):
             "id": shared_addr,
             "text": "a" * 24,
             "wait_ms": 50,
-            "capture": False,
         }, "/tmp/agent-concurrent.out")
         time.sleep(0.15)
         # Drive person's keys into person-window through QEMU while Agent typing is in flight.
@@ -737,7 +783,6 @@ def run_agent_input_checks(ev, qmp):
             "id": shared_addr,
             "key": "f",
             "wait_ms": 50,
-            "capture": False,
         })
         time.sleep(0.3)
         shared_log = ev.run("cat /tmp/agent-shared.out")
@@ -755,7 +800,6 @@ def run_agent_input_checks(ev, qmp):
             # Long enough (about 4 s) that the person's key lands mid-burst.
             "text": "b" * 160,
             "wait_ms": 50,
-            "capture": False,
         }, "/tmp/agent-abort.out")
         # Step in only once the paced typing has begun, so the check sees it cut short.
         typing_began = wait_for(ev, "the first paced key in the shared window",
@@ -770,7 +814,6 @@ def run_agent_input_checks(ev, qmp):
             "id": shared_addr,
             "key": "h",
             "wait_ms": 50,
-            "capture": False,
         })
         shared_during_hold = ev.run("cat /tmp/agent-shared.out")
         ev.check("person key in the shared window aborts in-flight paced input and refuses further ops with stepped_in",
@@ -788,7 +831,6 @@ def run_agent_input_checks(ev, qmp):
             "id": shared_addr,
             "key": "h",
             "wait_ms": 50,
-            "capture": False,
         })
         time.sleep(0.3)
         shared_after_hold = ev.run("cat /tmp/agent-shared.out")
@@ -818,7 +860,6 @@ def run_agent_input_checks(ev, qmp):
             "id": shared_addr,
             "key": "k",
             "wait_ms": 50,
-            "capture": False,
         })
         shared_after_click_hold = ev.run("cat /tmp/agent-shared.out")
         ev.check("a person's click in the shared window holds Agent input with stepped_in",
@@ -832,7 +873,6 @@ def run_agent_input_checks(ev, qmp):
             "id": shared_addr,
             "key": "k",
             "wait_ms": 50,
-            "capture": False,
         })
         time.sleep(0.3)
         shared_after_click = ev.run("cat /tmp/agent-shared.out")
@@ -853,7 +893,6 @@ def run_agent_input_checks(ev, qmp):
             "id": shared_addr,
             "key": "j",
             "wait_ms": 50,
-            "capture": False,
         })
         shares_after_stop = ask_shell_control({"op": "list_shares"})
         has_allowance = any(
@@ -874,7 +913,6 @@ def run_agent_input_checks(ev, qmp):
             "id": shared_addr,
             "key": "j",
             "wait_ms": 50,
-            "capture": False,
         })
         time.sleep(0.3)
         shared_after_resume = ev.run("cat /tmp/agent-shared.out")

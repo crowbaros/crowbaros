@@ -56,9 +56,10 @@ sides hold.
   a change needs, and `CI passed` passes when they all do. `CI passed` is the
   one check `main`'s ruleset requires. A change to docs alone runs only those
   two. Run the jobs' commands before you push code.
-- CI runs a `Lever` job for any change to `lever/` or `libs/crowbar-ipc/`:
-  `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and
-  `cargo test --locked` in `lever/`. `CI passed` needs it.
+- CI runs a `Lever` job for any change to `lever/`, `libs/crowbar-ipc/`, or
+  `compositor/wire/`: `cargo fmt --check`,
+  `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked`
+  in `lever/`. `CI passed` needs it.
 - CI runs a `crowbar-install` job for any change to `crowbar-install/`: the
   same three commands in `crowbar-install/`. `CI passed` needs it.
 - CI runs an `Actions library (libs/crowbar-actions)` job on every code change:

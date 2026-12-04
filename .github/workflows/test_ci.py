@@ -140,6 +140,11 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head),
                          {'code': 'true', 'compositor': 'false', 'lever': 'true', 'install': 'false', 'boot': 'true'})
 
+    def test_compositor_wire_needs_code_compositor_lever_and_boot_jobs(self):
+        head = self.commit({'compositor/wire/src/lib.rs': 'pub fn ok() {}\n'})
+        self.assertEqual(self.needs(base=self.first, head=head),
+                         {'code': 'true', 'compositor': 'true', 'lever': 'true', 'install': 'false', 'boot': 'true'})
+
     def test_base_needs_the_code_jobs_and_the_boot(self):
         head = self.commit({'base/host/image.sh': 'set -eu\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
