@@ -137,6 +137,7 @@ functions! {
 functions! {
     /// GLES 2.0, from libGLESv2.
     GlFunctions {
+        fn glGetError() -> u32;
         fn glGetString(name: u32) -> *const u8;
         fn glViewport(x: i32, y: i32, width: i32, height: i32);
         fn glScissor(x: i32, y: i32, width: i32, height: i32);
@@ -384,6 +385,14 @@ pub struct Texture {
     pub height: i32,
 }
 
+impl Texture {
+    /// Whether this texture can only be sampled as an external texture and
+    /// therefore cannot be drawn into as a render target.
+    pub fn is_external(&self) -> bool {
+        self.external
+    }
+}
+
 /// What the renderer draws into.
 pub struct Target {
     gles: Rc<Inner>,
@@ -391,6 +400,9 @@ pub struct Target {
     renderbuffer: Option<u32>,
     texture: Option<u32>,
     image: Option<Image>,
+    /// Keeps an imported dma-buf texture (and its EGLImage) alive when this
+    /// target draws into it without owning the EGLImage itself.
+    _source_texture: Option<Rc<Texture>>,
     pub width: i32,
     pub height: i32,
 }
@@ -823,11 +835,85 @@ impl Gles {
             renderbuffer: Some(renderbuffer),
             texture: None,
             image: Some(image),
+            _source_texture: None,
             width: dmabuf.width,
             height: dmabuf.height,
         };
         if status != GL_FRAMEBUFFER_COMPLETE {
             return Err(io::Error::other(format!("a dma-buf cannot be drawn into: {status:#x}")));
+        }
+        Ok(target)
+    }
+
+    /// A target that draws straight into a client-supplied dma-buf already
+    /// imported as `texture`, keeping the texture's EGLImage alive with no
+    /// extra file descriptors and no CPU readback.
+    pub fn target_from_texture(&self, texture: &Rc<Texture>) -> io::Result<Target> {
+        let inner = &self.0;
+        if !Rc::ptr_eq(inner, &texture.gles) {
+            return Err(io::Error::other("texture belongs to a different GLES context"));
+        }
+        if texture.external {
+            return Err(io::Error::other("external-only dma-buf cannot be drawn into"));
+        }
+        inner.current();
+        let gl = inner.gl;
+        // Prefer an EGLImage-backed renderbuffer (matching KMS scanout targets),
+        // falling back to attaching the 2D texture directly if a driver prefers it.
+        if let (Some(images), Some(image)) = (&inner.images, texture.image) {
+            let (mut framebuffer, mut renderbuffer) = (0, 0);
+            // Safety: the context is current and `texture` (and its EGLImage) stays alive
+            // for at least as long as `Target` via `_source_texture`.
+            let status = unsafe {
+                (gl.glGenRenderbuffers)(1, &mut renderbuffer);
+                (gl.glBindRenderbuffer)(GL_RENDERBUFFER, renderbuffer);
+                (images.glEGLImageTargetRenderbufferStorageOES)(GL_RENDERBUFFER, image);
+                (gl.glGenFramebuffers)(1, &mut framebuffer);
+                (gl.glBindFramebuffer)(GL_FRAMEBUFFER, framebuffer);
+                (gl.glFramebufferRenderbuffer)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
+                (gl.glCheckFramebufferStatus)(GL_FRAMEBUFFER)
+            };
+            let target = Target {
+                gles: inner.clone(),
+                framebuffer,
+                renderbuffer: Some(renderbuffer),
+                texture: None,
+                image: None,
+                _source_texture: Some(texture.clone()),
+                width: texture.width,
+                height: texture.height,
+            };
+            if status == GL_FRAMEBUFFER_COMPLETE {
+                return Ok(target);
+            }
+            drop(target);
+            // Clear any GL error left by the rejected renderbuffer import before falling back.
+            unsafe {
+                let _ = (gl.glGetError)();
+            }
+        }
+        let mut framebuffer = 0;
+        // Safety: the context is current and `texture.id` stays alive via `_source_texture`.
+        let status = unsafe {
+            (gl.glGenFramebuffers)(1, &mut framebuffer);
+            (gl.glBindFramebuffer)(GL_FRAMEBUFFER, framebuffer);
+            (gl.glFramebufferTexture2D)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture.id, 0);
+            (gl.glCheckFramebufferStatus)(GL_FRAMEBUFFER)
+        };
+        let target = Target {
+            gles: inner.clone(),
+            framebuffer,
+            renderbuffer: None,
+            texture: None,
+            image: None,
+            _source_texture: Some(texture.clone()),
+            width: texture.width,
+            height: texture.height,
+        };
+        if status != GL_FRAMEBUFFER_COMPLETE {
+            return Err(io::Error::other(format!(
+                "a dma-buf texture cannot be drawn into: {status:#x}"
+            )));
         }
         Ok(target)
     }
@@ -865,6 +951,7 @@ impl Gles {
             renderbuffer: None,
             texture: Some(texture),
             image: None,
+            _source_texture: None,
             width,
             height,
         };
@@ -1346,5 +1433,47 @@ mod tests {
         let texture = gles.import(&dmabuf()).unwrap();
 
         assert_eq!(shown(&gles, &texture)[9], 0xff20_40c0);
+    }
+
+    #[test]
+    fn target_from_texture_draws_straight_into_imported_dmabuf() {
+        let Some((device, gles)) = gpu() else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let modifiers: Vec<u64> = gles
+            .dmabuf_formats()
+            .iter()
+            .filter(|format| format.format == XRGB8888 && !format.external_only)
+            .map(|format| format.modifier)
+            .collect();
+        let buffer = device
+            .create_buffer(8, 8, XRGB8888, &modifiers, gbm::USE_RENDERING)
+            .unwrap();
+        let dmabuf = || Dmabuf {
+            width: 8,
+            height: 8,
+            format: XRGB8888,
+            modifier: buffer.modifier(),
+            planes: buffer
+                .planes()
+                .iter()
+                .enumerate()
+                .map(|(index, plane)| DmabufPlane {
+                    fd: buffer.export(index).unwrap(),
+                    offset: plane.offset,
+                    stride: plane.stride,
+                })
+                .collect(),
+        };
+        let texture = Rc::new(gles.import(&dmabuf()).unwrap());
+        let target = gles.target_from_texture(&texture).unwrap();
+        let mut frame = gles.frame(&target);
+        frame.clear((0, 0, 8, 8), 0xffc0_4020);
+        frame.finish();
+        drop(target);
+
+        let verify = gles.import(&dmabuf()).unwrap();
+        assert_eq!(shown(&gles, &verify)[9], 0xffc0_4020);
     }
 }

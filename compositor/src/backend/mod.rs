@@ -53,4 +53,18 @@ pub trait Backend {
     fn capture_scene_gpu(&mut self, _state: &State, _scene: &crate::scene::Scene) -> Option<crate::image::Image> {
         None
     }
+
+    /// Draws `scene` straight into a GPU `target` (such as a client's dma-buf)
+    /// inside `damage` with no CPU readback. Returns `true` if drawn by this
+    /// backend's GPU renderer, or `false` if this backend has no GPU renderer.
+    #[doc(hidden)]
+    fn render_scene_to_target(
+        &mut self,
+        _state: &State,
+        _scene: &crate::scene::Scene,
+        _target: &fulcrum_sys::gles::Target,
+        _damage: &[crate::geometry::Rect],
+    ) -> bool {
+        false
+    }
 }

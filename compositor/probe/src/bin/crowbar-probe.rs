@@ -24,6 +24,9 @@ by a name in XDG_RUNTIME_DIR.
   agent-surface      Open a crowbaros-agent overlay surface and stay mapped until closed.
   agent-driver WAYLAND_SOCK CTL_SOCK
                      Connect to Fulcrum's Agent Wayland socket and serve test ops on CTL_SOCK.
+  animate [TITLE]    Open a window that animates on every frame callback.
+  stream-watch TARGET [--seconds SECS] [--mode auto|dmabuf|shm] [--hold-ms MS] [--quiet-ms MS]
+                     Watch a display or 0x... window over ext-image-copy-capture-v1 on a thread socket.
   guess INTERFACE... Ask for each interface by guessing its global number,
                      without being offered it. Fails if any bind is accepted.
 
@@ -53,6 +56,10 @@ fn main() {
         Some("agent-driver") if args.len() == 3 => {
             probe::agent_driver::run(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]))
         }
+        Some("animate") => {
+            probe::stream_watch::run_animate(args.get(1).map(String::as_str).unwrap_or("crowbar-probe animate"))
+        }
+        Some("stream-watch") if args.len() >= 2 => run_stream_watch_cli(&args[1..]),
         Some("guess") if args.len() > 1 => guess(&args[1..]),
         Some("copy") if args.len() == 2 => app(Role::Copy(args[1].clone())),
         Some("paste") if args.len() == 1 => app(Role::Paste),
@@ -205,4 +212,40 @@ fn app(role: Role) -> Result<(), Error> {
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
     })
+}
+
+fn run_stream_watch_cli(args: &[String]) -> Result<(), Error> {
+    let target = &args[0];
+    let mut seconds = 2.0_f64;
+    let mut mode = probe::stream_watch::StreamMode::Auto;
+    let mut hold_ms = 0_u64;
+    let mut quiet_ms = 0_u64;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--seconds" if i + 1 < args.len() => {
+                seconds = args[i + 1].parse().map_err(|e| format!("invalid --seconds: {e}"))?;
+                i += 2;
+            }
+            "--mode" if i + 1 < args.len() => {
+                mode = match args[i + 1].as_str() {
+                    "auto" => probe::stream_watch::StreamMode::Auto,
+                    "dmabuf" => probe::stream_watch::StreamMode::Dmabuf,
+                    "shm" => probe::stream_watch::StreamMode::Shm,
+                    other => return Err(format!("invalid --mode {other:?}").into()),
+                };
+                i += 2;
+            }
+            "--hold-ms" if i + 1 < args.len() => {
+                hold_ms = args[i + 1].parse().map_err(|e| format!("invalid --hold-ms: {e}"))?;
+                i += 2;
+            }
+            "--quiet-ms" if i + 1 < args.len() => {
+                quiet_ms = args[i + 1].parse().map_err(|e| format!("invalid --quiet-ms: {e}"))?;
+                i += 2;
+            }
+            other => return Err(format!("unknown stream-watch flag {other:?}").into()),
+        }
+    }
+    probe::stream_watch::run_stream_watch(target, seconds, mode, hold_ms, quiet_ms)
 }

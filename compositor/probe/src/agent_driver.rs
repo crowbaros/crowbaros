@@ -489,6 +489,7 @@ fn escape_json(s: &str) -> String {
 pub fn run(agent_wayland_socket: &Path, ctl_socket: &Path) -> Result<(), Error> {
     let mut manager = ManagerClient::connect(agent_wayland_socket)?;
     let mut threads: HashMap<String, ThreadOpsClient> = HashMap::new();
+    let mut thread_paths: HashMap<String, String> = HashMap::new();
 
     if ctl_socket.exists() {
         let _ = std::fs::remove_file(ctl_socket);
@@ -515,7 +516,7 @@ pub fn run(agent_wayland_socket: &Path, ctl_socket: &Path) -> Result<(), Error> 
             break;
         }
 
-        let response = handle_command(line, &mut manager, &mut threads).unwrap_or_else(|err| {
+        let response = handle_command(line, &mut manager, &mut threads, &mut thread_paths).unwrap_or_else(|err| {
             format!(
                 "{{\"reply\":\"error\",\"code\":\"driver_error\",\"message\":\"{}\"}}",
                 escape_json(&err.to_string())
@@ -532,11 +533,13 @@ pub fn run(agent_wayland_socket: &Path, ctl_socket: &Path) -> Result<(), Error> 
 fn ensure_thread<'a>(
     manager: &mut ManagerClient,
     threads: &'a mut HashMap<String, ThreadOpsClient>,
+    thread_paths: &mut HashMap<String, String>,
     thread: &str,
 ) -> Result<&'a mut ThreadOpsClient, Error> {
     if !threads.contains_key(thread) {
         let path = manager.create_thread_socket(thread)?;
         let client = ThreadOpsClient::connect(Path::new(&path))?;
+        thread_paths.insert(thread.to_string(), path);
         threads.insert(thread.to_string(), client);
     }
     Ok(threads.get_mut(thread).expect("inserted thread"))
@@ -546,6 +549,7 @@ fn handle_command(
     line: &str,
     manager: &mut ManagerClient,
     threads: &mut HashMap<String, ThreadOpsClient>,
+    thread_paths: &mut HashMap<String, String>,
 ) -> Result<String, Error> {
     if line == "snapshot" {
         return manager.refresh_snapshot_json();
@@ -554,12 +558,25 @@ fn handle_command(
     let op = parts.next().unwrap_or("");
     let rest = parts.next().unwrap_or("");
     match op {
+        "thread_socket" => {
+            let thread = rest.trim();
+            if thread.is_empty() {
+                return Err("usage: thread_socket <thread>".into());
+            }
+            let _ = ensure_thread(manager, threads, thread_paths, thread)?;
+            let path = thread_paths.get(thread).ok_or("thread socket path missing")?;
+            Ok(format!(
+                "{{\"reply\":\"thread_socket\",\"thread\":\"{}\",\"path\":\"{}\"}}",
+                escape_json(thread),
+                escape_json(path)
+            ))
+        }
         "input_click" => {
             let args: Vec<&str> = rest.split_whitespace().collect();
             if args.len() != 5 {
                 return Err("usage: input_click <thread> <window_id> <x> <y> <wait_ms>".into());
             }
-            let client = ensure_thread(manager, threads, args[0])?;
+            let client = ensure_thread(manager, threads, thread_paths, args[0])?;
             let op_id = client.wire.alloc_id();
             client.run_op(
                 op_id,
@@ -579,7 +596,7 @@ fn handle_command(
             if args.len() != 4 {
                 return Err("usage: input_key <thread> <window_id> <key> <wait_ms>".into());
             }
-            let client = ensure_thread(manager, threads, args[0])?;
+            let client = ensure_thread(manager, threads, thread_paths, args[0])?;
             let op_id = client.wire.alloc_id();
             client.run_op(
                 op_id,
@@ -596,7 +613,7 @@ fn handle_command(
             if args.len() != 4 {
                 return Err("usage: input_text <thread> <window_id> <wait_ms> <text>".into());
             }
-            let client = ensure_thread(manager, threads, args[0])?;
+            let client = ensure_thread(manager, threads, thread_paths, args[0])?;
             let op_id = client.wire.alloc_id();
             client.run_op(
                 op_id,

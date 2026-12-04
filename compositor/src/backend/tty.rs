@@ -1088,6 +1088,20 @@ impl Backend for Tty {
         gpu.renderer.draw_to_image(state, scene).ok()
     }
 
+    fn render_scene_to_target(
+        &mut self,
+        state: &State,
+        scene: &crate::scene::Scene,
+        target: &Target,
+        damage: &[crate::geometry::Rect],
+    ) -> bool {
+        let Some(gpu) = self.gpu.as_mut() else {
+            return false;
+        };
+        gpu.renderer.draw(state, scene, target, damage);
+        true
+    }
+
     fn ready(&mut self, state: &mut State, source: u64) {
         match source {
             SOURCE_SESSION => self.session_events(state),

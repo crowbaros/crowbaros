@@ -120,6 +120,10 @@ pub enum TimerKey {
     AgentInputPace(u64),
     /// The next capture frame on a streaming `ext_image_copy_capture_session_v1` is due.
     CapturePace(u64),
+    /// A parked capture frame after frame 1 waited past the probe grace and promotes its session to a stream.
+    CaptureStreamPromote(u64),
+    /// An open capture stream sat idle with no waiting frame past the idle timeout.
+    CaptureStreamIdle(u64),
     /// Earliest active human step-in hold deadline expired (notifies `crowbar_agent_ops_v1` watchers).
     HumanHoldCheck,
 }
@@ -267,6 +271,18 @@ impl EventLoop {
         }
     }
 
+    /// Whether a timer is still to run out: set, not cancelled, and not yet
+    /// handed out by [`EventLoop::wait`].
+    ///
+    /// A turn takes the timers that ran out before it reads its clients, so
+    /// a client can replace a timer whose turn to run has already come. The
+    /// old timer still runs after that. Its handler tells by asking this of
+    /// the timer it holds now: if that one is still set, the handler is
+    /// running for the timer it replaced.
+    pub fn timer_is_set(&self, id: TimerId) -> bool {
+        self.keys.contains_key(&id)
+    }
+
     /// The timers that have run out, earliest first.
     fn due_timers(&mut self, now: Instant) -> Vec<TimerKey> {
         let mut due = Vec::new();
@@ -389,6 +405,26 @@ mod tests {
             seen.extend(timers);
         }
         assert_eq!(seen, [TimerKey::RetryListener(1), TimerKey::RetryListener(2)]);
+    }
+
+    #[test]
+    fn a_timer_is_set_until_it_runs_out_or_is_cancelled() {
+        let mut event_loop = EventLoop::new().unwrap();
+        let now = Instant::now();
+        let due = event_loop.set_timer(now + Duration::from_millis(5), TimerKey::RetryListener(1));
+        let cancelled = event_loop.set_timer(now + Duration::from_secs(60), TimerKey::RetryListener(2));
+        let later = event_loop.set_timer(now + Duration::from_secs(60), TimerKey::RetryListener(3));
+        assert!(event_loop.timer_is_set(due) && event_loop.timer_is_set(cancelled) && event_loop.timer_is_set(later));
+        event_loop.cancel_timer(cancelled);
+        assert!(!event_loop.timer_is_set(cancelled));
+        let mut seen = Vec::new();
+        while seen.is_empty() {
+            let (_, timers) = event_loop.wait(Some(Duration::from_secs(1))).unwrap();
+            seen.extend(timers);
+        }
+        assert_eq!(seen, [TimerKey::RetryListener(1)]);
+        assert!(!event_loop.timer_is_set(due));
+        assert!(event_loop.timer_is_set(later));
     }
 
     #[test]

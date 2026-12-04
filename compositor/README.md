@@ -349,7 +349,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"...","visual_kind":"window","visual_target":"0x2","visual_scope":"allowance","visual_token":"...","use_kind":"use_window","use_target":"0x2","use_scope":"once","use_token":"..."}` | Atomically grants clipboard, visual (`"window"` / `"display"`), and/or use (`"use_window"` / `"use_display"`) Shares for one `thread` from a single real human press on the Agent's surface (`src/shares.rs`, ADR 0044, ADR 0046) |
 | `{"op":"revoke_share","thread":"t-1","kind":"clipboard","token":"..."}` | Revokes a matching Share/Allowance for a thread (all Shares/Allowances for that thread when `"kind"` is omitted, or only the single matching one-shot `"token"` when `"token"` is given) |
 | `{"op":"bind_share","from":"pending:1","thread":"t-1"}` | Moves a human-verified new-thread pending Share/Allowance onto the thread's real ID once Lever creates it |
-| `{"op":"list_shares"}` | Lists all live thread Allowances held in memory, plus `"turn_uses"` when any turn-scoped (`once`) use shares are active, `"active_uses"` when an Agent thread's pointer currently owns a window, and `"stopped":true` while the global Agent stop is active (`{"reply":"shares","allowances":[{"thread":"t-1","kind":"use_window","target":"0x2"}],"turn_uses":[...],"active_uses":[{"thread":"t-1","window":"0x2"}],"stopped":true}`) |
+| `{"op":"list_shares"}` | Lists all live thread Allowances held in memory, plus `"turn_uses"` when any turn-scoped (`once`) use shares are active, `"active_uses"` when an Agent thread's pointer currently owns a window, `"active_streams"` when any `ext-image-copy-capture-v1` session is actively streaming a shared window or display, and `"stopped":true` while the global Agent stop is active (`{"reply":"shares","allowances":[{"thread":"t-1","kind":"use_window","target":"0x2"}],"turn_uses":[...],"active_uses":[{"thread":"t-1","window":"0x2"}],"active_streams":[{"thread":"t-1","kind":"window","target":"0x2"}],"stopped":true}`) |
 | `{"op":"stop_agent"}` | Halts Agent input across every thread and window at once (aborting in-flight paced input, releasing Agent pointer ownership, and refusing further Agent input with `"code":"stopped"`), while leaving active Shares and Allowances intact (`src/agent_input.rs`, ADR 0046) |
 | `{"op":"resume_agent"}` | Clears the global Agent stop after `stop_agent` or `Super+Escape` so the person's next message continues with preserved Shares and Allowances. Shell-only; never exposed on `crowbar_agent_v1` |
 
@@ -361,7 +361,7 @@ Fulcrum also sends the shell events, at any time, which get no reply:
 | `{"event":"launcher"}` | The person tapped Super alone, for the shell to open or close its launcher |
 | `{"event":"summon","output":"HDMI-A-1","width":2560,"keyboard":false}` | The person pressed Super+Space, the summon gesture. It names the display the pointer is on, with its width on the desktop, in logical units, and says whether the Agent's surface has the keyboard. The shell decides what the gesture does: show the surface, bring the keyboard back to it, or put it away. Not sent while the desktop is locked |
 | `{"event":"locked"}`, `{"event":"unlocked"}` | The desktop locked or unlocked, whoever asked: Super+L and the idle timer lock it too. A connection that asks is sent the event before its reply |
-| `{"event":"shares_changed","allowances":[...],"turn_uses":[...],"active_uses":[...],"stopped":false}` | The set of live thread Allowances, turn-scoped use shares, windows actively in use by the Agent's pointer, or the global Agent stop flag changed (grant, revoke, bind, input op claim, turn end, stop/resume, pinned window close, display removal, YOLO disable, or Agent disconnect) |
+| `{"event":"shares_changed","allowances":[...],"turn_uses":[...],"active_uses":[...],"active_streams":[...],"stopped":false}` | The set of live thread Allowances, turn-scoped use shares, windows actively in use by the Agent's pointer, active capture streams, or the global Agent stop flag changed (grant, revoke, bind, input op claim, stream start/stop, turn end, stop/resume, pinned window close, display removal, YOLO disable, or Agent disconnect) |
 | `{"event":"stop_agent"}` | The person pressed Super+Escape, halting Agent input in Fulcrum across every window and signalling the shell to interrupt active turns in Lever (`stop-all`) without revoking active Shares or Allowances |
 | `{"event":"outputs","outputs":["HDMI-A-1"]}` | The connected display list changed (output added or removed) |
 | `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `crowbar_agent_ops_v1.read_clipboard` or Wayland `ext-image-copy-capture-v1` window/display frame take for a thread, so the shell can highlight the bar mark |
@@ -442,25 +442,40 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   **`ext_foreign_toplevel_image_capture_source_manager_v1`**: create capture
   sources from a `wl_output` or an `ext_foreign_toplevel_handle_v1`.
 - **`ext_image_copy_capture_manager_v1`**: captures shared windows (visible or
-  on a hidden workspace) and shared displays into client-provided `wl_shm`
-  buffers (`ARGB8888` / `XRGB8888`) with frame damage, excluding the Agent's
-  surface, mark overlay, ask cards, capture outlines, and the Agent's pointer.
-  In display captures, Fulcrum also omits the `BACKGROUND` wallpaper layer so
-  the theme's flat canvas colour appears where the wallpaper sits while windows
-  and other layers stay as drawn. After a session's first frame, Fulcrum
-  renders a subsequent `capture` synchronously before dispatching a following
-  `wl_display.sync` whenever the source has damaged and the output pacing
-  interval has elapsed, and parks the frame without replying when nothing has
-  changed. A capture session holds a standing outline and reports itself to the
-  shell's "looking" mark while awaiting its first frame or while a subsequent
-  frame is active or parked; an idle session kept open after its first frame
-  with no waiting frame does not, allowing Lever to keep a session open purely
-  for damage checks without leaving a standing outline on every captured window.
-  Each completed frame draws the brief capture outline when visible, reports
-  `share_take` to the shell, nudges pending frame callbacks on hidden-workspace
-  windows once, and consumes one-shot Shares; unshared or locked captures fail
-  the frame cleanly without closing the client, and capture sessions/frames are
-  held to per-client caps.
+  on a hidden workspace) and shared displays with frame damage, excluding the
+  Agent's surface, mark overlay, ask cards, capture outlines, and the Agent's
+  pointer. Where the GPU renderer runs, Fulcrum advertises `dmabuf_device` and
+  renderable `dmabuf_format` modifiers (`AR24` / `XR24`, excluding
+  `external_only` modifiers) alongside `wl_shm` (`ARGB8888` / `XRGB8888`), and
+  draws directly into the client's imported dma-buf (respecting the union of
+  compositor damage and client `damage_buffer`, with zero CPU readback); SHM
+  buffers continue to work as a fallback. In display captures, Fulcrum also
+  omits the `BACKGROUND` wallpaper layer so the theme's flat canvas colour
+  appears where the wallpaper sits while windows and other layers stay as drawn.
+  After a session's first frame, Fulcrum renders a subsequent `capture`
+  synchronously before dispatching a following `wl_display.sync` whenever the
+  source has damaged and the output pacing interval has elapsed, and parks the
+  frame without replying when nothing has changed. Each completed frame also
+  nudges pending frame callbacks on hidden-workspace windows once and consumes
+  one-shot Shares; unshared or locked captures stop or fail cleanly without
+  closing the client, and capture sessions, frames, and buffers are held to
+  per-client caps (`CLIENT_BUFFERS`, `CLIENT_CAPTURE_SESSIONS`).
+
+  **What makes a session a stream:**
+  - **Starts** when either (a) a frame after frame 1 stays parked waiting for a
+    change past 100 ms, or (b) a second or later frame completes within 2 s of
+    the previous frame (which also includes repeated captures of a changing
+    window under 2 s apart on a reused session).
+  - **While streaming**, Fulcrum keeps a standing outline around the watched
+    window or display and reports it in `active_streams` (for the shell's
+    `Looking` mark) without repeating per-frame `share_take` events.
+  - **Clears** immediately when the session closes or stops (including on Share
+    revocation, window close, or desktop lock), or after 2 s idle with no
+    waiting frame.
+  - **Not a stream:** opening a session alone, taking a single capture, or
+    keeping a session open for synchronous unchanged probes (as Lever does to
+    learn whether a window changed); single captures draw only the brief 1.5 s
+    capture outline and emit `share_take`.
 - **`crowbar_agent_ops_v1`**: drives shared windows and reads clipboards for
   that thread (`src/agent_ops.rs`, `src/agent_input.rs`, ADR 0046, ADR 0047):
   - **Input ops** (`pointer_move`, `pointer_button`, `click`, `drag`, `scroll`,

@@ -92,9 +92,9 @@ pub(crate) struct ControlConnection {
     writing: bool,
     /// The snapshot it was last sent as an event.
     told: Option<String>,
-    /// The active allowances, turn uses, active uses JSON, and global stop flag
-    /// last sent as a `shares_changed` event.
-    told_shares: (String, String, String, bool),
+    /// The active allowances, turn uses, active uses, active capture streams JSON,
+    /// and global stop flag last sent as a `shares_changed` event.
+    told_shares: (String, String, String, String, bool),
     /// What it is sent while its `lock` waits for the displays to show the
     /// session locked, from that `lock`'s reply on, and the timer that ends
     /// the wait (see `lock.rs`).
@@ -208,7 +208,13 @@ impl State {
                     output: Vec::new(),
                     writing: false,
                     told: None,
-                    told_shares: ("[]".to_string(), "[]".to_string(), "[]".to_string(), false),
+                    told_shares: (
+                        "[]".to_string(),
+                        "[]".to_string(),
+                        "[]".to_string(),
+                        "[]".to_string(),
+                        false,
+                    ),
                     held: None,
                 },
             );
@@ -382,6 +388,7 @@ impl State {
             self.shares.allowances_json(),
             self.shares.turn_uses_json(),
             self.agent_input.active_uses_json(),
+            self.active_streams_json(),
             self.agent_input.global_stop,
         );
         let share_ids: Vec<u64> = self
@@ -392,9 +399,9 @@ impl State {
             .map(|(id, _)| *id)
             .collect();
         if !share_ids.is_empty() {
-            let (ref allowances, ref turn_uses, ref active_uses, stopped) = shares_key;
+            let (ref allowances, ref turn_uses, ref active_uses, ref active_streams, stopped) = shares_key;
             let event = format!(
-                r#"{{"event":"shares_changed","allowances":{allowances},"turn_uses":{turn_uses},"active_uses":{active_uses},"stopped":{stopped}}}"#
+                r#"{{"event":"shares_changed","allowances":{allowances},"turn_uses":{turn_uses},"active_uses":{active_uses},"active_streams":{active_streams},"stopped":{stopped}}}"#
             );
             for id in share_ids {
                 self.send_control(id, &event);
