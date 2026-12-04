@@ -13,7 +13,29 @@ use crate::{
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit, div, img, prelude::*, px, rgb, rgba,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, path::Path};
+
+fn drop_target<E: InteractiveElement>(
+    element: E,
+    dir: &Path,
+    pane_idx: usize,
+    p: Palette,
+    cx: &mut Context<FilesApp>,
+) -> E {
+    let dir = dir.to_owned();
+    element
+        .drag_over::<gpui::ExternalPaths>(move |s, _, _, _| s.bg(rgba(p.selection_bg())))
+        .on_drop(cx.listener(move |this, files: &gpui::ExternalPaths, window, cx| {
+            if this.controller.overlay.is_some() || this.controller.prompt.is_some() {
+                return;
+            }
+            this.activate_pane(pane_idx, window, cx);
+            if let Some(job) = this.controller.start_copy_paths(files.paths(), dir.clone()) {
+                this.spawn_mutation(job, cx);
+            }
+            cx.notify();
+        }))
+}
 
 /// List and Columns rows show an icon, never a thumbnail: each row would decode its image whole.
 fn render_entry_icon(entry: &Entry, p: Palette, selected: bool, size_px: f32) -> Div {
@@ -82,12 +104,15 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
         .flex_col()
         .gap(px(1.));
 
+    let cut_paths: HashSet<_> = ctrl
+        .clipboard
+        .iter()
+        .filter(|c| c.op == ClipboardOp::Cut)
+        .map(|c| &c.path)
+        .collect();
     for (row_idx, entry) in pane.entries.iter().enumerate() {
         let selected = is_active_pane && pane.is_selected(row_idx);
-        let is_cut = ctrl
-            .clipboard
-            .as_ref()
-            .is_some_and(|c| c.op == ClipboardOp::Cut && c.path == entry.path);
+        let is_cut = cut_paths.contains(&entry.path);
         let meta_col = if entry.is_dir {
             fs_model::format_item_count(entry.child_count)
         } else {
@@ -100,6 +125,9 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
         list = list.child(
             div()
                 .id(("row", pane_idx * 100_000 + row_idx))
+                .when(entry.is_dir && !pane.location.is_trash(), |d| {
+                    drop_target(d, &entry.path, pane_idx, p, cx)
+                })
                 .h(px(30.))
                 .px(px(10.))
                 .flex()
@@ -220,6 +248,9 @@ fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
         grid = grid.child(
             div()
                 .id(("grid-tile", pane_idx * 100_000 + idx))
+                .when(entry.is_dir && !pane.location.is_trash(), |d| {
+                    drop_target(d, &entry.path, pane_idx, p, cx)
+                })
                 .w(px(GRID_TILE))
                 .h(px(106.))
                 .p(px(8.))
@@ -288,6 +319,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
         let next_in_chain = ancestors.get(col_i + 1).cloned().unwrap_or_else(|| current_dir.clone());
         let mut col = div()
             .id(("anc-col", pane_idx * 100 + col_i))
+            .map(|d| drop_target(d, anc_dir, pane_idx, p, cx))
             .w(px(210.))
             .flex_shrink_0()
             .h_full()
@@ -306,6 +338,9 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
                 col = col.child(
                     div()
                         .id(("anc-row", pane_idx * 1_000_000 + col_i * 10_000 + i))
+                        .when(entry.is_dir && !pane.location.is_trash(), |d| {
+                            drop_target(d, &entry.path, pane_idx, p, cx)
+                        })
                         .h(px(28.))
                         .px(px(8.))
                         .flex()
@@ -389,6 +424,9 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
         active_col = active_col.child(
             div()
                 .id(("col-row", pane_idx * 100_000 + row_idx))
+                .when(entry.is_dir && !pane.location.is_trash(), |d| {
+                    drop_target(d, &entry.path, pane_idx, p, cx)
+                })
                 .h(px(28.))
                 .px(px(8.))
                 .flex()
@@ -436,6 +474,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
     if let Some(sel) = pane.selected_entry().filter(|e| e.is_dir) {
         let mut next_col = div()
             .id(("next-col", pane_idx))
+            .map(|d| drop_target(d, &sel.path, pane_idx, p, cx))
             .w(px(230.))
             .flex_shrink_0()
             .h_full()
@@ -472,6 +511,9 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
                     next_col = next_col.child(
                         div()
                             .id(("next-row", pane_idx * 100_000 + i))
+                            .when(entry.is_dir && !pane.location.is_trash(), |d| {
+                                drop_target(d, &entry.path, pane_idx, p, cx)
+                            })
                             .h(px(28.))
                             .px(px(8.))
                             .flex()
@@ -551,6 +593,9 @@ pub fn render_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Context
                     this.activate_pane(pane_idx, w, cx);
                 })),
         );
+    }
+    if let Location::Directory(dir) = &ctrl.panes[pane_idx].location {
+        wrap = drop_target(wrap, dir, pane_idx, p, cx);
     }
     wrap.child(content)
 }
@@ -637,10 +682,15 @@ pub fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesAp
         Some((err.clone(), p.signal_fg()))
     } else if ctrl.active_operation.is_some() {
         None
-    } else if let Some(clip) = &ctrl.clipboard {
+    } else if let Some(clip) = ctrl.clipboard.first() {
         let verb = if clip.op == ClipboardOp::Copy { "Copied" } else { "Cut" };
         let name = clip.path.file_name().and_then(|n| n.to_str()).unwrap_or("item");
-        Some((format!("{verb} “{name}” · Ctrl+V to paste"), p.muted))
+        let subject = if ctrl.clipboard.len() == 1 {
+            format!("“{name}”")
+        } else {
+            format!("{} items", ctrl.clipboard.len())
+        };
+        Some((format!("{verb} {subject} · Ctrl+V to paste"), p.muted))
     } else {
         ctrl.status.clone().map(|msg| (msg, p.muted))
     };

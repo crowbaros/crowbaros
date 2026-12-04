@@ -1,0 +1,258 @@
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -268,6 +268,16 @@
+     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+     fn read_from_primary(&self) -> Option<ClipboardItem>;
+     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
++    fn start_file_drag(&self, _uris: Vec<u8>) -> bool {
++        false
++    }
++    fn clipboard_revision(&self) -> u64 {
++        0
++    }
++    fn open_clipboard_mime(&self, _mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        None
++    }
++
+
+     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>>;
+     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>>;
+@@ -1534,6 +1544,9 @@
+     String(ClipboardString),
+     /// An image entry
+     Image(Image),
++    /// An encoded representation offered by a Wayland clipboard source.
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    Mime(&'static str, Vec<u8>),
+ }
+
+ impl ClipboardItem {
+@@ -1595,6 +1608,11 @@
+             }
+             _ => None,
+         }
++    }
++
++    /// Offer several representations of the same clipboard selection.
++    pub fn from_entries(entries: Vec<ClipboardEntry>) -> Self {
++        Self { entries }
+     }
+
+     /// Get the item's entries
+--- a/src/platform/linux/platform.rs
++++ b/src/platform/linux/platform.rs
+@@ -70,6 +70,16 @@
+     fn write_to_clipboard(&self, item: ClipboardItem);
+     fn read_from_primary(&self) -> Option<ClipboardItem>;
+     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
++    fn start_file_drag(&self, _uris: Vec<u8>) -> bool {
++        false
++    }
++    fn clipboard_revision(&self) -> u64 {
++        0
++    }
++    fn open_clipboard_mime(&self, _mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        None
++    }
++
+     fn active_window(&self) -> Option<AnyWindowHandle>;
+     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>>;
+     fn run(&self);
+@@ -587,6 +597,18 @@
+
+     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+         self.read_from_clipboard()
++    }
++
++    fn start_file_drag(&self, uris: Vec<u8>) -> bool {
++        LinuxClient::start_file_drag(self, uris)
++    }
++
++    fn clipboard_revision(&self) -> u64 {
++        LinuxClient::clipboard_revision(self)
++    }
++
++    fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        LinuxClient::open_clipboard_mime(self, mime)
+     }
+
+     fn add_recent_document(&self, _path: &Path) {}
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1054,6 +1054,21 @@
+         self.platform.read_from_clipboard()
+     }
+
++    /// Offer a text/uri-list for a native copy drag from the current pointer grab.
++    pub fn start_file_drag(&self, uris: Vec<u8>) -> bool {
++        self.platform.start_file_drag(uris)
++    }
++
++    /// Identifies the current clipboard selection until focus or ownership changes.
++    pub fn clipboard_revision(&self) -> u64 {
++        self.platform.clipboard_revision()
++    }
++
++    /// Open a format as (owned by this process, stream). Read the stream on a worker.
++    pub fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        self.platform.open_clipboard_mime(mime)
++    }
++
+     /// Writes credentials to the platform keychain.
+     pub fn write_credentials(
+         &self,
+--- a/src/platform/linux/wayland/clipboard/data.rs
++++ b/src/platform/linux/wayland/clipboard/data.rs
+@@ -16,6 +16,11 @@
+                     if !types.contains(&mime) {
+                         types.push(mime);
+                     }
++                }
++            }
++            ClipboardEntry::Mime(mime, _) => {
++                if !types.contains(mime) {
++                    types.push(*mime);
+                 }
+             }
+             ClipboardEntry::Image(image) => {
+@@ -49,6 +54,7 @@
+     }
+
+     entries.iter().find_map(|entry| match entry {
++        ClipboardEntry::Mime(mime, bytes) if *mime == mime_type => Some(bytes.clone()),
+         ClipboardEntry::Image(image) if image.format().mime_type() == mime_type => {
+             Some(image.bytes().to_vec())
+         }
+--- a/src/platform/linux/wayland/clipboard.rs
++++ b/src/platform/linux/wayland/clipboard.rs
+@@ -31,6 +31,8 @@
+     // Internal clipboard
+     contents: Option<ClipboardItem>,
+     primary_contents: Option<ClipboardItem>,
++
++    pub(super) revision: u64,
+
+     // External clipboard
+     cached_read: Option<ClipboardItem>,
+@@ -150,6 +152,7 @@
+             contents: None,
+             primary_contents: None,
+
++            revision: 0,
+             cached_read: None,
+             current_offer: None,
+             cached_primary_read: None,
+@@ -158,6 +161,7 @@
+     }
+
+     pub fn set(&mut self, item: ClipboardItem) {
++        self.revision += 1;
+         self.contents = Some(item);
+     }
+
+@@ -166,6 +170,7 @@
+     }
+
+     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
++        self.revision += 1;
+         self.cached_read = None;
+         self.current_offer = data_offer;
+     }
+@@ -202,6 +207,25 @@
+         {
+             self.send_internal(fd, text.as_bytes().to_owned());
+         }
++    }
++
++    pub fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        use std::os::fd::AsFd;
++        use std::os::unix::net::UnixStream;
++
++        let offer = self.current_offer.as_ref()?;
++        if !offer.has_mime_type(mime) {
++            return None;
++        }
++        if offer.has_mime_type(&self.self_mime) {
++            let bytes = data::bytes_for_mime(self.contents.as_ref()?.entries(), mime, &self.self_mime)?;
++            return Some((true, Box::new(std::io::Cursor::new(bytes))));
++        }
++        let (reader, writer) = UnixStream::pair().ok()?;
++        reader.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok()?;
++        offer.inner.receive(mime.to_owned(), writer.as_fd());
++        self.connection.flush().ok()?;
++        Some((false, Box::new(reader)))
+     }
+
+     pub fn read(&mut self) -> Option<ClipboardItem> {
+--- a/src/platform/linux/wayland/client.rs
++++ b/src/platform/linux/wayland/client.rs
+@@ -847,6 +847,32 @@
+         self.0.borrow_mut().clipboard.read_primary()
+     }
+
++    fn start_file_drag(&self, uris: Vec<u8>) -> bool {
++        let state = self.0.borrow();
++        let (Some(manager), Some(device), Some(window)) = (
++            &state.globals.data_device_manager, &state.data_device, &state.mouse_focused_window,
++        ) else {
++            return false;
++        };
++        if state.button_pressed != Some(crate::MouseButton::Left) || uris.is_empty() {
++            return false;
++        }
++        let source = manager.create_data_source(&state.globals.qh, FileDrag(uris.into()));
++        source.offer(FILE_LIST_MIME_TYPE.to_owned());
++        source.set_actions(DndAction::Copy);
++        let serial = state.serial_tracker.get(SerialKind::MousePress);
++        device.start_drag(Some(&source), &window.surface(), None, serial);
++        true
++    }
++
++    fn clipboard_revision(&self) -> u64 {
++        self.0.borrow().clipboard.revision
++    }
++
++    fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        self.0.borrow().clipboard.open_clipboard_mime(mime)
++    }
++
+     fn read_from_clipboard(&self) -> Option<crate::ClipboardItem> {
+         self.0.borrow_mut().clipboard.read()
+     }
+@@ -2061,6 +2087,36 @@
+     }
+ }
+
++// Each source owns its original selection until the target finishes or cancels the drag.
++struct FileDrag(std::sync::Arc<[u8]>);
++
++impl Dispatch<wl_data_source::WlDataSource, FileDrag> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        source: &wl_data_source::WlDataSource,
++        event: wl_data_source::Event,
++        drag: &FileDrag,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        match event {
++            wl_data_source::Event::Send { mime_type, fd } if mime_type == FILE_LIST_MIME_TYPE => {
++                let bytes = drag.0.clone();
++                this.get_client().borrow().common.background_executor.spawn(async move {
++                    use std::io::Write;
++                    // Receivers may supply a nonblocking pipe. This transfer runs off the UI thread.
++                    let mut file = filedescriptor::FileDescriptor::new(fd);
++                    if file.set_non_blocking(false).is_ok() {
++                        let _ = file.write_all(&bytes);
++                    }
++                }).detach();
++            }
++            wl_data_source::Event::Cancelled | wl_data_source::Event::DndFinished => source.destroy(),
++            _ => {}
++        }
++    }
++}
++
+ impl Dispatch<wl_data_source::WlDataSource, ()> for WaylandClientStatePtr {
+     fn event(
+         this: &mut Self,

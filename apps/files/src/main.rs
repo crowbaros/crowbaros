@@ -6,6 +6,7 @@ mod fs_model;
 mod launcher;
 mod state;
 mod theme;
+mod transfer;
 mod views;
 
 use assets::Assets;
@@ -82,7 +83,15 @@ actions!(
     ]
 );
 
+struct PendingFileDrag {
+    origin: gpui::Point<gpui::Pixels>,
+    paths: Vec<PathBuf>,
+    // A plain click on a selected item narrows the selection only if released without dragging.
+    collapse_to: Option<PathBuf>,
+}
+
 pub(crate) struct FilesApp {
+    pending_drag: Option<PendingFileDrag>,
     focus: FocusHandle,
     active_theme: ActiveTheme,
     pub(crate) controller: FilesController,
@@ -143,6 +152,7 @@ impl FilesApp {
         });
 
         let mut app = Self {
+            pending_drag: None,
             focus,
             active_theme,
             controller,
@@ -369,7 +379,12 @@ impl FilesApp {
             move || job.run(),
             |this, result, cx| {
                 let reload = match result {
-                    Ok(result) => this.controller.apply_mutation_result(result),
+                    Ok(result) => {
+                        if result.spent_selection == Some(cx.clipboard_revision()) {
+                            cx.write_to_clipboard(gpui::ClipboardItem::from_entries(Vec::new()));
+                        }
+                        this.controller.apply_mutation_result(result)
+                    }
                     Err(_) => this.controller.recover_mutation_panic(),
                 };
                 if let Some(reload) = reload {
@@ -553,13 +568,66 @@ impl FilesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.controller
-            .select_entry(pane_idx, row_idx, event.modifiers.control, event.modifiers.shift);
+        let pane = &self.controller.panes[pane_idx];
+        let plain = !event.modifiers.control && !event.modifiers.shift;
+        let draggable = event.click_count == 1 && !pane.location.is_trash();
+        let keep_selection = draggable && plain && pane.is_selected(row_idx);
+        if keep_selection {
+            self.controller.activate_pane(pane_idx);
+        } else {
+            self.controller
+                .select_entry(pane_idx, row_idx, event.modifiers.control, event.modifiers.shift);
+        }
         self.sync_selection_caches(cx);
-        if event.click_count >= 2 && !event.modifiers.control && !event.modifiers.shift {
+        if event.click_count >= 2 && plain {
             self.open_entry(entry, window, cx);
         } else {
+            let pane = self.controller.pane();
+            if draggable && pane.is_selected(row_idx) {
+                self.pending_drag = Some(PendingFileDrag {
+                    origin: event.position,
+                    paths: pane
+                        .selected_entries()
+                        .into_iter()
+                        .map(|entry| entry.path.clone())
+                        .collect(),
+                    collapse_to: keep_selection.then_some(entry.path),
+                });
+            }
             self.sync_title(window);
+            cx.notify();
+        }
+    }
+
+    fn drag_selection(&mut self, event: &gpui::MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(gpui::MouseButton::Left) {
+            self.pending_drag = None;
+            return;
+        }
+        if self
+            .pending_drag
+            .as_ref()
+            .is_some_and(|drag| (event.position - drag.origin).magnitude() > 4.0)
+            && let Some(drag) = self.pending_drag.take()
+            && !cx.start_file_drag(transfer::uri_list(&drag.paths))
+        {
+            self.controller.error = Some("Could not start the file drag.".into());
+            cx.notify();
+        }
+    }
+
+    fn release_selection(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.pending_drag.take().and_then(|drag| drag.collapse_to)
+            && let Some(idx) = self
+                .controller
+                .pane()
+                .entries
+                .iter()
+                .position(|entry| entry.path == path)
+        {
+            self.controller
+                .select_entry(self.controller.active_pane, idx, false, false);
+            self.sync_selection_caches(cx);
             cx.notify();
         }
     }
@@ -760,9 +828,32 @@ impl FilesApp {
     }
 
     pub(crate) fn paste_into_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(job) = self.controller.start_paste() {
-            self.spawn_mutation(job, cx);
+        for mime in [transfer::FILES_CUT, transfer::GNOME_FILES, transfer::URI_LIST] {
+            if let Some((owned, reader)) = cx.open_clipboard_mime(mime) {
+                let job = if owned && mime == transfer::FILES_CUT {
+                    // A completed or dismissed local cut is spent even while we still own the selection.
+                    self.controller.start_paste(cx.clipboard_revision())
+                } else {
+                    let kde_marker = if mime == transfer::URI_LIST {
+                        cx.open_clipboard_mime(transfer::KDE_CUT).map(|(_, reader)| reader)
+                    } else {
+                        None
+                    };
+                    let offer = transfer::ClipboardOffer {
+                        mime,
+                        data: reader,
+                        kde_marker,
+                    };
+                    self.controller.start_clipboard_read(offer, cx.clipboard_revision())
+                };
+                if let Some(job) = job {
+                    self.spawn_mutation(job, cx);
+                }
+                cx.notify();
+                return;
+            }
         }
+        self.controller.error = Some("The clipboard contains no files.".into());
         cx.notify();
     }
 
@@ -994,26 +1085,31 @@ impl FilesApp {
         );
     }
 
+    fn publish_clipboard(&self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(transfer::offer(&self.controller.clipboard));
+        cx.notify();
+    }
+
     pub(crate) fn copy_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
         self.controller.copy_entry(entry);
-        cx.notify();
+        self.publish_clipboard(cx);
     }
 
     pub(crate) fn on_copy(&mut self, _: &CopyItem, _: &mut Window, cx: &mut Context<Self>) {
         if self.controller.copy_selected() {
-            cx.notify();
+            self.publish_clipboard(cx);
         }
     }
 
     pub(crate) fn cut_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
         if self.controller.cut_entry(entry) {
-            cx.notify();
+            self.publish_clipboard(cx);
         }
     }
 
     pub(crate) fn on_cut(&mut self, _: &CutItem, _: &mut Window, cx: &mut Context<Self>) {
         if self.controller.cut_selected() {
-            cx.notify();
+            self.publish_clipboard(cx);
         }
     }
 
@@ -1022,13 +1118,7 @@ impl FilesApp {
             return;
         }
         let pane = self.controller.pane();
-        let mut entries: Vec<_> = pane
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| pane.is_selected(*i))
-            .map(|(_, e)| e)
-            .collect();
+        let mut entries = pane.selected_entries();
         if !entries.iter().any(|e| e.path == entry.path) {
             entries = vec![&entry];
         }
@@ -1135,7 +1225,7 @@ impl FilesApp {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| self.controller.home.clone());
             self.navigate_active(Location::Directory(root), None, window, cx);
-        } else if self.controller.clipboard.is_some()
+        } else if !self.controller.clipboard.is_empty()
             || self.controller.status.is_some()
             || self.controller.error.is_some()
         {
@@ -1177,6 +1267,13 @@ impl Render for FilesApp {
                 self.controller.overlay.is_some(),
             ))
             .track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pending_drag = None))
+            .on_mouse_move(cx.listener(Self::drag_selection))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_selection))
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, _| this.pending_drag = None),
+            )
             .on_action(cx.listener(Self::on_move_up))
             .on_action(cx.listener(Self::on_move_down))
             .on_action(cx.listener(Self::on_move_left))

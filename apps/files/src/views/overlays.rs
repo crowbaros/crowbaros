@@ -364,7 +364,7 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Conte
                     },
                 )))
             })
-            .when(ctrl.clipboard.is_some(), |d| {
+            .when(ctrl.pane().location.directory().is_some(), |d| {
                 d.child(
                     row("ctx-paste", "Paste here", "Ctrl+V").on_click(cx.listener(|this, _, _, cx| {
                         this.dismiss_overlay(cx);

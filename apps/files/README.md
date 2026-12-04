@@ -38,6 +38,15 @@ demand.
   setuid and setgid, as `cp` does. Files does not copy pipes, sockets, or devices, and
   never reads them for a preview.
 
+- **Transfers between windows**: Copy or cut the selection in Files and paste it
+  into a folder in another Files window. Files offers the desktop
+  `text/uri-list` and `x-special/gnome-copied-files` formats. Other apps
+  can paste the selection. Files also reads local file URIs from other apps
+  and moves them when their GNOME or KDE clipboard marker says cut.
+  Drag a selected item to copy the selection to another app, a folder, or a
+  directory pane. Copies and moves use a free name when the destination name
+  is occupied.
+
 - **Archives**: Select files and folders with Ctrl-click, Shift-click, or
   Shift+Up/Down. Choose **Compress…** and pick ZIP or Zstandard tar. A single
   item keeps its name with the archive extension appended. Multiple items
