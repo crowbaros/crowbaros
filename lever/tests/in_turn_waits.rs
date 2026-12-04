@@ -1731,7 +1731,7 @@ fn kernel_sends_process_events() -> bool {
     let _ = child.wait();
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
-        let batch = events.read(4096);
+        let batch = events.read();
         if batch
             .events
             .iter()

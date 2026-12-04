@@ -1018,11 +1018,13 @@ impl ProcEvents {
         Ok(())
     }
 
-    /// Reads the events that wait, without blocking, up to `max` messages.
-    pub fn read(&self, max: usize) -> ProcEventBatch {
+    /// Reads every event that waits, without blocking. The socket holds a
+    /// few hundred at most and a read is far quicker than a fork, so this
+    /// ends.
+    pub fn read(&self) -> ProcEventBatch {
         let mut batch = ProcEventBatch::default();
         let mut buf = [0u8; 4096];
-        for _ in 0..max {
+        loop {
             // SAFETY: an all-zero `sockaddr_nl` is valid.
             let mut from: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
             let mut from_len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
@@ -1054,7 +1056,6 @@ impl ProcEvents {
             }
             parse_proc_events(&buf[..got as usize], &mut batch.events);
         }
-        batch
     }
 }
 
