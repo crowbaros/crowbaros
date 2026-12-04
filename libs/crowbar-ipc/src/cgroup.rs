@@ -22,8 +22,21 @@
 //! Both Lever and the root helper share this module so path layout, directory
 //! naming, and `/proc/<pid>/cgroup` parsing stay in lockstep.
 
+use crate::peer;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+
+/// Where a process sits relative to Lever's delegated cgroup v2 subtree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CgroupCaller {
+    /// Inside `<lever_subtree>/threads/<thread_id>` (or a safe nested subgroup).
+    Thread(String),
+    /// Inside Lever's own `<lever_subtree>/lever` leaf (or a safe nested subgroup).
+    Lever,
+    /// Outside Lever's thread and lever groups (the person's own program).
+    Other,
+}
 
 /// Mount point of the Linux cgroup v2 unified hierarchy.
 pub const CGROUP_FS_ROOT: &str = "/sys/fs/cgroup";
@@ -118,16 +131,7 @@ pub fn thread_id_from_proc_cgroup_under(content: &str, lever_subtree: &str) -> O
     thread_id_from_proc_cgroup_bytes_under(content.as_bytes(), lever_subtree)
 }
 
-/// Parses raw bytes from `/proc/<pid>/cgroup` against `lever_subtree`.
-///
-/// Every line must be either the single unified cgroup v2 entry (`0::...`) or a
-/// syntactically valid cgroup v1 entry (`<nonzero-id>:<controllers>:/<path>`).
-/// Non-UTF-8 bytes in unrelated v1 lines are tolerated; non-UTF-8 bytes on the
-/// `0::` line return `None` rather than failing the caller with an I/O error.
-pub fn thread_id_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &str) -> Option<String> {
-    if !is_valid_cgroup_subtree(lever_subtree) {
-        return None;
-    }
+fn extract_v2_cgroup_path(content: &[u8]) -> Option<&str> {
     let body = content.strip_suffix(b"\n").unwrap_or(content);
     if body.is_empty() {
         return None;
@@ -144,8 +148,71 @@ pub fn thread_id_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &st
             return None;
         }
     }
-    let v2_str = std::str::from_utf8(v2_path?).ok()?;
+    std::str::from_utf8(v2_path?).ok()
+}
+
+/// Parses raw bytes from `/proc/<pid>/cgroup` against `lever_subtree`.
+///
+/// Every line must be either the single unified cgroup v2 entry (`0::...`) or a
+/// syntactically valid cgroup v1 entry (`<nonzero-id>:<controllers>:/<path>`).
+/// Non-UTF-8 bytes in unrelated v1 lines are tolerated; non-UTF-8 bytes on the
+/// `0::` line return `None` rather than failing the caller with an I/O error.
+pub fn thread_id_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &str) -> Option<String> {
+    if !is_valid_cgroup_subtree(lever_subtree) {
+        return None;
+    }
+    let v2_str = extract_v2_cgroup_path(content)?;
     thread_id_from_cgroup_path(v2_str, lever_subtree)
+}
+
+/// Classifies a cgroup v2 hierarchy path (the portion after `0::`) under
+/// `lever_subtree` as a Lever thread, Lever's own `lever` leaf, or another
+/// process (the person's own program).
+pub fn caller_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> CgroupCaller {
+    if !is_valid_cgroup_subtree(lever_subtree) || cgroup_path.ends_with(DELETED_SUFFIX) {
+        return CgroupCaller::Other;
+    }
+    if let Some(tid) = thread_id_from_cgroup_path(cgroup_path, lever_subtree) {
+        return CgroupCaller::Thread(tid);
+    }
+    let Some(rest) = cgroup_path
+        .strip_prefix(lever_subtree)
+        .and_then(|s| s.strip_prefix('/'))
+        .and_then(|s| s.strip_prefix(LEVER_LEAF_NAME))
+    else {
+        return CgroupCaller::Other;
+    };
+    if rest.is_empty() {
+        return CgroupCaller::Lever;
+    }
+    if let Some(nested) = rest.strip_prefix('/')
+        && nested.split('/').all(is_safe_nested_segment)
+    {
+        return CgroupCaller::Lever;
+    }
+    CgroupCaller::Other
+}
+
+/// Parses raw bytes from `/proc/<pid>/cgroup` against `lever_subtree` and
+/// classifies the process as a Lever thread, Lever itself, or another process.
+pub fn caller_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &str) -> CgroupCaller {
+    if !is_valid_cgroup_subtree(lever_subtree) {
+        return CgroupCaller::Other;
+    }
+    let Some(v2_str) = extract_v2_cgroup_path(content) else {
+        return CgroupCaller::Other;
+    };
+    caller_from_cgroup_path(v2_str, lever_subtree)
+}
+
+/// Parses `/proc/<pid>/cgroup` text against `lever_subtree`.
+pub fn caller_from_proc_cgroup_under(content: &str, lever_subtree: &str) -> CgroupCaller {
+    caller_from_proc_cgroup_bytes_under(content.as_bytes(), lever_subtree)
+}
+
+/// Parses `/proc/<pid>/cgroup` text against [`DEFAULT_LEVER_CGROUP_PATH`].
+pub fn caller_from_proc_cgroup(content: &str) -> CgroupCaller {
+    caller_from_proc_cgroup_under(content, DEFAULT_LEVER_CGROUP_PATH)
 }
 
 /// Parses a cgroup v2 hierarchy path (the portion after `0::`) under
@@ -206,6 +273,77 @@ pub fn thread_id_for_pid_under(pid: u32, lever_subtree: &str) -> io::Result<Opti
     }
     let content = std::fs::read(format!("/proc/{pid}/cgroup"))?;
     Ok(thread_id_from_proc_cgroup_bytes_under(&content, lever_subtree))
+}
+
+/// Reads `/proc/<pid>/cgroup` and classifies `pid` under `lever_subtree`.
+pub fn caller_for_pid_under(pid: u32, lever_subtree: &str) -> io::Result<CgroupCaller> {
+    if pid == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "pid must be non-zero"));
+    }
+    if !is_valid_cgroup_subtree(lever_subtree) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid lever cgroup subtree path",
+        ));
+    }
+    let content = std::fs::read(format!("/proc/{pid}/cgroup"))?;
+    Ok(caller_from_proc_cgroup_bytes_under(&content, lever_subtree))
+}
+
+/// Parses the `Pid:` line from `/proc/self/fdinfo/<pidfd>`.
+fn parse_fdinfo_pid(content: &str) -> Option<u32> {
+    content.lines().find_map(|line| {
+        let rest = line.strip_prefix("Pid:")?;
+        let trimmed = rest.trim();
+        let pid: i64 = trimmed.parse().ok()?;
+        (pid > 0).then(|| u32::try_from(pid).ok()).flatten()
+    })
+}
+
+/// Reads `/proc/<pid>/cgroup` for the peer of `socket`, using `SO_PEERPIDFD`
+/// when the kernel supports it to ensure `pid` still refers to the exact
+/// connecting process both before and after reading `/proc/<pid>/cgroup`.
+pub fn caller_for_peer_under(socket: &impl AsRawFd, pid: u32, lever_subtree: &str) -> io::Result<CgroupCaller> {
+    if pid == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "pid must be non-zero"));
+    }
+    if !is_valid_cgroup_subtree(lever_subtree) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid lever cgroup subtree path",
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    let pidfd = peer::peer_pidfd(socket)?;
+    #[cfg(not(target_os = "linux"))]
+    let pidfd: Option<std::os::fd::OwnedFd> = {
+        let _ = socket;
+        None
+    };
+
+    if let Some(ref fd) = pidfd {
+        let fdinfo_path = format!("/proc/self/fdinfo/{}", fd.as_raw_fd());
+        let before = std::fs::read_to_string(&fdinfo_path)?;
+        if parse_fdinfo_pid(&before) != Some(pid) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "peer process exited before cgroup lookup",
+            ));
+        }
+        let content = std::fs::read(format!("/proc/{pid}/cgroup"))?;
+        let after = std::fs::read_to_string(&fdinfo_path)?;
+        if parse_fdinfo_pid(&after) != Some(pid) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "peer process exited during cgroup lookup",
+            ));
+        }
+        return Ok(caller_from_proc_cgroup_bytes_under(&content, lever_subtree));
+    }
+
+    let content = std::fs::read(format!("/proc/{pid}/cgroup"))?;
+    Ok(caller_from_proc_cgroup_bytes_under(&content, lever_subtree))
 }
 
 fn is_valid_v1_cgroup_line(line: &[u8]) -> bool {
@@ -520,5 +658,63 @@ mod tests {
 
         // Nonexistent PID surfaces NotFound from /proc/<pid>/cgroup.
         assert_eq!(thread_id_for_pid(u32::MAX).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn caller_classification_distinguishes_thread_lever_and_other() {
+        assert_eq!(
+            caller_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab\n"),
+            CgroupCaller::Thread("t-0123456789ab".to_string())
+        );
+        assert_eq!(
+            caller_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab/worker\n"),
+            CgroupCaller::Thread("t-0123456789ab".to_string())
+        );
+        assert_eq!(
+            caller_from_proc_cgroup("0::/crowbar-lever/lever\n"),
+            CgroupCaller::Lever
+        );
+        assert_eq!(
+            caller_from_proc_cgroup("0::/crowbar-lever/lever/child\n"),
+            CgroupCaller::Lever
+        );
+        // Spoofed/deleted/sibling lever paths map to Other.
+        for other in [
+            "0::/crowbar-lever/lever-evil\n",
+            "0::/crowbar-lever/lever/\n",
+            "0::/crowbar-lever/lever/..\n",
+            "0::/crowbar-lever/lever (deleted)\n",
+            "0::/crowbar-lever/lever/child (deleted)\n",
+            "0::/crowbar-lever\n",
+            "0::/crowbar-lever/threads\n",
+            "0::/user.slice/user-1003.slice\n",
+            "0::/\n",
+            "",
+        ] {
+            assert_eq!(caller_from_proc_cgroup(other), CgroupCaller::Other, "for {other:?}");
+        }
+    }
+
+    #[test]
+    fn caller_for_peer_and_fdinfo_parser_work_on_live_socket() {
+        use std::os::unix::net::UnixStream;
+
+        assert_eq!(parse_fdinfo_pid("pos:\t0\nPid:\t4242\nNSpid:\t4242\n"), Some(4242));
+        assert_eq!(parse_fdinfo_pid("Pid:\t-1\n"), None);
+        assert_eq!(parse_fdinfo_pid("Pid:\t0\n"), None);
+        assert_eq!(parse_fdinfo_pid("pos:\t0\n"), None);
+
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let pid = std::process::id();
+        assert_eq!(
+            caller_for_peer_under(&ours, pid, "/crowbar-lever-unit-test-nonexistent").unwrap(),
+            CgroupCaller::Other
+        );
+        assert_eq!(
+            caller_for_peer_under(&ours, 0, DEFAULT_LEVER_CGROUP_PATH)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }

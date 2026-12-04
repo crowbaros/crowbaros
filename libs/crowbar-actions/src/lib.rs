@@ -10,6 +10,8 @@ pub mod appearance;
 pub mod describe;
 pub mod dispatch;
 pub mod error;
+pub mod root_helper;
+pub mod snapshots;
 pub mod watch;
 
 pub use describe::{ActionDescriptor, ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, describe};

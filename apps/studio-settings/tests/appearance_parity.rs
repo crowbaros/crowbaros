@@ -164,3 +164,20 @@ fn studio_settings_writes_no_appearance_files_with_code_of_its_own() {
         violations.join("\n")
     );
 }
+
+#[test]
+fn studio_settings_lists_snapshots_through_crowbar_actions_not_sudo() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let storage_path = manifest_dir.join("src/storage.rs");
+    let content = fs::read_to_string(&storage_path).expect("read src/storage.rs");
+    let prod = production_source(&content);
+
+    assert!(
+        prod.contains("crowbar_actions::snapshots::list"),
+        "src/storage.rs must list system snapshots through crowbar_actions::snapshots::list (ADR 0049, ADR 0054)"
+    );
+    assert!(
+        !prod.contains("\"-n\""),
+        "src/storage.rs must not invoke `sudo -n` to list snapshots"
+    );
+}

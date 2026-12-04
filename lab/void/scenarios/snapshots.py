@@ -11,7 +11,14 @@ def rollback(session):
     marker = f'/var/lib/{name}'
     files = f'{home}/{name}'
     as_person = f'chpst -u {person}:{person} '
-    list_cmd = as_person + f'sudo -n -- {helper} list'
+    list_cmd = as_person + '/usr/local/bin/crowbar snapshots list --json'
+
+    def wait_root_helper():
+        session.wait('the root helper socket is ready',
+                     lambda: session.guest.ssh('test -S /run/crowbar-root-helper/socket', check=False).returncode == 0,
+                     timeout=30)
+
+    wait_root_helper()
 
     def confirmed(verb, answer):
         # A real controlling terminal, as in Studio Settings' Foot window.
@@ -48,6 +55,7 @@ def rollback(session):
                  lambda: (r := session.guest.ssh('cat /proc/sys/kernel/random/boot_id', check=False,
                                                   timeout=6)).returncode == 0 and r.stdout.strip() != boot,
                  timeout=180)
+    wait_root_helper()
     session.check('the system file is restored from the snapshot',
                   session.run(f'cat {marker}').strip() == 'captured')
     session.check('home edits, additions and deletions survive rollback',

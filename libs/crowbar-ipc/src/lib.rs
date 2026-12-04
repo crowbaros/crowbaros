@@ -8,8 +8,9 @@
 //! - [`line`]: bounded newline-delimited JSON RPC over Unix stream sockets.
 //! - [`notifications`]: the link between the notification service and the
 //!   shell, and the bounds both ends hold its text to.
-//! - [`peer`]: safe `SO_PEERCRED` peer-UID lookup.
+//! - [`peer`]: safe `SO_PEERCRED` and `SO_PEERPIDFD` peer lookups.
 //! - [`protocol`]: strongly typed Lever wire contract and desktop context types.
+//! - [`root_helper`]: typed framed wire protocol for Base's root helper (ADR 0054).
 //!
 //! All `unsafe` code is isolated to kernel socket syscalls in [`peer`] and
 //! non-blocking `connect`/`poll` in [`frames`].
@@ -23,5 +24,6 @@ pub mod notifications;
 #[allow(unsafe_code)]
 pub mod peer;
 pub mod protocol;
+pub mod root_helper;
 
-pub use peer::peer_uid;
+pub use peer::{PeerCred, peer_cred, peer_uid};

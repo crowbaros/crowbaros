@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-description = "Base's desktop helpers: the unlock helper, the launcher, the shell's connection to the compositor, and Ctrl+Alt+Del. Part of Base."
+description = "Base's desktop helpers: the unlock helper, the root helper, snapshots, the launcher, the shell's connection to the compositor, and Ctrl+Alt+Del. Part of Base."
 
 [[bin]]
 name = "crowbar-helpers"

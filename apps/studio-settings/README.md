@@ -41,9 +41,11 @@ are from before Void, and Base does not use them.
 ## Storage & Snapshots
 
 Open **Storage** to see mounted disks, free space, the Btrfs root and its
-read-only system snapshots. Each entry shows its creation time and the
-space Btrfs charges exclusively to it. Btrfs may temporarily have no size
-estimate while it rescans quotas.
+read-only system snapshots. Studio Settings lists snapshots through
+[`crowbar-actions`](../../libs/crowbar-actions/README.md) (`snapshots list`),
+which asks Base's root helper with no password and no `sudo` rule. Each entry
+shows its creation time and the space Btrfs charges exclusively to it. Btrfs
+may temporarily have no size estimate while it rescans quotas.
 
 Enter a unique name and choose **Create snapshot…**, or choose **Restore…**
 beside the snapshot you want. Names start with a letter or digit and can

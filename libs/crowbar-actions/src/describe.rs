@@ -17,26 +17,29 @@ pub const DESCRIPTION_SCHEMA_VERSION: u32 = 1;
 pub enum ActionId {
     AppearanceGet,
     AppearanceSet,
+    SnapshotsList,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 2;
+    pub const COUNT: usize = 3;
 
     /// Every action offered by this crate, in canonical display order.
-    pub const ALL: &'static [Self] = &[Self::AppearanceGet, Self::AppearanceSet];
+    pub const ALL: &'static [Self] = &[Self::AppearanceGet, Self::AppearanceSet, Self::SnapshotsList];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
     pub const fn index(self) -> usize {
         match self {
             Self::AppearanceGet => 0,
             Self::AppearanceSet => 1,
+            Self::SnapshotsList => 2,
         }
     }
 
     pub const fn thing(self) -> &'static str {
         match self {
             Self::AppearanceGet | Self::AppearanceSet => "appearance",
+            Self::SnapshotsList => "snapshots",
         }
     }
 
@@ -44,6 +47,7 @@ impl ActionId {
         match self {
             Self::AppearanceGet => "get",
             Self::AppearanceSet => "set",
+            Self::SnapshotsList => "list",
         }
     }
 
@@ -182,6 +186,54 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             }),
             output_schema: appearance_set_output_schema(),
         },
+        ActionId::SnapshotsList => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "List read-only system snapshots.".to_string(),
+            description: "List read-only Btrfs system snapshots and any rollback staged for the next boot through Base's root helper, with no password and no ask.".to_string(),
+            mutates: false,
+            needs_root: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "snapshots": {
+                        "type": "array",
+                        "description": "Read-only system snapshots, newest first.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": {
+                                    "type": "string",
+                                    "description": "Snapshot label."
+                                },
+                                "created": {
+                                    "type": "string",
+                                    "description": "Btrfs snapshot creation timestamp."
+                                },
+                                "exclusive_bytes": {
+                                    "type": ["integer", "null"],
+                                    "minimum": 0,
+                                    "description": "Bytes charged exclusively to this snapshot, or null while Btrfs quota counters are unavailable."
+                                }
+                            },
+                            "required": ["label", "created", "exclusive_bytes"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "pending": {
+                        "type": ["string", "null"],
+                        "description": "Snapshot label staged for restore on the next boot, or null if none is staged."
+                    }
+                },
+                "required": ["snapshots", "pending"],
+                "additionalProperties": false
+            }),
+        },
     }
 }
 
@@ -242,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn appearance_metadata_flags_read_vs_write_and_no_root() {
+    fn appearance_and_snapshots_metadata_flags_read_vs_write_and_root() {
         let get = descriptor_for(ActionId::AppearanceGet);
         assert!(!get.mutates);
         assert!(!get.needs_root);
@@ -250,5 +302,9 @@ mod tests {
         let set = descriptor_for(ActionId::AppearanceSet);
         assert!(set.mutates);
         assert!(!set.needs_root);
+
+        let list = descriptor_for(ActionId::SnapshotsList);
+        assert!(!list.mutates);
+        assert!(list.needs_root);
     }
 }

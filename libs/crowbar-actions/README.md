@@ -22,10 +22,16 @@ conventions:
    - Appearance actions:
      - `appearance get` (`mutates: false`, `needs_root: false`)
      - `appearance set` (`mutates: true`, `needs_root: false`)
+   - Snapshot actions:
+     - `snapshots list` (`mutates: false`, `needs_root: true`) — lists read-only
+       Btrfs system snapshots and any pending rollback through Base's root
+       helper (`/run/crowbar-root-helper/socket`, or
+       `CROWBAR_ROOT_HELPER_SOCKET` for tests) with no password and no ask.
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
-     (for example `appearance_get`, `appearance_set`; OpenCode prefixes the
-     server name as `crowbar_appearance_get` and `crowbar_appearance_set`).
+     (for example `appearance_get`, `appearance_set`, `snapshots_list`; OpenCode
+     prefixes the server name as `crowbar_appearance_get`,
+     `crowbar_appearance_set`, and `crowbar_snapshots_list`).
 3. **Description format (`crowbar describe`).** `crowbar describe` prints a
    versioned JSON catalog (`schema_version: 1`) to stdout:
 

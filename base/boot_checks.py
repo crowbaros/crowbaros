@@ -91,7 +91,8 @@ def compositor_restarted(out):
 # starts a service that exits again a second later, so one that cannot start
 # shows as running for a moment, over and over.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
-                    "crowbar-unlock", "crowbar-lever", "crowbar-pipewire", "crowbar-monitor-status")
+                    "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
+                    "crowbar-monitor-status")
 # One digit: the guest's own pattern for it, in CHECKS, counts on that.
 STAYED_UP = 3
 # The shell's service starts `crowbar-shell-connect`, which waits for the
@@ -862,7 +863,8 @@ def crowbar_install_refuses_root(out):
 def crowbar_describes_its_actions(out):
     """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
     `crowbar describe` prints a valid schema-1 catalog containing the
-    appearance actions with their types and mutation/root flags."""
+    appearance and snapshot listing actions with their types and
+    mutation/root flags."""
     first, sep, body = out.partition("\n")
     if first.strip() != "path /usr/local/bin/crowbar" or not sep:
         return False
@@ -882,7 +884,8 @@ def crowbar_describes_its_actions(out):
     }
     get_act = by_name.get(("appearance", "get"))
     set_act = by_name.get(("appearance", "set"))
-    if not get_act or not set_act:
+    snap_list = by_name.get(("snapshots", "list"))
+    if not get_act or not set_act or not snap_list:
         return False
     return (
         get_act.get("mutates") is False
@@ -893,7 +896,129 @@ def crowbar_describes_its_actions(out):
         and set_act.get("needs_root") is False
         and isinstance(set_act.get("input_schema"), dict)
         and isinstance(set_act.get("output_schema"), dict)
+        and snap_list.get("mutates") is False
+        and snap_list.get("needs_root") is True
+        and isinstance(snap_list.get("input_schema"), dict)
+        and isinstance(snap_list.get("output_schema"), dict)
     )
+
+
+ROOT_HELPER_SOCKET = "/run/crowbar-root-helper/socket"
+ROOT_HELPER_PROBE = (
+    "rh_probe() { chpst -u \"$2\" python3 -c '\n"
+    "import socket, struct, sys\n"
+    "s = socket.socket(socket.AF_UNIX)\n"
+    f"s.settimeout({PROBE_TIMEOUT})\n"
+    "def recv_exact(n):\n"
+    "    buf = b\"\"\n"
+    "    while len(buf) < n and (more := s.recv(n - len(buf))):\n"
+    "        buf += more\n"
+    "    return buf\n"
+    "def send_frame(data):\n"
+    "    s.sendall(struct.pack(\">I\", len(data)) + data)\n"
+    "try:\n"
+    "    s.connect(sys.argv[1])\n"
+    "    vframe = bytes.fromhex(sys.argv[2])\n"
+    "    s.sendall(vframe)\n"
+    "    vreply = recv_exact(len(vframe))\n"
+    "    if not vreply:\n"
+    "        print(\"refused\")\n"
+    "        sys.exit(0)\n"
+    "    send_frame(sys.argv[3].encode())\n"
+    "    hdr = recv_exact(4)\n"
+    "    if len(hdr) < 4:\n"
+    "        print(\"short\")\n"
+    "        sys.exit(0)\n"
+    "    (length,) = struct.unpack(\">I\", hdr)\n"
+    "    body = recv_exact(length)\n"
+    "    print(\"ok\", vreply.hex(), body.decode())\n"
+    "except (ConnectionResetError, BrokenPipeError):\n"
+    "    print(\"refused\")\n"
+    "except OSError as error:\n"
+    "    print(\"error:\", error.strerror or error)\n"
+    f"' \"$1\" {VERSION_FRAME} \"$3\" 2>&1; }}; "
+)
+ROOT_HELPER_MUTATING_REQ = json.dumps(
+    {
+        "op": "act",
+        "act": {
+            "kind": "action",
+            "thing": "snapshots",
+            "act": "create",
+            "args": {"label": "boot-check-refused"},
+        },
+    },
+    separators=(",", ":"),
+)
+
+
+def root_helper_answers(out):
+    """Whether Base's root helper runs as root under runit, owns its socket
+    directory (`0750`) and socket (`0660`) for root and the person's group,
+    answers the person's account with version-1 status attributed to `person`,
+    refuses root, `crowbar-shell` (both by directory mode and via SO_PEERCRED
+    with the person's group), and another account via SO_PEERCRED, refuses a
+    system-changing request with `permission-denied`, lists system snapshots
+    through `crowbar snapshots list --json` with exit 0, and Base no longer
+    keeps a `NOPASSWD` sudo rule for `crowbar-snapshots list`."""
+    lines = labelled(out)
+    person_gid = only(lines, "person-gid")
+    if not person_gid or not person_gid.isdigit():
+        return False
+    if only(lines, "process-uid") != "0":
+        return False
+    if only(lines, "directory") != f"0 {person_gid} 750":
+        return False
+    if only(lines, "socket") != f"0 {person_gid} 660":
+        return False
+    if not all(
+        only(lines, label) == expected
+        for label, expected in (
+            ("root", "refused"),
+            ("shell", "error: Permission denied"),
+            ("shell-group", "refused"),
+            ("other-group", "refused"),
+        )
+    ):
+        return False
+    person_status = only(lines, "person")
+    if not person_status or not person_status.startswith(f"ok {VERSION_FRAME} "):
+        return False
+    try:
+        status_json = json.loads(person_status.split(" ", 2)[2])
+    except ValueError:
+        return False
+    if status_json != {"reply": "status", "version": 1, "caller": {"kind": "person"}}:
+        return False
+    mutating = only(lines, "mutating")
+    if not mutating or not mutating.startswith(f"ok {VERSION_FRAME} "):
+        return False
+    try:
+        mutating_json = json.loads(mutating.split(" ", 2)[2])
+    except ValueError:
+        return False
+    if (
+        not isinstance(mutating_json, dict)
+        or mutating_json.get("reply") != "error"
+        or mutating_json.get("code") != "permission-denied"
+        or not isinstance(mutating_json.get("message"), str)
+        or not mutating_json["message"]
+    ):
+        return False
+    if only(lines, "list-rc") != "0":
+        return False
+    try:
+        listed = json.loads(only(lines, "list-json") or "")
+    except ValueError:
+        return False
+    if (
+        not isinstance(listed, dict)
+        or not isinstance(listed.get("snapshots"), list)
+        or not (listed.get("pending") is None or isinstance(listed.get("pending"), str))
+    ):
+        return False
+    sudo_rc = only(lines, "sudo-list-rc")
+    return sudo_rc is not None and sudo_rc != "0"
 
 
 CROWBAR_INSTALL_CHECK = (rootfs.HERE / "checks/crowbar_install_check.sh").read_text()
@@ -1140,6 +1265,33 @@ CHECKS = [
     ("crowbar is on PATH and describes its actions",
      "echo \"path $(command -v crowbar)\"; crowbar describe",
      lambda out: crowbar_describes_its_actions(out), "person"),
+    # The root helper (ADR 0054): runs as root, serves only the person's UID,
+    # refuses crowbar-shell, root, and other accounts, refuses system changes,
+    # lists system snapshots through `crowbar snapshots list --json`, and has no
+    # NOPASSWD sudo rule left for `crowbar-snapshots list`.
+    ("the root helper runs as root, answers only the person, lists snapshots with no sudo rule, and refuses system changes",
+     ROOT_HELPER_PROBE + PERSON_IN_GUEST
+     + f"g=$(getent passwd {image.PERSON_UID} | cut -d: -f4); "
+     "gn=$(getent group \"$g\" | cut -d: -f1); "
+     + wait_in_guest(f"s=$(rh_probe {ROOT_HELPER_SOCKET} \"$u\" '{{\"op\":\"status\"}}'); "
+                     f"case \"$s\" in 'ok {VERSION_FRAME} '*) true;; *) false;; esac")
+     + "p=$(sv status /var/service/crowbar-root-helper | sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'); "
+     "echo \"person-gid $g\"; "
+     "echo \"process-uid $(awk '/^Uid:/ {print $2}' \"/proc/$p/status\")\"; "
+     f"stat -c 'directory %u %g %a' {ROOT_HELPER_SOCKET.rsplit('/', 1)[0]}; "
+     f"stat -c 'socket %u %g %a' {ROOT_HELPER_SOCKET}; "
+     "echo \"person $s\"; "
+     f"echo \"root $(rh_probe {ROOT_HELPER_SOCKET} root '{{\"op\":\"status\"}}')\"; "
+     f"echo \"shell $(rh_probe {ROOT_HELPER_SOCKET} crowbar-shell '{{\"op\":\"status\"}}')\"; "
+     f"echo \"shell-group $(rh_probe {ROOT_HELPER_SOCKET} \"crowbar-shell:$gn\" '{{\"op\":\"status\"}}')\"; "
+     f"echo \"other-group $(rh_probe {ROOT_HELPER_SOCKET} \"crowbar-compositor:$gn\" '{{\"op\":\"status\"}}')\"; "
+     f"echo \"mutating $(rh_probe {ROOT_HELPER_SOCKET} \"$u\" {shlex.quote(ROOT_HELPER_MUTATING_REQ)})\"; "
+     "out=$(chpst -u \"$u\" /usr/local/bin/crowbar snapshots list --json 2>&1); rc=$?; "
+     "echo \"list-rc $rc\"; "
+     "echo \"list-json $(printf '%s' \"$out\" | tr '\\n' ' ')\"; "
+     "chpst -u \"$u\" sudo -n -l /usr/local/bin/crowbar-snapshots list >/dev/null 2>&1; "
+     "echo \"sudo-list-rc $?\"",
+     lambda out: root_helper_answers(out)),
     # An AppImage, as a vendor's app comes (ADR 0040): the person runs one
     # through FUSE, with Base's setuid fusermount, and no password.
     ("the person runs an AppImage, its squashfs mounted through FUSE",

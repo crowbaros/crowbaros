@@ -29,18 +29,7 @@ struct MountTable {
     filesystems: Vec<Volume>,
 }
 
-#[derive(Deserialize)]
-pub struct Snapshot {
-    pub label: String,
-    pub created: String,
-    pub exclusive_bytes: Option<u64>,
-}
-
-#[derive(Deserialize)]
-pub struct Inventory {
-    pub snapshots: Vec<Snapshot>,
-    pub pending: Option<String>,
-}
+pub use crowbar_actions::snapshots::SnapshotInventory as Inventory;
 
 pub fn valid_label(name: &str) -> bool {
     (1..=48).contains(&name.len())
@@ -53,14 +42,22 @@ pub fn valid_label(name: &str) -> bool {
 const HELPER: &str = "/usr/local/bin/crowbar-snapshots";
 
 fn inventory() -> Result<Inventory, String> {
-    let out = Command::new("/usr/bin/sudo")
-        .args(["-n", "--", HELPER, "list"])
-        .output()
-        .map_err(|_| "Snapshot inventory is unavailable.")?;
-    if !out.status.success() {
-        return Err("Base could not verify the snapshot store and permanent home. Refresh to try again.".into());
-    }
-    serde_json::from_slice(&out.stdout).map_err(|_| "Base returned an unreadable snapshot inventory.".into())
+    inventory_with(crowbar_actions::snapshots::list)
+}
+
+fn inventory_with(list: impl FnOnce() -> Result<Inventory, crowbar_actions::ActionError>) -> Result<Inventory, String> {
+    list().map_err(|err| match err.kind {
+        crowbar_actions::ErrorKind::Conflict => {
+            "Another snapshot operation is in progress. Refresh to try again.".into()
+        }
+        crowbar_actions::ErrorKind::CorruptState => "Base returned an unreadable snapshot inventory.".into(),
+        crowbar_actions::ErrorKind::PermissionDenied => "Snapshot inventory access was refused.".into(),
+        crowbar_actions::ErrorKind::Unavailable if err.message.contains("permanent home") => {
+            "Base could not verify the snapshot store and permanent home. Refresh to try again.".into()
+        }
+        crowbar_actions::ErrorKind::Unavailable => "Snapshot inventory is unavailable.".into(),
+        _ => "Could not read the snapshot inventory. Refresh to try again.".into(),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -226,6 +223,47 @@ mod tests {
             }
             .snapshot_status()
             .contains("could not be identified")
+        );
+    }
+
+    #[test]
+    fn inventory_uses_action_and_maps_error_kinds_to_clear_messages() {
+        let ok = inventory_with(|| {
+            Ok(Inventory {
+                snapshots: vec![crowbar_actions::snapshots::Snapshot {
+                    label: "before".into(),
+                    created: "2026-12-04 10:00:00 +0000".into(),
+                    exclusive_bytes: Some(512),
+                }],
+                pending: None,
+            })
+        })
+        .unwrap();
+        assert_eq!(ok.snapshots.len(), 1);
+        assert_eq!(ok.snapshots[0].label, "before");
+
+        assert_eq!(
+            inventory_with(|| Err(crowbar_actions::ActionError::unavailable("socket missing"))).unwrap_err(),
+            "Snapshot inventory is unavailable."
+        );
+        assert_eq!(
+            inventory_with(|| Err(crowbar_actions::ActionError::unavailable(
+                "Cannot verify the permanent home and the empty system mountpoint"
+            )))
+            .unwrap_err(),
+            "Base could not verify the snapshot store and permanent home. Refresh to try again."
+        );
+        assert_eq!(
+            inventory_with(|| Err(crowbar_actions::ActionError::corrupt_state("bad json"))).unwrap_err(),
+            "Base returned an unreadable snapshot inventory."
+        );
+        assert_eq!(
+            inventory_with(|| Err(crowbar_actions::ActionError::conflict("busy"))).unwrap_err(),
+            "Another snapshot operation is in progress. Refresh to try again."
+        );
+        assert_eq!(
+            inventory_with(|| Err(crowbar_actions::ActionError::permission_denied("refused"))).unwrap_err(),
+            "Snapshot inventory access was refused."
         );
     }
 }

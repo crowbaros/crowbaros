@@ -3,8 +3,9 @@
 
 use crowbar_actions::appearance::{AppearancePaths, Theme, Wallpaper};
 use crowbar_actions::describe::{ActionId, describe};
-use crowbar_actions::dispatch::{format_human, run_json};
+use crowbar_actions::dispatch::{format_human, run_json_with};
 use crowbar_actions::error::ActionError;
+use crowbar_actions::root_helper;
 use serde_json::{Map, Value, json};
 use std::io::{self, Read};
 use std::process::ExitCode;
@@ -36,6 +37,10 @@ fn action_help(id: ActionId) -> String {
              \x20                            [--studio <true|false>] \\\n\
              \x20                            [--reduced-motion <true|false>] \\\n\
              \x20                            [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SnapshotsList => format!(
+            "Usage: crowbar snapshots list [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
     }
@@ -211,8 +216,15 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         parse_action_flags(id, &rest).map_err(|e| (e, json_requested))?
     };
 
-    let paths = AppearancePaths::for_user().map_err(|e| (e, json_requested))?;
-    let (id, output) = run_json(thing, act, args_value, &paths).map_err(|e| (e, json_requested))?;
+    let paths = match id {
+        ActionId::AppearanceGet | ActionId::AppearanceSet => {
+            Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?)
+        }
+        ActionId::SnapshotsList => None,
+    };
+    let socket = root_helper::default_socket_path();
+    let (id, output) =
+        run_json_with(thing, act, args_value, paths.as_ref(), &socket).map_err(|e| (e, json_requested))?;
     if json_requested {
         let encoded = serde_json::to_string_pretty(&output)
             .map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
@@ -228,6 +240,14 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
                     "Unexpected argument '{unexpected}' for appearance get."
+                )));
+            }
+            Ok(json!({}))
+        }
+        ActionId::SnapshotsList => {
+            if let Some(unexpected) = flags.first() {
+                return Err(ActionError::invalid_input(format!(
+                    "Unexpected argument '{unexpected}' for snapshots list."
                 )));
             }
             Ok(json!({}))

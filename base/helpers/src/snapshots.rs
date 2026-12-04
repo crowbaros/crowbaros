@@ -154,7 +154,7 @@ fn selected(store: &Path) -> Result<Option<String>> {
     Ok(Some(selection.into()))
 }
 
-fn inventory(store: &Path, pending: Option<&str>) -> Result<()> {
+fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<serde_json::Value> {
     let sizes = exclusive_sizes(store)?;
     let mut snapshots = Vec::new();
     for entry in fs::read_dir(store.join("snapshots"))? {
@@ -173,10 +173,38 @@ fn inventory(store: &Path, pending: Option<&str>) -> Result<()> {
         });
     }
     snapshots.sort_by(|a, b| b.created.cmp(&a.created).then(a.label.cmp(&b.label)));
-    println!(
-        "{}",
-        serde_json::json!({"snapshots": snapshots,"pending":pending.map(root_label).transpose()?})
-    );
+    Ok(serde_json::json!({
+        "snapshots": snapshots,
+        "pending": pending.map(root_label).transpose()?,
+    }))
+}
+
+/// Read-only system snapshot inventory for the root helper (`snapshots list`),
+/// verifying the permanent home and Base's private Btrfs store without writing
+/// anything or asking a terminal.
+///
+/// Uses a shared flock so concurrent readers (such as Studio Settings and a
+/// thread calling `crowbar snapshots list`) do not conflict with one another,
+/// while still conflicting with exclusive `create`/`rollback` operations.
+pub fn list_inventory() -> std::result::Result<serde_json::Value, (crowbar_ipc::root_helper::RootErrorCode, String)> {
+    use crowbar_ipc::root_helper::RootErrorCode;
+
+    let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
+    let lock = File::open(&store).map_err(|e| (RootErrorCode::IoError, e.to_string()))?;
+    lock.try_lock_shared().map_err(|_| {
+        (
+            RootErrorCode::Conflict,
+            "Another snapshot operation is in progress".into(),
+        )
+    })?;
+    let boot = selected(&store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
+    let pending = boot.as_deref().filter(|s| *s != running);
+    collect_inventory(&store, pending).map_err(|e| (RootErrorCode::IoError, e.to_string()))
+}
+
+fn inventory(store: &Path, pending: Option<&str>) -> Result<()> {
+    let out = collect_inventory(store, pending)?;
+    println!("{out}");
     Ok(())
 }
 
@@ -273,8 +301,13 @@ fn run(args: &[String]) -> Result<()> {
     }
     let (store, running) = layout()?;
     let lock = File::open(&store)?;
-    lock.try_lock()
-        .map_err(|_| "Another snapshot operation is in progress")?;
+    if op == "list" {
+        lock.try_lock_shared()
+            .map_err(|_| "Another snapshot operation is in progress")?;
+    } else {
+        lock.try_lock()
+            .map_err(|_| "Another snapshot operation is in progress")?;
+    }
     let boot = selected(&store)?;
     let pending = boot.as_deref().filter(|s| *s != running);
     if op == "list" {
@@ -344,5 +377,23 @@ mod tests {
         let data = "Name: base\n  Creation time: 2026-12-01 12:00:00 +0000\n Subvolume ID: 270\n";
         assert_eq!(metadata(data).unwrap(), (270, "2026-12-01 12:00:00 +0000".into()));
         assert!(metadata("Subvolume ID: 5").is_err());
+    }
+
+    #[test]
+    fn shared_listing_locks_run_concurrently_and_conflict_with_exclusive_writes() {
+        let dir = crate::sys::tests::TempDir::new();
+        let reader_a = File::open(&dir.0).unwrap();
+        let reader_b = File::open(&dir.0).unwrap();
+        let writer = File::open(&dir.0).unwrap();
+
+        reader_a.try_lock_shared().unwrap();
+        reader_b.try_lock_shared().unwrap();
+        assert!(writer.try_lock().is_err());
+
+        drop(reader_a);
+        drop(reader_b);
+        writer.try_lock().unwrap();
+        let blocked_reader = File::open(&dir.0).unwrap();
+        assert!(blocked_reader.try_lock_shared().is_err());
     }
 }
