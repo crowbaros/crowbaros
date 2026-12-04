@@ -1106,6 +1106,7 @@ impl AgentController {
         );
 
         let prev_mark = self.state.mark;
+        let prev_shows_stop = self.state.mark_shows_stop();
         let was_sign_in_launched = self.state.sign_in_launched;
         let changed = self.state.apply(event, self.drawer_up);
         let sign_in_finished =
@@ -1117,6 +1118,7 @@ impl AgentController {
 
         let next_mark = self.state.mark;
         let mark_changed = next_mark != prev_mark;
+        let stop_changed = self.state.mark_shows_stop() != prev_shows_stop;
         if mark_changed {
             effects.push(AgentEffect::LogMarkChange {
                 prev: prev_mark,
@@ -1124,7 +1126,7 @@ impl AgentController {
             });
         }
         effects.push(AgentEffect::SyncMarkOverlay);
-        if mark_changed {
+        if mark_changed || stop_changed {
             effects.push(AgentEffect::NotifyMarkOverlay);
         }
 
@@ -1288,7 +1290,7 @@ impl AgentController {
             }
         }
 
-        if mark_changed {
+        if mark_changed || stop_changed {
             effects.push(AgentEffect::RefreshWindows);
         } else if (changed || notify_drawer) && self.drawer_up {
             effects.push(AgentEffect::NotifyDrawer);
