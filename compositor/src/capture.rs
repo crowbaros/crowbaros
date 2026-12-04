@@ -835,6 +835,17 @@ impl State {
             }
         };
 
+        if from_pending {
+            let still_pending = self
+                .captures
+                .sessions
+                .get(&session_id)
+                .is_some_and(|s| s.pending_frame == Some((frame_object, buffer_id)));
+            if !still_pending {
+                return;
+            }
+        }
+
         let Some((thread_socket, source, paint_cursors, last_size, stopped, has_captured_first, last_capture_at)) =
             self.captures.sessions.get(&session_id).map(|s| {
                 (
@@ -1059,9 +1070,10 @@ impl State {
             client.send(frame_object, ext_image_copy_capture_frame_v1::Event::Ready);
         }
 
-        // Reconcile immediately in case a one-shot capture share was just consumed.
+        // Reconcile topology immediately in case a one-shot capture share was
+        // just consumed. Avoid re-entering parked-frame dispatch recursively.
         self.captures.force_reconcile = true;
-        self.reconcile_capture_state();
+        self.reconcile_capture_topology();
     }
 
     fn send_session_constraints(&mut self, client_id: ClientId, object: u32, width: u32, height: u32) {
@@ -1157,7 +1169,7 @@ impl State {
             o.number.hash(&mut h);
             o.name.hash(&mut h);
             o.size.hash(&mut h);
-            o.scale.hash(&mut h);
+            o.scale_120.hash(&mut h);
             o.position.hash(&mut h);
         }
         self.windows.len().hash(&mut h);
@@ -1214,7 +1226,34 @@ impl State {
     /// `ext_foreign_toplevel_handle_v1`, and `ext_image_copy_capture_session_v1`
     /// with current windows, outputs, shares, and lock state, and advances any
     /// parked paced capture frames whose sources changed.
+    ///
+    /// Topology reconciliation is skipped on ticks where the capture
+    /// fingerprint has not changed. Parked-frame checks run only for sessions
+    /// that currently have a parked frame and no active refresh-pace timer.
     pub(crate) fn reconcile_capture_state(&mut self) {
+        self.reconcile_capture_topology();
+
+        // Advance any parked paced frames whose source committed new pixels.
+        // Skip sessions already waiting on their refresh-interval pace timer
+        // (`capture_pace_timer` will wake them when due).
+        let pending_sessions: Vec<(CaptureSessionId, ClientId, u32, BufferId)> = self
+            .captures
+            .sessions
+            .iter()
+            .filter_map(|(&sid, s)| {
+                if s.stopped || s.pace_timer.is_some() {
+                    return None;
+                }
+                let (frame_object, buffer_id) = s.pending_frame?;
+                Some((sid, s.client, frame_object, buffer_id))
+            })
+            .collect();
+        for (session_id, client_id, frame_object, buffer_id) in pending_sessions {
+            self.execute_capture_frame(client_id, frame_object, session_id, buffer_id, true);
+        }
+    }
+
+    fn reconcile_capture_topology(&mut self) {
         if self.captures.toplevel_lists.is_empty()
             && self.captures.toplevel_handles.is_empty()
             && self.captures.sessions.is_empty()
@@ -1290,20 +1329,6 @@ impl State {
                     Some(_) => {}
                 }
             }
-        }
-
-        // Advance any parked paced frames whose source committed new pixels.
-        let pending_sessions: Vec<(CaptureSessionId, ClientId, u32, BufferId)> = self
-            .captures
-            .sessions
-            .iter()
-            .filter_map(|(&sid, s)| {
-                let (frame_object, buffer_id) = s.pending_frame?;
-                Some((sid, s.client, frame_object, buffer_id))
-            })
-            .collect();
-        for (session_id, client_id, frame_object, buffer_id) in pending_sessions {
-            self.execute_capture_frame(client_id, frame_object, session_id, buffer_id, true);
         }
     }
 

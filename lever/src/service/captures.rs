@@ -177,6 +177,21 @@ impl CaptureCoordinator {
         }
     }
 
+    /// Cancels pending off-loop capture jobs for a person-requested Stop on
+    /// `thread_id`: cancels captures for `requested_turn` (or all turns if
+    /// `None`) AND any pre-send `SendAttach` captures (`turn == None`) so
+    /// nothing runs after the person said stop.
+    pub(super) fn cancel_for_stop(&mut self, thread_id: &str, requested_turn: Option<u64>, reason: &str) {
+        for job in self.pending.values_mut() {
+            if job.cancelled_reason.is_none()
+                && job.thread_id() == thread_id
+                && requested_turn.is_none_or(|t| job.turn().is_none() || job.turn() == Some(t))
+            {
+                job.cancelled_reason = Some(reason.to_string());
+            }
+        }
+    }
+
     pub(super) fn pending_thread_ids(&self) -> Vec<String> {
         self.pending
             .values()

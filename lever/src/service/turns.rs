@@ -1201,7 +1201,7 @@ impl Service {
             true,
         );
         self.captures
-            .cancel_for_turn(thread_id, requested_turn, "This turn was stopped.");
+            .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
 
         // Stop drops what waits on the thread, behind the turn it stops or
         // the ones before it, and what the harness has yet to say it took:

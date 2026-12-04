@@ -824,3 +824,203 @@ fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_dest
     client.raw.send(buf, wl_buffer::Request::Destroy).unwrap();
     client.raw.send(pool, wl_shm_pool::Request::Destroy).unwrap();
 }
+
+#[test]
+fn two_concurrent_parked_sessions_each_receive_exactly_one_ready_without_reentrancy() {
+    use fulcrum_wire::protocol::ext_image_copy_capture_v1::ext_image_copy_capture_session_v1;
+
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let mut app = compositor.app();
+    let win = app
+        .open_toplevel("DualPark", "org.crowbaros.DualPark", (160, 120), 0xff22_4488)
+        .unwrap();
+    app.roundtrip().unwrap();
+
+    let mut lever = compositor.lever_wayland();
+    let sock = lever.create_thread_socket("t-dual-park").unwrap();
+    let _drawer = open_drawer(&compositor, &mut control);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = window_ids(&snap).into_iter().next().expect("window id");
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-dual-park","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    let mut client = ThreadWayland::connect(&sock.path).unwrap();
+
+    // Open two concurrent capture sessions on the same shared window and take
+    // frame 1 on each so frame 2 on both sessions parks for pacing.
+    let mut sess1 = client.open_window_session(&win_id).unwrap();
+    let _f1 = client.take_frame(&mut sess1).expect("sess1 frame 1");
+
+    let mut sess2 = client.open_window_session(&win_id).unwrap();
+    let _f2 = client.take_frame(&mut sess2).expect("sess2 frame 1");
+
+    let mut queue_frame = |sess_id: u32, width: u32, height: u32| -> (u32, u32, u32) {
+        let stride = width * 4;
+        let byte_len = (stride * height) as usize;
+        let file = memfd_create("cap-dual", MemfdFlags::CLOEXEC).unwrap();
+        ftruncate(&file, byte_len as u64).unwrap();
+        let pool = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                client.shm_id,
+                wl_shm::Request::CreatePool {
+                    id: NewId(pool),
+                    fd: file,
+                    size: byte_len as i32,
+                },
+            )
+            .unwrap();
+        let buf = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                pool,
+                wl_shm_pool::Request::CreateBuffer {
+                    id: NewId(buf),
+                    offset: 0,
+                    width: width as i32,
+                    height: height as i32,
+                    stride: stride as i32,
+                    format: wl_shm::format::ARGB8888,
+                },
+            )
+            .unwrap();
+        let frame = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                sess_id,
+                ext_image_copy_capture_session_v1::Request::CreateFrame { frame: NewId(frame) },
+            )
+            .unwrap();
+        client
+            .raw
+            .send(
+                frame,
+                ext_image_copy_capture_frame_v1::Request::AttachBuffer { buffer: ObjectId(buf) },
+            )
+            .unwrap();
+        client
+            .raw
+            .send(frame, ext_image_copy_capture_frame_v1::Request::Capture)
+            .unwrap();
+        (frame, buf, pool)
+    };
+
+    let (frame_a, buf_a, pool_a) = queue_frame(sess1.session_id, sess1.width, sess1.height);
+    let (frame_b, buf_b, pool_b) = queue_frame(sess2.session_id, sess2.width, sess2.height);
+    client.roundtrip().unwrap();
+
+    // Commit a new colour: both parked frames must complete once.
+    let commit_colour = |app: &mut crowbar_probe::Client, colour: u32| {
+        let b = app.shm_buffer((160, 120), colour).unwrap();
+        app.request(
+            win.surface,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(b.buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+        app.request(
+            win.surface,
+            wl_surface::Request::DamageBuffer {
+                x: 0,
+                y: 0,
+                width: 160,
+                height: 120,
+            },
+        )
+        .unwrap();
+        app.request(win.surface, wl_surface::Request::Commit).unwrap();
+        app.roundtrip().unwrap();
+        b
+    };
+
+    let _c1 = commit_colour(&mut app, 0xff33_aa55);
+
+    let mut ready_a = 0usize;
+    let mut ready_b = 0usize;
+    let mut failed_any = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && (ready_a == 0 || ready_b == 0) {
+        if let Some(msg) = client.raw.next_event(Duration::from_millis(100)).unwrap()
+            && (msg.header.object == frame_a || msg.header.object == frame_b)
+        {
+            let mut reader = fulcrum_wire::ArgReader::new(&msg.body, client.raw.fds());
+            if let Ok(ev) = ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut reader) {
+                match ev {
+                    ext_image_copy_capture_frame_v1::Event::Ready => {
+                        if msg.header.object == frame_a {
+                            ready_a += 1;
+                        } else {
+                            ready_b += 1;
+                        }
+                    }
+                    ext_image_copy_capture_frame_v1::Event::Failed { .. } => {
+                        failed_any += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert_eq!(ready_a, 1, "frame A must receive Ready once");
+    assert_eq!(ready_b, 1, "frame B must receive Ready once");
+    assert_eq!(failed_any, 0, "neither frame may fail");
+
+    // Deliberately keep frame_a and frame_b alive and commit another change
+    // plus revoke the share: neither completed frame may receive a second
+    // Ready or a post-Ready Failed event.
+    let _c2 = commit_colour(&mut app, 0xffcc_6622);
+    let _ = agent.ask(r#"{"op":"revoke_thread_shares","thread":"t-dual-park"}"#);
+    client.roundtrip().unwrap();
+    while let Some(msg) = client.raw.next_event(Duration::from_millis(80)).unwrap() {
+        if msg.header.object == frame_a || msg.header.object == frame_b {
+            let mut reader = fulcrum_wire::ArgReader::new(&msg.body, client.raw.fds());
+            if let Ok(ev) = ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut reader) {
+                match ev {
+                    ext_image_copy_capture_frame_v1::Event::Ready => {
+                        if msg.header.object == frame_a {
+                            ready_a += 1;
+                        } else {
+                            ready_b += 1;
+                        }
+                    }
+                    ext_image_copy_capture_frame_v1::Event::Failed { .. } => {
+                        failed_any += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert_eq!(ready_a, 1, "frame A must NOT receive a second Ready after completion");
+    assert_eq!(ready_b, 1, "frame B must NOT receive a second Ready after completion");
+    assert_eq!(failed_any, 0, "completed frames must NOT receive Failed after Ready");
+
+    client
+        .raw
+        .send(frame_a, ext_image_copy_capture_frame_v1::Request::Destroy)
+        .unwrap();
+    client
+        .raw
+        .send(frame_b, ext_image_copy_capture_frame_v1::Request::Destroy)
+        .unwrap();
+    client.raw.send(buf_a, wl_buffer::Request::Destroy).unwrap();
+    client.raw.send(pool_a, wl_shm_pool::Request::Destroy).unwrap();
+    client.raw.send(buf_b, wl_buffer::Request::Destroy).unwrap();
+    client.raw.send(pool_b, wl_shm_pool::Request::Destroy).unwrap();
+}

@@ -462,9 +462,12 @@ impl FulcrumWaylandManager {
             if let Ok(crowbar_thread_socket_v1::Event::Closed) =
                 crowbar_thread_socket_v1::Event::decode(msg.header.opcode, &mut reader)
             {
+                let before = conn.threads.len();
                 conn.threads.retain(|_, s| s.object_id != obj);
-                conn.ephemeral.remove(&obj);
-                Self::destroy_dead_socket_object(conn, obj);
+                let removed = conn.threads.len() < before || conn.ephemeral.remove(&obj).is_some();
+                if removed {
+                    Self::destroy_dead_socket_object(conn, obj);
+                }
             }
         }
         Ok(())
@@ -492,6 +495,9 @@ impl FulcrumWaylandManager {
                 .next_event(deadline)
                 .map_err(|e| SocketCreateError::Transport(format!("Failed waiting for thread Wayland socket: {e}")))?
             else {
+                // Clean up the server-side object/listener in case Fulcrum finishes
+                // creating the socket after our deadline, preventing slot leaks.
+                Self::destroy_dead_socket_object(conn, obj_id);
                 return Err(SocketCreateError::Refused(
                     "Timed out waiting for Fulcrum to create thread Wayland socket".to_string(),
                 ));
@@ -522,9 +528,12 @@ impl FulcrumWaylandManager {
                 crowbar_thread_socket_v1::Event::decode(msg.header.opcode, &mut reader)
             {
                 let closed_id = msg.header.object;
+                let before = conn.threads.len();
                 conn.threads.retain(|_, s| s.object_id != closed_id);
-                conn.ephemeral.remove(&closed_id);
-                Self::destroy_dead_socket_object(conn, closed_id);
+                let removed = conn.threads.len() < before || conn.ephemeral.remove(&closed_id).is_some();
+                if removed {
+                    Self::destroy_dead_socket_object(conn, closed_id);
+                }
             }
         }
     }
@@ -2060,16 +2069,21 @@ mod tests {
         let mgr_path = dir.join("mgr");
         let t1_path = dir.join("t1");
         let t3_path = dir.join("t3");
+        let t_slow_path = dir.join("t-slow");
         std::fs::write(&t1_path, b"").unwrap();
         std::fs::write(&t3_path, b"").unwrap();
+        std::fs::write(&t_slow_path, b"").unwrap();
         let mgr_listener = std::os::unix::net::UnixListener::bind(&mgr_path).unwrap();
 
         let connects = Arc::new(AtomicUsize::new(0));
         let destroyed_refused = Arc::new(AtomicUsize::new(0));
+        let destroyed_timed_out = Arc::new(AtomicUsize::new(0));
         let connects_bg = Arc::clone(&connects);
         let destroyed_bg = Arc::clone(&destroyed_refused);
+        let destroyed_timeout_bg = Arc::clone(&destroyed_timed_out);
         let t1_str = t1_path.to_string_lossy().into_owned();
         let t3_str = t3_path.to_string_lossy().into_owned();
+        let t_slow_str = t_slow_path.to_string_lossy().into_owned();
 
         let server = std::thread::spawn(move || {
             let (stream, _) = mgr_listener.accept().unwrap();
@@ -2078,6 +2092,7 @@ mod tests {
             let mut mgr_id = 0u32;
             let mut reg_id = 0u32;
             let mut refused_obj_id = 0u32;
+            let mut timed_out_obj_id = 0u32;
             while let Some(msg) = next_msg(&mut conn) {
                 let mut reader = ArgReader::new(&msg.body, conn.fds());
                 let obj = msg.header.object;
@@ -2127,6 +2142,18 @@ mod tests {
                                     },
                                 );
                             }
+                            "t-slow" => {
+                                timed_out_obj_id = id.0;
+                                // Reply past Lever's short deadline to exercise the timeout cleanup path.
+                                std::thread::sleep(Duration::from_millis(120));
+                                send_msg(
+                                    &mut conn,
+                                    id.0,
+                                    crowbar_thread_socket_v1::Event::Ready {
+                                        path: t_slow_str.clone(),
+                                    },
+                                );
+                            }
                             "t-3" => send_msg(
                                 &mut conn,
                                 id.0,
@@ -2140,6 +2167,11 @@ mod tests {
                         crowbar_thread_socket_v1::Request::decode(msg.header.opcode, &mut reader)
                 {
                     destroyed_bg.fetch_add(1, Ordering::SeqCst);
+                } else if obj == timed_out_obj_id
+                    && let Ok(crowbar_thread_socket_v1::Request::Destroy) =
+                        crowbar_thread_socket_v1::Request::decode(msg.header.opcode, &mut reader)
+                {
+                    destroyed_timeout_bg.fetch_add(1, Ordering::SeqCst);
                 }
             }
         });
@@ -2152,6 +2184,9 @@ mod tests {
 
         let refused = mgr.ensure_thread_socket("t-2-over-limit", Duration::from_secs(2));
         assert!(refused.is_err(), "t-2 must fail with refusal");
+
+        let timed_out = mgr.ensure_thread_socket("t-slow", Duration::from_millis(40));
+        assert!(timed_out.is_err(), "t-slow must fail with timeout");
 
         assert_eq!(
             mgr.ensure_thread_socket("t-1", Duration::from_secs(2)).unwrap(),
@@ -2167,12 +2202,17 @@ mod tests {
         assert_eq!(
             connects.load(Ordering::SeqCst),
             1,
-            "refusal must NOT drop and reconnect the manager connection"
+            "refusal or timeout must NOT drop and reconnect the manager connection"
         );
         assert_eq!(
             destroyed_refused.load(Ordering::SeqCst),
             1,
             "Lever must destroy refused crowbar_thread_socket_v1 object"
+        );
+        assert_eq!(
+            destroyed_timed_out.load(Ordering::SeqCst),
+            1,
+            "Lever must destroy timed-out crowbar_thread_socket_v1 object to avoid leaking slots"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
