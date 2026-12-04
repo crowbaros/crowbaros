@@ -23,6 +23,7 @@ dependencies = [
 name = "crowbar-probe"
 version = "0.2.0"
 dependencies = [
+ "fulcrum-sys",
  "fulcrum-wire",
  "rustix",
 ]

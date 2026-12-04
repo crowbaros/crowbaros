@@ -641,6 +641,8 @@ def format_driver_cmd(payload):
     op = payload["op"]
     if op == "snapshot":
         return "snapshot"
+    if op == "thread_socket":
+        return f"thread_socket {payload['thread']}"
     if op == "input_click":
         return f"input_click {payload['thread']} {payload['id']} {payload['x']} {payload['y']} {payload['wait_ms']}"
     if op == "input_key":
@@ -926,8 +928,174 @@ def run_agent_input_checks(ev, qmp):
                  resume_reply.get("reply") == "ok" and resumed_key_reply.get("reply") == "input_done"
                  and "key 36 pressed" in shared_after_resume,
                  json.dumps({"resume": resume_reply, "key": resumed_key_reply}))
+
+        run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared_addr, person_addr)
     finally:
         vm.ssh("pkill -f '[c]rowbar-probe' || true", check=False)
+
+
+def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared_addr, person_addr):
+    """Exercise ext-image-copy-capture-v1 streaming on a thread's socket:
+    standing outline and active_streams in Dark and Light, zero frames on a
+    quiet source, and sustained dmabuf/SHM display stream rate (ADR 0047)."""
+    vm = ev.vm
+    ev.log()
+    ev.log("== capture streams on a thread socket, standing outline, and stream rate (ADR 0047)")
+
+    # Revoke use_window so the window's baseline capture has no standing use outline.
+    ask_shell_control({
+        "op": "revoke_share",
+        "thread": "t-check",
+        "kind": "use_window",
+        "target": shared_addr,
+    })
+
+    # Grant human-verified window and display read allowances for t-check.
+    ev.run(f"({AS_SHELL} crowbar-probe agent-surface >/tmp/agent-surface.out 2>&1 &); true")
+    wait_for(ev, "shell agent surface",
+             lambda: "agent surface mapped" in vm.ssh("cat /tmp/agent-surface.out 2>/dev/null", check=False).stdout)
+    ask_shell_control({"op": "focus_agent"})
+    time.sleep(0.2)
+    qmp.key("x", True)
+    qmp.key("x", False)
+    time.sleep(0.2)
+    grant_win = ask_shell_control({
+        "op": "grant_share",
+        "thread": "t-check",
+        "kind": "window",
+        "target": shared_addr,
+        "scope": "allowance",
+    })
+    qmp.key("x", True)
+    qmp.key("x", False)
+    time.sleep(0.2)
+    grant_disp = ask_shell_control({
+        "op": "grant_share",
+        "thread": "t-check",
+        "kind": "display",
+        "target": "Virtual-1",
+        "scope": "allowance",
+    })
+    ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
+    time.sleep(0.2)
+    ev.check("shell grants window and display allowances for streaming capture",
+             grant_win.get("reply") == "ok" and grant_disp.get("reply") == "ok",
+             json.dumps({"window": grant_win, "display": grant_disp}))
+
+    sock_reply = ask_agent_driver({"op": "thread_socket", "thread": "t-check"})
+    thread_sock = sock_reply.get("path", "")
+    ev.check("Agent driver obtains t-check's thread Wayland socket",
+             sock_reply.get("reply") == "thread_socket" and thread_sock.startswith(f"{AGENT_THREADS_DIR}/"),
+             json.dumps(sock_reply))
+    if not thread_sock:
+        return
+
+    # Keep focus on person-window so agent-shared's standing watched outline is unmistakable.
+    ask_shell_control({"op": "focus_window", "id": person_addr})
+    time.sleep(0.2)
+
+    themes = [
+        (
+            "dark",
+            {"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"},
+            "5-watched-dark-before.png",
+            "6-watched-dark-after.png",
+        ),
+        (
+            "light",
+            {"op": "set_theme", "focused": "#086a78", "unfocused": "#b2c2cc", "background": "#f4f7f9"},
+            "7-watched-light-before.png",
+            "8-watched-light-after.png",
+        ),
+    ]
+    for label, theme_op, before_name, after_name in themes:
+        ask_shell_control(theme_op)
+        time.sleep(0.25)
+        qmp.screendump(vm.work / f"compositor-{ev.stamp}-{before_name}", 0)
+
+        out_path = f"/tmp/stream-{label}.out"
+        err_path = f"/tmp/stream-{label}.err"
+        ev.run(f"rm -f {out_path} {err_path}; ({AS_APP} WAYLAND_DISPLAY={shlex.quote(thread_sock)} "
+               f"crowbar-probe stream-watch {shlex.quote(shared_addr)} --hold-ms 2500 "
+               f">{out_path} 2>{err_path} &); true")
+        watching = wait_for(
+            ev,
+            f"stream-watch parked ({label})",
+            lambda ep=err_path: "watching" in vm.ssh(f"cat {ep} 2>/dev/null", check=False).stdout,
+            timeout=10,
+        )
+        # Wait past Fulcrum's 100 ms stream-promotion grace so the standing outline and active_streams appear.
+        time.sleep(0.35)
+        shares_during = ask_shell_control({"op": "list_shares"})
+        active_during = any(
+            s.get("thread") == "t-check" and s.get("kind") == "window" and s.get("target") == shared_addr
+            for s in shares_during.get("active_streams", [])
+        )
+        qmp.screendump(vm.work / f"compositor-{ev.stamp}-{after_name}", 0)
+
+        watch_json = wait_for(
+            ev,
+            f"stream-watch finish ({label})",
+            lambda op=out_path: vm.ssh(f"cat {op} 2>/dev/null", check=False).stdout.strip(),
+            timeout=15,
+        )
+        time.sleep(0.25)
+        shares_after = ask_shell_control({"op": "list_shares"})
+        active_after = bool(shares_after.get("active_streams", []))
+        ev.check(
+            f"watched window holds active stream and clears on close ({label} theme)",
+            bool(watching) and active_during and bool(watch_json) and not active_after,
+            json.dumps({
+                "during": shares_during.get("active_streams"),
+                "after": shares_after.get("active_streams"),
+                "watch": watch_json,
+            }),
+        )
+
+    # Restore Dark theme after Light capture.
+    ask_shell_control({"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"})
+
+    # Quiet source produces zero extra frames while parked.
+    quiet_out = ev.run(
+        f"{AS_APP} WAYLAND_DISPLAY={shlex.quote(thread_sock)} "
+        f"crowbar-probe stream-watch {shlex.quote(shared_addr)} --quiet-ms 500"
+    )
+    quiet = json.loads(quiet_out.strip().splitlines()[-1])
+    ev.check(
+        "an idle watched window produces zero frames while quiet",
+        quiet.get("quiet_frames") == 0,
+        json.dumps(quiet),
+    )
+
+    # Sustained display stream rate over Virtual-1 while a window animates at frame cadence.
+    ev.run("ls -la /dev/dri || true", check=False)
+    ev.run(f"rm -f /tmp/stream-anim.out; ({AS_CLIENT} crowbar-probe animate stream-anim >/tmp/stream-anim.out 2>&1 &); true")
+    anim_up = wait_for(
+        ev,
+        "animating probe window",
+        lambda: "animate mapped" in vm.ssh("cat /tmp/stream-anim.out 2>/dev/null", check=False).stdout,
+        timeout=10,
+    )
+    rate_out = ev.run(
+        f"{AS_APP} WAYLAND_DISPLAY={shlex.quote(thread_sock)} "
+        f"crowbar-probe stream-watch Virtual-1 --seconds 2.0 --mode auto"
+    )
+    rate = json.loads(rate_out.strip().splitlines()[-1])
+    ev.log(
+        f"    display stream rate in graphical guest: {rate.get('fps', 0):.2f} fps "
+        f"({rate.get('frames')} frames in {rate.get('elapsed_ms')} ms, "
+        f"{rate.get('width')}x{rate.get('height')}, mode={rate.get('mode')}, "
+        f"dmabuf_offered={rate.get('dmabuf_offered')})"
+    )
+    ev.check(
+        "display stream delivers paced frames with damage on Virtual-1",
+        bool(anim_up)
+        and rate.get("dmabuf_offered") is True
+        and int(rate.get("frames", 0)) > 0
+        and rate.get("damage_frames") == rate.get("frames"),
+        json.dumps(rate),
+    )
+    ev.run("pkill -f '[c]rowbar-probe animate' || true", check=False)
 
 
 if __name__ == "__main__":
