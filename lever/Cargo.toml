@@ -26,6 +26,7 @@ path = "src/bin/stub_harness.rs"
 agent-client-protocol-schema = { version = "=1.22.0", default-features = false }
 crowbar-ipc = { path = "../libs/crowbar-ipc" }
 fulcrum-wire = { path = "../compositor/wire" }
+jpeg-encoder = "0.7"
 libc = "0.2"
 png = "0.18"
 rusqlite = { version = "0.40", features = ["bundled"] }

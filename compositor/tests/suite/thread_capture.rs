@@ -1089,3 +1089,474 @@ fn open_capture_stream_keeps_standing_outline_and_paint_cursors_draws_person_cur
         "PAINT_CURSORS must composite the person's cursor into a window capture"
     );
 }
+
+#[test]
+fn display_capture_replaces_wallpaper_with_flat_canvas_colour_and_keeps_windows_and_top_layers() {
+    use fulcrum_wire::protocol::{
+        ext_image_copy_capture_v1::ext_image_copy_capture_session_v1,
+        wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+            anchor::{BOTTOM, LEFT, RIGHT, TOP},
+            keyboard_interactivity::NONE,
+        },
+    };
+
+    const BACKGROUND_LAYER: u32 = 0;
+    const TOP_LAYER: u32 = 2;
+    const WALLPAPER_COLOUR: u32 = 0xffdd_3399;
+    const BAR_COLOUR: u32 = 0xff22_4466;
+    const WINDOW_COLOUR: u32 = 0xff33_cc55;
+
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+
+    // Shell mounts a full-output BACKGROUND wallpaper layer and a TOP bar layer.
+    let wallpaper = shell
+        .open_layer(
+            LayerRequest {
+                layer: BACKGROUND_LAYER,
+                namespace: "crowbaros-wallpaper",
+                size: (0, 0),
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                exclusive_zone: -1,
+                keyboard: NONE,
+            },
+            WALLPAPER_COLOUR,
+        )
+        .unwrap();
+    let _bar = shell
+        .open_layer(
+            LayerRequest {
+                layer: TOP_LAYER,
+                namespace: "crowbaros-bar",
+                size: (0, 32),
+                anchor: TOP | LEFT | RIGHT,
+                exclusive_zone: 32,
+                keyboard: NONE,
+            },
+            BAR_COLOUR,
+        )
+        .unwrap();
+    let _drawer = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: AGENT_NAMESPACE,
+                size: (200, 200),
+                anchor: TOP | RIGHT,
+                exclusive_zone: 0,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_1018,
+        )
+        .unwrap();
+    assert_eq!(ask_reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    shell.roundtrip().unwrap();
+
+    // Open an app window on the display.
+    let mut app = compositor.app();
+    let win = app
+        .open_toplevel("FlatWallApp", "com.crowbaros.Editor", (200, 140), WINDOW_COLOUR)
+        .unwrap();
+    app.roundtrip().unwrap();
+
+    // Confirm the live output shows the wallpaper at an uncovered bottom-right pixel.
+    let live = compositor.screen(0);
+    let wall_x = live.width - 10;
+    let wall_y = live.height - 10;
+    assert_eq!(
+        live.pixel(wall_x, wall_y),
+        Some(WALLPAPER_COLOUR),
+        "live display must render the shell's wallpaper layer"
+    );
+
+    // Grant display allowance and capture the display on a thread socket.
+    let disp_name = compositor.with(|s| s.outputs()[0].name.clone());
+    let mut lever = compositor.lever_wayland();
+    assert_eq!(ask_reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    shell.roundtrip().unwrap();
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-flat-wall","kind":"display","scope":"allowance","target":"{disp_name}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let sock = lever.create_thread_socket("t-flat-wall").unwrap();
+    let mut client = ThreadWayland::connect(&sock.path).unwrap();
+    let mut session = client.open_display_session(&disp_name).expect("open display session");
+    let frame = client.take_frame(&mut session).expect("display capture frame");
+
+    // Wallpaper region is drawn with Fulcrum's flat canvas colour, never the wallpaper pixels.
+    let expected_bg = [
+        ((crowbar_compositor::BACKGROUND >> 16) & 0xff) as u8,
+        ((crowbar_compositor::BACKGROUND >> 8) & 0xff) as u8,
+        (crowbar_compositor::BACKGROUND & 0xff) as u8,
+        0xff,
+    ];
+    assert_eq!(
+        frame.pixel_rgba(wall_x as u32, wall_y as u32),
+        expected_bg,
+        "display capture must replace the wallpaper with the flat canvas colour"
+    );
+
+    // Top bar layer and app window remain visible in the capture.
+    assert_eq!(
+        frame.pixel_rgba(20, 10),
+        [0x22, 0x44, 0x66, 0xff],
+        "display capture must keep the TOP bar layer"
+    );
+    let mut saw_window_pixel = false;
+    for y in 0..frame.height {
+        for x in 0..frame.width {
+            if frame.pixel_rgba(x, y) == [0x33, 0xcc, 0x55, 0xff] {
+                saw_window_pixel = true;
+                break;
+            }
+        }
+        if saw_window_pixel {
+            break;
+        }
+    }
+    assert!(saw_window_pixel, "display capture must keep the app window pixels");
+
+    // Updating the wallpaper surface must NOT trigger damage on an open display capture session.
+    let buf2 = shell.shm_buffer((live.width, live.height), 0xffaa_bb11).unwrap();
+    shell
+        .request(
+            wallpaper.surface,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(buf2.buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+    shell
+        .request(
+            wallpaper.surface,
+            wl_surface::Request::DamageBuffer {
+                x: 0,
+                y: 0,
+                width: live.width,
+                height: live.height,
+            },
+        )
+        .unwrap();
+    shell.request(wallpaper.surface, wl_surface::Request::Commit).unwrap();
+    shell.roundtrip().unwrap();
+
+    // Queue a second frame on the same session: because only the excluded wallpaper changed,
+    // Fulcrum's damage tracker sees no change and keeps the frame parked.
+    let stride = session.width * 4;
+    let byte_len = (stride * session.height) as usize;
+    let file = memfd_create("cap-wall-noop", MemfdFlags::CLOEXEC).unwrap();
+    ftruncate(&file, byte_len as u64).unwrap();
+    let pool = client.raw.alloc_id();
+    client
+        .raw
+        .send(
+            client.shm_id,
+            wl_shm::Request::CreatePool {
+                id: NewId(pool),
+                fd: file,
+                size: byte_len as i32,
+            },
+        )
+        .unwrap();
+    let buf = client.raw.alloc_id();
+    client
+        .raw
+        .send(
+            pool,
+            wl_shm_pool::Request::CreateBuffer {
+                id: NewId(buf),
+                offset: 0,
+                width: session.width as i32,
+                height: session.height as i32,
+                stride: stride as i32,
+                format: wl_shm::format::ARGB8888,
+            },
+        )
+        .unwrap();
+    let frame2 = client.raw.alloc_id();
+    client
+        .raw
+        .send(
+            session.session_id,
+            ext_image_copy_capture_session_v1::Request::CreateFrame { frame: NewId(frame2) },
+        )
+        .unwrap();
+    client
+        .raw
+        .send(
+            frame2,
+            ext_image_copy_capture_frame_v1::Request::AttachBuffer { buffer: ObjectId(buf) },
+        )
+        .unwrap();
+    client
+        .raw
+        .send(frame2, ext_image_copy_capture_frame_v1::Request::Capture)
+        .unwrap();
+    client.roundtrip().unwrap();
+    assert!(
+        client.raw.next_event(Duration::from_millis(60)).unwrap().is_none(),
+        "changing only the excluded wallpaper must not damage an open display capture session"
+    );
+
+    // Now commit a real change to the app window: the parked frame must wake and deliver `Ready`.
+    let updated_win_buf = app.shm_buffer((200, 140), 0xff22_ee88).unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::Attach {
+            buffer: Some(ObjectId(updated_win_buf.buffer)),
+            x: 0,
+            y: 0,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::DamageBuffer {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 140,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+
+    let mut frame2_ready = false;
+    let wait_deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while !frame2_ready && std::time::Instant::now() < wait_deadline {
+        if let Some(msg) = client.raw.next_event(Duration::from_millis(50)).unwrap()
+            && msg.header.object == frame2
+        {
+            let mut r = fulcrum_wire::ArgReader::new(&msg.body, client.raw.fds());
+            if let Ok(ext_image_copy_capture_frame_v1::Event::Ready) =
+                ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)
+            {
+                frame2_ready = true;
+            }
+        }
+    }
+    assert!(
+        frame2_ready,
+        "a real window change must release the parked display capture frame"
+    );
+
+    client
+        .raw
+        .send(frame2, ext_image_copy_capture_frame_v1::Request::Destroy)
+        .unwrap();
+    client.raw.send(buf, wl_buffer::Request::Destroy).unwrap();
+    client.raw.send(pool, wl_shm_pool::Request::Destroy).unwrap();
+    client.close_session(&session).unwrap();
+}
+
+#[test]
+fn capture_sync_contract_and_idle_session_standing_outline() {
+    use crate::common::capture::OpenCaptureSession;
+    use fulcrum_wire::{
+        ArgReader,
+        protocol::{
+            ext_image_copy_capture_v1::ext_image_copy_capture_session_v1,
+            wayland::{wl_callback, wl_display},
+        },
+    };
+
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    let win = app
+        .open_toplevel("SyncContract", "org.crowbaros.SyncContract", (180, 120), 0xff33_6699)
+        .unwrap();
+    app.roundtrip().unwrap();
+
+    let mut lever = compositor.lever_wayland();
+    let sock = lever.create_thread_socket("t-sync-contract").unwrap();
+    let _drawer = open_drawer(&compositor, &mut control);
+    let win_id = window_ids(&mut lever).into_iter().next().expect("window id");
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-sync-contract","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    let mut client = ThreadWayland::connect(&sock.path).unwrap();
+    let mut sess = client.open_window_session(&win_id).unwrap();
+    // 1. Frame 1 delivers immediately, and once its frame object is destroyed,
+    //    the idle session no longer holds a standing stream outline (#538).
+    let _frame1 = client.take_frame(&mut sess).expect("first frame");
+    client.roundtrip().unwrap();
+    assert!(
+        !compositor.with(|s| s.has_open_capture_stream()),
+        "an idle session left open after Frame 1 with no active frame must not hold a standing outline"
+    );
+
+    // Wait past Fulcrum's pacing interval so any real change renders immediately.
+    std::thread::sleep(Duration::from_millis(30));
+
+    let submit_probe = |client: &mut ThreadWayland, sess: &OpenCaptureSession| -> (u32, u32, u32, u32) {
+        let stride = sess.width * 4;
+        let byte_len = (stride * sess.height) as usize;
+        let file = memfd_create("cap-sync-probe", MemfdFlags::CLOEXEC).unwrap();
+        ftruncate(&file, byte_len as u64).unwrap();
+        let pool = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                client.shm_id,
+                wl_shm::Request::CreatePool {
+                    id: NewId(pool),
+                    fd: file,
+                    size: byte_len as i32,
+                },
+            )
+            .unwrap();
+        let buf = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                pool,
+                wl_shm_pool::Request::CreateBuffer {
+                    id: NewId(buf),
+                    offset: 0,
+                    width: sess.width as i32,
+                    height: sess.height as i32,
+                    stride: stride as i32,
+                    format: wl_shm::format::ARGB8888,
+                },
+            )
+            .unwrap();
+        let frame = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                sess.session_id,
+                ext_image_copy_capture_session_v1::Request::CreateFrame { frame: NewId(frame) },
+            )
+            .unwrap();
+        client
+            .raw
+            .send(
+                frame,
+                ext_image_copy_capture_frame_v1::Request::AttachBuffer { buffer: ObjectId(buf) },
+            )
+            .unwrap();
+        client
+            .raw
+            .send(frame, ext_image_copy_capture_frame_v1::Request::Capture)
+            .unwrap();
+        let sync = client.raw.alloc_id();
+        client
+            .raw
+            .send(1, wl_display::Request::Sync { callback: NewId(sync) })
+            .unwrap();
+        (pool, buf, frame, sync)
+    };
+
+    // 2. With no damage: `wl_display.sync` Done arrives BEFORE any `Ready`, and
+    //    while the frame is parked the standing stream outline is active until destroyed.
+    let (pool2, buf2, frame2, sync2) = submit_probe(&mut client, &sess);
+    loop {
+        let msg = client
+            .raw
+            .next_event(Duration::from_secs(1))
+            .unwrap()
+            .expect("sync event");
+        if msg.header.object == sync2 {
+            let mut r = ArgReader::new(&msg.body, client.raw.fds());
+            let _ = wl_callback::Event::decode(msg.header.opcode, &mut r);
+            break;
+        }
+        if msg.header.object == frame2 {
+            panic!("unchanged probe must not receive frame events before sync.Done");
+        }
+    }
+    assert!(
+        compositor.with(|s| s.has_open_capture_stream()),
+        "a parked frame waiting for changes must hold the standing stream outline"
+    );
+    client
+        .raw
+        .send(frame2, ext_image_copy_capture_frame_v1::Request::Destroy)
+        .unwrap();
+    client.raw.send(buf2, wl_buffer::Request::Destroy).unwrap();
+    client.raw.send(pool2, wl_shm_pool::Request::Destroy).unwrap();
+    client.roundtrip().unwrap();
+    assert!(
+        !compositor.with(|s| s.has_open_capture_stream()),
+        "destroying the parked frame must clear the standing stream outline"
+    );
+
+    // 3. After a real window commit + pacing interval: `Ready` arrives strictly BEFORE `sync.Done`.
+    let new_buf = app.shm_buffer((180, 120), 0xffaa_5522).unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::Attach {
+            buffer: Some(ObjectId(new_buf.buffer)),
+            x: 0,
+            y: 0,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::DamageBuffer {
+            x: 0,
+            y: 0,
+            width: 180,
+            height: 120,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+
+    let (pool3, buf3, frame3, sync3) = submit_probe(&mut client, &sess);
+    let mut saw_ready_before_sync = false;
+    loop {
+        let msg = client
+            .raw
+            .next_event(Duration::from_secs(1))
+            .unwrap()
+            .expect("frame or sync event");
+        if msg.header.object == frame3 {
+            let mut r = ArgReader::new(&msg.body, client.raw.fds());
+            if let Ok(ext_image_copy_capture_frame_v1::Event::Ready) =
+                ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)
+            {
+                saw_ready_before_sync = true;
+            }
+        } else if msg.header.object == sync3 {
+            let mut r = ArgReader::new(&msg.body, client.raw.fds());
+            let _ = wl_callback::Event::decode(msg.header.opcode, &mut r);
+            break;
+        }
+    }
+    assert!(
+        saw_ready_before_sync,
+        "changed capture past the pacing interval must deliver Ready before trailing wl_display.sync Done"
+    );
+
+    client
+        .raw
+        .send(frame3, ext_image_copy_capture_frame_v1::Request::Destroy)
+        .unwrap();
+    client.raw.send(buf3, wl_buffer::Request::Destroy).unwrap();
+    client.raw.send(pool3, wl_shm_pool::Request::Destroy).unwrap();
+    client.close_session(&sess).unwrap();
+}

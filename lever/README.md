@@ -374,18 +374,30 @@ ACP today:
   `desktop_context()`, which returns Fulcrum's full enriched snapshot
   (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
   displays, `pointer_display`, and `locked`); Fulcrum-gated `read_clipboard(source?)`,
-  `read_selection(source?)` (default `source: "person"` reads the person's shared clipboard/primary selection; `source: "agent"` reads this thread's own isolated Agent clipboard/primary selection copied inside a shared window without requiring a Clipboard Share, falling back to a new thread's pending share alias until the shell binds it), `capture_window(id)`, `capture_display(name)`, `capture(id)`,
+  `read_selection(source?)` (default `source: "person"` reads the person's shared clipboard/primary selection; `source: "agent"` reads this thread's own isolated Agent clipboard/primary selection copied inside a shared window without requiring a Clipboard Share, falling back to a new thread's pending share alias until the shell binds it), `capture_window(id, fresh?)`, `capture_display(name, fresh?)`, `capture(id, fresh?)`,
   `zoom(id, x, y, width, height)` (native-resolution cropped window capture), and
   `read_terminal(id, scope?)` (`scope`: `"visible"` default or `"scrollback"`), which
   read the clipboard (text capped at 64 KiB or `image/png` as an MCP `image`
-  content block), primary selection, a window/display PNG capture taken over
+  content block), primary selection, a window/display capture taken over
   the thread's Wayland socket via `ext-image-copy-capture-v1`,
   `ext-image-capture-source-v1`, and `ext-foreign-toplevel-list-v1` using
   `fulcrum-wire` on a dedicated capture worker thread off Lever's poll loop
   (ADR 0047: cropping `zoom` at native resolution, scaling to at most 1920px on
-  the longest edge, encoding PNG in Lever, and excluding the Agent's surface,
-  mark overlay, ask cards, capture outline, and Agent's pointer, returned as an
-  MCP `image` content block alongside a brief metadata text block), or a shared
+  the longest edge, excluding the Agent's surface, mark overlay, ask cards,
+  capture outline, Agent's pointer, and—in display captures—the wallpaper in
+  favour of the flat canvas colour; encoding lossless PNG with no alpha channel
+  when every pixel is opaque, trying balanced adaptive PNG compression before
+  switching to lossy JPEG (`image/jpeg`, quality 80) only when a capture still
+  exceeds the 512 KiB lossless budget; and keeping per-target capture sessions
+  open so Fulcrum's damage lets Lever reply with a plain unchanged statement
+  and no image when nothing changed since that thread's last capture, unless
+  `fresh: true` is passed to force a new image and reset the baseline. Lever
+  drops a thread's cached capture baselines whenever its harness session
+  resets, a turn stops or fails, a capture is cancelled, a share-attached send
+  queues behind a working turn or fails, or a queued share-attached message is
+  unqueued or dropped. Captured
+  images are returned as an MCP `image` content block with their MIME type
+  alongside a brief metadata text block), or a shared
   `foot` terminal window as exact plain
   UTF-8 text (capped at 64 KiB — head for `visible`, most recent tail for
   `scrollback` — wrapped in escaped `<shared-terminal>` untrusted fences;
@@ -408,8 +420,8 @@ ACP today:
   refusing while locked). Every input tool requires a
   hexadecimal window ID (`0x...` from `desktop_context`, rejecting display names
   with a clear error) and supports optional `wait_ms` + inline `capture: true`
-  to wait for paced input and the window's redraw before returning a fresh
-  capture. Input coordinates are given in
+  to wait for paced input and the window's redraw before returning a capture
+  (or a plain unchanged notice if nothing changed since the last capture). Input coordinates are given in
   pixels of that window's latest capture and mapped by Lever into Fulcrum's
   window-local logical coordinates; every input act (including exact typed text)
   is recorded in the thread's SQLite history and broadcast as an `act` event,
@@ -478,18 +490,22 @@ ACP today:
   first. Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
   fetched once from Fulcrum on send — including when a message is queued or
   steered, so one-shot shares stay bound to send time — wrapping UTF-8 text in
-  escaped untrusted fences and delivering validated PNGs (streamed raw over a
-  pipe descriptor from Fulcrum and bounded, downscaled, and re-encoded by Lever
-  to at most 1920px on the longest edge) as native ACP `ContentBlock::Image`
+  escaped untrusted fences and delivering validated PNGs (for clipboard images,
+  streamed raw over a pipe descriptor from Fulcrum and bounded, downscaled, and
+  re-encoded by Lever to at most 1920px on the longest edge) and captured window
+  or display images (scaled by Lever to at most 1920px on the longest edge;
+  lossless PNG up to the 512 KiB budget with unused alpha stripped, or lossy
+  JPEG at quality 80 above 512 KiB) as native ACP `ContentBlock::Image`
   when the harness advertises `prompt_capabilities.image`, or as a `0600`
-  volatile PNG under `$XDG_RUNTIME_DIR/crowbar-lever/captures/` (swept on
+  volatile image under `$XDG_RUNTIME_DIR/crowbar-lever/captures/` (swept on
   startup, 15-minute TTL expiry, thread archive/delete, and Lever shutdown)
   and never repeated automatically on later turns. Raw clipboard, primary
-  selection, terminal text, and PNG capture bytes are never persisted to Lever's own SQLite database —
+  selection, terminal text, and image capture bytes (PNG or JPEG) are never persisted to Lever's own SQLite database —
   turns, steers, and share tool acts store only
   lightweight `ShareAudit` metadata (`kind`, `target`, `title`, `app_id`,
   `width`, `height`, `scale`, `mime`, `bytes`, `truncated`,
-  `timestamp`) (individual harnesses may still retain their own session
+  `timestamp`, with `mime` naming `image/png`, `image/jpeg`, or `unchanged` and
+  `bytes` recording the exact payload size) (individual harnesses may still retain their own session
   transcripts). Ambient desktop context on messages sent from the
   Agent's surface is tracked per active harness session `(thread_id, harness_session_id)`
   in memory: Turn 1 (and the first turn after a session reset, project handoff,

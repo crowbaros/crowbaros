@@ -953,7 +953,11 @@ impl State {
             let due = last_capture_at.map(|t| t + self.capture_pacing_interval(source));
             if !changed || due.is_some_and(|d| now < d) {
                 let arm_deadline = if changed { due } else { None };
+                let mut redraw = false;
                 if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+                    if session.pending_frame.is_none() {
+                        redraw = true;
+                    }
                     session.pending_frame = Some((frame_object, buffer_id));
                     if let Some(deadline) = arm_deadline {
                         if session.pace_timer.is_none() {
@@ -963,6 +967,9 @@ impl State {
                     } else if let Some(timer) = session.pace_timer.take() {
                         self.event_loop.cancel_timer(timer);
                     }
+                }
+                if redraw && self.capture_source_outline_visible(source) {
+                    self.queue_redraw_all();
                 }
                 return;
             }
@@ -1123,6 +1130,18 @@ impl State {
         }
     }
 
+    /// Returns whether `session` currently holds a standing stream outline.
+    /// A newly opened session before its first frame or a session with an
+    /// active/parked frame counts as an active stream; a session left open
+    /// with no frame after its first capture (such as Lever's idle damage
+    /// tracking session, #538) does not hold a standing outline.
+    fn session_holds_stream_outline(session: &CaptureSession) -> bool {
+        session.session_alive
+            && !session.stopped
+            && !matches!(session.source, CaptureSourceKind::Closed)
+            && (!session.has_captured_first || session.active_frame.is_some())
+    }
+
     /// Targets that currently have a live, non-stopped capture stream open
     /// (ADR 0047: a watched window or display keeps its outline while the
     /// stream is open).
@@ -1132,7 +1151,7 @@ impl State {
         }
         let mut targets = Vec::new();
         for session in self.captures.sessions.values() {
-            if !session.session_alive || session.stopped {
+            if !Self::session_holds_stream_outline(session) {
                 continue;
             }
             if let Some(target) = self.capture_source_outline_target(session.source)
@@ -1144,13 +1163,9 @@ impl State {
         targets
     }
 
-    pub(crate) fn has_open_capture_stream(&self) -> bool {
-        !self.locked()
-            && self
-                .captures
-                .sessions
-                .values()
-                .any(|s| s.session_alive && !s.stopped && !matches!(s.source, CaptureSourceKind::Closed))
+    #[doc(hidden)]
+    pub fn has_open_capture_stream(&self) -> bool {
+        !self.locked() && self.captures.sessions.values().any(Self::session_holds_stream_outline)
     }
 
     fn stop_capture_session(&mut self, session_id: CaptureSessionId) {
@@ -1626,6 +1641,7 @@ impl State {
 
     pub(crate) fn forget_capture_frame(&mut self, frame_id: CaptureFrameId) {
         let mut cancel_timer = None;
+        let mut redraw_source = None;
         if let Some(frame) = self.captures.frames.remove(&frame_id)
             && let Some(session) = self.captures.sessions.get_mut(&frame.session_id)
         {
@@ -1633,6 +1649,9 @@ impl State {
                 session.active_frame = None;
                 session.pending_frame = None;
                 cancel_timer = session.pace_timer.take();
+                if session.has_captured_first && session.session_alive && !session.stopped {
+                    redraw_source = Some(session.source);
+                }
             }
             if !session.session_alive {
                 self.captures.sessions.remove(&frame.session_id);
@@ -1640,6 +1659,11 @@ impl State {
         }
         if let Some(timer) = cancel_timer {
             self.event_loop.cancel_timer(timer);
+        }
+        if let Some(source) = redraw_source
+            && self.capture_source_outline_visible(source)
+        {
+            self.queue_redraw_all();
         }
     }
 

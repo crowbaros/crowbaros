@@ -301,6 +301,7 @@ impl Service {
         };
         if gen_now != self.fulcrum_wayland_gen {
             self.fulcrum_wayland_gen = gen_now;
+            self.captures.clear_sessions();
             for (key, slot) in &mut self.harnesses {
                 if matches!(key, HarnessKey::Thread(_)) {
                     slot.env_stale = true;
@@ -1088,6 +1089,7 @@ impl Service {
         match key {
             HarnessKey::Thread(tid) => {
                 self.turns.clear_thread_harness_ephemeral(tid);
+                self.drop_thread_capture_sessions(tid);
                 self.discovery.clear_history_load_for(tid);
             }
             HarnessKey::Probe => {

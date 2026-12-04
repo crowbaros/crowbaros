@@ -25,12 +25,35 @@ use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-/// Minimum base64 characters starting with the PNG signature `iVBORw0KGgo`
-/// treated as an encoded PNG payload (the smallest valid 1x1 PNG is 67 bytes
-/// = 92 base64 chars; 48 chars catches even partial PNG payloads without
+/// Minimum base64 characters starting with an image magic signature treated as
+/// an encoded image payload (the smallest valid 1x1 PNG is 67 bytes = 92
+/// base64 chars; 48 chars catches even partial payloads without
 /// false-positiving on short mentions of the magic string).
-const MIN_BASE64_PNG_RUN: usize = 48;
-const PNG_BASE64_MAGIC: &str = "iVBORw0KGgo";
+const MIN_BASE64_IMAGE_RUN: usize = 48;
+/// Base64 magic signatures for PNG (`89 50 4E 47 0D 0A 1A 0A`) and JPEG
+/// (`FF D8 FF`), including JSON-escaped forward slashes (`\/9j\/`), paired with
+/// their data-URI prefix and redaction placeholder.
+const IMAGE_BASE64_MAGICS: &[(&str, &str, &str)] = &[
+    ("iVBORw0KGgo", "data:image/png;base64,", "[PNG image omitted]"),
+    ("/9j/", "data:image/jpeg;base64,", "[JPEG image omitted]"),
+    (r"\/9j\/", r"data:image\/jpeg;base64,", "[JPEG image omitted]"),
+];
+
+fn find_next_image_magic(text: &str) -> Option<(usize, &'static str, &'static str, &'static str)> {
+    let mut best: Option<(usize, &'static str, &'static str, &'static str)> = None;
+    for &(magic, prefix, placeholder) in IMAGE_BASE64_MAGICS {
+        if let Some(pos) = text.find(magic)
+            && best.is_none_or(|(best_pos, _, _, _)| pos < best_pos)
+        {
+            best = Some((pos, magic, prefix, placeholder));
+        }
+    }
+    best
+}
+
+fn has_any_image_magic(text: &str) -> bool {
+    IMAGE_BASE64_MAGICS.iter().any(|(magic, _, _)| text.contains(magic))
+}
 
 fn is_base64_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
@@ -61,7 +84,7 @@ fn base64_scan_step(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
 fn contains_base64_png_plain(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut offset = 0;
-    while let Some(rel) = text[offset..].find(PNG_BASE64_MAGIC) {
+    while let Some((rel, magic, _, _)) = find_next_image_magic(&text[offset..]) {
         let start = offset + rel;
         let mut idx = start;
         let mut count = 0usize;
@@ -71,11 +94,11 @@ fn contains_base64_png_plain(text: &str) -> bool {
             };
             idx += step;
             count += b64_added;
-            if count >= MIN_BASE64_PNG_RUN {
+            if count >= MIN_BASE64_IMAGE_RUN {
                 return true;
             }
         }
-        offset = start + PNG_BASE64_MAGIC.len();
+        offset = start + magic.len();
     }
     false
 }
@@ -130,13 +153,13 @@ fn sanitize_json_value(value: &mut serde_json::Value) -> bool {
     }
 }
 
-/// Returns whether `text` contains a base64-encoded PNG image payload,
+/// Returns whether `text` contains a base64-encoded PNG or JPEG image payload,
 /// including line-wrapped payloads encoded inside JSON string literals.
 pub fn contains_base64_png_payload(text: &str) -> bool {
     if contains_base64_png_plain(text) {
         return true;
     }
-    if text.contains(PNG_BASE64_MAGIC)
+    if has_any_image_magic(text)
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
     {
         return json_value_contains_base64_png(&value);
@@ -145,16 +168,16 @@ pub fn contains_base64_png_payload(text: &str) -> bool {
 }
 
 /// Redacts an act detail at the SQLite persistence boundary if it contains a
-/// raw base64 PNG image payload (ADR 0044: SQLite never stores image payloads).
+/// raw base64 PNG or JPEG image payload (ADR 0044: SQLite never stores image payloads).
 pub(super) fn sanitize_act_detail_for_storage(detail: Option<&str>) -> Option<String> {
     detail.filter(|d| !contains_base64_png_payload(d)).map(str::to_string)
 }
 
-/// Redacts base64 PNG payloads inside a JSON-serialized string (such as
+/// Redacts base64 PNG/JPEG payloads inside a JSON-serialized string (such as
 /// `notes.raw_json`) by decoding JSON strings first so `\n`-escaped line
 /// breaks inside base64 strings cannot split the run across escapes.
 pub(super) fn sanitize_json_str_for_storage(raw: &str) -> Cow<'_, str> {
-    if !raw.contains(PNG_BASE64_MAGIC) {
+    if !has_any_image_magic(raw) {
         return Cow::Borrowed(raw);
     }
     if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) {
@@ -169,8 +192,9 @@ pub(super) fn sanitize_json_str_for_storage(raw: &str) -> Cow<'_, str> {
     strip_base64_png_payloads(raw)
 }
 
-/// Replaces any embedded base64 PNG payloads (including `data:image/png;base64,`
-/// URIs) with a short placeholder before storing text in SQLite.
+/// Replaces any embedded base64 PNG or JPEG payloads (including
+/// `data:image/png;base64,` and `data:image/jpeg;base64,` URIs) with a short
+/// placeholder before storing text in SQLite.
 pub fn strip_base64_png_payloads(text: &str) -> Cow<'_, str> {
     if !contains_base64_png_plain(text) {
         return Cow::Borrowed(text);
@@ -178,7 +202,7 @@ pub fn strip_base64_png_payloads(text: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
     let bytes = text.as_bytes();
-    while let Some(rel) = text[cursor..].find(PNG_BASE64_MAGIC) {
+    while let Some((rel, magic, prefix, placeholder)) = find_next_image_magic(&text[cursor..]) {
         let magic_start = cursor + rel;
         let mut end = magic_start;
         let mut b64_count = 0usize;
@@ -189,19 +213,17 @@ pub fn strip_base64_png_payloads(text: &str) -> Cow<'_, str> {
             end += step;
             b64_count += b64_added;
         }
-        if b64_count >= MIN_BASE64_PNG_RUN {
-            // Also strip an immediately preceding `data:image/png;base64,` prefix if present.
-            let prefix = "data:image/png;base64,";
+        if b64_count >= MIN_BASE64_IMAGE_RUN {
             let replace_start = if text[cursor..magic_start].to_ascii_lowercase().ends_with(prefix) {
                 magic_start - prefix.len()
             } else {
                 magic_start
             };
             out.push_str(&text[cursor..replace_start]);
-            out.push_str("[PNG image omitted]");
+            out.push_str(placeholder);
             cursor = end;
         } else {
-            let next = magic_start + PNG_BASE64_MAGIC.len();
+            let next = magic_start + magic.len();
             out.push_str(&text[cursor..next]);
             cursor = next;
         }
@@ -225,32 +247,32 @@ fn trailing_incomplete_escape_len(bytes: &[u8], pos: usize) -> usize {
 }
 
 /// Stateful chunk-boundary-safe redactor for streamed harness text (answers and
-/// subagent messages) so a base64 PNG payload split across chunks (including
-/// raw or JSON-escaped line wraps) can never enter SQLite or its WAL, while
-/// ordinary prose streams with zero buffering.
+/// subagent messages) so a base64 PNG or JPEG payload split across chunks
+/// (including raw or JSON-escaped line wraps) can never enter SQLite or its
+/// WAL, while ordinary prose streams with zero buffering.
 #[derive(Default)]
 pub struct StreamingPngRedactor {
     pending: String,
-    /// True when the immediately preceding emitted byte was `'i'` and `pending`
-    /// is empty.
-    prev_was_i: bool,
-    /// True when `pending` begins with a synthetic `'i'` that was already
-    /// emitted on a prior chunk (so if `pending` is later released as harmless
-    /// non-PNG text, the leading `'i'` is not emitted twice).
-    pending_synthetic_i: bool,
-    /// True while discarding the tail of an already-redacted base64 PNG run.
-    in_png: bool,
-    /// Partial trailing `\` or `\\` held while `in_png` is true in case the
+    /// Leading magic char (`'i'` for PNG or `'/'` for JPEG) emitted at the end
+    /// of the previous chunk when `pending` was empty.
+    prev_magic_lead: Option<char>,
+    /// True when `pending` begins with a synthetic leading char that was
+    /// already emitted on a prior chunk (so if `pending` is later released as
+    /// harmless non-image text, that char is not emitted twice).
+    pending_synthetic_lead: bool,
+    /// True while discarding the tail of an already-redacted base64 image run.
+    in_image: bool,
+    /// Partial trailing `\` or `\\` held while `in_image` is true in case the
     /// next chunk completes `\n`, `\r`, `\/`, `\\n`, or `\\r`.
-    in_png_escape: String,
+    in_image_escape: String,
 }
 
 impl StreamingPngRedactor {
     fn take_prefix_for_emit(&mut self, len: usize) -> String {
         let mut s: String = self.pending.drain(..len).collect();
-        if self.pending_synthetic_i {
-            self.pending_synthetic_i = false;
-            if s.starts_with('i') {
+        if self.pending_synthetic_lead {
+            self.pending_synthetic_lead = false;
+            if s.starts_with(['i', '/', '\\']) {
                 s.remove(0);
             }
         }
@@ -262,11 +284,11 @@ impl StreamingPngRedactor {
         let owned_rest;
         let mut rest = chunk;
 
-        if self.in_png {
-            let combined: &str = if self.in_png_escape.is_empty() {
+        if self.in_image {
+            let combined: &str = if self.in_image_escape.is_empty() {
                 rest
             } else {
-                let mut buf = std::mem::take(&mut self.in_png_escape);
+                let mut buf = std::mem::take(&mut self.in_image_escape);
                 buf.push_str(rest);
                 owned_rest = buf;
                 &owned_rest
@@ -283,11 +305,11 @@ impl StreamingPngRedactor {
             let partial = trailing_incomplete_escape_len(bytes, idx);
             if idx + partial == bytes.len() {
                 if partial > 0 {
-                    self.in_png_escape.push_str(&combined[idx..]);
+                    self.in_image_escape.push_str(&combined[idx..]);
                 }
                 return out;
             }
-            self.in_png = false;
+            self.in_image = false;
             rest = &combined[idx..];
         }
 
@@ -295,15 +317,28 @@ impl StreamingPngRedactor {
             return out;
         }
 
-        if self.prev_was_i && self.pending.is_empty() && rest.starts_with('V') {
-            self.pending.push('i');
-            self.pending_synthetic_i = true;
+        if self.pending.is_empty() {
+            match self.prev_magic_lead {
+                Some('i') if rest.starts_with('V') => {
+                    self.pending.push('i');
+                    self.pending_synthetic_lead = true;
+                }
+                Some('/') if rest.starts_with('9') => {
+                    self.pending.push('/');
+                    self.pending_synthetic_lead = true;
+                }
+                Some('\\') if rest.starts_with('/') => {
+                    self.pending.push('\\');
+                    self.pending_synthetic_lead = true;
+                }
+                _ => {}
+            }
         }
         self.pending.push_str(rest);
-        self.prev_was_i = false;
+        self.prev_magic_lead = None;
 
         let mut search_from = 0usize;
-        while let Some(rel) = self.pending[search_from..].find(PNG_BASE64_MAGIC) {
+        while let Some((rel, magic, prefix, placeholder)) = find_next_image_magic(&self.pending[search_from..]) {
             let magic_start = search_from + rel;
             let bytes = self.pending.as_bytes();
             let mut end = magic_start;
@@ -316,13 +351,12 @@ impl StreamingPngRedactor {
                 b64_count += b64_added;
             }
             let partial_esc = trailing_incomplete_escape_len(bytes, end);
-            let prefix = "data:image/png;base64,";
             let replace_start = if self.pending[..magic_start].to_ascii_lowercase().ends_with(prefix) {
                 magic_start - prefix.len()
             } else {
                 magic_start
             };
-            if b64_count >= MIN_BASE64_PNG_RUN {
+            if b64_count >= MIN_BASE64_IMAGE_RUN {
                 let reaches_end = end + partial_esc == self.pending.len();
                 if reaches_end {
                     let trailing_esc = self.pending[end..].to_string();
@@ -330,10 +364,10 @@ impl StreamingPngRedactor {
                         out.push_str(&self.take_prefix_for_emit(replace_start));
                     }
                     self.pending.clear();
-                    self.pending_synthetic_i = false;
-                    self.in_png = true;
-                    self.in_png_escape = trailing_esc;
-                    out.push_str("[PNG image omitted]");
+                    self.pending_synthetic_lead = false;
+                    self.in_image = true;
+                    self.in_image_escape = trailing_esc;
+                    out.push_str(placeholder);
                     return out;
                 }
                 if replace_start > 0 {
@@ -341,10 +375,10 @@ impl StreamingPngRedactor {
                     let remaining_end = end - replace_start;
                     self.pending.drain(..remaining_end);
                 } else {
-                    self.pending_synthetic_i = false;
+                    self.pending_synthetic_lead = false;
                     self.pending.drain(..end);
                 }
-                out.push_str("[PNG image omitted]");
+                out.push_str(placeholder);
                 search_from = 0;
             } else if end + partial_esc == self.pending.len() {
                 if replace_start > 0 {
@@ -352,7 +386,7 @@ impl StreamingPngRedactor {
                 }
                 return out;
             } else {
-                search_from = magic_start + PNG_BASE64_MAGIC.len();
+                search_from = magic_start + magic.len();
             }
         }
 
@@ -362,15 +396,21 @@ impl StreamingPngRedactor {
             out.push_str(&self.take_prefix_for_emit(emit_len));
         }
         if self.pending.is_empty() {
-            self.prev_was_i = out.ends_with('i');
+            if out.ends_with('i') {
+                self.prev_magic_lead = Some('i');
+            } else if out.ends_with('/') {
+                self.prev_magic_lead = Some('/');
+            } else if out.ends_with('\\') {
+                self.prev_magic_lead = Some('\\');
+            }
         }
         out
     }
 
     pub fn flush(&mut self) -> String {
-        self.in_png = false;
-        self.prev_was_i = false;
-        let mut out = std::mem::take(&mut self.in_png_escape);
+        self.in_image = false;
+        self.prev_magic_lead = None;
+        let mut out = std::mem::take(&mut self.in_image_escape);
         let len = self.pending.len();
         out.push_str(&self.take_prefix_for_emit(len));
         out
@@ -378,23 +418,28 @@ impl StreamingPngRedactor {
 }
 
 /// Returns the length (`>= 2`) of the longest suffix of `s` that is a proper
-/// prefix of [`PNG_BASE64_MAGIC`] (`"iVBORw0KGgo"`), or `0` if none.
+/// prefix of any entry in [`IMAGE_BASE64_MAGICS`], or `0` if none.
 fn trailing_magic_prefix_len(s: &str) -> usize {
-    let max_len = (PNG_BASE64_MAGIC.len() - 1).min(s.len());
-    for len in (2..=max_len).rev() {
-        if s.is_char_boundary(s.len() - len) && s.ends_with(&PNG_BASE64_MAGIC[..len]) {
-            let prefix = "data:image/png;base64,";
-            let before = s.len() - len;
-            if before >= prefix.len()
-                && s.is_char_boundary(before - prefix.len())
-                && s[before - prefix.len()..before].eq_ignore_ascii_case(prefix)
-            {
-                return len + prefix.len();
+    let mut best = 0usize;
+    for &(magic, prefix, _) in IMAGE_BASE64_MAGICS {
+        let max_len = (magic.len() - 1).min(s.len());
+        for len in (2..=max_len).rev() {
+            if s.is_char_boundary(s.len() - len) && s.ends_with(&magic[..len]) {
+                let before = s.len() - len;
+                let total = if before >= prefix.len()
+                    && s.is_char_boundary(before - prefix.len())
+                    && s[before - prefix.len()..before].eq_ignore_ascii_case(prefix)
+                {
+                    len + prefix.len()
+                } else {
+                    len
+                };
+                best = best.max(total);
+                break;
             }
-            return len;
         }
     }
-    0
+    best
 }
 
 pub struct Store {

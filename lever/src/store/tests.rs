@@ -751,6 +751,45 @@ fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text
     out5.push_str(&r5.flush());
     assert!(out5.starts_with("pre "));
     assert!(out5.ends_with(r#"[PNG image omitted]\" post"#));
+
+    // 5. Base64 JPEG payloads (including `data:image/jpeg;base64,` split across
+    //    chunk boundaries) are redacted cleanly without affecting normal slashes.
+    let jpeg_b64 = format!("/9j/4AAQSkZJRgABAQAAAQABAAD/{}", "ABCD".repeat(20));
+    assert!(contains_base64_png_payload(&jpeg_b64));
+    assert_eq!(
+        strip_base64_png_payloads(&format!("photo data:image/jpeg;base64,{jpeg_b64} done")),
+        "photo [JPEG image omitted] done"
+    );
+    let mut r6 = StreamingPngRedactor::default();
+    let mut out6 = String::new();
+    out6.push_str(&r6.push("img /"));
+    out6.push_str(&r6.push(&jpeg_b64[1..20]));
+    out6.push_str(&r6.push(&jpeg_b64[20..]));
+    out6.push_str(&r6.push(" ok /tmp/path"));
+    out6.push_str(&r6.flush());
+    assert!(!out6.contains("AAQSkZJRg") && !out6.contains("ABCD"));
+    assert!(out6.contains("[JPEG image omitted]"));
+    assert!(out6.ends_with(" ok /tmp/path"));
+
+    let mut r7 = StreamingPngRedactor::default();
+    let mut out7 = String::new();
+    out7.push_str(&r7.push("photo data:image/jpeg;base64,/9"));
+    out7.push_str(&r7.push(&jpeg_b64[2..20]));
+    out7.push_str(&r7.push(&jpeg_b64[20..]));
+    out7.push_str(&r7.push(" end"));
+    out7.push_str(&r7.flush());
+    assert_eq!(out7, "photo [JPEG image omitted] end");
+
+    // 6. JSON-escaped forward slashes (`\/9j\/...`) and non-JFIF JPEG headers
+    //    (`/9j/2...`) are caught by both JSON storage redaction and streaming redaction.
+    let escaped_jpeg_json = format!(r#"{{"img":"\/9j\/4AAQSkZJRgABAQAAAQABAAD\/{}"}}"#, "WXYZ".repeat(20));
+    assert!(contains_base64_png_payload(&escaped_jpeg_json));
+    let sanitized_json = sanitize_json_str_for_storage(&escaped_jpeg_json);
+    assert!(!sanitized_json.contains("AAQSkZJRg") && !sanitized_json.contains("WXYZ"));
+    assert!(sanitized_json.contains("[JPEG image omitted]"));
+    let non_jfif_jpeg = format!("/9j/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRof{}", "QRST".repeat(12));
+    assert!(contains_base64_png_payload(&non_jfif_jpeg));
+    assert_eq!(strip_base64_png_payloads(&non_jfif_jpeg), "[JPEG image omitted]");
 }
 
 #[test]

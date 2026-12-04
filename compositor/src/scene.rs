@@ -260,9 +260,12 @@ impl State {
     }
 
     /// Whether a layer surface must be omitted from visual captures: the
-    /// Agent's surface, floating mark overlay, lock screen, and any ask cards.
+    /// wallpaper (`BACKGROUND` layer, replaced by the theme's flat canvas
+    /// colour per ADR 0047), the Agent's surface, floating mark overlay, lock
+    /// screen, and any ask cards.
     fn is_capture_excluded_layer(&self, layer: &crate::layer::LayerSurface) -> bool {
-        layer.namespace == crate::agent::AGENT_NAMESPACE
+        layer.layer() == zwlr_layer_shell_v1::layer::BACKGROUND
+            || layer.namespace == crate::agent::AGENT_NAMESPACE
             || layer.namespace == crate::agent::MARK_NAMESPACE
             || layer.namespace == crate::lock::LOCK_NAMESPACE
             || layer.namespace == crate::agent::ASK_NAMESPACE
@@ -303,9 +306,10 @@ impl State {
     }
 
     /// Offscreen scene for capturing a display at its native pixel resolution,
-    /// excluding the Agent's surface (drawer or popped-out window), the
-    /// floating mark overlay, any ask cards, active capture outlines, and the
-    /// Agent's pointer (ADR 0047).
+    /// replacing the wallpaper (`BACKGROUND` layer) with the theme's flat
+    /// canvas colour and excluding the Agent's surface (drawer or popped-out
+    /// window), the floating mark overlay, any ask cards, active capture
+    /// outlines, and the Agent's pointer (ADR 0047).
     pub(crate) fn display_capture_scene_native(&self, number: u64, paint_cursors: bool) -> Option<Scene> {
         if self.locked() {
             return None;
@@ -343,13 +347,9 @@ impl State {
                 self.push_window(window, focused, origin, output_bounds, false, elements);
             }
         };
-        layers(
-            &[
-                zwlr_layer_shell_v1::layer::BACKGROUND,
-                zwlr_layer_shell_v1::layer::BOTTOM,
-            ],
-            &mut elements,
-        );
+        // Omit BACKGROUND layers (the shell's wallpaper) so display captures
+        // show the flat canvas colour (`scene.background`) behind windows.
+        layers(&[zwlr_layer_shell_v1::layer::BOTTOM], &mut elements);
         windows(&showing[..split], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::TOP], &mut elements);
         windows(&showing[split..], &mut elements);

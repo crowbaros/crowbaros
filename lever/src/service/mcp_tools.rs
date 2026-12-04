@@ -496,20 +496,21 @@ impl Service {
                         .map(|active| active.turn)
                         .unwrap_or(1)
                 };
-                let target = match tool {
+                let (target, fresh) = match tool {
                     mcp::TOOL_READ_CLIPBOARD | mcp::TOOL_READ_SELECTION => match arguments {
-                        Value::Null => None,
-                        Value::Object(map) if map.is_empty() => None,
+                        Value::Null => (None, false),
+                        Value::Object(map) if map.is_empty() => (None, false),
                         Value::Object(map) => {
                             if map.keys().any(|k| k != "source") {
                                 return mcp_error(&format!("{tool} only accepts the optional 'source' argument."));
                             }
-                            match map.get("source") {
+                            let src = match map.get("source") {
                                 None | Some(Value::Null) => None,
                                 Some(Value::String(s)) if s == "person" => None,
                                 Some(Value::String(s)) if s == "agent" => Some("agent".to_string()),
                                 _ => return mcp_error(&format!("{tool} 'source' must be 'person' or 'agent'.")),
-                            }
+                            };
+                            (src, false)
                         }
                         _ => return mcp_error(&format!("{tool} arguments must be a JSON object.")),
                     },
@@ -517,8 +518,8 @@ impl Service {
                         let Some(map) = arguments.as_object() else {
                             return mcp_error(&format!("{tool} arguments must be a JSON object."));
                         };
-                        if map.keys().any(|k| k != "id") {
-                            return mcp_error(&format!("{tool} only accepts the 'id' argument."));
+                        if map.keys().any(|k| !matches!(k.as_str(), "id" | "fresh")) {
+                            return mcp_error(&format!("{tool} only accepts the 'id' and optional 'fresh' arguments."));
                         }
                         let Some(id) = map
                             .get("id")
@@ -528,14 +529,21 @@ impl Service {
                         else {
                             return mcp_error(&format!("{tool} requires a non-empty string 'id' argument."));
                         };
-                        Some(id.to_string())
+                        let fresh = match map.get("fresh") {
+                            None | Some(Value::Null) => false,
+                            Some(Value::Bool(b)) => *b,
+                            _ => return mcp_error(&format!("{tool} 'fresh' must be a boolean.")),
+                        };
+                        (Some(id.to_string()), fresh)
                     }
                     mcp::TOOL_CAPTURE_DISPLAY => {
                         let Some(map) = arguments.as_object() else {
                             return mcp_error("capture_display arguments must be a JSON object.");
                         };
-                        if map.keys().any(|k| k != "name") {
-                            return mcp_error("capture_display only accepts the 'name' argument.");
+                        if map.keys().any(|k| !matches!(k.as_str(), "name" | "fresh")) {
+                            return mcp_error(
+                                "capture_display only accepts the 'name' and optional 'fresh' arguments.",
+                            );
                         }
                         let Some(name) = map
                             .get("name")
@@ -545,11 +553,16 @@ impl Service {
                         else {
                             return mcp_error("capture_display requires a non-empty string 'name' argument.");
                         };
-                        Some(name.to_string())
+                        let fresh = match map.get("fresh") {
+                            None | Some(Value::Null) => false,
+                            Some(Value::Bool(b)) => *b,
+                            _ => return mcp_error("capture_display 'fresh' must be a boolean."),
+                        };
+                        (Some(name.to_string()), fresh)
                     }
                     other => return mcp_error(&format!("Unknown share tool: {other}")),
                 };
-                self.handle_mcp_share_tool(peer_id, &thread_id, turn, tool, target)
+                self.handle_mcp_share_tool(peer_id, &thread_id, turn, tool, target, fresh)
             }
             mcp::TOOL_CLICK
             | mcp::TOOL_DOUBLE_CLICK
@@ -720,6 +733,7 @@ impl Service {
                 harness.detach_session(thread_id, retired_turn);
             }
             self.turns.forget_desktop_context(thread_id);
+            self.drop_thread_capture_sessions(thread_id);
             self.mcp.forget_thread(thread_id);
         }
 
@@ -749,6 +763,7 @@ impl Service {
             harness.detach_session(thread_id, retired_turn);
         }
         self.turns.forget_desktop_context(thread_id);
+        self.drop_thread_capture_sessions(thread_id);
         self.mcp.forget_thread(thread_id);
         true
     }

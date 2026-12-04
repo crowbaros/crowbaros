@@ -442,6 +442,17 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   on a hidden workspace) and shared displays into client-provided `wl_shm`
   buffers (`ARGB8888` / `XRGB8888`) with frame damage, excluding the Agent's
   surface, mark overlay, ask cards, capture outlines, and the Agent's pointer.
+  In display captures, Fulcrum also omits the `BACKGROUND` wallpaper layer so
+  the theme's flat canvas colour appears where the wallpaper sits while windows
+  and other layers stay as drawn. After a session's first frame, Fulcrum
+  renders a subsequent `capture` synchronously before dispatching a following
+  `wl_display.sync` whenever the source has damaged and the output pacing
+  interval has elapsed, and parks the frame without replying when nothing has
+  changed. A capture session holds a standing outline and reports itself to the
+  shell's "looking" mark while awaiting its first frame or while a subsequent
+  frame is active or parked; an idle session kept open after its first frame
+  with no waiting frame does not, allowing Lever to keep a session open purely
+  for damage checks without leaving a standing outline on every captured window.
   Each completed frame draws the brief capture outline when visible, reports
   `share_take` to the shell, nudges pending frame callbacks on hidden-workspace
   windows once, and consumes one-shot Shares; unshared or locked captures fail

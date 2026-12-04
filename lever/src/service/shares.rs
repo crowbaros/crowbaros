@@ -15,6 +15,7 @@ use crate::log::Log;
 use crate::mcp;
 use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
+use crate::wayland::UnchangedCapture;
 use crowbar_ipc::protocol::{McpImageBlock, Reply as WireReply, SendShare, ShareAudit, ShareRequestWire};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, OsStr};
@@ -366,6 +367,7 @@ pub(super) fn format_mcp_capture(payload: CapturePayload, now: i64) -> (String, 
         width: Some(payload.width),
         height: Some(payload.height),
         scale: Some(payload.scale),
+        mime: Some(&payload.mime),
     });
     let text = format!("Captured {summary} ({} bytes).", payload.bytes);
     let image = Some(McpImageBlock {
@@ -386,6 +388,32 @@ pub(super) fn format_mcp_capture(payload: CapturePayload, now: i64) -> (String, 
         timestamp: now,
     };
     (text, image, audit)
+}
+
+pub(super) fn format_mcp_unchanged(
+    unchanged: UnchangedCapture,
+    now: i64,
+) -> (String, Option<McpImageBlock>, ShareAudit) {
+    let text = fulcrum::format_unchanged_capture(
+        &unchanged.kind,
+        &unchanged.target,
+        unchanged.app_id.as_deref(),
+        unchanged.title.as_deref(),
+    );
+    let audit = ShareAudit {
+        kind: unchanged.kind,
+        target: Some(unchanged.target),
+        title: unchanged.title,
+        app_id: unchanged.app_id,
+        width: None,
+        height: None,
+        scale: None,
+        mime: "unchanged".to_string(),
+        bytes: 0,
+        truncated: false,
+        timestamp: now,
+    };
+    (text, None, audit)
 }
 
 /// Result of preparing attached shares on `send`/`steer`/`queue`: clipboard
@@ -674,6 +702,7 @@ impl Service {
                         width: img.width,
                         height: img.height,
                         scale: img.scale,
+                        mime: Some(&img.image.mime_type),
                     }));
                 }
                 prompt_images.push(img.image);
@@ -682,7 +711,7 @@ impl Service {
         }
         let mut fallback_blocks = Vec::new();
         for img in images {
-            if let Some(path) = self.write_volatile_capture(thread_id, &img.image.data_base64) {
+            if let Some(path) = self.write_volatile_capture(thread_id, &img.image.mime_type, &img.image.data_base64) {
                 let meta_kind = match (img.kind.as_str(), img.use_share) {
                     ("window", true) => "use_window",
                     ("display", true) => "use_display",
@@ -697,11 +726,15 @@ impl Service {
                         width: img.width,
                         height: img.height,
                         scale: img.scale,
+                        mime: Some(&img.image.mime_type),
                     },
                     &path,
                 ));
             } else {
                 audits.retain(|a| !(a.kind == img.kind && a.target == img.target && a.mime.starts_with("image/")));
+                if matches!(img.kind.as_str(), "window" | "display") {
+                    self.drop_thread_capture_sessions(thread_id);
+                }
                 let what = match img.kind.as_str() {
                     "window" => "window capture",
                     "display" => "display capture",
@@ -873,6 +906,7 @@ impl Service {
         turn: u64,
         tool: &str,
         target: Option<String>,
+        fresh: bool,
     ) -> RequestOutcome {
         let kind = match tool {
             mcp::TOOL_READ_SELECTION => "selection",
@@ -899,7 +933,7 @@ impl Service {
                     broadcasts: Vec::new(),
                 };
             };
-            return self.start_mcp_visual_capture(peer_id, thread_id, turn, tool, kind, target, None);
+            return self.start_mcp_visual_capture(peer_id, thread_id, turn, tool, kind, target, fresh, None);
         }
         match self.read_share_from_fulcrum(thread_id, tool, target.as_deref(), None) {
             Ok((text, image, audit)) => {
@@ -1539,6 +1573,7 @@ impl Service {
                 &tool,
                 &kind,
                 target,
+                true,
                 Some(AnswerShareCtx {
                     shell_peer_id: peer_id,
                     request_id: request_id.to_string(),
@@ -1790,7 +1825,9 @@ impl Service {
             if let Some(alias) = alias {
                 mgr.revoke_thread_shares(&alias, fulcrum::SNAPSHOT_TIMEOUT);
             }
-            mgr.destroy_thread_socket(thread_id);
+            if let Some(path) = mgr.destroy_thread_socket(thread_id) {
+                self.captures.drop_socket(path);
+            }
         }
         self.sync_fulcrum_wayland_generation();
         if let Some(entries) = self.capture_files.remove(thread_id) {
@@ -1813,14 +1850,14 @@ impl Service {
     /// (requiring an absolute, UID-owned, non-symlink `XDG_RUNTIME_DIR` — never
     /// falling back to disk-backed `/tmp`) for harnesses that do not advertise
     /// native `prompt_capabilities.image`.
-    fn write_volatile_capture(&mut self, thread_id: &str, data_base64: &str) -> Option<PathBuf> {
+    fn write_volatile_capture(&mut self, thread_id: &str, mime_type: &str, data_base64: &str) -> Option<PathBuf> {
         let runtime_root = self
             .capture_runtime_override
             .as_deref()
             .and_then(normalize_runtime_root)
             .or_else(|| volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()))?;
         let bytes = fulcrum::decode_base64(data_base64)?;
-        let (path, filename) = write_volatile_capture_bytes(&runtime_root, thread_id, &bytes)?;
+        let (path, filename) = write_volatile_capture_bytes(&runtime_root, thread_id, mime_type, &bytes)?;
         self.capture_files
             .entry(thread_id.to_string())
             .or_default()
@@ -2275,14 +2312,28 @@ fn open_captures_dir_fd(runtime_root: &Path, uid: u32, create: bool) -> Option<O
     open_verified_subdir(lever_fd.as_raw_fd(), c"captures", uid, mode)
 }
 
-fn write_volatile_capture_bytes(runtime_root: &Path, thread_id: &str, bytes: &[u8]) -> Option<(PathBuf, String)> {
+fn volatile_capture_extension(mime_type: &str) -> &'static str {
+    match mime_type {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => "png",
+    }
+}
+
+fn write_volatile_capture_bytes(
+    runtime_root: &Path,
+    thread_id: &str,
+    mime_type: &str,
+    bytes: &[u8],
+) -> Option<(PathBuf, String)> {
     let uid = sys::current_uid();
     let caps_fd = open_captures_dir_fd(runtime_root, uid, true)?;
     let safe_tid: String = thread_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         .collect();
-    let filename = format!("{safe_tid}-{}.png", sys::random_hex(6));
+    let ext = volatile_capture_extension(mime_type);
+    let filename = format!("{safe_tid}-{}.{ext}", sys::random_hex(6));
     let c_name = CString::new(filename.as_bytes()).ok()?;
     let fd = unsafe {
         libc::openat(
@@ -2350,7 +2401,8 @@ fn sweep_stale_captures_in(runtime_root: &Path) {
             break;
         }
         let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if name.to_bytes().ends_with(b".png") {
+        let b = name.to_bytes();
+        if b.ends_with(b".png") || b.ends_with(b".jpg") || b.ends_with(b".jpeg") || b.ends_with(b".webp") {
             names.push(name.to_owned());
         }
     }
@@ -2393,7 +2445,8 @@ mod tests {
         let rt = base.join("runtime");
         std::fs::create_dir_all(&rt).unwrap();
 
-        let (path, filename) = write_volatile_capture_bytes(&rt, "t-cap", b"\x89PNG").expect("write capture");
+        let (path, filename) =
+            write_volatile_capture_bytes(&rt, "t-cap", "image/png", b"\x89PNG").expect("write capture");
         let meta = std::fs::symlink_metadata(&path).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         assert_eq!(meta.uid(), uid);
@@ -2407,26 +2460,30 @@ mod tests {
         });
         assert!(!path.exists(), "dirfd unlinkat must remove capture file");
 
-        let (orphan, _) = write_volatile_capture_bytes(&rt, "t-old", b"\x89PNG").unwrap();
+        let (orphan, _) = write_volatile_capture_bytes(&rt, "t-old", "image/png", b"\x89PNG").unwrap();
+        let (orphan_jpg, _) = write_volatile_capture_bytes(&rt, "t-old-jpg", "image/jpeg", b"\xff\xd8\xff").unwrap();
         assert!(orphan.exists());
+        assert!(orphan_jpg.exists());
+        assert!(orphan_jpg.to_string_lossy().ends_with(".jpg"));
         sweep_stale_captures_in(&rt);
         assert!(!orphan.exists(), "startup sweep must remove orphaned PNG captures");
+        assert!(!orphan_jpg.exists(), "startup sweep must remove orphaned JPEG captures");
 
         // Symlinked runtime root (with or without a trailing slash) must be refused.
         let sym_rt = base.join("sym-runtime");
         std::os::unix::fs::symlink(&rt, &sym_rt).unwrap();
         assert!(
-            write_volatile_capture_bytes(&sym_rt, "t-sym", b"\x89PNG").is_none(),
+            write_volatile_capture_bytes(&sym_rt, "t-sym", "image/png", b"\x89PNG").is_none(),
             "must refuse writing through a symlinked XDG_RUNTIME_DIR"
         );
         let sym_rt_slash = PathBuf::from(format!("{}/", sym_rt.display()));
         assert!(
-            write_volatile_capture_bytes(&sym_rt_slash, "t-sym-slash", b"\x89PNG").is_none(),
+            write_volatile_capture_bytes(&sym_rt_slash, "t-sym-slash", "image/png", b"\x89PNG").is_none(),
             "must refuse writing through a trailing-slash symlinked XDG_RUNTIME_DIR"
         );
         let sym_rt_dot = sym_rt.join(".");
         assert!(
-            write_volatile_capture_bytes(&sym_rt_dot, "t-sym-dot", b"\x89PNG").is_none(),
+            write_volatile_capture_bytes(&sym_rt_dot, "t-sym-dot", "image/png", b"\x89PNG").is_none(),
             "must refuse writing through a trailing `/.` symlinked XDG_RUNTIME_DIR"
         );
 
@@ -2435,7 +2492,7 @@ mod tests {
         std::fs::create_dir_all(&rt2).unwrap();
         std::os::unix::fs::symlink(&rt, rt2.join("crowbar-lever")).unwrap();
         assert!(
-            write_volatile_capture_bytes(&rt2, "t-sym2", b"\x89PNG").is_none(),
+            write_volatile_capture_bytes(&rt2, "t-sym2", "image/png", b"\x89PNG").is_none(),
             "must refuse writing through a symlinked crowbar-lever dir"
         );
 
