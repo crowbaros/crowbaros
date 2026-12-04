@@ -4500,3 +4500,64 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         "closing an owned visible window must queue a physical redraw"
     );
 }
+
+#[test]
+fn subsurface_position_change_without_new_buffer_wakes_input_wait() {
+    use fulcrum_wire::protocol::wayland::{wl_subcompositor, wl_subsurface, wl_surface};
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut app = compositor.app();
+    let subcomp = app.bind(wl_subcompositor::NAME, 1).unwrap();
+    let win = app.open_toplevel("SubWin", "foot", (300, 200), 0xff10_2030).unwrap();
+    let child_surf = app.create_surface().unwrap();
+    let sub = app.new_id(wl_subsurface::NAME);
+    app.request(
+        subcomp,
+        wl_subcompositor::Request::GetSubsurface {
+            id: sub,
+            surface: ObjectId(child_surf),
+            parent: ObjectId(win.surface),
+        },
+    )
+    .unwrap();
+    app.request(sub.0, wl_subsurface::Request::SetPosition { x: 10, y: 10 })
+        .unwrap();
+    let child_buf = app.shm_buffer((40, 40), 0xffcc_3322).unwrap();
+    app.show(child_surf, Some(&child_buf)).unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = first_window_id(&snap);
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-sub","kind":"use_window","scope":"allowance","target":"{win_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // Wait for a visual update, then only move the already-buffered subsurface
+    // (no new buffer attach and no damage) and commit the parent.
+    agent.send(&format!(
+        r#"{{"op":"input_wait","thread":"t-sub","id":"{win_id}","wait_ms":1500,"capture":false}}"#
+    ));
+    std::thread::sleep(Duration::from_millis(30));
+    app.request(sub.0, wl_subsurface::Request::SetPosition { x: 80, y: 60 })
+        .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+
+    let reply = agent.message();
+    assert!(
+        reply.contains(r#""reply":"input_done""#) && reply.contains(r#""drawn":true"#),
+        "moving an already-buffered subsurface must wake input_wait with drawn:true: {reply}"
+    );
+}

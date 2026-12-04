@@ -793,6 +793,7 @@ impl State {
             return Err(error);
         }
         let surface = self.surface_mut(id);
+        let viewport_changed = surface.current.source != source || surface.current.destination != destination;
         surface.current.source = source;
         surface.current.destination = destination;
         if let Some(content) = content {
@@ -870,8 +871,12 @@ impl State {
         if !superseded.is_empty() {
             self.discard_feedback(feedback_client, superseded);
         }
+        let mut subsurface_layout_changed = false;
         let surface = self.surface_mut(id);
         if let Some(stack) = surface.pending_stack.take() {
+            if surface.stack != stack {
+                subsurface_layout_changed = true;
+            }
             surface.stack = stack;
         }
         let children: Vec<SurfaceId> = surface.stack.iter().copied().filter(|child| *child != id).collect();
@@ -880,6 +885,9 @@ impl State {
                 continue;
             };
             if let Some(position) = child_surface.pending_position.take() {
+                if child_surface.position != position {
+                    subsurface_layout_changed = true;
+                }
                 child_surface.position = position;
             }
             if self.is_synchronized(child)
@@ -891,7 +899,12 @@ impl State {
         if before.0 && !after.0 {
             self.drag_surface_unmapped(id);
         }
-        let visual_commit = attached || before != after || !surface_damage.is_empty() || !buffer_damage.is_empty();
+        let visual_commit = attached
+            || before != after
+            || viewport_changed
+            || subsurface_layout_changed
+            || !surface_damage.is_empty()
+            || !buffer_damage.is_empty();
         if after.0 && visual_commit {
             self.agent_input_surface_committed(id);
         }
