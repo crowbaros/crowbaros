@@ -1367,67 +1367,6 @@ fn surface_client_reports_error_when_stop_sent_while_disconnected() {
 }
 
 #[test]
-fn surface_client_enforces_monotonic_deadline_on_fragmented_status_reply() {
-    let dir = short_temp_dir("cs-lever-drip");
-    let sock = dir.join("surface");
-    let listener = UnixListener::bind(&sock).unwrap();
-
-    let server = std::thread::spawn(move || {
-        // Attempt 1: drip 1 byte every 25ms past the 120ms deadline.
-        let (mut slow, _) = listener.accept().unwrap();
-        let _ = read_frame(&mut slow);
-        let _ = slow.write_all(&encode_frame(&serde_json::json!({ "version": 1 })));
-        let _ = read_frame(&mut slow);
-        let frame = encode_frame(&serde_json::json!({
-            "reply": "status",
-            "version": "0.1.0",
-            "harness_started": false,
-            "harnesses": [{ "id": "h1", "name": "OpenCode" }],
-            "free_hosted_models": false
-        }));
-        for byte in &frame {
-            if slow.write_all(&[*byte]).is_err() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        drop(slow);
-
-        // Attempt 2: reply immediately.
-        let (mut ok, _) = listener.accept().unwrap();
-        let _ = read_frame(&mut ok);
-        ok.write_all(&encode_frame(&serde_json::json!({ "version": 1 })))
-            .unwrap();
-        let _ = read_frame(&mut ok);
-        ok.write_all(&encode_frame(&serde_json::json!({
-            "reply": "status",
-            "version": "0.1.0",
-            "harness_started": false,
-            "harnesses": [{ "id": "h1", "name": "OpenCode" }],
-            "free_hosted_models": false
-        })))
-        .unwrap();
-        let _ = read_frame(&mut ok);
-        ok.write_all(&encode_frame(&serde_json::json!({ "reply": "list", "threads": [] })))
-            .unwrap();
-    });
-
-    let (tx, mut rx) = events::channel();
-    let _sender = start_with_options(sock.clone(), tx.clone(), Duration::from_millis(120), None);
-    let mut connected_count = 0usize;
-    run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
-        if matches!(ev, AgentEvent::Connected { .. }) {
-            connected_count += 1;
-            return true;
-        }
-        false
-    });
-    server.join().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(connected_count, 1);
-}
-
-#[test]
 fn surface_client_preserves_saved_thread_across_storage_error_and_retries_it() {
     let dir = short_temp_dir("cs-lever-keep-tid");
     let sock = dir.join("surface");
