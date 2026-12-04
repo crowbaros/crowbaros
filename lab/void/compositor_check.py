@@ -70,8 +70,9 @@ AS_CLIENT = f"{AS_APP} WAYLAND_DISPLAY={APPS_SOCKET}"
 # the same lists.
 EVERY_CLIENT = {"wl_compositor", "wl_data_device_manager", "wl_output", "wl_seat", "wl_shm",
                 "wl_subcompositor", "wp_cursor_shape_manager_v1", "wp_fractional_scale_manager_v1",
-                "wp_presentation", "wp_viewporter", "xdg_wm_base", "zwp_idle_inhibit_manager_v1",
-                "zwp_primary_selection_device_manager_v1", "zxdg_exporter_v2", "zxdg_importer_v2"}
+                "zwlr_screencopy_manager_v1", "wp_presentation", "wp_viewporter", "xdg_wm_base", "zwp_idle_inhibit_manager_v1",
+                "zwp_primary_selection_device_manager_v1", "zxdg_exporter_v2", "zxdg_importer_v2",
+                "zxdg_output_manager_v1"}
 GPU = {"wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1"}
 APP_ROW = EVERY_CLIENT | GPU
 SHELL_ALONE = {"zwlr_layer_shell_v1"}
@@ -447,7 +448,7 @@ def run_checks(ev, built):
                  ", ".join(sorted((shell - SHELL_ALONE) ^ client)))
 
         ev.log()
-        ev.log("== an app asks for layer shell, session lock, security contexts, capture, and agent manager, which it is refused")
+        ev.log("== an app asks for layer shell, session lock, security contexts, thread capture, and agent manager, which it is refused")
         forbidden = apps_refused()
         ev.check("none of them is offered to it", not set(forbidden) & client,
                  ", ".join(sorted(set(forbidden) & client)))
@@ -463,6 +464,18 @@ def run_checks(ev, built):
         ev.run(f"({AS_CLIENT} crowbar-probe keylog first >/tmp/keylog-1.out 2>&1 &); true")
         wait_for(ev, "the first window", lambda: "window mapped" in vm.ssh(
             "cat /tmp/keylog-1.out 2>/dev/null", check=False).stdout)
+        # Read a known pixel of the visible probe window through an unmodified Wayland client.
+        capture = "/tmp/fulcrum-grim.ppm"
+        ev.run(f"{AS_CLIENT} timeout 10 grim -t ppm {capture}")
+        verify = ("from pathlib import Path; "
+                  f"data = Path('{capture}').read_bytes(); "
+                  "magic, geometry, maximum, rgb = data.split(b'\\n', 3); "
+                  "w, h = map(int, geometry.split()); i = 3 * (100 * w + 100); "
+                  "assert (magic, maximum) == (b'P6', b'255') and len(rgb) == 3*w*h; "
+                  "print(f'{w}x{h} {rgb[i:i+3].hex()}')")
+        sample = ev.run(f"python3 -c {shlex.quote(verify)}").strip()
+        ev.check("grim captures the visible probe window through the apps socket",
+                 sample == "1280x960 1e6f8c", sample)
         qmp.screendump(vm.work / f"compositor-{ev.stamp}-1-first-output.png", 0)
         qmp.key("a", True)
         qmp.key("a", False)

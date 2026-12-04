@@ -19,7 +19,7 @@ use crate::identity::Identity;
 /// bar, the dock, the launcher, the wallpaper, and the lock screen; session
 /// lock, so that no app can lock the desktop or draw its lock screen;
 /// security contexts, with which a client could make another way in; the
-/// capture and foreign toplevel list globals, which are offered only on a
+/// share-gated capture and foreign toplevel list globals, which are offered only on a
 /// thread's Wayland socket (ADR 0047); and every `crowbar_agent_v1` global.
 pub const APPS_REFUSED: &[&str] = &[
     "zwlr_layer_shell_v1",
@@ -49,9 +49,10 @@ pub const SHELL_REFUSED: &[&str] = &[
 
 /// What a client of a thread's Wayland socket is refused: layer shell, session
 /// lock, security contexts, and Lever's manager global. It is offered every
-/// standard desktop global plus the capture, foreign toplevel list, desktop
+/// standard desktop global except ordinary screencopy, plus the capture, foreign toplevel list, desktop
 /// context, and per-thread ops globals.
 pub const THREAD_REFUSED: &[&str] = &[
+    "zwlr_screencopy_manager_v1",
     "zwlr_layer_shell_v1",
     "ext_session_lock_manager_v1",
     "wp_security_context_manager_v1",
@@ -85,7 +86,7 @@ mod tests {
     ];
 
     #[test]
-    fn an_app_is_refused_layer_shell_session_lock_security_contexts_and_capture() {
+    fn an_app_is_refused_layer_shell_session_lock_security_contexts_and_thread_capture() {
         for interface in APPS_REFUSED {
             assert!(!offers(&Identity::App, interface), "{interface}");
         }
@@ -100,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_and_toplevel_list_globals_are_for_a_threads_socket_alone() {
+    fn share_gated_capture_and_toplevel_list_globals_are_for_a_threads_socket_alone() {
         for interface in CAPTURE_GLOBALS {
             assert!(offers(&Identity::Thread(1), interface), "thread should get {interface}");
             assert!(!offers(&Identity::App, interface), "app must be refused {interface}");
@@ -163,11 +164,7 @@ mod tests {
 
     #[test]
     fn a_global_the_compositor_gains_later_is_offered_to_desktop_clients() {
-        for interface in [
-            "zxdg_output_manager_v1",
-            "xdg_activation_v1",
-            "a_global_the_compositor_gains_later",
-        ] {
+        for interface in ["xdg_activation_v1", "a_global_the_compositor_gains_later"] {
             for identity in DESKTOP {
                 assert!(offers(&identity, interface), "{interface} to {identity:?}");
             }

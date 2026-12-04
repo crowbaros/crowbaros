@@ -38,7 +38,9 @@ use fulcrum_wire::{
             wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
         },
         wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1},
+        wlr_screencopy_unstable_v1::{zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1},
         xdg_foreign_unstable_v2::{zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2},
+        xdg_output_unstable_v1::{zxdg_output_manager_v1, zxdg_output_v1},
         xdg_shell::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
     },
 };
@@ -243,6 +245,8 @@ impl State {
         use fulcrum_wire::protocol::{viewporter, wayland, wlr_layer_shell_unstable_v1 as layer, xdg_shell};
         self.add_global(&wayland::wl_compositor::INFO, 6, GlobalKind::Compositor);
         self.add_global(&wayland::wl_subcompositor::INFO, 1, GlobalKind::Subcompositor);
+        self.add_global(&zxdg_output_manager_v1::INFO, 2, GlobalKind::XdgOutputManager);
+        self.add_global(&zwlr_screencopy_manager_v1::INFO, 1, GlobalKind::ScreencopyManager);
         self.add_global(&wayland::wl_shm::INFO, 2, GlobalKind::Shm);
         self.add_global(
             &xdg_shell::xdg_wm_base::INFO,
@@ -875,6 +879,15 @@ impl State {
                 }
                 ObjectKind::CaptureSource(source_id) => ext_image_capture_source_v1::Request::decode(opcode, &mut args)
                     .map(|request| Request::CaptureSource(*source_id, request)),
+                ObjectKind::XdgOutputManager => {
+                    zxdg_output_manager_v1::Request::decode(opcode, &mut args).map(Request::XdgOutputManager)
+                }
+                ObjectKind::XdgOutput(_) => zxdg_output_v1::Request::decode(opcode, &mut args).map(Request::XdgOutput),
+                ObjectKind::ScreencopyManager => {
+                    zwlr_screencopy_manager_v1::Request::decode(opcode, &mut args).map(Request::ScreencopyManager)
+                }
+                ObjectKind::ScreencopyFrame(frame) => zwlr_screencopy_frame_v1::Request::decode(opcode, &mut args)
+                    .map(|request| Request::ScreencopyFrame(*frame, request)),
                 ObjectKind::CopyCaptureManager => ext_image_copy_capture_manager_v1::Request::decode(opcode, &mut args)
                     .map(Request::CopyCaptureManager),
                 ObjectKind::CaptureSession(session_id) => {
@@ -987,6 +1000,10 @@ impl State {
                 self.toplevel_capture_source_manager_request(client_id, id, request)?
             }
             Request::CaptureSource(source_id, request) => self.capture_source_request(source_id, request)?,
+            Request::XdgOutputManager(request) => self.xdg_output_manager_request(client_id, id, version, request)?,
+            Request::XdgOutput(zxdg_output_v1::Request::Destroy) => {}
+            Request::ScreencopyManager(request) => self.screencopy_manager_request(client_id, id, request)?,
+            Request::ScreencopyFrame(frame, request) => self.screencopy_frame_request(client_id, id, frame, request)?,
             Request::CopyCaptureManager(request) => self.copy_capture_manager_request(client_id, id, request)?,
             Request::CaptureSession(session_id, request) => {
                 self.copy_capture_session_request(client_id, id, session_id, request)?
@@ -1114,6 +1131,10 @@ enum Request {
     OutputCaptureSourceManager(ext_output_image_capture_source_manager_v1::Request),
     ToplevelCaptureSourceManager(ext_foreign_toplevel_image_capture_source_manager_v1::Request),
     CaptureSource(crate::capture::CaptureSourceId, ext_image_capture_source_v1::Request),
+    XdgOutputManager(zxdg_output_manager_v1::Request),
+    XdgOutput(zxdg_output_v1::Request),
+    ScreencopyManager(zwlr_screencopy_manager_v1::Request),
+    ScreencopyFrame(Option<crate::screencopy::Frame>, zwlr_screencopy_frame_v1::Request),
     CopyCaptureManager(ext_image_copy_capture_manager_v1::Request),
     CaptureSession(
         crate::capture::CaptureSessionId,

@@ -44,13 +44,16 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   offered every global the compositor has, less a short list (except Lever's
   manager connection, which is offered `crowbar_agent_manager_v1` and
   `crowbar_agent_context_v1` alone): an app is refused layer shell, session
-  lock, security contexts, capture, foreign toplevel lists, and every
-  `crowbar_agent_v1` global; the shell is refused security contexts, capture,
+  lock, security contexts, thread capture, foreign toplevel lists, and every
+  `crowbar_agent_v1` global; the shell is refused security contexts, thread capture,
   foreign toplevel lists, and every `crowbar_agent_v1` global; and a thread's
   socket is offered `ext_foreign_toplevel_list_v1`,
   `ext_image_capture_source_v1` (output and foreign toplevel),
   `ext_image_copy_capture_v1`, `crowbar_agent_context_v1`, and
-  `crowbar_agent_ops_v1` on top of the standard desktop globals. A client
+  `crowbar_agent_ops_v1` on its thread socket. The shell and ordinary apps get version 1 of
+  `zwlr_screencopy_manager_v1` for output and region screenshots, with an
+  optional cursor. `zxdg_output_manager_v1` supplies the logical layout.
+  Fulcrum checks the lock again before writing pixels. A client
   that breaks the protocol gets `wl_display.error` and is disconnected, and
   everyone else is served.
 - **Surfaces and shared memory**, with double-buffered state, held commits for
@@ -269,7 +272,7 @@ runs, on its RTX 5060 and on its integrated Radeon with Mesa, are
 | 3 · Buffers and timing | Built, and run on the test machine's RTX 5060 and its integrated Radeon. The run on Jason Alexander's Mesa machine is next ([how](docs/hardware-runs.md)) |
 | 4 · The shell's channel | Built: the control channel, the launcher's key, and the confirm chord, which does nothing until the vision's Milestone 3 decides what it confirms |
 | 5 · Working window manager | Built |
-| 6 · Clipboard and drag and drop | Built: copy and paste, the primary selection, and drag and drop between the shell and every app. Per-thread Wayland capture (`ext-image-copy-capture-v1`) serves Lever and thread clients (ADR 0047) |
+| 6 · Clipboard and drag and drop | Built: copy and paste, the primary selection, and drag and drop between the shell and every app. The shell and ordinary apps can capture an unlocked output or region with wlr-screencopy. Per-thread Wayland capture (`ext-image-copy-capture-v1`) serves Lever and thread clients (ADR 0047) |
 | 7 · Displays, input, and hardware | Scale, the layout of displays, a readable scale by default, and hotplug. Suspend and a monitor unplugged are recorded on the test machine. Input devices' settings wait for a record. The Mesa machine's run, mixed scale with two monitors, and a dense panel's scale are still to come |
 | 8 · Lock and recovery | Built: the desktop starts locked, the person's password unlocks it through Base's helper, and a compositor restart comes back locked. Locked across suspend is recorded on the test machine, with one monitor, and waits for a run with two |
 | 9 · CrowbarOS cutover | Done: CrowbarOS's desktop runs on Fulcrum, built into Base's image |

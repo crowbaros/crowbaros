@@ -47,6 +47,7 @@ mod probe_apps;
 mod protocol;
 mod redraw;
 mod scale;
+mod screencopy;
 mod seat;
 mod summon;
 mod surfaces;

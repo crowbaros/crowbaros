@@ -40,6 +40,7 @@
     "libglvnd",
     "wayland",
     "wayland-utils",
+    "grim",
     "libxkbcommon-x11",
     "fontconfig",
     "freetype",
