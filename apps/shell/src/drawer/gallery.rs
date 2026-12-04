@@ -1294,6 +1294,7 @@ fn scene(name: &str) -> Scene {
                     thread: "t-1".into(),
                     window: "0x2".into(),
                 }],
+                active_streams: Vec::new(),
                 stopped: false,
             })],
         },

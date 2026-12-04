@@ -199,7 +199,10 @@ historical behavior evidence, not a current Fedora workflow.
   in an accent pill, taking precedence over `Working` while yielding to
   `Waiting`) whenever Fulcrum reports the Agent's pointer is actively using a
   window (`active_uses` in `shares_changed` / `list_shares`), and `Looking`
-  while any thread holds a live Allowance and highlights on each live take.
+  while any thread holds a live Allowance or an active capture stream
+  (`active_streams` in `shares_changed` / `list_shares`, highlighting the pill
+  and taking precedence over `Working` while yielding to `Waiting` and `Using`),
+  also highlighting briefly on each single take.
 - The person drives a thread from the drawer's message box, with slash
   commands. A `/` that begins the message lists them above the box, narrowed
   as the person

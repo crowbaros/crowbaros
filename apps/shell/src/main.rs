@@ -140,6 +140,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     m.agent.handle_intent(AgentIntent::SharesState {
                         allowances: shares.allowances,
                         active_uses: shares.active_uses,
+                        active_streams: shares.active_streams,
                         stopped: shares.stopped,
                     })
                 });
@@ -363,7 +364,10 @@ fn main() -> anyhow::Result<()> {
     let watcher_compositor = compositor.clone();
     std::thread::spawn(move || {
         if let Ok(shares) = watcher_compositor.list_shares()
-            && (!shares.allowances.is_empty() || !shares.active_uses.is_empty() || shares.stopped)
+            && (!shares.allowances.is_empty()
+                || !shares.active_uses.is_empty()
+                || !shares.active_streams.is_empty()
+                || shares.stopped)
         {
             let _ = watcher.send(Event::SharesChanged(shares));
         }

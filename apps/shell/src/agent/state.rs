@@ -8,7 +8,7 @@ use super::types::{
     StatusInfo, Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, calm_turn_error,
     request_view, share_request_view, unix_now,
 };
-use crate::compositor::{ActiveWindowUse, ShareAllowance};
+use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 
 /// The shell's held state for the Agent drawer and mark.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -102,6 +102,10 @@ pub struct AgentState {
     /// (`shares_changed` / `list_shares` `active_uses`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_uses: Vec<ActiveWindowUse>,
+    /// Windows or displays currently watched by an open capture stream in Fulcrum
+    /// (`shares_changed` / `list_shares` `active_streams`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_streams: Vec<ActiveCaptureStream>,
     /// True while Fulcrum's global stop hold is active (`Super+Escape` or mark stop control).
     #[serde(default)]
     pub hands_stopped: bool,
@@ -321,19 +325,29 @@ impl AgentState {
         !self.active_uses.is_empty()
     }
 
-    /// Atomically updates active Fulcrum allowances, active window uses, and
-    /// global stop state from `shares_changed` / `list_shares`.
+    /// Whether any thread currently has an open capture stream watching a
+    /// window or display.
+    pub fn any_capture_stream_active(&self) -> bool {
+        !self.active_streams.is_empty()
+    }
+
+    /// Atomically updates active Fulcrum allowances, active window uses, active
+    /// capture streams, and global stop state from `shares_changed` / `list_shares`.
     pub fn set_shares_state(
         &mut self,
         allowances: Vec<ShareAllowance>,
         active_uses: Vec<ActiveWindowUse>,
+        active_streams: Vec<ActiveCaptureStream>,
         stopped: bool,
     ) -> bool {
         let before_mark = self.mark;
-        let changed =
-            self.active_allowances != allowances || self.active_uses != active_uses || self.hands_stopped != stopped;
+        let changed = self.active_allowances != allowances
+            || self.active_uses != active_uses
+            || self.active_streams != active_streams
+            || self.hands_stopped != stopped;
         self.active_allowances = allowances;
         self.active_uses = active_uses;
+        self.active_streams = active_streams;
         self.hands_stopped = stopped;
         self.refresh_mark();
         changed || self.mark != before_mark
@@ -585,14 +599,17 @@ impl AgentState {
         } else {
             self.thread_mark
         };
-        // Mark precedence: Waiting > Using > Working > Looking > Done > Idle.
+        // Mark precedence: Waiting > Using > Looking (active stream) > Working > Looking (allowance) > Done > Idle.
         // While any thread's Agent pointer is actively working in a window,
         // the mark shows `Using` (even over `Working` so the person notices
-        // when looking elsewhere). A waiting request still wins so the person
-        // sees when their answer is needed.
+        // when looking elsewhere). While any thread has a live capture stream
+        // watching a window or display, the mark shows `Looking` (even over
+        // `Working`). A waiting request still wins so the person sees when
+        // their answer is needed.
         self.mark = match base {
             Mark::Waiting => Mark::Waiting,
             _ if self.connected && self.any_window_in_use() => Mark::Using,
+            _ if self.connected && self.any_capture_stream_active() => Mark::Looking,
             Mark::Working => Mark::Working,
             Mark::Idle | Mark::Done | Mark::Looking if self.connected && self.any_allowance_active() => Mark::Looking,
             other => other,
