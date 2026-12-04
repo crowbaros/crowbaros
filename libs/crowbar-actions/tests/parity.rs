@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: MIT
+//! Repository-wide parity test (Milestone 4 spec #548, Testing Decision 3; ADR 0049).
+//!
+//! Fails when Studio Settings, Software, Monitor, or the shell writes a setting
+//! or runs a system command with code of its own where an OS action exists in
+//! `crowbar-actions`.
+//!
+//! ## Extending this test for a new slice (#580-#584, Software, Monitor, shell)
+//!
+//! Add one [`ParityRule`] entry to [`COVERED_SURFACES`] naming:
+//! 1. `surface`: the page or app covered;
+//! 2. `actions`: the [`ActionId`] variants covering it;
+//! 3. `required_calls`: the production file(s) that must call `crowbar_actions`;
+//! 4. `forbidden_writes`: `(repo_relative_scan_paths, forbidden_tokens)` pairs
+//!    catching direct file writes, bridge ops, or shell commands in production
+//!    Rust source (non-`#[cfg(test)]`);
+//! 5. `forbidden_files`: deleted legacy modules that must not reappear.
+//!
+//! [`every_action_id_is_covered_by_a_parity_rule`] enforces that every variant
+//! in [`ActionId::ALL`] appears in [`COVERED_SURFACES`].
+
+use crowbar_actions::ActionId;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// One surface (a Studio Settings page, Software, Monitor, or the shell) whose
+/// settings or system acts are covered by `crowbar-actions`.
+struct ParityRule {
+    /// Human-readable name of the covered page or app.
+    surface: &'static str,
+    /// `crowbar-actions` action IDs that cover this surface.
+    actions: &'static [ActionId],
+    /// `(repo_relative_file, required_substrings)` proving the surface delegates
+    /// to `crowbar-actions` in production code.
+    required_calls: &'static [(&'static str, &'static [&'static str])],
+    /// `(repo_relative_scan_paths, forbidden_tokens)` pairs scanned across
+    /// production (non-`#[cfg(test)]`) Rust source.
+    forbidden_writes: &'static [(&'static [&'static str], &'static [&'static str])],
+    /// Legacy files deleted when the surface moved onto actions.
+    forbidden_files: &'static [&'static str],
+}
+
+/// All desktop app crates checked by the parity suite for direct setting writes
+/// where a `crowbar-actions` setting action exists.
+const ALL_DESKTOP_SURFACES: &[&str] = &[
+    "apps/studio-settings/src",
+    "apps/software/src",
+    "apps/monitor/src",
+    "apps/shell/src",
+];
+
+/// Single source of truth listing every page or app covered by OS actions.
+///
+/// Each later settings or app slice (#580 displays, #581 default apps,
+/// #582 sound, #583 network, #584 Bluetooth, #585-#589 apps/windows/services/
+/// software) appends its entry here.
+const COVERED_SURFACES: &[ParityRule] = &[
+    ParityRule {
+        surface: "Studio Settings — Appearance",
+        actions: &[ActionId::AppearanceGet, ActionId::AppearanceSet],
+        required_calls: &[
+            (
+                "apps/studio-settings/src/pages/appearance.rs",
+                &["crowbar_actions::appearance"],
+            ),
+            ("apps/studio-settings/src/main.rs", &["AppearanceWatcher"]),
+        ],
+        forbidden_writes: &[(
+            &["apps/studio-settings/src"],
+            &[
+                "appearance.json",
+                "appearance.lock",
+                "current-theme.json",
+                "theme.ini",
+                "colors.css",
+                "wallpaper.raw",
+                "wallpaper::FILE_NAME",
+                "apply_theme(",
+                "sync_theme_store",
+                "ThemeStore::for_user",
+                "ThemeStore::new",
+            ],
+        )],
+        forbidden_files: &["apps/studio-settings/src/settings.rs"],
+    },
+    ParityRule {
+        surface: "Studio Settings — Input",
+        actions: &[ActionId::InputGet, ActionId::InputSet],
+        required_calls: &[
+            ("apps/studio-settings/src/pages/input.rs", &["crowbar_actions::input"]),
+            ("apps/studio-settings/src/main.rs", &["InputWatcher"]),
+        ],
+        forbidden_writes: &[
+            (ALL_DESKTOP_SURFACES, &["input.json", "input.lock"]),
+            (
+                &["apps/studio-settings/src"],
+                &[
+                    "\"input_config\"",
+                    "\"configure_input\"",
+                    "load_input_config",
+                    "configure_input",
+                ],
+            ),
+        ],
+        forbidden_files: &["apps/studio-settings/src/input_config.rs"],
+    },
+    ParityRule {
+        surface: "Studio Settings — Power",
+        actions: &[ActionId::PowerGet, ActionId::PowerSet],
+        required_calls: &[
+            ("apps/studio-settings/src/pages/power.rs", &["crowbar_actions::power"]),
+            ("apps/studio-settings/src/main.rs", &["PowerWatcher"]),
+        ],
+        forbidden_writes: &[
+            (ALL_DESKTOP_SURFACES, &["power.json", "power.lock"]),
+            (
+                &["apps/studio-settings/src"],
+                &[
+                    "\"power_config\"",
+                    "\"configure_power\"",
+                    "load_power_config",
+                    "configure_power",
+                ],
+            ),
+        ],
+        forbidden_files: &["apps/studio-settings/src/power_config.rs"],
+    },
+    ParityRule {
+        surface: "Studio Settings — Storage (Snapshots list)",
+        actions: &[ActionId::SnapshotsList],
+        required_calls: &[(
+            "apps/studio-settings/src/storage.rs",
+            &["crowbar_actions::snapshots::list"],
+        )],
+        forbidden_writes: &[(&["apps/studio-settings/src/storage.rs"], &["\"-n\""])],
+        forbidden_files: &[],
+    },
+];
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("resolve repository root")
+}
+
+fn collect_rs_files(path: &Path, out: &mut Vec<PathBuf>) {
+    if path.is_file() {
+        if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+            out.push(path.to_path_buf());
+        }
+        return;
+    }
+    if !path.is_dir() {
+        return;
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(path)
+        .unwrap_or_else(|e| panic!("read directory {}: {e}", path.display()))
+        .map(|entry| entry.expect("dir entry").path())
+        .collect();
+    entries.sort();
+    for entry in entries {
+        collect_rs_files(&entry, out);
+    }
+}
+
+/// Checks if `bytes[i..]` starts a Rust raw string (`r"..."`, `r#"..."#`, `br#"..."#`)
+/// and returns `(opening_quote_index, hash_count)` if so.
+fn raw_string_start(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
+    let mut j = i;
+    if bytes.get(j) == Some(&b'b') {
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'r') {
+        return None;
+    }
+    // Ensure not the middle of an identifier (e.g. `foo_r#type` or `bar"`).
+    if i > 0 {
+        let prev = bytes[i - 1];
+        if prev.is_ascii_alphanumeric() || prev == b'_' {
+            return None;
+        }
+    }
+    j += 1;
+    let mut hashes = 0usize;
+    while bytes.get(j) == Some(&b'#') {
+        hashes += 1;
+        j += 1;
+    }
+    if bytes.get(j) == Some(&b'"') {
+        Some((j, hashes))
+    } else {
+        None
+    }
+}
+
+/// Advances past a raw string starting at `quote_idx` with `hashes` closing `#`s.
+fn skip_raw_string(bytes: &[u8], quote_idx: usize, hashes: usize) -> usize {
+    let mut k = quote_idx + 1;
+    while k < bytes.len() {
+        if bytes[k] == b'"' {
+            let mut matched = 0;
+            while matched < hashes && k + 1 + matched < bytes.len() && bytes[k + 1 + matched] == b'#' {
+                matched += 1;
+            }
+            if matched == hashes {
+                return k + 1 + hashes;
+            }
+        }
+        k += 1;
+    }
+    bytes.len()
+}
+
+/// Advances past a normal string starting at the opening `"` index.
+fn skip_normal_string(bytes: &[u8], quote_idx: usize) -> usize {
+    let mut k = quote_idx + 1;
+    let mut escape = false;
+    while k < bytes.len() {
+        let b = bytes[k];
+        if escape {
+            escape = false;
+        } else if b == b'\\' {
+            escape = true;
+        } else if b == b'"' {
+            return k + 1;
+        }
+        k += 1;
+    }
+    bytes.len()
+}
+
+/// Advances past a nested Rust block comment starting at `/*`.
+fn skip_block_comment(bytes: &[u8], start: usize) -> usize {
+    let mut k = start + 2;
+    let mut depth = 1usize;
+    while k + 1 < bytes.len() && depth > 0 {
+        if bytes[k] == b'/' && bytes[k + 1] == b'*' {
+            depth += 1;
+            k += 2;
+        } else if bytes[k] == b'*' && bytes[k + 1] == b'/' {
+            depth -= 1;
+            k += 2;
+        } else {
+            k += 1;
+        }
+    }
+    k
+}
+
+/// Strips `#[cfg(test)] mod ... { ... }` blocks and comments from a Rust source
+/// file while preserving all production code and string literals (including
+/// code after `#[cfg(test)] use ...;` and out-of-line `#[cfg(test)] mod foo;`).
+fn production_source(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let bytes = source.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        // Skip line comments outside strings.
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Skip block comments outside strings.
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i = skip_block_comment(bytes, i);
+            out.push(' ');
+            continue;
+        }
+        // Preserve raw strings verbatim (so `//` or `#[cfg(test)]` inside a string is kept).
+        if let Some((quote_idx, hashes)) = raw_string_start(bytes, i) {
+            let end = skip_raw_string(bytes, quote_idx, hashes);
+            out.push_str(&source[i..end]);
+            i = end;
+            continue;
+        }
+        // Preserve normal strings verbatim.
+        if bytes[i] == b'"' {
+            let end = skip_normal_string(bytes, i);
+            out.push_str(&source[i..end]);
+            i = end;
+            continue;
+        }
+        // Strip inline `#[cfg(test)] mod <name> { ... }` blocks.
+        if source[i..].starts_with("#[cfg(test)]") {
+            let mut j = i + "#[cfg(test)]".len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if source[j..].starts_with("mod ")
+                && let Some(rel_open) = source[j..].find('{')
+                && !source[j..j + rel_open].contains(';')
+            {
+                let mut k = j + rel_open;
+                let mut depth: usize = 0;
+                while k < bytes.len() {
+                    if bytes[k] == b'/' && k + 1 < bytes.len() && bytes[k + 1] == b'/' {
+                        while k < bytes.len() && bytes[k] != b'\n' {
+                            k += 1;
+                        }
+                        continue;
+                    }
+                    if bytes[k] == b'/' && k + 1 < bytes.len() && bytes[k + 1] == b'*' {
+                        k = skip_block_comment(bytes, k);
+                        continue;
+                    }
+                    if let Some((q, h)) = raw_string_start(bytes, k) {
+                        k = skip_raw_string(bytes, q, h);
+                        continue;
+                    }
+                    if bytes[k] == b'"' {
+                        k = skip_normal_string(bytes, k);
+                        continue;
+                    }
+                    if bytes[k] == b'{' {
+                        depth += 1;
+                    } else if bytes[k] == b'}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            k += 1;
+                            break;
+                        }
+                    }
+                    k += 1;
+                }
+                i = k;
+                continue;
+            }
+        }
+        let ch = source[i..].chars().next().expect("valid utf-8");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn check_rule_against(root: &Path, rule: &ParityRule) -> Vec<String> {
+    let mut violations = Vec::new();
+
+    for rel in rule.forbidden_files {
+        let full = root.join(rel);
+        if full.exists() {
+            violations.push(format!(
+                "[{}] legacy file still exists and must stay removed: {rel}",
+                rule.surface
+            ));
+        }
+    }
+
+    for (rel, needles) in rule.required_calls {
+        let full = root.join(rel);
+        let Ok(content) = fs::read_to_string(&full) else {
+            violations.push(format!("[{}] required source file missing: {rel}", rule.surface));
+            continue;
+        };
+        let prod = production_source(&content);
+        for needle in *needles {
+            if !prod.contains(needle) {
+                violations.push(format!(
+                    "[{}] {rel} must delegate through crowbar-actions (missing '{needle}')",
+                    rule.surface
+                ));
+            }
+        }
+    }
+
+    for (scan_paths, forbidden_tokens) in rule.forbidden_writes {
+        let mut files = Vec::new();
+        for rel in *scan_paths {
+            collect_rs_files(&root.join(rel), &mut files);
+        }
+        if files.is_empty() {
+            violations.push(format!(
+                "[{}] no Rust source files found under {:?}",
+                rule.surface, scan_paths
+            ));
+            continue;
+        }
+        for path in files {
+            let content = fs::read_to_string(&path).expect("read source file");
+            let prod = production_source(&content);
+            for needle in *forbidden_tokens {
+                if prod.contains(needle) {
+                    let display = path.strip_prefix(root).unwrap_or(&path);
+                    violations.push(format!(
+                        "[{}] {}: contains forbidden direct-write/command token '{needle}'",
+                        rule.surface,
+                        display.display()
+                    ));
+                }
+            }
+        }
+    }
+
+    violations
+}
+
+#[test]
+fn every_action_id_is_covered_by_a_parity_rule() {
+    let covered: HashSet<ActionId> = COVERED_SURFACES
+        .iter()
+        .flat_map(|rule| rule.actions.iter().copied())
+        .collect();
+    for id in ActionId::ALL {
+        assert!(
+            covered.contains(id),
+            "Action {} {} ({id:?}) has no ParityRule in COVERED_SURFACES (libs/crowbar-actions/tests/parity.rs)",
+            id.thing(),
+            id.act()
+        );
+    }
+}
+
+#[test]
+fn desktop_surfaces_delegate_all_covered_settings_and_acts_to_crowbar_actions() {
+    let root = repo_root();
+    let mut violations = Vec::new();
+    for rule in COVERED_SURFACES {
+        violations.extend(check_rule_against(&root, rule));
+    }
+    assert!(
+        violations.is_empty(),
+        "Parity violations detected (ADR 0049 — surfaces must call crowbar-actions instead of writing settings or running commands with code of their own):\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn production_source_strips_cfg_test_modules_and_comments_but_keeps_production_strings() {
+    let sample = r###"
+// Comment mentioning "input.json" and "power.json" is ignored.
+/* Block comment mentioning "appearance.json" /* nested */ is ignored. */
+#[cfg(test)]
+use something::TestHelper;
+
+#[cfg(test)]
+mod external_tests;
+
+pub fn real_code() {
+    let _ = "input.json";
+    let _ = r#"configure_power // inside raw string"#;
+}
+
+#[cfg(test)]
+mod tests {
+    fn helper() {
+        let _ = "power.json";
+        let _ = "{ unbalanced brace in string";
+    }
+}
+"###;
+    let prod = production_source(sample);
+    assert!(prod.contains("\"input.json\""), "must keep production string");
+    assert!(
+        prod.contains("configure_power // inside raw string"),
+        "must keep raw string verbatim"
+    );
+    assert!(!prod.contains("appearance.json"), "must strip block comments");
+    assert!(
+        !prod.contains("\"power.json\""),
+        "must strip #[cfg(test)] mod tests even with braces inside strings"
+    );
+}
+
+#[test]
+fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fake_root = std::env::temp_dir().join(format!("cb-parity-neg-{}-{stamp}-{id}", std::process::id()));
+
+    for dir in ALL_DESKTOP_SURFACES {
+        fs::create_dir_all(fake_root.join(dir)).unwrap();
+    }
+    fs::create_dir_all(fake_root.join("apps/studio-settings/src/pages")).unwrap();
+    fs::write(
+        fake_root.join("apps/studio-settings/src/main.rs"),
+        "use crowbar_actions::watch::{InputWatcher, PowerWatcher};\n",
+    )
+    .unwrap();
+    fs::write(fake_root.join("apps/software/src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(fake_root.join("apps/monitor/src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(fake_root.join("apps/shell/src/main.rs"), "fn main() {}\n").unwrap();
+
+    // Regression 1: Input page writes input.json directly again.
+    fs::write(
+        fake_root.join("apps/studio-settings/src/pages/input.rs"),
+        "use crowbar_actions::input;\npub fn rogue() { let _ = \"input.json\"; }\n",
+    )
+    .unwrap();
+    let input_rule = COVERED_SURFACES
+        .iter()
+        .find(|r| r.actions.contains(&ActionId::InputSet))
+        .unwrap();
+    let input_violations = check_rule_against(&fake_root, input_rule);
+    assert!(
+        input_violations.iter().any(|v| v.contains("input.json")),
+        "Input parity rule must fail when input.rs writes input.json: {input_violations:?}"
+    );
+
+    // Regression 2: Power page writes power.json directly again.
+    fs::write(
+        fake_root.join("apps/studio-settings/src/pages/power.rs"),
+        "use crowbar_actions::power;\npub fn rogue() { let _ = \"power.json\"; }\n",
+    )
+    .unwrap();
+    let power_rule = COVERED_SURFACES
+        .iter()
+        .find(|r| r.actions.contains(&ActionId::PowerSet))
+        .unwrap();
+    let power_violations = check_rule_against(&fake_root, power_rule);
+    assert!(
+        power_violations.iter().any(|v| v.contains("power.json")),
+        "Power parity rule must fail when power.rs writes power.json: {power_violations:?}"
+    );
+
+    let _ = fs::remove_dir_all(&fake_root);
+}

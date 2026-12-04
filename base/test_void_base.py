@@ -936,25 +936,12 @@ class RootHelperChecks(unittest.TestCase):
 
     def test_crowbar_describe_check_requires_snapshots_list_root_read_only_action(self):
         catalog = {
-            'schema_version': 1,
-            'actions': [
-                {
-                    'thing': 'appearance', 'act': 'get', 'mutates': False, 'needs_root': False,
-                    'input_schema': {'type': 'object'}, 'output_schema': {'type': 'object'},
-                },
-                {
-                    'thing': 'appearance', 'act': 'set', 'mutates': True, 'needs_root': False,
-                    'input_schema': {'type': 'object'}, 'output_schema': {'type': 'object'},
-                },
-                {
-                    'thing': 'snapshots', 'act': 'list', 'mutates': False, 'needs_root': True,
-                    'input_schema': {'type': 'object'}, 'output_schema': {'type': 'object'},
-                },
-            ],
+            'schema_version': CrowbarActionsChecks.GOOD_CATALOG['schema_version'],
+            'actions': [dict(a) for a in CrowbarActionsChecks.GOOD_CATALOG['actions']],
         }
         good = 'path /usr/local/bin/crowbar\n' + json.dumps(catalog)
         self.assertTrue(boot_checks.crowbar_describes_its_actions(good))
-        catalog['actions'].pop()
+        catalog['actions'] = [a for a in catalog['actions'] if (a['thing'], a['act']) != ('snapshots', 'list')]
         missing_snap = 'path /usr/local/bin/crowbar\n' + json.dumps(catalog)
         self.assertFalse(boot_checks.crowbar_describes_its_actions(missing_snap))
 
@@ -2367,6 +2354,38 @@ class CrowbarActionsChecks(unittest.TestCase):
             },
             {
                 'thing': 'appearance',
+                'act': 'set',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'input',
+                'act': 'get',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'input',
+                'act': 'set',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'power',
+                'act': 'get',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'power',
                 'act': 'set',
                 'mutates': True,
                 'needs_root': False,
