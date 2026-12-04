@@ -721,8 +721,45 @@ def check_apps_start(ev):
             )
         else:
             ev.check("foot started by crowbar apps start runs as the person outside the thread's control group", False, "no foot pid")
+
+        # Verify a %u entry receives an HTTPS link unchanged via real `gio launch`,
+        # while a no-placeholder entry (foot.desktop) refuses an HTTPS link with exit 2.
+        uri_desktop = f"/home/{PERSON}/.local/share/applications/crowbar-uri-check.desktop"
+        uri_script = "/tmp/crowbar-uri-check.sh"
+        uri_out = "/tmp/crowbar-uri-check.out"
+        ev.run(
+            f"rm -f {uri_script} {uri_out} {uri_out}.tmp && "
+            f"printf '#!/bin/sh\\nprintf \"%%s\\n\" \"${{1:-unset}}\" > {uri_out}.tmp && mv {uri_out}.tmp {uri_out}\\n' > {uri_script} && "
+            f"chmod 0755 {uri_script} && "
+            f"chpst -u {PERSON}:{PERSON} sh -c 'mkdir -p \"$(dirname \"$1\")\" && "
+            f"printf \"[Desktop Entry]\\nType=Application\\nName=URI Check\\nExec=/bin/sh {uri_script} %%u\\n\" > \"$1\"' _ {uri_desktop}"
+        )
+        uri_rc = ev.run(
+            f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+            "/usr/local/bin/crowbar apps start crowbar-uri-check.desktop https://example.org/crowbar-check --json >/dev/null 2>&1; echo $?",
+            check=False,
+        ).strip()
+        uri_got = ""
+        if uri_rc == "0":
+            if wait_for(ev, "URI check output", lambda: vm.ssh(f"test -f {uri_out} && echo ok", check=False).stdout.strip() == "ok"):
+                uri_got = ev.run(f"cat {uri_out}", check=False).strip()
+        foot_link_rc = ev.run(
+            f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+            "/usr/local/bin/crowbar apps start foot.desktop https://example.org/crowbar-check --json >/dev/null 2>&1; echo $?",
+            check=False,
+        ).strip()
+        ev.check(
+            "crowbar apps start delivers an HTTPS link unchanged to a %u entry and refuses it on foot.desktop",
+            uri_rc == "0" and uri_got == "https://example.org/crowbar-check" and foot_link_rc == "2",
+            f"uri_rc={uri_rc} uri_got={uri_got!r} foot_link_rc={foot_link_rc}",
+        )
     finally:
         ev.run("pkill -x foot; true", check=False)
+        ev.run(
+            f"rm -f /home/{PERSON}/.local/share/applications/crowbar-uri-check.desktop "
+            "/tmp/crowbar-uri-check.sh /tmp/crowbar-uri-check.out /tmp/crowbar-uri-check.out.tmp",
+            check=False,
+        )
         ev.run(f"rmdir {thread_cg} 2>/dev/null || true", check=False)
         ev.run("sv down crowbar-launcher", check=False)
         wait_for(

@@ -78,6 +78,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowbar-actions"
+version = "0.1.0"
+dependencies = [
+ "crowbar-fs",
+ "crowbar-ipc",
+ "crowbar-theme",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crowbar-fs"
 version = "0.1.0"
 dependencies = [
@@ -89,6 +101,7 @@ name = "crowbar-helpers"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "crowbar-actions",
  "crowbar-fs",
  "crowbar-ipc",
  "crowbar-theme",

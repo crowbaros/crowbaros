@@ -76,7 +76,10 @@ fn locale() -> String {
 }
 
 pub fn discover() -> Vec<AppEntry> {
-    actions_apps::discover().into_iter().map(AppEntry::from).collect()
+    actions_apps::discover_system()
+        .into_iter()
+        .map(AppEntry::from)
+        .collect()
 }
 
 /// The person's entries, then the system's whose ID none of the person's
@@ -103,6 +106,8 @@ pub fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str) -> Vec
             keywords: a.keywords,
             icon_name: a.icon_name,
             mime_types: Vec::new(),
+            accepts_files: false,
+            accepts_uris: false,
         })
         .collect();
     actions_apps::merge_entries(&person_entries, system_entries, locale)
@@ -437,5 +442,146 @@ mod tests {
         assert_eq!(reads, Reads::default());
         // The next call starts a thread again.
         assert!(reads.ask());
+    }
+
+    #[test]
+    fn shell_merge_matches_crowbar_actions_catalog_on_shared_fixtures() {
+        use std::ffi::OsStr;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = PathBuf::from("/tmp").join(format!("cb-shell-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let personal = home.join(".local/share/applications");
+        let bin = home.join(".local/bin");
+        let system_dir = root.join("system/applications");
+        std::fs::create_dir_all(&personal).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&system_dir).unwrap();
+
+        let tool = bin.join("my-tool");
+        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        for (id, body) in [
+            (
+                "foot.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Foot\nExec=foot\n",
+            ),
+            (
+                "editor.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Editor\nExec=editor %F\n",
+            ),
+            (
+                "masked.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Masked\nExec=masked\n",
+            ),
+            (
+                "nodisp.desktop",
+                "[Desktop Entry]\nType=Application\nName=System NoDisp\nExec=nodisp\n",
+            ),
+            (
+                "system-only.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Only\nExec=sys\n",
+            ),
+        ] {
+            std::fs::write(system_dir.join(id), body).unwrap();
+        }
+
+        // Personal symlink for foot.desktop must be skipped (system Foot remains).
+        let outside = root.join("outside.desktop");
+        std::fs::write(
+            &outside,
+            "[Desktop Entry]\nType=Application\nName=Symlink Foot\nExec=fake\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, personal.join("foot.desktop")).unwrap();
+
+        // Personal override, Hidden=true mask, NoDisplay=true mask, TryExec present and missing.
+        std::fs::write(
+            personal.join("editor.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Personal Editor\nExec=my-editor %F\n",
+        )
+        .unwrap();
+        std::fs::write(
+            personal.join("masked.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Hidden\nExec=masked\nHidden=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            personal.join("nodisp.desktop"),
+            "[Desktop Entry]\nType=Application\nName=NoDisp\nExec=nodisp\nNoDisplay=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            personal.join("tool-ok.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Local Tool\nExec=my-tool\nTryExec=my-tool\n",
+        )
+        .unwrap();
+        std::fs::write(
+            personal.join("tool-missing.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Missing Tool\nExec=missing\nTryExec=no-such-tool\n",
+        )
+        .unwrap();
+
+        let path = format!("{}:/usr/bin", bin.display());
+        let try_exec = |p: &str| actions_apps::try_exec_runs(p, OsStr::new(&path), Some(&home));
+        // SAFETY: `geteuid` has no preconditions and returns the effective UID.
+        let uid = unsafe { libc::geteuid() };
+
+        // Shell path: system entries + personal entries -> catalog::merge.
+        let shell_system: Vec<AppEntry> =
+            actions_apps::discover_system_in(std::slice::from_ref(&system_dir), "en_US", try_exec)
+                .into_iter()
+                .map(AppEntry::from)
+                .collect();
+        let person_entries: Vec<PersonEntry> = actions_apps::read_personal_entries_in(
+            &home,
+            Path::new(".local/share/applications"),
+            uid,
+            "en_US",
+            try_exec,
+        )
+        .into_iter()
+        .map(|e| PersonEntry {
+            id: e.id,
+            path: e.path,
+            text: e.text,
+            hidden: e.hidden,
+        })
+        .collect();
+        let shell_apps = merge(&person_entries, shell_system, "en_US");
+
+        // CLI path: crowbar_actions::apps::discover_personal_and_system.
+        let cli_apps = actions_apps::discover_personal_and_system(
+            Some(&personal),
+            std::slice::from_ref(&system_dir),
+            "en_US",
+            try_exec,
+        );
+
+        let shell_proj: Vec<_> = shell_apps
+            .iter()
+            .map(|a| (a.id.as_str(), a.name.as_str(), a.path.as_path()))
+            .collect();
+        let cli_proj: Vec<_> = cli_apps
+            .iter()
+            .map(|a| (a.id.as_str(), a.name.as_str(), a.path.as_path()))
+            .collect();
+        assert_eq!(shell_proj, cli_proj);
+        assert_eq!(
+            shell_apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            [
+                "tool-ok.desktop",
+                "editor.desktop",
+                "foot.desktop",
+                "system-only.desktop"
+            ]
+        );
+        assert_eq!(
+            shell_apps.iter().find(|a| a.id == "foot.desktop").unwrap().path,
+            system_dir.join("foot.desktop")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -911,15 +911,18 @@ LAUNCHER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-launcher/socket"
 LAUNCHER_PERSON_PROBE = """
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX)
-s.settimeout(3)
 try:
     s.connect(sys.argv[1])
-    s.sendall(b'{"op":"launch","desktop":"/usr/share/applications/foot.desktop"}\\n')
-    data = b""
-    while more := s.recv(4096):
+    s.settimeout(1)
+    try:
+        data = s.recv(4096)
+    except socket.timeout:
+        data = b""
+    s.settimeout(3)
+    if not data:
+        s.sendall(b'{"op":"launch","desktop":"/usr/share/applications/foot.desktop"}\\n')
+    while b"\\n" not in data and (more := s.recv(4096)):
         data += more
-        if b"\\n" in data:
-            break
 except OSError as error:
     print("error", error.strerror or error)
     sys.exit(0)
@@ -939,6 +942,15 @@ APPS_START_ENTRY_TEXT = (
     "Exec=/bin/sh /tmp/crowbar-apps-check.sh %f\n"
     "MimeType=text/plain;\n"
 )
+APPS_START_URI_ENTRY = "crowbar-apps-uri-check.desktop"
+APPS_START_URI_ENTRY_TEXT = (
+    "[Desktop Entry]\n"
+    "Type=Application\n"
+    "Name=Crowbar Apps URI Check\n"
+    "Comment=Temporary boot check URI app\n"
+    "Exec=/bin/sh /tmp/crowbar-apps-uri-check.sh %u\n"
+    "MimeType=x-scheme-handler/https;\n"
+)
 APPS_START_HELPER = (
     "#!/bin/sh\n"
     "out=/tmp/crowbar-apps-check.out\n"
@@ -950,6 +962,11 @@ APPS_START_HELPER = (
     "  echo \"app-arg1 ${1:-unset}\"\n"
     "} > \"$out.tmp\" && mv \"$out.tmp\" \"$out\"\n"
 )
+APPS_START_URI_HELPER = (
+    "#!/bin/sh\n"
+    "out=/tmp/crowbar-apps-uri-check.out\n"
+    "printf 'uri-arg1 %s\\n' \"${1:-unset}\" > \"$out.tmp\" && mv \"$out.tmp\" \"$out\"\n"
+)
 
 
 def crowbar_apps_start_works(out):
@@ -958,8 +975,9 @@ def crowbar_apps_start_works(out):
     system and personal entries, `crowbar apps start` called from inside a
     Lever thread control group starts the app as the person outside that
     thread's control group with `WAYLAND_DISPLAY=wayland-0`, no
-    `CROWBAR_THREAD_ID`, and its file argument delivered, and an unknown ID is
-    refused with exit 2."""
+    `CROWBAR_THREAD_ID`, and its file argument delivered, a `%u` entry receives
+    an HTTPS link unchanged, a `%f` entry refuses an HTTPS link with exit 2,
+    and an unknown ID is refused with exit 2."""
     lines = labelled(out)
     uid = str(image.PERSON_UID)
     if (
@@ -969,7 +987,7 @@ def crowbar_apps_start_works(out):
         or only(lines, "shell-probe") != "error Permission denied"
     ):
         return False
-    if only(lines, "list-rc") != "0" or only(lines, "start-rc") != "0":
+    if only(lines, "list-rc") != "0" or only(lines, "start-rc") != "0" or only(lines, "uri-rc") != "0":
         return False
     try:
         listed = json.loads(only(lines, "list-json") or "")
@@ -1000,6 +1018,8 @@ def crowbar_apps_start_works(out):
         and only(lines, "app-thread") == "unset"
         and only(lines, "app-wayland") == "wayland-0"
         and only(lines, "app-arg1") == "/tmp/crowbar-apps-check-file"
+        and only(lines, "uri-arg1") == "https://example.org/crowbar-check"
+        and only(lines, "link-on-file-rc") == "2"
         and only(lines, "unknown-rc") == "2"
     )
 
@@ -1378,11 +1398,14 @@ CHECKS = [
      "echo \"root-probe $(lp_probe root)\"; "
      "echo \"shell-probe $(lp_probe crowbar-shell)\"; "
      "a=\"$h/.local/share/applications\"; "
-     "rm -f /tmp/crowbar-apps-check.sh /tmp/crowbar-apps-check.out /tmp/crowbar-apps-check.out.tmp; "
+     "rm -f /tmp/crowbar-apps-check.sh /tmp/crowbar-apps-check.out /tmp/crowbar-apps-check.out.tmp "
+     "/tmp/crowbar-apps-uri-check.sh /tmp/crowbar-apps-uri-check.out /tmp/crowbar-apps-uri-check.out.tmp; "
      f"printf %s {shlex.quote(APPS_START_HELPER)} > /tmp/crowbar-apps-check.sh; "
-     "chmod 0755 /tmp/crowbar-apps-check.sh; "
-     "chpst -u \"$u\" sh -c 'mkdir -p \"$1\" && printf %s \"$2\" > \"$1/$3\"' "
-     f"_ \"$a\" {shlex.quote(APPS_START_ENTRY_TEXT)} {APPS_START_ENTRY}; "
+     f"printf %s {shlex.quote(APPS_START_URI_HELPER)} > /tmp/crowbar-apps-uri-check.sh; "
+     "chmod 0755 /tmp/crowbar-apps-check.sh /tmp/crowbar-apps-uri-check.sh; "
+     "chpst -u \"$u\" sh -c 'mkdir -p \"$1\" && printf %s \"$2\" > \"$1/$3\" && printf %s \"$4\" > \"$1/$5\"' "
+     f"_ \"$a\" {shlex.quote(APPS_START_ENTRY_TEXT)} {APPS_START_ENTRY} "
+     f"{shlex.quote(APPS_START_URI_ENTRY_TEXT)} {APPS_START_URI_ENTRY}; "
      "list_out=$(chpst -u \"$u\" env HOME=\"$h\" XDG_RUNTIME_DIR=\"/run/user/"
      f"{image.PERSON_UID}\" /usr/local/bin/crowbar apps list --json 2>&1); "
      "echo \"list-rc $?\"; "
@@ -1402,10 +1425,21 @@ CHECKS = [
      + wait_in_guest("[ -f /tmp/crowbar-apps-check.out ]", 10)
      + "cat /tmp/crowbar-apps-check.out 2>/dev/null || true; "
      "chpst -u \"$u\" env HOME=\"$h\" XDG_RUNTIME_DIR=\"/run/user/"
+     f"{image.PERSON_UID}\" /usr/local/bin/crowbar apps start {APPS_START_URI_ENTRY} "
+     "https://example.org/crowbar-check --json >/dev/null 2>&1; "
+     "echo \"uri-rc $?\"; "
+     + wait_in_guest("[ -f /tmp/crowbar-apps-uri-check.out ]", 10)
+     + "cat /tmp/crowbar-apps-uri-check.out 2>/dev/null || true; "
+     "chpst -u \"$u\" env HOME=\"$h\" XDG_RUNTIME_DIR=\"/run/user/"
+     f"{image.PERSON_UID}\" /usr/local/bin/crowbar apps start {APPS_START_ENTRY} "
+     "https://example.org/crowbar-check --json >/dev/null 2>&1; "
+     "echo \"link-on-file-rc $?\"; "
+     "chpst -u \"$u\" env HOME=\"$h\" XDG_RUNTIME_DIR=\"/run/user/"
      f"{image.PERSON_UID}\" /usr/local/bin/crowbar apps start no-such-app.desktop --json >/dev/null 2>&1; "
      "echo \"unknown-rc $?\"; "
-     f"chpst -u \"$u\" rm -f \"$a/{APPS_START_ENTRY}\"; "
-     "rm -f /tmp/crowbar-apps-check.sh /tmp/crowbar-apps-check.out /tmp/crowbar-apps-check.out.tmp; "
+     f"chpst -u \"$u\" rm -f \"$a/{APPS_START_ENTRY}\" \"$a/{APPS_START_URI_ENTRY}\"; "
+     "rm -f /tmp/crowbar-apps-check.sh /tmp/crowbar-apps-check.out /tmp/crowbar-apps-check.out.tmp "
+     "/tmp/crowbar-apps-uri-check.sh /tmp/crowbar-apps-uri-check.out /tmp/crowbar-apps-uri-check.out.tmp; "
      "rmdir \"$cg\" 2>/dev/null || true",
      lambda out: crowbar_apps_start_works(out)),
     # The root helper (ADR 0054): runs as root, serves only the person's UID,

@@ -30,8 +30,11 @@ a length and then JSON, with the version stated first, as
 Both sockets accept `{"op":"launch","desktop":"<abs .desktop path>","args":[...]}`
 (`args` optional, defaulting to `[]`, at most 64 non-empty NUL-free file paths
 or links up to 4096 bytes each). When `args` is non-empty, `crowbar-launcher`
-passes `--` before the desktop entry path and arguments to `gio launch` so a
-filename starting with `-` is never parsed as an option.
+checks that the desktop entry's `Exec=` field codes (or `DBusActivatable=true`)
+accept those files or links — refusing links a `%f`/`%F` or no-placeholder
+entry would silently drop — and passes `--` before the desktop entry path and
+arguments to `gio launch` so a filename starting with `-` is never parsed as an
+option.
 
 Why a second socket at `/run/user/<uid>/crowbar-launcher/socket`:
 `/run/crowbar-launch/socket` stays owned by `root:crowbar-shell` (`0750`
@@ -44,7 +47,9 @@ and still needs Base's launcher service to start the app in the person's clean
 desktop environment and outside the thread's control group. The person socket
 lives in the person's private runtime directory (`0700` directory, `0600`
 socket), checks `SO_PEERCRED` against the person's UID alone, accepts up to
-16 KiB per line, and serves only `launch`.
+64 KiB per line (`crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES`), and serves
+only `launch`. On failure, `crowbar-launcher` includes a bounded diagnostic
+line from the launch log so callers see what went wrong.
 
 ## The root helper (`crowbar-root-helper`)
 

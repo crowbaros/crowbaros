@@ -699,6 +699,13 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
         "[Desktop Entry]\nType=Application\nName=Personal Foot\nExec=foot\n",
     )
     .unwrap();
+    let personal_browser = person_apps.join("browser.desktop");
+    fs::write(
+        &personal_browser,
+        "[Desktop Entry]\nType=Application\nName=Web Browser\nExec=browser %U\n\
+         MimeType=x-scheme-handler/https;\n",
+    )
+    .unwrap();
 
     let sock_path = PathBuf::from("/tmp").join(format!(
         "cb-cli-apps-{}-{}.sock",
@@ -714,7 +721,7 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
             json!({"ok": true}),
             json!({"ok": true}),
             json!({"ok": true}),
-            json!({"ok": false, "error": "The application failed to launch"}),
+            json!({"ok": false, "error": "The application failed to launch: gio: missing binary"}),
         ] {
             let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();
@@ -746,12 +753,14 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
     );
     let listed: Value = serde_json::from_slice(&list_out.stdout).unwrap();
     let apps = listed["apps"].as_array().unwrap();
-    assert_eq!(apps.len(), 2);
+    assert_eq!(apps.len(), 3);
     assert_eq!(apps[0]["id"], "com.crowbaros.Editor.desktop");
     assert_eq!(apps[0]["name"], "Editor");
     assert_eq!(apps[0]["mime_types"], json!(["text/plain", "text/markdown"]));
     assert_eq!(apps[1]["id"], "foot.desktop");
     assert_eq!(apps[1]["name"], "Personal Foot");
+    assert_eq!(apps[2]["id"], "browser.desktop");
+    assert_eq!(apps[2]["name"], "Web Browser");
 
     // 2. Human `crowbar apps list` formats IDs, names, and MIME types.
     let list_human = home.run_with_env(&["apps", "list"], None, &env);
@@ -763,8 +772,8 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
     );
     assert!(human_text.contains("foot.desktop\tPersonal Foot"), "{human_text}");
 
-    // 3. `crowbar apps start` via CLI with positional ID and link.
-    let start_link = home.run_with_env(&["apps", "start", "foot.desktop", "https://example.org"], None, &env);
+    // 3. `crowbar apps start` via CLI with positional ID and link on a %U entry.
+    let start_link = home.run_with_env(&["apps", "start", "browser.desktop", "https://example.org"], None, &env);
     assert!(
         start_link.status.success(),
         "stderr: {}",
@@ -772,9 +781,22 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
     );
     let start_human = String::from_utf8(start_link.stdout).unwrap();
     assert!(
-        start_human.contains("Started Personal Foot (foot.desktop)."),
+        start_human.contains("Started Web Browser (browser.desktop)."),
         "{start_human}"
     );
+
+    // 3b. Passing a link to a %F-only or no-placeholder entry exits 2 (invalid-input).
+    for id in ["com.crowbaros.Editor.desktop", "foot.desktop"] {
+        let bad = home.run_with_env(&["apps", "start", id, "https://example.org", "--json"], None, &env);
+        assert_eq!(
+            bad.status.code(),
+            Some(i32::from(ErrorKind::InvalidInput.exit_code())),
+            "{id}: stderr={}",
+            String::from_utf8_lossy(&bad.stderr)
+        );
+        let bad_json: Value = serde_json::from_slice(&bad.stderr).unwrap();
+        assert_eq!(bad_json["error"]["kind"], "invalid-input");
+    }
 
     // 4. `crowbar apps start` via --json --input - (Lever's generic path) with files.
     let start_stdin = home.run_with_env(
@@ -805,7 +827,7 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
         String::from_utf8_lossy(&start_dash.stderr)
     );
 
-    // 6. Launcher refusal returns non-zero with the launcher's message.
+    // 6. Launcher refusal returns non-zero with the launcher's diagnostic message.
     let refused = home.run_with_env(&["apps", "start", "foot.desktop", "--json"], None, &env);
     assert!(!refused.status.success());
     let refused_json: Value = serde_json::from_slice(&refused.stderr).unwrap();
@@ -813,7 +835,7 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
         refused_json["error"]["message"]
             .as_str()
             .unwrap_or("")
-            .contains("failed to launch"),
+            .contains("gio: missing binary"),
         "{refused_json}"
     );
 
@@ -823,7 +845,7 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
         vec![
             json!({
                 "op": "launch",
-                "desktop": personal_foot.to_str().unwrap(),
+                "desktop": personal_browser.to_str().unwrap(),
                 "args": ["https://example.org"]
             }),
             json!({

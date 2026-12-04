@@ -14,15 +14,19 @@
 //! control group.
 
 use crate::error::ActionError;
+pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::env;
-use std::fs;
-use std::io;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::ffi::{CString, OsStr};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 /// Environment variable overriding Base's launcher service socket path.
@@ -46,6 +50,8 @@ pub const MAX_START_ARG_BYTES: usize = 4096;
 const DESKTOP_NAME: &str = "CrowbarOS";
 const MAX_SCAN_DEPTH: usize = 8;
 const MAX_SCAN_ENTRIES: usize = 10_000;
+const MAX_PERSONAL_SCANNED: usize = 65_536;
+const MAX_PERSONAL_LISTED: usize = 4096;
 const MAX_LAUNCH_REPLY_BYTES: usize = 65_537;
 /// Slightly below Lever's 10 s OS action timeout while above `crowbar-launcher`'s
 /// 8 s `gio launch` timeout so launcher timeouts return a structured refusal.
@@ -64,6 +70,12 @@ pub struct DesktopEntry {
     pub keywords: String,
     pub icon_name: String,
     pub mime_types: Vec<String>,
+    /// Whether `Exec=` (or `DBusActivatable=true`) accepts local file arguments (`%f`/`%F`/`%u`/`%U`).
+    #[serde(default)]
+    pub accepts_files: bool,
+    /// Whether `Exec=` (or `DBusActivatable=true`) accepts non-`file:` URIs (`%u`/`%U`).
+    #[serde(default)]
+    pub accepts_uris: bool,
 }
 
 /// One of the person's launcher entries delivered over IPC (used by the shell
@@ -157,6 +169,21 @@ pub fn current_locale() -> String {
     raw.split(['.', '@']).next().unwrap_or("en_US").to_string()
 }
 
+/// The person's XDG `applications` directory (`$XDG_DATA_HOME/applications` or
+/// `~/.local/share/applications`), if an absolute path can be resolved.
+pub fn personal_application_dir() -> Option<PathBuf> {
+    env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|home| home.join(".local/share"))
+        })
+        .map(|data| data.join("applications"))
+}
+
 /// System XDG `applications` directories (`$XDG_DATA_DIRS`, defaulting to
 /// `/usr/local/share:/usr/share`).
 pub fn system_application_dirs() -> Vec<PathBuf> {
@@ -171,17 +198,8 @@ pub fn system_application_dirs() -> Vec<PathBuf> {
 /// system directories (`$XDG_DATA_DIRS`).
 pub fn default_application_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    let personal_data = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|home| home.join(".local/share"))
-        });
-    if let Some(data) = personal_data {
-        dirs.push(data.join("applications"));
+    if let Some(personal) = personal_application_dir() {
+        dirs.push(personal);
     }
     dirs.extend(system_application_dirs());
     dirs
@@ -209,14 +227,236 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// Whether `value` resolves to an executable regular file either by explicit
-/// path or on `PATH`.
-pub fn is_executable(value: &str) -> bool {
-    let valid = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if value.contains('/') {
-        return valid(Path::new(value));
+fn personal_home_dir() -> Option<PathBuf> {
+    env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+fn current_euid() -> u32 {
+    // SAFETY: `geteuid` has no preconditions and returns the effective UID.
+    unsafe { libc::geteuid() }
+}
+
+/// Whether a path ends in `/` or `/.`, which only a folder answers to.
+fn names_a_folder(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    bytes.ends_with(b"/") || bytes.ends_with(b"/.") || bytes == b"."
+}
+
+/// Resolves a symlink's relative target from `folder` (every part of which was
+/// already verified not to be a symlink), allowing leading `..` components only.
+fn beside(folder: &Path, target: &Path) -> Option<PathBuf> {
+    let mut path = folder.to_path_buf();
+    let mut named = false;
+    for part in target.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if !named => {
+                if !path.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(name) => {
+                named = true;
+                path.push(name);
+            }
+            _ => return None,
+        }
     }
-    env::split_paths(&env::var_os("PATH").unwrap_or_default()).any(|p| valid(&p.join(value)))
+    Some(path)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TryExecFound {
+    Runs,
+    Missing,
+    NotKnown,
+}
+
+fn quick_to_look_at(program: &Path, home: Option<&Path>) -> bool {
+    let plain = program.is_absolute()
+        && program
+            .components()
+            .skip(1)
+            .all(|part| matches!(part, Component::Normal(_)));
+    plain
+        && (home.is_some_and(|h| program.starts_with(h))
+            || ["/usr", "/bin", "/sbin"]
+                .iter()
+                .any(|folder| program.starts_with(folder)))
+}
+
+fn look_for_executable(
+    program: &Path,
+    home: Option<&Path>,
+    lstat: fn(&Path) -> io::Result<fs::Metadata>,
+    links_left: u8,
+) -> TryExecFound {
+    if names_a_folder(program) {
+        return TryExecFound::Missing;
+    }
+    if !quick_to_look_at(program, home) {
+        return TryExecFound::NotKnown;
+    }
+    let parts: Vec<_> = program.components().skip(1).collect();
+    let mut prefix = PathBuf::from("/");
+    for (index, part) in parts.iter().enumerate() {
+        prefix.push(part);
+        let info = match lstat(&prefix) {
+            Ok(info) => info,
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                return TryExecFound::Missing;
+            }
+            Err(_) => return TryExecFound::NotKnown,
+        };
+        let last = index + 1 == parts.len();
+        if info.file_type().is_symlink() {
+            if !last || links_left == 0 {
+                return TryExecFound::NotKnown;
+            }
+            let Ok(target) = fs::read_link(&prefix) else {
+                return TryExecFound::NotKnown;
+            };
+            if names_a_folder(&target) {
+                return TryExecFound::Missing;
+            }
+            let target = match prefix.parent() {
+                Some(folder) if target.is_relative() => match beside(folder, &target) {
+                    Some(target) => target,
+                    None => return TryExecFound::NotKnown,
+                },
+                _ => target,
+            };
+            return look_for_executable(&target, home, lstat, links_left - 1);
+        }
+        if last {
+            return if info.is_file() && info.permissions().mode() & 0o111 != 0 {
+                TryExecFound::Runs
+            } else {
+                TryExecFound::Missing
+            };
+        }
+    }
+    TryExecFound::Missing
+}
+
+/// Shared `TryExec` evaluation rule used by `crowbar-actions`, the shell's
+/// catalog, and `crowbar-launcher`'s personal-entry reader.
+///
+/// Only plain paths beneath `home`, `/usr`, `/bin`, and `/sbin` are probed
+/// (following at most one symlink at the leaf) so hanging mounts outside those
+/// trees never stall discovery. An absolute path outside those trees is
+/// treated as present; a relative path containing `/` never matches; a bare
+/// command name must resolve to an executable file on `path`.
+pub fn try_exec_runs_with_lstat(
+    program: &str,
+    path: &OsStr,
+    home: Option<&Path>,
+    lstat: fn(&Path) -> io::Result<fs::Metadata>,
+) -> bool {
+    if program.contains('/') {
+        let program = Path::new(program);
+        return program.is_absolute() && look_for_executable(program, home, lstat, 1) != TryExecFound::Missing;
+    }
+    env::split_paths(path).any(|dir| look_for_executable(&dir.join(program), home, lstat, 1) == TryExecFound::Runs)
+}
+
+/// Evaluates `TryExec` using `fs::symlink_metadata`, `path`, and `home`.
+pub fn try_exec_runs(program: &str, path: &OsStr, home: Option<&Path>) -> bool {
+    try_exec_runs_with_lstat(program, path, home, |p| fs::symlink_metadata(p))
+}
+
+/// Whether `value` satisfies the shared `TryExec` rule against the caller's
+/// `PATH` and `HOME`.
+pub fn is_executable(value: &str) -> bool {
+    let path = env::var_os("PATH").unwrap_or_default();
+    try_exec_runs(value, &path, personal_home_dir().as_deref())
+}
+
+fn exec_capabilities(exec: &str, dbus_activatable: bool) -> (bool, bool) {
+    if dbus_activatable {
+        return (true, true);
+    }
+    let mut accepts_files = false;
+    let mut accepts_uris = false;
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        match chars.next() {
+            Some('%') => {}
+            Some('f' | 'F') => accepts_files = true,
+            Some('u' | 'U') => {
+                accepts_files = true;
+                accepts_uris = true;
+            }
+            _ => {}
+        }
+    }
+    (accepts_files, accepts_uris)
+}
+
+/// Returns `(accepts_files, accepts_uris)` from a `.desktop` file's
+/// `[Desktop Entry]` group.
+pub fn exec_capabilities_from_text(text: &str) -> (bool, bool) {
+    let mut main = false;
+    let mut exec = "";
+    let mut dbus_activatable = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            main = line == "[Desktop Entry]";
+            continue;
+        }
+        if main
+            && !line.starts_with('#')
+            && let Some((key, value)) = line.split_once('=')
+        {
+            match key.trim() {
+                "Exec" => exec = value.trim(),
+                "DBusActivatable" => dbus_activatable = value.trim() == "true",
+                _ => {}
+            }
+        }
+    }
+    exec_capabilities(exec, dbus_activatable)
+}
+
+fn is_file_uri(value: &str) -> bool {
+    value
+        .split_once(':')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
+}
+
+/// Validates that `desktop`'s `Exec=` (or `DBusActivatable=true`) can receive
+/// every argument in `args`, refusing URIs or files that `gio launch` would
+/// silently discard.
+pub fn validate_args_for_desktop_file(desktop: &Path, args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Ok(());
+    }
+    let file = File::open(desktop).map_err(|e| format!("Could not read desktop entry: {e}"))?;
+    let mut data = Vec::new();
+    file.take(MAX_DESKTOP_ENTRY_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| format!("Could not read desktop entry: {e}"))?;
+    if data.len() as u64 > MAX_DESKTOP_ENTRY_BYTES {
+        return Err("Desktop entry exceeds the 64 KiB limit".into());
+    }
+    let text = String::from_utf8(data).map_err(|_| "Desktop entry is not valid UTF-8".to_string())?;
+    let (accepts_files, accepts_uris) = exec_capabilities_from_text(&text);
+    for arg in args {
+        let non_file_uri = is_valid_uri(arg) && !is_file_uri(arg);
+        if non_file_uri {
+            if !accepts_uris {
+                return Err(
+                    "The application does not accept links (its Exec command has no %u or %U field code)".into(),
+                );
+            }
+        } else if !accepts_files && !accepts_uris {
+            return Err("The application does not accept files to open".into());
+        }
+    }
+    Ok(())
 }
 
 /// Parses a single `.desktop` entry using a caller-supplied `TryExec` check.
@@ -254,7 +494,8 @@ pub fn parse_desktop_entry_with(
     if !get("TryExec").is_empty() && !runs_try_exec(get("TryExec")) {
         return None;
     }
-    if get("Exec").is_empty() && get("DBusActivatable") != "true" {
+    let dbus_activatable = get("DBusActivatable") == "true";
+    if get("Exec").is_empty() && !dbus_activatable {
         return None;
     }
     let localized = |key: &str| {
@@ -275,6 +516,7 @@ pub fn parse_desktop_entry_with(
         .filter(|m| !m.is_empty() && seen_mimes.insert(*m))
         .map(str::to_string)
         .collect();
+    let (accepts_files, accepts_uris) = exec_capabilities(get("Exec"), dbus_activatable);
     Some(DesktopEntry {
         id,
         path,
@@ -284,6 +526,8 @@ pub fn parse_desktop_entry_with(
         keywords: localized("Keywords"),
         icon_name: get("Icon").to_string(),
         mime_types,
+        accepts_files,
+        accepts_uris,
     })
 }
 
@@ -315,28 +559,181 @@ fn collect_desktop_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(S
     }
 }
 
-/// Discovers startable desktop entries across `app_dirs` in XDG precedence
-/// order. Higher-precedence entries (including hidden or `NoDisplay` ones) mask
-/// lower-precedence entries of the same ID.
-pub fn discover_in(app_dirs: &[PathBuf], locale: &str, runs_try_exec: impl Fn(&str) -> bool) -> Vec<DesktopEntry> {
+fn open_at_no_follow(dir_fd: libc::c_int, path: &str, flags: libc::c_int) -> io::Result<OwnedFd> {
+    let c_path = CString::new(path).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    // SAFETY: `c_path` is a valid NUL-terminated string; `openat` returns a new fd or -1.
+    let fd = unsafe { libc::openat(dir_fd, c_path.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is an open, owned file descriptor returned by `openat`.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Opens `relative` beneath `root`, refusing symbolic links at every step and
+/// opening the leaf with `O_NONBLOCK` so a FIFO never blocks.
+fn open_no_follow_beneath(root: &Path, relative: &Path) -> io::Result<File> {
+    let root = root
+        .to_str()
+        .ok_or_else(|| io::Error::other("The folder is not UTF-8"))?;
+    let mut directory = open_at_no_follow(libc::AT_FDCWD, root, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    let parts: Vec<&str> = relative
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => name.to_str().ok_or_else(|| io::Error::other("A name is not UTF-8")),
+            _ => Err(io::Error::other("Only plain names are opened")),
+        })
+        .collect::<io::Result<_>>()?;
+    let Some((leaf, folders)) = parts.split_last() else {
+        return Err(io::Error::other("No path to open"));
+    };
+    for name in folders {
+        directory = open_at_no_follow(directory.as_raw_fd(), name, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    }
+    Ok(File::from(open_at_no_follow(
+        directory.as_raw_fd(),
+        leaf,
+        libc::O_RDONLY | libc::O_NONBLOCK,
+    )?))
+}
+
+/// Reads the sorted top-level `.desktop` filenames from `relative_dir` beneath
+/// `root` using `crowbar-launcher`'s personal-directory rules: no symbolic
+/// links along `relative_dir`, directory owned by `owner_uid`, ignoring hidden
+/// dotfiles, bounded by `MAX_PERSONAL_SCANNED` / `MAX_PERSONAL_LISTED`.
+pub fn read_personal_entry_names(root: &Path, relative_dir: &Path, owner_uid: u32) -> io::Result<Vec<String>> {
+    let folder = match open_no_follow_beneath(root, relative_dir) {
+        Ok(folder) => folder,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let info = folder.metadata()?;
+    if !info.is_dir() || info.uid() != owner_uid {
+        return Err(io::Error::other("not a folder of the person's own"));
+    }
+    let listing = fs::read_dir(format!("/proc/self/fd/{}", folder.as_raw_fd()))?;
+    let mut names: Vec<String> = listing
+        .take(MAX_PERSONAL_SCANNED)
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".desktop") && !name.starts_with('.'))
+        .take(MAX_PERSONAL_LISTED)
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Reads one personal `.desktop` entry at `relative_path` beneath `root` if
+/// and only if it is a regular file owned by `owner_uid` with one hard link,
+/// no symbolic links along `relative_path`, at most 64 KiB, and valid UTF-8.
+pub fn read_personal_entry_text(root: &Path, relative_path: &Path, owner_uid: u32) -> Option<String> {
+    let mut file = open_no_follow_beneath(root, relative_path).ok()?;
+    let info = file.metadata().ok()?;
+    if !info.file_type().is_file()
+        || info.uid() != owner_uid
+        || info.nlink() != 1
+        || info.len() > MAX_DESKTOP_ENTRY_BYTES
+    {
+        return None;
+    }
+    let mut data = Vec::new();
+    (&mut file)
+        .take(MAX_DESKTOP_ENTRY_BYTES + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    if data.len() as u64 > MAX_DESKTOP_ENTRY_BYTES {
+        return None;
+    }
+    String::from_utf8(data).ok()
+}
+
+fn split_personal_dir(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    // When `dir` is `<home>/.local/share/applications`, peel all three trailing
+    // segments so symlinks on `.local`, `share`, or `applications` are refused,
+    // matching `crowbar-launcher`'s `open_beneath(&home, ".local/share/applications")`.
+    let rel_std = Path::new(".local/share/applications");
+    if dir.ends_with(rel_std)
+        && let Some(home) = dir.parent().and_then(Path::parent).and_then(Path::parent)
+        && !home.as_os_str().is_empty()
+    {
+        return Some((home.to_path_buf(), rel_std.to_path_buf()));
+    }
+    let parent = dir.parent()?;
+    let leaf = dir.file_name()?;
+    Some((parent.to_path_buf(), PathBuf::from(leaf)))
+}
+
+/// Reads the person's desktop entries from `relative_dir` beneath `root` using
+/// the shared personal-entry selection and `TryExec` rules.
+///
+/// Entries that cannot be read as regular personal files (symlinks, hard
+/// links, other owners, FIFOs, oversized, non-UTF-8) are skipped without
+/// masking system entries. Valid personal files that are hidden, `NoDisplay`,
+/// invalid, or fail `TryExec` are returned with `hidden: true` so they mask
+/// any system entry of the same ID.
+pub fn read_personal_entries_in(
+    root: &Path,
+    relative_dir: &Path,
+    owner_uid: u32,
+    locale: &str,
+    runs_try_exec: impl Fn(&str) -> bool,
+) -> Vec<PersonDesktopEntry> {
+    let Ok(names) = read_personal_entry_names(root, relative_dir, owner_uid) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for id in names {
+        let rel = relative_dir.join(&id);
+        let Some(text) = read_personal_entry_text(root, &rel, owner_uid) else {
+            continue;
+        };
+        let full_path = root.join(&rel);
+        if parse_desktop_entry_with(id.clone(), full_path.clone(), &text, locale, &runs_try_exec).is_some() {
+            entries.push(PersonDesktopEntry {
+                id,
+                path: full_path,
+                text,
+                hidden: false,
+            });
+        } else {
+            entries.push(PersonDesktopEntry {
+                id,
+                path: PathBuf::new(),
+                text: String::new(),
+                hidden: true,
+            });
+        }
+    }
+    entries
+}
+
+/// Discovers startable desktop entries from explicit system `applications`
+/// directories only.
+pub fn discover_system_in(
+    system_dirs: &[PathBuf],
+    locale: &str,
+    runs_try_exec: impl Fn(&str) -> bool,
+) -> Vec<DesktopEntry> {
     let mut apps = Vec::new();
     let mut seen = HashSet::new();
-    for root in app_dirs {
+    for root in system_dirs {
         let mut entries = Vec::new();
         collect_desktop_files(root, root, 0, &mut entries);
         entries.sort();
         for (id, path) in entries {
-            // A higher-precedence Hidden=true or NoDisplay=true entry masks any
-            // lower-precedence entry with the same ID.
-            if !seen.insert(id.clone()) {
+            if seen.contains(&id) {
                 continue;
             }
-            if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_DESKTOP_ENTRY_BYTES) {
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > MAX_DESKTOP_ENTRY_BYTES {
                 continue;
             }
-            if let Ok(text) = fs::read_to_string(&path)
-                && let Some(app) = parse_desktop_entry_with(id, path, &text, locale, &runs_try_exec)
-            {
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            seen.insert(id.clone());
+            if let Some(app) = parse_desktop_entry_with(id, path, &text, locale, &runs_try_exec) {
                 apps.push(app);
             }
         }
@@ -350,10 +747,40 @@ pub fn discover_in(app_dirs: &[PathBuf], locale: &str, runs_try_exec: impl Fn(&s
     apps
 }
 
+/// Discovers startable desktop entries from the system XDG `applications`
+/// directories (used by the shell, which fetches personal entries from
+/// `crowbar-launcher` and merges them with [`merge_entries`]).
+pub fn discover_system() -> Vec<DesktopEntry> {
+    discover_system_in(&system_application_dirs(), &current_locale(), is_executable)
+}
+
+/// Discovers startable desktop entries across the person's applications
+/// directory (if any) and system `applications` directories in XDG precedence
+/// order, sharing the same personal-entry selection, `TryExec`, and merge
+/// rules as Base's launcher service and the shell's launcher.
+pub fn discover_personal_and_system(
+    personal_dir: Option<&Path>,
+    system_dirs: &[PathBuf],
+    locale: &str,
+    runs_try_exec: impl Fn(&str) -> bool,
+) -> Vec<DesktopEntry> {
+    let person_entries = personal_dir
+        .and_then(split_personal_dir)
+        .map(|(root, rel)| read_personal_entries_in(&root, &rel, current_euid(), locale, &runs_try_exec))
+        .unwrap_or_default();
+    let system_entries = discover_system_in(system_dirs, locale, &runs_try_exec);
+    merge_entries(&person_entries, system_entries, locale)
+}
+
 /// Discovers startable desktop entries from the caller's XDG personal and
 /// system directories.
 pub fn discover() -> Vec<DesktopEntry> {
-    discover_in(&default_application_dirs(), &current_locale(), is_executable)
+    discover_personal_and_system(
+        personal_application_dir().as_deref(),
+        &system_application_dirs(),
+        &current_locale(),
+        is_executable,
+    )
 }
 
 /// Merges personal entries fetched from `crowbar-launcher` with system entries.
@@ -364,7 +791,8 @@ pub fn merge_entries(person: &[PersonDesktopEntry], system: Vec<DesktopEntry>, l
     let mut apps: Vec<DesktopEntry> = person
         .iter()
         .filter(|e| !e.hidden)
-        // `crowbar-launcher` already checked `TryExec` on the person's PATH.
+        // `crowbar-launcher` (or `read_personal_entries_in`) already checked
+        // `TryExec` on the person's PATH.
         .filter_map(|e| parse_desktop_entry_with(e.id.clone(), e.path.clone(), &e.text, locale, |_| true))
         .chain(system.into_iter().filter(|a| !ids.contains(a.id.as_str())))
         .collect();
@@ -379,12 +807,17 @@ pub fn merge_entries(person: &[PersonDesktopEntry], system: Vec<DesktopEntry>, l
 
 /// Lists startable apps from the caller's personal and system launcher entries.
 pub fn list() -> AppList {
-    list_in(&default_application_dirs(), &current_locale())
+    list_in(
+        personal_application_dir().as_deref(),
+        &system_application_dirs(),
+        &current_locale(),
+    )
 }
 
-/// Lists startable apps from explicit `applications` directories and locale.
-pub fn list_in(app_dirs: &[PathBuf], locale: &str) -> AppList {
-    let apps = discover_in(app_dirs, locale, is_executable)
+/// Lists startable apps from explicit personal and system `applications`
+/// directories and locale.
+pub fn list_in(personal_dir: Option<&Path>, system_dirs: &[PathBuf], locale: &str) -> AppList {
+    let apps = discover_personal_and_system(personal_dir, system_dirs, locale, is_executable)
         .iter()
         .map(AppInfo::from)
         .collect();
@@ -475,6 +908,15 @@ pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Resu
     } else {
         json!({ "op": "launch", "desktop": desktop_str, "args": args })
     };
+    let encoded_len = serde_json::to_vec(&request)
+        .map_err(|e| ActionError::internal(e.to_string()))?
+        .len()
+        + 1;
+    if encoded_len > MAX_LAUNCH_REQUEST_BYTES {
+        return Err(ActionError::invalid_input(format!(
+            "Launch request exceeds the {MAX_LAUNCH_REQUEST_BYTES}-byte launcher limit."
+        )));
+    }
     let reply: Value = line_exchange_with_timeouts(
         socket,
         &request,
@@ -508,19 +950,21 @@ pub fn start(args: &AppsStartArgs) -> Result<AppStartResult, ActionError> {
     let cwd = env::current_dir().map_err(|e| ActionError::io(format!("Could not read current directory: {e}")))?;
     start_with(
         args,
-        &default_application_dirs(),
+        personal_application_dir().as_deref(),
+        &system_application_dirs(),
         &current_locale(),
         &cwd,
         &default_launcher_socket_path(),
     )
 }
 
-/// Starts an app by its desktop entry ID using explicit `applications`
-/// directories, locale, working directory (for resolving relative file paths),
-/// and launcher socket path.
+/// Starts an app by its desktop entry ID using explicit personal and system
+/// `applications` directories, locale, working directory (for resolving
+/// relative file paths), and launcher socket path.
 pub fn start_with(
     args: &AppsStartArgs,
-    app_dirs: &[PathBuf],
+    personal_dir: Option<&Path>,
+    system_dirs: &[PathBuf],
     locale: &str,
     cwd: &Path,
     socket: &Path,
@@ -572,7 +1016,7 @@ pub fn start_with(
         launch_args.push(link.clone());
     }
 
-    let entries = discover_in(app_dirs, locale, is_executable);
+    let entries = discover_personal_and_system(personal_dir, system_dirs, locale, is_executable);
     let Some(entry) = entries.iter().find(|e| e.id == args.id) else {
         let desktop_hint = format!("{}.desktop", args.id);
         let hint = if !args.id.ends_with(".desktop") && entries.iter().any(|e| e.id == desktop_hint) {
@@ -585,6 +1029,30 @@ pub fn start_with(
             args.id
         )));
     };
+
+    if !args.files.is_empty() && !entry.accepts_files {
+        return Err(ActionError::invalid_input(format!(
+            "App '{}' does not accept files to open.",
+            entry.id
+        )));
+    }
+    if let Some(link) = &args.link {
+        let is_file_uri = link
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"));
+        if is_file_uri && !entry.accepts_files && !entry.accepts_uris {
+            return Err(ActionError::invalid_input(format!(
+                "App '{}' does not accept files or links to open.",
+                entry.id
+            )));
+        }
+        if !is_file_uri && !entry.accepts_uris {
+            return Err(ActionError::invalid_input(format!(
+                "App '{}' does not accept links (its Exec command has no %u or %U field code).",
+                entry.id
+            )));
+        }
+    }
 
     launch_desktop_at(socket, &entry.path, &launch_args)?;
     Ok(AppStartResult {
@@ -624,14 +1092,14 @@ mod tests {
     #[test]
     fn catalog_reads_system_and_personal_entries_respects_masking_locale_visibility_and_mimes() {
         let tmp = TempDir::new("catalog");
-        let personal = tmp.0.join("personal/applications");
+        let personal = tmp.0.join("personal/.local/share/applications");
         let system = tmp.0.join("system/applications");
         fs::create_dir_all(&personal).unwrap();
         fs::create_dir_all(&system).unwrap();
 
-        // System entries: Editor (with MimeType), Foot (will be overridden), HiddenByUser (will be masked),
+        // System entries: Editor (with MimeType), Foot (will be overridden), Masked (will be masked),
         // NoDisplayApp (filtered), GnomeOnly (OnlyShowIn filtered), NotCrowbar (NotShowIn filtered),
-        // MissingTryExec (TryExec filtered).
+        // MissingTryExec (TryExec filtered), RelativeTryExec (relative TryExec with slash filtered).
         fs::write(
             system.join("com.crowbaros.Editor.desktop"),
             "[Desktop Entry]\nType=Application\nName=Editor\nName[fr]=Éditeur\\sCrowbar\n\
@@ -667,11 +1135,18 @@ mod tests {
         .unwrap();
         fs::write(
             system.join("missing-try.desktop"),
-            "[Desktop Entry]\nType=Application\nName=Missing Binary\nExec=foo\nTryExec=/no/such/crowbar-binary\n",
+            "[Desktop Entry]\nType=Application\nName=Missing Binary\nExec=foo\nTryExec=/usr/bin/no-such-crowbar-binary\n",
+        )
+        .unwrap();
+        fs::write(
+            system.join("relative-try.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Relative Try\nExec=foo\nTryExec=bin/tool\n",
         )
         .unwrap();
 
-        // Personal entries: override foot.desktop, mask masked.desktop, add personal web app.
+        // Personal entries: override foot.desktop, mask masked.desktop, add personal browser.
+        // Also add a personal symlink for com.crowbaros.Editor.desktop and a hard-linked entry:
+        // matching `crowbar-launcher`, both are skipped and never mask system entries.
         fs::write(
             personal.join("foot.desktop"),
             "[Desktop Entry]\nType=Application\nName=My Foot\nComment=Personal terminal\nExec=foot\nOnlyShowIn=CrowbarOS;\n",
@@ -688,9 +1163,22 @@ mod tests {
              MimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
         )
         .unwrap();
+        let outside = tmp.0.join("outside.desktop");
+        fs::write(
+            &outside,
+            "[Desktop Entry]\nType=Application\nName=Symlinked Editor\nExec=fake\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, personal.join("com.crowbaros.Editor.desktop")).unwrap();
+        let linked = personal.join("hardlinked.desktop");
+        fs::write(
+            &linked,
+            "[Desktop Entry]\nType=Application\nName=Hardlinked\nExec=fake\n",
+        )
+        .unwrap();
+        fs::hard_link(&linked, tmp.0.join("hardlinked-second")).unwrap();
 
-        let dirs = vec![personal.clone(), system.clone()];
-        let list = list_in(&dirs, "fr_CA");
+        let list = list_in(Some(&personal), std::slice::from_ref(&system), "fr_CA");
         let ids: Vec<&str> = list.apps.iter().map(|a| a.id.as_str()).collect();
         // Sorted by lowercase name: "my browser", "my foot", "éditeur crowbar" (U+00E9 > ASCII).
         assert_eq!(ids, ["browser.desktop", "foot.desktop", "com.crowbaros.Editor.desktop"]);
@@ -715,10 +1203,30 @@ mod tests {
         let work_dir = tmp.0.join("project");
         fs::create_dir_all(&apps_dir).unwrap();
         fs::create_dir_all(&work_dir).unwrap();
-        let entry_path = apps_dir.join("com.crowbaros.Editor.desktop");
+        let editor_path = apps_dir.join("com.crowbaros.Editor.desktop");
         fs::write(
-            &entry_path,
+            &editor_path,
             "[Desktop Entry]\nType=Application\nName=Editor\nExec=crowbaros-editor %F\n",
+        )
+        .unwrap();
+        let browser_path = apps_dir.join("browser.desktop");
+        fs::write(
+            &browser_path,
+            "[Desktop Entry]\nType=Application\nName=Browser\nExec=browser %U\n",
+        )
+        .unwrap();
+        let foot_path = apps_dir.join("foot.desktop");
+        fs::write(&foot_path, "[Desktop Entry]\nType=Application\nName=Foot\nExec=foot\n").unwrap();
+        let escaped_path = apps_dir.join("escaped.desktop");
+        fs::write(
+            &escaped_path,
+            "[Desktop Entry]\nType=Application\nName=Escaped\nExec=app %%u\n",
+        )
+        .unwrap();
+        let dbus_path = apps_dir.join("dbus.desktop");
+        fs::write(
+            &dbus_path,
+            "[Desktop Entry]\nType=Application\nName=DBus App\nDBusActivatable=true\n",
         )
         .unwrap();
 
@@ -729,7 +1237,9 @@ mod tests {
             for reply in [
                 json!({"ok": true}),
                 json!({"ok": true}),
-                json!({"ok": false, "error": "The application failed to launch"}),
+                json!({"ok": true}),
+                json!({"ok": true}),
+                json!({"ok": false, "error": "The application failed to launch: gio: Failed to execute child process"}),
             ] {
                 let (stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
@@ -744,13 +1254,14 @@ mod tests {
             requests
         });
 
-        // 1. Start with relative and absolute files.
+        // 1. Start with relative and absolute files on a %F entry.
         let started = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor.desktop".into(),
                 files: vec!["notes.md".into(), "/etc/hosts".into()],
                 link: None,
             },
+            None,
             std::slice::from_ref(&apps_dir),
             "en_US",
             &work_dir,
@@ -766,13 +1277,14 @@ mod tests {
             }
         );
 
-        // 2. Start with a link.
+        // 2. Start with an HTTPS link on a %U entry; URI reaches launcher unchanged.
         let started_link = start_with(
             &AppsStartArgs {
-                id: "com.crowbaros.Editor.desktop".into(),
+                id: "browser.desktop".into(),
                 files: Vec::new(),
                 link: Some("https://example.org/docs".into()),
             },
+            None,
             std::slice::from_ref(&apps_dir),
             "en_US",
             &work_dir,
@@ -781,13 +1293,48 @@ mod tests {
         .unwrap();
         assert!(started_link.started);
 
-        // 3. Launcher refusal propagates the refusal reason.
+        // 3. file:// URI is allowed on a %F entry, and DBusActivatable accepts links.
+        assert!(
+            start_with(
+                &AppsStartArgs {
+                    id: "com.crowbaros.Editor.desktop".into(),
+                    files: Vec::new(),
+                    link: Some("file:///tmp/notes.md".into()),
+                },
+                None,
+                std::slice::from_ref(&apps_dir),
+                "en_US",
+                &work_dir,
+                &sock,
+            )
+            .unwrap()
+            .started
+        );
+        assert!(
+            start_with(
+                &AppsStartArgs {
+                    id: "dbus.desktop".into(),
+                    files: Vec::new(),
+                    link: Some("https://example.org/dbus".into()),
+                },
+                None,
+                std::slice::from_ref(&apps_dir),
+                "en_US",
+                &work_dir,
+                &sock,
+            )
+            .unwrap()
+            .started
+        );
+
+        // 4. Launcher refusal propagates the bounded launch diagnostic.
         let refused = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor.desktop".into(),
                 files: Vec::new(),
                 link: None,
             },
+            None,
             std::slice::from_ref(&apps_dir),
             "en_US",
             &work_dir,
@@ -795,14 +1342,18 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(refused.kind, ErrorKind::IoError);
-        assert!(refused.message.contains("failed to launch"), "{}", refused.message);
+        assert!(
+            refused.message.contains("gio: Failed to execute child process"),
+            "{}",
+            refused.message
+        );
 
         let requests = server.join().unwrap();
         assert_eq!(
             requests[0],
             json!({
                 "op": "launch",
-                "desktop": entry_path.to_str().unwrap(),
+                "desktop": editor_path.to_str().unwrap(),
                 "args": [work_dir.join("notes.md").to_str().unwrap(), "/etc/hosts"]
             })
         );
@@ -810,7 +1361,7 @@ mod tests {
             requests[1],
             json!({
                 "op": "launch",
-                "desktop": entry_path.to_str().unwrap(),
+                "desktop": browser_path.to_str().unwrap(),
                 "args": ["https://example.org/docs"]
             })
         );
@@ -818,17 +1369,101 @@ mod tests {
             requests[2],
             json!({
                 "op": "launch",
-                "desktop": entry_path.to_str().unwrap()
+                "desktop": editor_path.to_str().unwrap(),
+                "args": ["file:///tmp/notes.md"]
+            })
+        );
+        assert_eq!(
+            requests[3],
+            json!({
+                "op": "launch",
+                "desktop": dbus_path.to_str().unwrap(),
+                "args": ["https://example.org/dbus"]
+            })
+        );
+        assert_eq!(
+            requests[4],
+            json!({
+                "op": "launch",
+                "desktop": editor_path.to_str().unwrap()
             })
         );
 
-        // 4. Unknown ID (with helpful .desktop hint) -> InvalidInput.
+        // 5. Links and files incompatible with the entry's Exec= field codes are refused.
+        let link_on_file_only = start_with(
+            &AppsStartArgs {
+                id: "com.crowbaros.Editor.desktop".into(),
+                files: Vec::new(),
+                link: Some("https://example.org/docs".into()),
+            },
+            None,
+            std::slice::from_ref(&apps_dir),
+            "en_US",
+            &work_dir,
+            &sock,
+        )
+        .unwrap_err();
+        assert_eq!(link_on_file_only.kind, ErrorKind::InvalidInput);
+        assert!(
+            link_on_file_only.message.contains("does not accept links"),
+            "{}",
+            link_on_file_only.message
+        );
+
+        for (id, files, link) in [
+            ("foot.desktop", vec!["notes.md".into()], None),
+            ("foot.desktop", Vec::new(), Some("https://example.org".into())),
+            ("foot.desktop", Vec::new(), Some("file:///tmp/notes.md".into())),
+            ("escaped.desktop", vec!["notes.md".into()], None),
+            ("escaped.desktop", Vec::new(), Some("https://example.org".into())),
+        ] {
+            let err = start_with(
+                &AppsStartArgs {
+                    id: id.into(),
+                    files,
+                    link,
+                },
+                None,
+                std::slice::from_ref(&apps_dir),
+                "en_US",
+                &work_dir,
+                &sock,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidInput, "{id}");
+        }
+
+        // 6. Encoded request exceeding MAX_LAUNCH_REQUEST_BYTES is refused as InvalidInput
+        // before touching the socket, even when count and per-arg bounds pass.
+        let big_files: Vec<String> = (0..24).map(|i| format!("/tmp/{i:02}-{}", "a".repeat(3000))).collect();
+        let oversized_req = start_with(
+            &AppsStartArgs {
+                id: "com.crowbaros.Editor.desktop".into(),
+                files: big_files,
+                link: None,
+            },
+            None,
+            std::slice::from_ref(&apps_dir),
+            "en_US",
+            &work_dir,
+            &tmp.0.join("never-contacted.sock"),
+        )
+        .unwrap_err();
+        assert_eq!(oversized_req.kind, ErrorKind::InvalidInput);
+        assert!(
+            oversized_req.message.contains("launcher limit"),
+            "{}",
+            oversized_req.message
+        );
+
+        // 7. Unknown ID (with helpful .desktop hint) -> InvalidInput.
         let unknown = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor".into(),
                 files: Vec::new(),
                 link: None,
             },
+            None,
             std::slice::from_ref(&apps_dir),
             "en_US",
             &work_dir,
@@ -842,13 +1477,14 @@ mod tests {
             unknown.message
         );
 
-        // 5. Bad link and mixing files + link -> InvalidInput.
+        // 8. Bad link and mixing files + link -> InvalidInput.
         let bad_link = start_with(
             &AppsStartArgs {
-                id: "com.crowbaros.Editor.desktop".into(),
+                id: "browser.desktop".into(),
                 files: Vec::new(),
                 link: Some("not-a-uri".into()),
             },
+            None,
             std::slice::from_ref(&apps_dir),
             "en_US",
             &work_dir,
@@ -859,10 +1495,11 @@ mod tests {
 
         let both = start_with(
             &AppsStartArgs {
-                id: "com.crowbaros.Editor.desktop".into(),
+                id: "browser.desktop".into(),
                 files: vec!["notes.md".into()],
                 link: Some("https://example.org".into()),
             },
+            None,
             std::slice::from_ref(&apps_dir),
             "en_US",
             &work_dir,
@@ -871,13 +1508,14 @@ mod tests {
         .unwrap_err();
         assert_eq!(both.kind, ErrorKind::InvalidInput);
 
-        // 6. Missing launcher socket -> Unavailable.
+        // 9. Missing launcher socket -> Unavailable.
         let missing = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor.desktop".into(),
                 files: Vec::new(),
                 link: None,
             },
+            None,
             std::slice::from_ref(&apps_dir),
             "en_US",
             &work_dir,
@@ -900,5 +1538,18 @@ mod tests {
         assert!(!looks_like_cli_link("~/notes.md"));
         assert!(!looks_like_cli_link("notes.md"));
         assert!(!looks_like_cli_link("foo:bar.txt"));
+    }
+
+    #[test]
+    fn try_exec_path_helpers_enforce_folder_and_relative_target_rules() {
+        assert_eq!(
+            beside(Path::new("/usr/bin"), Path::new("../lib/foo/foo")),
+            Some("/usr/lib/foo/foo".into())
+        );
+        assert_eq!(beside(Path::new("/usr/bin"), Path::new("../../../etc")), None);
+        assert_eq!(beside(Path::new("/usr/bin"), Path::new("x/../y")), None);
+        assert!(names_a_folder(Path::new("../lib/app/")));
+        assert!(names_a_folder(Path::new("/usr/lib/app/.")));
+        assert!(!names_a_folder(Path::new("../lib/app/app")));
     }
 }

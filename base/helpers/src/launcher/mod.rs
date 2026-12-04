@@ -41,7 +41,7 @@ use std::time::Duration;
 const SOCKET: &str = "/run/crowbar-launch/socket";
 const SHELL: &str = "crowbar-shell";
 /// Longest request line accepted on the person's launch socket, newline included.
-const MAX_PERSON_REQUEST: usize = 16 * 1024;
+const MAX_PERSON_REQUEST: usize = crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
 /// Where the person's own programs (such as `crowbar apps start`) reach the
 /// launcher service, inside the person's private runtime directory.
@@ -164,6 +164,7 @@ fn run_launch_request(
 ) -> Result<Value, String> {
     let entry = app::desktop_path(desktop)?;
     app::validate_launch_args(args)?;
+    crowbar_actions::apps::validate_args_for_desktop_file(&entry, args)?;
     runner.launch(&mut app::launch_command(&entry, args, person))?;
     Ok(json!({"ok": true}))
 }
@@ -637,7 +638,7 @@ mod tests {
         let home = Home::new();
         let backlight = TempDir::new();
         let entry = home.path().join("foot.desktop");
-        std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+        std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=Foot\nExec=foot %F\n").unwrap();
         let line = format!("{}\n", json!({"op": "launch", "desktop": entry}));
         let mut runner = FakeRunner::new();
         let reply = answer(
@@ -1592,7 +1593,11 @@ mod tests {
         let backlight = TempDir::new();
         let alex = person(home.path());
         let entry = home.path().join("editor.desktop");
-        std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+        std::fs::write(
+            &entry,
+            "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor %U\n",
+        )
+        .unwrap();
 
         let line = format!(
             "{}\n",
@@ -1625,6 +1630,37 @@ mod tests {
             ]
         );
 
+        // A %f entry accepts files but refuses non-file URIs instead of letting `gio launch` drop them.
+        let file_only = home.path().join("file-only.desktop");
+        std::fs::write(
+            &file_only,
+            "[Desktop Entry]\nType=Application\nName=File Only\nExec=editor %f\n",
+        )
+        .unwrap();
+        let mut runner = FakeRunner::new();
+        let req = format!(
+            "{}\n",
+            json!({"op": "launch", "desktop": file_only, "args": ["https://example.org"]})
+        );
+        let reply = answer_person(alex.uid, &mut req.as_bytes(), &alex, &mut runner);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["error"].as_str().unwrap_or("").contains("does not accept links"),
+            "{reply}"
+        );
+        assert!(runner.launched.is_empty());
+
+        // An entry with no field code refuses file and link arguments.
+        let no_args = home.path().join("no-args.desktop");
+        std::fs::write(&no_args, "[Desktop Entry]\nType=Application\nName=No Args\nExec=foot\n").unwrap();
+        for arg in ["/home/alex/file.txt", "https://example.org"] {
+            let mut runner = FakeRunner::new();
+            let req = format!("{}\n", json!({"op": "launch", "desktop": no_args, "args": [arg]}));
+            let reply = answer_person(alex.uid, &mut req.as_bytes(), &alex, &mut runner);
+            assert_eq!(reply["ok"], false, "{arg}: {reply}");
+            assert!(runner.launched.is_empty());
+        }
+
         // Invalid args are refused before running anything.
         let too_many: Vec<String> = (0..=app::MAX_LAUNCH_ARGS).map(|i| format!("/tmp/f{i}")).collect();
         let oversized = "a".repeat(app::MAX_LAUNCH_ARG_BYTES + 1);
@@ -1642,7 +1678,7 @@ mod tests {
         let home = Home::new();
         let alex = person(home.path());
         let entry = home.path().join("foot.desktop");
-        std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+        std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=Foot\nExec=foot %F\n").unwrap();
 
         // Person can launch with and without args.
         let mut runner = FakeRunner::new();
@@ -1712,5 +1748,33 @@ mod tests {
         assert_eq!(client.join().unwrap(), json!({"ok": true}));
         assert_eq!(runner.launched.len(), 1);
         let _ = std::fs::remove_dir_all(&sock_dir);
+    }
+
+    #[test]
+    fn failed_launch_includes_bounded_diagnostic_from_log() {
+        let dir = TempDir::new();
+        let log = dir.0.join("apps.log");
+        std::fs::write(&log, "earlier unrelated line\n").unwrap();
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "echo 'noise line'; echo 'gio: Failed to execute child process (No such file or directory)' >&2; exit 1",
+        ]);
+        let err = app::run_launch_with_log(&mut cmd, &log).unwrap_err();
+        assert_eq!(
+            err,
+            "The application failed to launch: gio: Failed to execute child process (No such file or directory)"
+        );
+
+        let long_msg = format!("gio: {}", "x".repeat(600));
+        let mut long_cmd = Command::new("/bin/sh");
+        long_cmd.args(["-c", "printf '%s\\n' \"$1\" >&2; exit 1", "_", &long_msg]);
+        let bounded = app::run_launch_with_log(&mut long_cmd, &log).unwrap_err();
+        assert!(
+            bounded.starts_with("The application failed to launch: gio: "),
+            "{bounded}"
+        );
+        assert!(bounded.len() <= "The application failed to launch: ".len() + 256);
     }
 }

@@ -2488,6 +2488,9 @@ class CrowbarActionsChecks(unittest.TestCase):
             'app-thread unset',
             'app-wayland wayland-0',
             'app-arg1 /tmp/crowbar-apps-check-file',
+            'uri-rc 0',
+            'uri-arg1 https://example.org/crowbar-check',
+            'link-on-file-rc 2',
             'unknown-rc 2',
         ]) + '\n'
         self.assertTrue(ok(good))
@@ -2497,8 +2500,10 @@ class CrowbarActionsChecks(unittest.TestCase):
         # Leaked CROWBAR_THREAD_ID must fail the check.
         leaked_tid = good.replace('app-thread unset', 'app-thread t-appscheck000')
         self.assertFalse(ok(leaked_tid))
-        # Wrong file argument or unknown-rc must fail the check.
+        # Wrong file argument, dropped URI, accepted link on %f, or wrong unknown-rc must fail the check.
         self.assertFalse(ok(good.replace('app-arg1 /tmp/crowbar-apps-check-file', 'app-arg1 unset')))
+        self.assertFalse(ok(good.replace('uri-arg1 https://example.org/crowbar-check', 'uri-arg1 unset')))
+        self.assertFalse(ok(good.replace('link-on-file-rc 2', 'link-on-file-rc 0')))
         self.assertFalse(ok(good.replace('unknown-rc 2', 'unknown-rc 0')))
 
 
