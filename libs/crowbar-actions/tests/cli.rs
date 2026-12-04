@@ -666,3 +666,200 @@ fn input_and_power_apply_live_through_fulcrum_settings_bridge() {
     );
     let _ = fs::remove_file(&sock_path);
 }
+
+#[test]
+fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
+    use crowbar_actions::apps::ENV_LAUNCH_SOCKET;
+    use serde_json::json;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+
+    let home = TempHome::new("apps");
+    let sys_data = home.root.join("sys-share");
+    let sys_apps = sys_data.join("applications");
+    let person_apps = home.root.join(".local/share/applications");
+    fs::create_dir_all(&sys_apps).unwrap();
+    fs::create_dir_all(&person_apps).unwrap();
+
+    let editor_desktop = sys_apps.join("com.crowbaros.Editor.desktop");
+    fs::write(
+        &editor_desktop,
+        "[Desktop Entry]\nType=Application\nName=Editor\nComment=Edit files\n\
+         Exec=crowbaros-editor %F\nMimeType=text/plain;text/markdown;\n",
+    )
+    .unwrap();
+    fs::write(
+        sys_apps.join("foot.desktop"),
+        "[Desktop Entry]\nType=Application\nName=System Foot\nExec=foot\n",
+    )
+    .unwrap();
+    let personal_foot = person_apps.join("foot.desktop");
+    fs::write(
+        &personal_foot,
+        "[Desktop Entry]\nType=Application\nName=Personal Foot\nExec=foot\n",
+    )
+    .unwrap();
+
+    let sock_path = PathBuf::from("/tmp").join(format!(
+        "cb-cli-apps-{}-{}.sock",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_file(&sock_path);
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let server = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for reply in [
+            json!({"ok": true}),
+            json!({"ok": true}),
+            json!({"ok": true}),
+            json!({"ok": false, "error": "The application failed to launch"}),
+        ] {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            seen.push(serde_json::from_str::<Value>(&line).unwrap());
+            let mut out = serde_json::to_vec(&reply).unwrap();
+            out.push(b'\n');
+            (&stream).write_all(&out).unwrap();
+        }
+        seen
+    });
+
+    let sys_str = sys_data.to_str().unwrap();
+    let sock_str = sock_path.to_str().unwrap();
+    let env = [
+        ("XDG_DATA_DIRS", sys_str),
+        ("LANG", "en_US.UTF-8"),
+        (ENV_LAUNCH_SOCKET, sock_str),
+    ];
+
+    // 1. `crowbar apps list --json` returns system + personal override with MIME types.
+    let list_out = home.run_with_env(&["apps", "list", "--json"], None, &env);
+    assert!(
+        list_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let listed: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    let apps = listed["apps"].as_array().unwrap();
+    assert_eq!(apps.len(), 2);
+    assert_eq!(apps[0]["id"], "com.crowbaros.Editor.desktop");
+    assert_eq!(apps[0]["name"], "Editor");
+    assert_eq!(apps[0]["mime_types"], json!(["text/plain", "text/markdown"]));
+    assert_eq!(apps[1]["id"], "foot.desktop");
+    assert_eq!(apps[1]["name"], "Personal Foot");
+
+    // 2. Human `crowbar apps list` formats IDs, names, and MIME types.
+    let list_human = home.run_with_env(&["apps", "list"], None, &env);
+    assert!(list_human.status.success());
+    let human_text = String::from_utf8(list_human.stdout).unwrap();
+    assert!(
+        human_text.contains("com.crowbaros.Editor.desktop\tEditor\ttext/plain, text/markdown"),
+        "{human_text}"
+    );
+    assert!(human_text.contains("foot.desktop\tPersonal Foot"), "{human_text}");
+
+    // 3. `crowbar apps start` via CLI with positional ID and link.
+    let start_link = home.run_with_env(&["apps", "start", "foot.desktop", "https://example.org"], None, &env);
+    assert!(
+        start_link.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&start_link.stderr)
+    );
+    let start_human = String::from_utf8(start_link.stdout).unwrap();
+    assert!(
+        start_human.contains("Started Personal Foot (foot.desktop)."),
+        "{start_human}"
+    );
+
+    // 4. `crowbar apps start` via --json --input - (Lever's generic path) with files.
+    let start_stdin = home.run_with_env(
+        &["apps", "start", "--json", "--input", "-"],
+        Some(r#"{"id":"com.crowbaros.Editor.desktop","files":["/tmp/doc.md"]}"#),
+        &env,
+    );
+    assert!(
+        start_stdin.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&start_stdin.stderr)
+    );
+    let started: Value = serde_json::from_slice(&start_stdin.stdout).unwrap();
+    assert_eq!(
+        started,
+        json!({"id": "com.crowbaros.Editor.desktop", "name": "Editor", "started": true})
+    );
+
+    // 5. `crowbar apps start` with `--` passes a leading-dash filename safely.
+    let start_dash = home.run_with_env(
+        &["apps", "start", "com.crowbaros.Editor.desktop", "--", "/tmp/-weird.txt"],
+        None,
+        &env,
+    );
+    assert!(
+        start_dash.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&start_dash.stderr)
+    );
+
+    // 6. Launcher refusal returns non-zero with the launcher's message.
+    let refused = home.run_with_env(&["apps", "start", "foot.desktop", "--json"], None, &env);
+    assert!(!refused.status.success());
+    let refused_json: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert!(
+        refused_json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("failed to launch"),
+        "{refused_json}"
+    );
+
+    let seen = server.join().unwrap();
+    assert_eq!(
+        seen,
+        vec![
+            json!({
+                "op": "launch",
+                "desktop": personal_foot.to_str().unwrap(),
+                "args": ["https://example.org"]
+            }),
+            json!({
+                "op": "launch",
+                "desktop": editor_desktop.to_str().unwrap(),
+                "args": ["/tmp/doc.md"]
+            }),
+            json!({
+                "op": "launch",
+                "desktop": editor_desktop.to_str().unwrap(),
+                "args": ["/tmp/-weird.txt"]
+            }),
+            json!({
+                "op": "launch",
+                "desktop": personal_foot.to_str().unwrap()
+            }),
+        ]
+    );
+
+    let _ = fs::remove_file(&sock_path);
+
+    // 7. Unknown ID exits 2 (invalid-input).
+    let unknown = home.run_with_env(&["apps", "start", "nope.desktop", "--json"], None, &env);
+    assert_eq!(
+        unknown.status.code(),
+        Some(i32::from(ErrorKind::InvalidInput.exit_code()))
+    );
+    let err_json: Value = serde_json::from_slice(&unknown.stderr).unwrap();
+    assert_eq!(err_json["error"]["kind"], "invalid-input");
+
+    // 8. Missing launcher socket exits 4 (unavailable).
+    let missing = home.run_with_env(&["apps", "start", "foot.desktop", "--json"], None, &env);
+    assert_eq!(
+        missing.status.code(),
+        Some(i32::from(ErrorKind::Unavailable.exit_code()))
+    );
+    let err_json: Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(err_json["error"]["kind"], "unavailable");
+}

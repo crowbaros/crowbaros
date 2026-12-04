@@ -2,6 +2,7 @@
 //! Generic JSON dispatch and human formatting for OS actions.
 
 use crate::appearance::{self, Appearance, AppearanceGetArgs, AppearancePaths, AppearanceSetArgs};
+use crate::apps::{self, AppList, AppStartResult, AppsListArgs, AppsStartArgs};
 use crate::describe::ActionId;
 use crate::error::ActionError;
 use crate::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
@@ -128,6 +129,18 @@ pub fn run_json_in(
             }
             value
         }
+        ActionId::AppsList => {
+            let _: AppsListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for apps list: {e}")))?;
+            let result = apps::list();
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::AppsStart => {
+            let parsed: AppsStartArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for apps start: {e}")))?;
+            let result = apps::start(&parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
         ActionId::InputGet => {
             let paths = ctx
                 .input_paths
@@ -194,6 +207,34 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     }
                 }
                 lines.join("\n")
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::AppsList => {
+            if let Ok(list) = serde_json::from_value::<AppList>(output.clone()) {
+                if list.apps.is_empty() {
+                    "No startable apps found.".to_string()
+                } else {
+                    list.apps
+                        .iter()
+                        .map(|app| {
+                            if app.mime_types.is_empty() {
+                                format!("{}\t{}", app.id, app.name)
+                            } else {
+                                format!("{}\t{}\t{}", app.id, app.name, app.mime_types.join(", "))
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::AppsStart => {
+            if let Ok(started) = serde_json::from_value::<AppStartResult>(output.clone()) {
+                format!("Started {} ({}).", started.name, started.id)
             } else {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }

@@ -2,6 +2,7 @@
 //! The `crowbar` command: thin CLI face on `crowbar-actions` (ADR 0049).
 
 use crowbar_actions::appearance::{AppearancePaths, Theme, Wallpaper};
+use crowbar_actions::apps;
 use crowbar_actions::describe::{ActionId, describe};
 use crowbar_actions::dispatch::{DispatchContext, format_human, run_json_in};
 use crowbar_actions::error::ActionError;
@@ -40,6 +41,15 @@ fn action_help(id: ActionId) -> String {
              \x20                            [--studio <true|false>] \\\n\
              \x20                            [--reduced-motion <true|false>] \\\n\
              \x20                            [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::AppsList => format!(
+            "Usage: crowbar apps list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::AppsStart => format!(
+            "Usage: crowbar apps start <id> [file-or-link ...] [--json]\n\
+             \x20      crowbar apps start --id <id> [--file <path>]... [--link <uri>] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::InputGet => format!("Usage: crowbar input get [--json]\n\n{}\n", desc.description),
@@ -124,10 +134,22 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     let mut want_version = false;
     let mut input_arg: Option<String> = None;
     let mut seen_action_flag = false;
+    let mut after_double_dash = false;
 
     let mut i = 0;
     while i < raw_args.len() {
         let arg = &raw_args[i];
+        if after_double_dash {
+            rest.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" && positionals.len() == 2 {
+            after_double_dash = true;
+            rest.push(arg.clone());
+            i += 1;
+            continue;
+        }
         let (flag, inline_val) = split_flag(arg);
         match flag {
             "--json" if inline_val.is_none() => {
@@ -287,7 +309,11 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
 
 fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     match id {
-        ActionId::AppearanceGet | ActionId::InputGet | ActionId::PowerGet | ActionId::SnapshotsList => {
+        ActionId::AppearanceGet
+        | ActionId::AppsList
+        | ActionId::InputGet
+        | ActionId::PowerGet
+        | ActionId::SnapshotsList => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
                     "Unexpected argument '{unexpected}' for {} {}.",
@@ -339,6 +365,86 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
                     }
                 }
                 i += 1;
+            }
+            Ok(Value::Object(map))
+        }
+        ActionId::AppsStart => {
+            let mut app_id: Option<String> = None;
+            let mut files: Vec<String> = Vec::new();
+            let mut link: Option<String> = None;
+            let mut literal = false;
+            let mut i = 0;
+            while i < flags.len() {
+                let raw = &flags[i];
+                if !literal && raw == "--" {
+                    literal = true;
+                    i += 1;
+                    continue;
+                }
+                if !literal && raw.starts_with('-') {
+                    let (flag, inline_val) = split_flag(raw);
+                    let take_val = |i: &mut usize| -> Result<String, ActionError> {
+                        if let Some(v) = inline_val {
+                            Ok(v.to_string())
+                        } else {
+                            *i += 1;
+                            flags
+                                .get(*i)
+                                .cloned()
+                                .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+                        }
+                    };
+                    match flag {
+                        "--id" => {
+                            let val = take_val(&mut i)?;
+                            if app_id.is_some() {
+                                return Err(ActionError::invalid_input("App ID may only be specified once."));
+                            }
+                            app_id = Some(val);
+                        }
+                        "--file" => {
+                            let val = take_val(&mut i)?;
+                            files.push(val);
+                        }
+                        "--link" => {
+                            let val = take_val(&mut i)?;
+                            if link.is_some() {
+                                return Err(ActionError::invalid_input("--link may only be specified once."));
+                            }
+                            link = Some(val);
+                        }
+                        other => {
+                            return Err(ActionError::invalid_input(format!(
+                                "Unknown option '{other}' for apps start."
+                            )));
+                        }
+                    }
+                } else if app_id.is_none() {
+                    app_id = Some(raw.clone());
+                } else if !literal && apps::looks_like_cli_link(raw) {
+                    if link.is_some() {
+                        return Err(ActionError::invalid_input(
+                            "Pass at most one link to open with apps start.",
+                        ));
+                    }
+                    link = Some(raw.clone());
+                } else {
+                    files.push(raw.clone());
+                }
+                i += 1;
+            }
+            let Some(id_val) = app_id else {
+                return Err(ActionError::invalid_input(
+                    "Missing app ID for apps start. Run 'crowbar apps list' to see available apps.",
+                ));
+            };
+            let mut map = Map::new();
+            map.insert("id".to_string(), Value::from(id_val));
+            if !files.is_empty() {
+                map.insert("files".to_string(), json!(files));
+            }
+            if let Some(uri) = link {
+                map.insert("link".to_string(), Value::from(uri));
             }
             Ok(Value::Object(map))
         }
