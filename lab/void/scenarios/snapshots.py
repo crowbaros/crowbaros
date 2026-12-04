@@ -11,7 +11,7 @@ def rollback(session):
     marker = f'/var/lib/{name}'
     files = f'{home}/{name}'
     as_person = f'chpst -u {person}:{person} '
-    list_cmd = as_person + f'sudo -n -- {helper} list'
+    list_cmd = as_person + '/usr/local/bin/crowbar snapshots list --json'
 
     def confirmed(verb, answer):
         # A real controlling terminal, as in Studio Settings' Foot window.

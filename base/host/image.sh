@@ -91,7 +91,7 @@ rm -f "$SV/agetty-tty2"
 chroot "$R" useradd -m -u 1000 -G _seatd crowbar-compositor
 chroot "$R" useradd -m -u 1001 crowbar-shell
 chroot "$R" useradd -m -u "$PERSON_UID" -G netdev,wheel,audio,bluetooth,socklog -s /bin/bash -c "$PERSON_FULL_NAME" "$PERSON"
-for service in compositor shell launcher unlock ctrl-alt-del lever pipewire monitor-status; do
+for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status; do
   install -D -m 755 "$DESKTOP/$service-run" "$R/etc/sv/crowbar-$service/run"
   ln -sfn "/etc/sv/crowbar-$service" "$SV/crowbar-$service"
 done
@@ -104,7 +104,7 @@ install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 install -d "$R/usr/share/crowbaros/recipes"
 install -m 644 "$REPO_ROOT"/crowbar-install/recipes/*.toml "$R/usr/share/crowbaros/recipes/"
 # The desktop helpers are one program, which takes the name it runs by.
-for helper in unlock launcher shell-connect ctrl-alt-del snapshots; do
+for helper in unlock launcher shell-connect ctrl-alt-del snapshots root-helper; do
   ln -sfn crowbar-helpers "$R/usr/local/bin/crowbar-$helper"
 done
 # The person's notification service, which their session bus starts on

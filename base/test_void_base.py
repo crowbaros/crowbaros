@@ -849,13 +849,112 @@ class DesktopServicesCheck(unittest.TestCase):
 
     def test_the_check_asks_about_every_service_of_the_desktop(self):
         script = (rootfs.HERE / 'host/image.sh').read_text()
-        self.assertIn('for service in compositor shell launcher unlock ctrl-alt-del lever pipewire monitor-status; do', script)
+        self.assertIn(
+            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status; do',
+            script,
+        )
         self.assertIn('ln -sfn /etc/sv/seatd "$SV/seatd"', script)
         command = next(command for name, command, *_ in boot_checks.CHECKS
                        if name == "the desktop's services stay up")
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
-                        'crowbar-unlock', 'crowbar-lever', 'crowbar-pipewire', 'crowbar-monitor-status'):
+                        'crowbar-unlock', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
+                        'crowbar-monitor-status'):
             self.assertIn(f'/var/service/{service}', command)
+
+
+class RootHelperChecks(unittest.TestCase):
+    OK_STATUS = (
+        f'ok {boot_checks.VERSION_FRAME} '
+        '{"reply":"status","version":1,"caller":{"kind":"person"}}'
+    )
+    REFUSED_MUTATION = (
+        f'ok {boot_checks.VERSION_FRAME} '
+        '{"reply":"error","code":"permission-denied",'
+        '"message":"The root helper does not carry out system-changing or unsupported action"}'
+    )
+
+    def sample(self, **overrides):
+        values = {
+            'person-gid': '1003',
+            'process-uid': '0',
+            'directory': '0 1003 750',
+            'socket': '0 1003 660',
+            'person': self.OK_STATUS,
+            'root': 'refused',
+            'shell': 'error: Permission denied',
+            'shell-group': 'refused',
+            'other-group': 'refused',
+            'mutating': self.REFUSED_MUTATION,
+            'list-rc': '0',
+            'list-json': '{"snapshots":[],"pending":null}',
+            'sudo-list-rc': '1',
+        }
+        values.update({k.replace('_', '-'): v for k, v in overrides.items()})
+        return ''.join(f'{k} {v}\n' for k, v in values.items())
+
+    def test_root_helper_is_wired_into_base_and_sudoers_rule_is_gone(self):
+        run_script = rootfs.HERE / 'desktop/root-helper-run'
+        self.assertTrue(run_script.is_file())
+        result = subprocess.run(['sh', '-n', str(run_script)], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = run_script.read_text()
+        self.assertIn('/usr/local/bin/crowbar-root-helper', text)
+        self.assertIn(boot_checks.ROOT_HELPER_SOCKET, text)
+        self.assertIn(boot_checks.LEVER_CGROUP, text)
+
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('for helper in unlock launcher shell-connect ctrl-alt-del snapshots root-helper; do', image_sh)
+
+        sudoers = (rootfs.HERE / 'desktop/sudoers').read_text()
+        self.assertIn('%wheel ALL=(ALL:ALL) ALL', sudoers)
+        self.assertNotIn('crowbar-snapshots', sudoers)
+
+    def test_root_helper_boot_check_passes_for_valid_output(self):
+        self.assertTrue(boot_checks.root_helper_answers(self.sample()))
+        self.assertTrue(boot_checks.root_helper_answers(self.sample(
+            list_json='{"snapshots":[{"label":"before","created":"2026-12-04 10:00:00 +0000","exclusive_bytes":4096}],"pending":"before"}'
+        )))
+
+    def test_root_helper_boot_check_fails_when_any_invariant_breaks(self):
+        for bad in (
+            {'process_uid': '1003'},
+            {'directory': '0 1003 755'},
+            {'socket': '0 1003 666'},
+            {'root': self.OK_STATUS},
+            {'shell': 'refused'},
+            {'shell_group': self.OK_STATUS},
+            {'other_group': self.OK_STATUS},
+            {'person': f'ok {boot_checks.VERSION_FRAME} {{"reply":"status","version":1,"caller":{{"kind":"thread","thread_id":"t-1"}}}}'},
+            {'mutating': f'ok {boot_checks.VERSION_FRAME} {{"reply":"ok","result":{{}}}}'},
+            {'list_rc': '4'},
+            {'list_json': 'not-json'},
+            {'sudo_list_rc': '0'},
+        ):
+            self.assertFalse(boot_checks.root_helper_answers(self.sample(**bad)), f'should fail for {bad}')
+
+    def test_crowbar_describe_check_requires_snapshots_list_root_read_only_action(self):
+        catalog = {
+            'schema_version': 1,
+            'actions': [
+                {
+                    'thing': 'appearance', 'act': 'get', 'mutates': False, 'needs_root': False,
+                    'input_schema': {'type': 'object'}, 'output_schema': {'type': 'object'},
+                },
+                {
+                    'thing': 'appearance', 'act': 'set', 'mutates': True, 'needs_root': False,
+                    'input_schema': {'type': 'object'}, 'output_schema': {'type': 'object'},
+                },
+                {
+                    'thing': 'snapshots', 'act': 'list', 'mutates': False, 'needs_root': True,
+                    'input_schema': {'type': 'object'}, 'output_schema': {'type': 'object'},
+                },
+            ],
+        }
+        good = 'path /usr/local/bin/crowbar\n' + json.dumps(catalog)
+        self.assertTrue(boot_checks.crowbar_describes_its_actions(good))
+        catalog['actions'].pop()
+        missing_snap = 'path /usr/local/bin/crowbar\n' + json.dumps(catalog)
+        self.assertFalse(boot_checks.crowbar_describes_its_actions(missing_snap))
 
 
 class LeverChecks(unittest.TestCase):
@@ -2268,6 +2367,14 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'act': 'set',
                 'mutates': True,
                 'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'snapshots',
+                'act': 'list',
+                'mutates': False,
+                'needs_root': True,
                 'input_schema': {'type': 'object'},
                 'output_schema': {'type': 'object'},
             },
