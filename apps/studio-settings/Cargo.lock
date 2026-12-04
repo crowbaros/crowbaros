@@ -1225,6 +1225,7 @@ name = "crowbar-actions"
 version = "0.1.0"
 dependencies = [
  "crowbar-fs",
+ "crowbar-ipc",
  "crowbar-theme",
  "libc",
  "serde",
