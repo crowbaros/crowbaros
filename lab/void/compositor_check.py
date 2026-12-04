@@ -752,7 +752,8 @@ def run_agent_input_checks(ev, qmp):
             "op": "input_text",
             "thread": "t-check",
             "id": shared_addr,
-            "text": "b" * 40,
+            # Long enough (about 4 s) that the person's key lands mid-burst.
+            "text": "b" * 160,
             "wait_ms": 50,
             "capture": False,
         }, "/tmp/agent-abort.out")
@@ -776,7 +777,7 @@ def run_agent_input_checks(ev, qmp):
                  aborted_reply.get("reply") == "error" and aborted_reply.get("code") == "stepped_in"
                  and held_reply.get("reply") == "error" and held_reply.get("code") == "stepped_in"
                  and bool(typing_began) and "key 44 pressed" in shared_during_hold
-                 and 0 < shared_during_hold.count("key 48 pressed") < 40
+                 and 0 < shared_during_hold.count("key 48 pressed") < 160
                  and "key 35 pressed" not in shared_during_hold,
                  json.dumps({"aborted": aborted_reply, "held": held_reply}))
 
@@ -797,7 +798,8 @@ def run_agent_input_checks(ev, qmp):
 
         # With the key's hold over, a real QEMU click in the shared window holds the
         # Agent on its own, and input succeeds again once that quiet period passes.
-        snap = ask_shell_control({"op": "snapshot"})
+        # The Agent's snapshot carries each window's rect and the displays.
+        snap = ask_agent_driver({"op": "snapshot"})
         rect = next((w.get("rect") for w in snap.get("windows", []) if w.get("id") == shared_addr), None) or {}
         clicked = bool(rect)
         if clicked:
