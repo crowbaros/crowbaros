@@ -166,7 +166,9 @@ impl State {
                 let time = self.start_time.elapsed().as_millis() as u32;
                 self.agent_drag_motion(&thread, time, local);
             }
-            self.queue_redraw_all();
+            if self.window_is_shown(window) {
+                self.queue_redraw_all();
+            }
             return Ok(());
         }
         if let Some(source) = source {
@@ -512,17 +514,36 @@ impl State {
             drag.icon = None;
             self.queue_redraw_all();
         }
-        let mut icon_cleared = false;
-        for st in self.agent_input.threads.values_mut() {
-            if let Some(drag) = st.active_drag.as_mut()
-                && drag.icon == Some(surface)
+        let icon_windows: Vec<SurfaceId> = self
+            .agent_input
+            .threads
+            .values_mut()
+            .filter_map(|st| {
+                let drag = st.active_drag.as_mut()?;
+                if drag.icon == Some(surface) {
+                    drag.icon = None;
+                    Some(drag.window)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut visible_icon_cleared = false;
+        let mut hidden_workspaces = Vec::new();
+        for window in icon_windows {
+            if self.window_is_shown(window) {
+                visible_icon_cleared = true;
+            } else if self.is_window_offscreen_active(window)
+                && let Some(ws) = self.workspace_of(window)
             {
-                drag.icon = None;
-                icon_cleared = true;
+                hidden_workspaces.push(ws);
             }
         }
-        if icon_cleared {
+        if visible_icon_cleared {
             self.queue_redraw_all();
+        }
+        for ws in hidden_workspaces {
+            self.queue_offscreen_redraw(ws);
         }
     }
 
@@ -575,7 +596,9 @@ impl State {
             return;
         };
         self.finish_taken_drag(drag.source, drag.target);
-        self.queue_redraw_all();
+        if self.window_is_shown(drag.window) {
+            self.queue_redraw_all();
+        }
     }
 
     /// Cancels an active per-thread Agent drag without touching the human seat.
@@ -589,7 +612,9 @@ impl State {
             return;
         };
         self.cancel_drag_parts(drag.source, drag.target);
-        self.queue_redraw_all();
+        if self.window_is_shown(drag.window) {
+            self.queue_redraw_all();
+        }
     }
 
     pub(crate) fn drag_accept(&mut self, object: u32, id: OfferId, mime: Option<String>) -> Result<(), ProtocolError> {

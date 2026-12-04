@@ -1443,7 +1443,8 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         "window capture outline must render its distinct inner highlight ring above OVERLAY layers"
     );
 
-    // Capturing a window on another (hidden) workspace is refused with not_visible so no invisible take happens.
+    // Capturing a shared window on another (hidden) workspace continues to work (#532),
+    // while an unshared thread is still refused with not_shared and locking still refuses.
     human_key();
     assert_eq!(
         ask_reply(
@@ -1460,8 +1461,15 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
     );
     let hidden_ws = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
     assert!(
-        hidden_ws.contains(r#""code":"not_visible""#),
-        "capturing a window on another workspace must return not_visible: {hidden_ws}"
+        hidden_ws.contains(r#""reply":"capture""#) && hidden_ws.contains(r#""kind":"window""#),
+        "capturing a shared window on another workspace must succeed: {hidden_ws}"
+    );
+    let hidden_unshared = agent.ask(&format!(
+        r#"{{"op":"capture_window","thread":"t-unshared","id":"{win_id}"}}"#
+    ));
+    assert!(
+        hidden_unshared.contains(r#""code":"not_shared""#),
+        "capturing an unshared window on another workspace must return not_shared: {hidden_unshared}"
     );
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),

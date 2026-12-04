@@ -793,6 +793,7 @@ impl State {
             return Err(error);
         }
         let surface = self.surface_mut(id);
+        let viewport_changed = surface.current.source != source || surface.current.destination != destination;
         surface.current.source = source;
         surface.current.destination = destination;
         if let Some(content) = content {
@@ -870,8 +871,12 @@ impl State {
         if !superseded.is_empty() {
             self.discard_feedback(feedback_client, superseded);
         }
+        let mut subsurface_layout_changed = false;
         let surface = self.surface_mut(id);
         if let Some(stack) = surface.pending_stack.take() {
+            if surface.stack != stack {
+                subsurface_layout_changed = true;
+            }
             surface.stack = stack;
         }
         let children: Vec<SurfaceId> = surface.stack.iter().copied().filter(|child| *child != id).collect();
@@ -880,6 +885,9 @@ impl State {
                 continue;
             };
             if let Some(position) = child_surface.pending_position.take() {
+                if child_surface.position != position {
+                    subsurface_layout_changed = true;
+                }
                 child_surface.position = position;
             }
             if self.is_synchronized(child)
@@ -891,7 +899,13 @@ impl State {
         if before.0 && !after.0 {
             self.drag_surface_unmapped(id);
         }
-        if after.0 {
+        let visual_commit = attached
+            || before != after
+            || viewport_changed
+            || subsurface_layout_changed
+            || !surface_damage.is_empty()
+            || !buffer_damage.is_empty();
+        if after.0 && visual_commit {
             self.agent_input_surface_committed(id);
         }
         Ok(())
@@ -979,7 +993,7 @@ impl State {
                 self.unparent(id);
                 self.drag_surface_unmapped(id);
                 let root = self.root_of(parent);
-                if self.drag_icon() == Some(root) || self.is_agent_drag_icon(root) {
+                if self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root) {
                     self.queue_redraw_all();
                 }
             }
@@ -1020,7 +1034,7 @@ impl State {
                 {
                     self.apply(id, held)?;
                     let root = self.root_of(id);
-                    if self.drag_icon() == Some(root) || self.is_agent_drag_icon(root) {
+                    if self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root) {
                         self.queue_redraw_all();
                     }
                 }
@@ -1052,12 +1066,13 @@ impl State {
     /// there to hear of it.
     pub(crate) fn destroy_surface(&mut self, id: SurfaceId, tell: bool) {
         let root = self.root_of(id);
-        let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_agent_drag_icon(root));
-        let outputs = self
-            .surfaces
-            .get(&root)
-            .map(|root| root.entered.clone())
-            .unwrap_or_default();
+        let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root));
+        let outputs = self.outputs_showing(root);
+        // Clear output membership before `forget_xdg` unmaps so we never send
+        // `wl_surface.leave` on a `wl_surface` that is being destroyed.
+        if let Some(surface) = self.surfaces.get_mut(&id) {
+            surface.entered.clear();
+        }
         self.forget_xdg(id);
         self.forget_layer(id);
         self.drop_focus_from(id);

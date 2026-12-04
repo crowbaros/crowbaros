@@ -590,10 +590,10 @@ impl Service {
                         Err(FulcrumError::NotFound(_)) => {
                             return Err(error_outcome("share-failed", "The shared window is no longer open."));
                         }
-                        Err(FulcrumError::NotVisible(_)) => {
+                        Err(FulcrumError::NotVisible(msg)) => {
                             return Err(error_outcome(
                                 "share-failed",
-                                "That window is on another workspace; switch to its workspace to share it.",
+                                &format!("That window cannot be captured right now: {msg}"),
                             ));
                         }
                         Err(FulcrumError::InUse(msg))
@@ -2132,8 +2132,9 @@ fn format_input_refusal(err: &FulcrumError, kind: &str, surface_attached: bool) 
         FulcrumError::Locked => {
             "The desktop is locked; input into the person's windows is refused while locked. Wait until the person unlocks the desktop.".to_string()
         }
-        FulcrumError::NotVisible(_) => {
-            "That window is not on the visible workspace. Ask the person to switch to its workspace before acting in it.".to_string()
+        FulcrumError::NotVisible(msg) => {
+            let trimmed = msg.trim_end_matches('.');
+            format!("That window cannot be targeted right now: {trimmed}. Call desktop_context to check its state.")
         }
         FulcrumError::NotFound(_) => {
             "That window is no longer open or cannot be targeted. Call desktop_context to see the current windows.".to_string()

@@ -389,7 +389,7 @@ pub enum FulcrumError {
     NotShared,
     /// Requested window or display does not exist (or is not capturable).
     NotFound(String),
-    /// Target window is on another workspace or off-screen and cannot be visibly captured or used.
+    /// Target window has no visible area and cannot be captured or used right now.
     NotVisible(String),
     /// Another thread currently has its hands in the target window.
     InUse(String),

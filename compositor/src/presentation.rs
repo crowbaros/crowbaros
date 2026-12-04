@@ -158,4 +158,41 @@ impl State {
             client.destroy(feedback);
         }
     }
+
+    /// Answers waiting presentation feedback for surfaces drawn on an
+    /// off-screen workspace without tying presentation to a physical display.
+    pub(crate) fn present_offscreen(&mut self, surfaces: &[SurfaceId], shown: Shown, refresh_mhz: i32) {
+        let mut waiting = Vec::new();
+        for surface in surfaces {
+            if let Some(state) = self.surfaces.get_mut(surface) {
+                for feedback in std::mem::take(&mut state.current.presentation) {
+                    waiting.push((state.client, feedback));
+                }
+            }
+        }
+        if waiting.is_empty() {
+            return;
+        }
+        let refresh = u32::try_from(1_000_000_000_000u64 / u64::from(refresh_mhz.max(1) as u32)).unwrap_or(0);
+        for (client_id, feedback) in waiting {
+            let Some(client) = self.clients.get_mut(&client_id) else {
+                continue;
+            };
+            // Off-screen workspaces are not tied to a physical display, so
+            // `sync_output` is intentionally omitted and `flags` is 0.
+            client.send(
+                feedback,
+                wp_presentation_feedback::Event::Presented {
+                    tv_sec_hi: (shown.seconds >> 32) as u32,
+                    tv_sec_lo: shown.seconds as u32,
+                    tv_nsec: shown.nanoseconds,
+                    refresh,
+                    seq_hi: (shown.sequence >> 32) as u32,
+                    seq_lo: shown.sequence as u32,
+                    flags: shown.flags,
+                },
+            );
+            client.destroy(feedback);
+        }
+    }
 }

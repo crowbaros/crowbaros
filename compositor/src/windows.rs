@@ -11,9 +11,9 @@
 //! A dialog takes the keyboard only if its parent has it. A new window
 //! that does not get the keyboard, as one that maps while the session is
 //! locked, wants attention, which the snapshot tells the shell, until it
-//! gets it. A window
+//! gets it. An idle window
 //! on a workspace that is not showing is nowhere: it is not drawn, takes no
-//! input, and is on no output (see `workspaces.rs`).
+//! input from the person, and is on no output (see `workspaces.rs`).
 
 use fulcrum_wire::protocol::wayland::wl_surface;
 
@@ -384,6 +384,7 @@ impl State {
         if !was_mapped {
             return;
         }
+        let was_shown = self.window_is_shown(surface);
         let was_regular_window =
             self.windows.iter().any(|window| window.surface == surface) && !self.is_agent_window(surface);
         let outputs = self.outputs_showing(surface);
@@ -398,7 +399,8 @@ impl State {
         } else {
             self.drop_focus_from(surface);
         }
-        self.shares_window_closed(surface);
+        self.shares_window_closed(surface, was_shown);
+        self.update_outputs_of(surface);
         for output in outputs {
             self.queue_redraw(output);
         }
@@ -456,7 +458,7 @@ impl State {
 
     /// What a surface's whole tree covers, given where its window geometry
     /// is.
-    fn tree_rect(&self, surface: SurfaceId, rect: Rect) -> Rect {
+    pub(crate) fn tree_rect(&self, surface: SurfaceId, rect: Rect) -> Rect {
         let geometry = self.window_geometry(surface);
         let origin = (rect.x - geometry.x, rect.y - geometry.y);
         self.tree_bounds_at(surface, origin).unwrap_or(rect).union(&rect)
@@ -464,7 +466,7 @@ impl State {
 
     /// Tells a surface's client which outputs the surface is on now.
     pub(crate) fn update_outputs_of(&mut self, surface: SurfaceId) {
-        let now = self.outputs_showing(surface);
+        let now = self.outputs_for_surface(surface);
         let Some(entered) = self.surfaces.get(&surface).map(|surface| surface.entered.clone()) else {
             return;
         };

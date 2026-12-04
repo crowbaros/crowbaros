@@ -114,6 +114,7 @@ impl State {
         log::info!("session unlocked");
         self.lock.locked = false;
         self.lock.locked_from.clear();
+        self.agent_input_on_unlock();
         let before = self
             .seat
             .desktop_keyboard_focus

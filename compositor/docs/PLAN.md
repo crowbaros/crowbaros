@@ -107,6 +107,7 @@ These are Fulcrum's own milestones, not the vision's. Each ends in an exit check
 
   Locked across suspend is recorded on the test machine, with one monitor. Still to come: the same with a second monitor.
 - **Milestone 9:** CrowbarOS's desktop runs on Fulcrum ([crowbaros#199](https://github.com/crowbaros/crowbaros/pull/199)), and the spike is deleted ([crowbaros#200](https://github.com/crowbaros/crowbaros/pull/200)). Base's image builds Fulcrum, and both of CrowbarOS's graphical checks boot that image ([crowbaros#263](https://github.com/crowbaros/crowbaros/pull/263)).
+- **The Agent's hands (vision Milestone 6, [ADR 0046](../../docs/adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)):** Shares and Allowances, the Agent's pointer/keyboard/clipboard, visible pacing with drawn pointer and standing outline, human step-in hold and global Stop, and display-independent off-screen progression for shared windows on hidden workspaces (full speed out of sight, idle hidden workspaces quiet, lock still enforced; a step toward monitorless Agent workspaces in [ADR 0053](../../docs/adr/0053-an-agents-workspace-needs-no-display.md)).
 
 Milestones 1 and 2 were where this approach cost the most: they rebuilt what Smithay gave the baseline for free before any new behavior landed. Fulcrum keeps that cost bounded by building only what the desktop needs: no XWayland, one seat, and GLES as the only GPU renderer until a measurement asks for more.
 
