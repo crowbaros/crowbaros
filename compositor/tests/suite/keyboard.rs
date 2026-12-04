@@ -98,9 +98,10 @@ fn a_click_on_nothing_leaves_the_keyboard_where_it_is() {
     assert_eq!(keys_only(client.take_keys().unwrap()), [(KEY_A, true), (KEY_A, false)]);
 }
 
-/// When the window with the keyboard closes, no other window is handed it.
+/// When the window with the keyboard closes, the keyboard returns to the
+/// window that had it before.
 #[test]
-fn the_keyboard_of_a_window_that_closed_goes_to_no_other_window() {
+fn the_keyboard_of_a_window_that_closed_returns_to_the_previous_window() {
     let compositor = Compositor::start();
     let mut first = client_with_window(&compositor, "c1");
     let mut second = client_with_window(&compositor, "c2");
@@ -113,5 +114,7 @@ fn the_keyboard_of_a_window_that_closed_goes_to_no_other_window() {
     compositor.key(KEY_A, true);
     compositor.key(KEY_A, false);
 
-    assert_eq!(first.take_keys().unwrap(), []);
+    let seen = first.take_keys().unwrap();
+    assert!(matches!(seen[..], [KeyEvent::Enter { .. }, ..]), "{seen:?}");
+    assert_eq!(keys_only(seen), [(KEY_A, true), (KEY_A, false)]);
 }

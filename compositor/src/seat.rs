@@ -6,7 +6,8 @@
 //!   keyboard where it was. A new window takes the keyboard, and a dialog
 //!   does when its parent has it (see `windows.rs`). A new window that does
 //!   not get it wants attention, which the shell shows. When the window with
-//!   the keyboard goes, no other window is handed it.
+//!   the keyboard goes, the keyboard returns to the window that had it
+//!   before, if it is still on the workspace showing.
 //! - **The pointer goes to what is under it**, and stays with the surface a
 //!   button was pressed on until every button is let go.
 //! - **One keymap, compiled by libxkbcommon**, shared with every client
@@ -104,6 +105,8 @@ pub(crate) struct Seat {
     pub keyboard_focus: Option<SurfaceId>,
     /// The desktop's focus underneath a lock screen or an exclusive layer.
     pub desktop_keyboard_focus: Option<SurfaceId>,
+    /// Windows that have held the desktop keyboard, oldest to most recent.
+    pub(crate) keyboard_history: Vec<SurfaceId>,
     /// The surface under the pointer, and where its corner is on the
     /// desktop.
     pub pointer_focus: Option<(SurfaceId, (f64, f64))>,
@@ -136,6 +139,7 @@ impl Seat {
             input: InputConfig::default(),
             keyboard_focus: None,
             desktop_keyboard_focus: None,
+            keyboard_history: Vec::new(),
             pointer_focus: None,
             keys: Vec::new(),
             withheld: Vec::new(),
@@ -379,8 +383,38 @@ impl State {
         } else if !lock_screen {
             self.note_focus_for_agent(surface);
             self.seat.desktop_keyboard_focus = surface;
+            self.record_keyboard_history(surface);
             self.refresh_keyboard_focus();
         }
+    }
+
+    /// Remembers a regular window that took the desktop keyboard so closing a
+    /// later window can return the keyboard to it. The Agent's surface is
+    /// tracked separately in `agent.rs`.
+    fn record_keyboard_history(&mut self, surface: Option<SurfaceId>) {
+        let Some(surface) = surface else {
+            return;
+        };
+        let Some(window) = self.toplevel_of(self.root_of(surface)) else {
+            return;
+        };
+        if !self.windows.iter().any(|w| w.surface == window) || self.is_agent_window(window) {
+            return;
+        }
+        self.seat.keyboard_history.retain(|id| *id != window);
+        self.seat.keyboard_history.push(window);
+    }
+
+    /// The most recent window that held the desktop keyboard and is still
+    /// shown on the workspace in view, belonging to a live client.
+    fn previous_focused_window(&self) -> Option<SurfaceId> {
+        self.seat.keyboard_history.iter().rev().copied().find(|surface| {
+            self.window_is_shown(*surface)
+                && self
+                    .surfaces
+                    .get(surface)
+                    .is_some_and(|s| self.clients.contains_key(&s.client))
+        })
     }
 
     /// A lock screen or exclusive layer takes the keyboard over the desktop.
@@ -427,14 +461,31 @@ impl State {
                 .is_some_and(|xdg| xdg.mapped && matches!(xdg.role, crate::xdg::XdgRole::Toplevel { .. }))
             {
                 self.configure(changed);
+                self.queue_redraw_for(changed);
             }
         }
     }
 
     /// A surface that is going away gives up the keyboard and the pointer.
     pub(crate) fn drop_focus_from(&mut self, surface: SurfaceId) {
+        self.drop_focus(surface, false);
+    }
+
+    /// A window that is going away gives up the keyboard and the pointer,
+    /// returning the desktop keyboard to the window that had it before if it
+    /// is still on the workspace in view.
+    pub(crate) fn drop_window_focus_from(&mut self, surface: SurfaceId) {
+        self.drop_focus(surface, true);
+    }
+
+    fn drop_focus(&mut self, surface: SurfaceId, restore_window: bool) {
+        self.seat.keyboard_history.retain(|id| *id != surface);
         if self.seat.desktop_keyboard_focus == Some(surface) {
-            self.seat.desktop_keyboard_focus = None;
+            self.seat.desktop_keyboard_focus = if restore_window {
+                self.previous_focused_window()
+            } else {
+                None
+            };
         }
         if self.seat.keyboard_focus == Some(surface) {
             self.refresh_keyboard_focus();

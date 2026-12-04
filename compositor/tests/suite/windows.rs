@@ -465,29 +465,29 @@ fn super_w_asks_only_the_focused_window_to_close() {
     // Asking a window to close does not forcibly unmap it before the client responds.
     assert_eq!(compositor.with(|state| state.window_rects().len()), 2);
 
-    // Once the client closes its window, no other window has focus, so Super+W does nothing.
+    // Once the client closes its window, the previous window regains focus,
+    // so Right Super + W asks it to close without clicking it first.
     second.request(two.toplevel, xdg_toplevel::Request::Destroy).unwrap();
     second.request(two.xdg_surface, xdg_surface::Request::Destroy).unwrap();
     second.request(two.surface, wl_surface::Request::Destroy).unwrap();
     second.roundtrip().unwrap();
     assert_eq!(compositor.with(|state| state.window_rects().len()), 1);
 
-    compositor.chord(&[KEY_SUPER, KEY_W]);
-    first.roundtrip().unwrap();
-    assert!(
-        first.take_event(one.toplevel, "close").is_none(),
-        "Super+W closed an unfocused window"
-    );
-
-    // Focusing the first window and using Right Super + W asks it to close too.
-    let (x, y) = NEW_WINDOW_OFFSET;
-    compositor.click(x + 10, y + 10);
     compositor.chord(&[KEY_RIGHT_SUPER, KEY_W]);
     first.roundtrip().unwrap();
     assert!(
         first.take_event(one.toplevel, "close").is_some(),
-        "Right Super+W did not ask the focused window to close"
+        "Right Super+W did not ask the newly focused previous window to close"
     );
+
+    // Once no window remains, Super+W does nothing.
+    first.request(one.toplevel, xdg_toplevel::Request::Destroy).unwrap();
+    first.request(one.xdg_surface, xdg_surface::Request::Destroy).unwrap();
+    first.request(one.surface, wl_surface::Request::Destroy).unwrap();
+    first.roundtrip().unwrap();
+    assert_eq!(compositor.with(|state| state.window_rects().len()), 0);
+    compositor.chord(&[KEY_SUPER, KEY_W]);
+    first.roundtrip().unwrap();
 }
 
 #[test]
