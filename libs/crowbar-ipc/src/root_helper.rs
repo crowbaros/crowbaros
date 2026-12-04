@@ -20,6 +20,12 @@ pub const DEFAULT_SOCKET_PATH: &str = "/run/crowbar-root-helper/socket";
 /// Optional environment variable overriding [`DEFAULT_SOCKET_PATH`] (for tests).
 pub const ENV_SOCKET_PATH: &str = "CROWBAR_ROOT_HELPER_SOCKET";
 
+/// Default Unix socket path where Fulcrum listens for root helper asks (ADR 0054).
+pub const DEFAULT_FULCRUM_ASK_SOCKET: &str = "/run/crowbar-trusted/root-helper/compositor";
+
+/// Optional environment variable overriding [`DEFAULT_FULCRUM_ASK_SOCKET`] (for tests).
+pub const ENV_FULCRUM_ASK_SOCKET: &str = "CROWBAR_FULCRUM_ASK_SOCKET";
+
 /// Wire protocol version spoken on the root helper's socket.
 pub const PROTOCOL_VERSION: u32 = frames::VERSION_1;
 
@@ -38,6 +44,27 @@ pub fn resolve_socket_path() -> PathBuf {
         return PathBuf::from(path);
     }
     PathBuf::from(DEFAULT_SOCKET_PATH)
+}
+
+/// Resolves Fulcrum's root-helper ask socket path from
+/// [`ENV_FULCRUM_ASK_SOCKET`] (when set and non-empty) or
+/// [`DEFAULT_FULCRUM_ASK_SOCKET`].
+pub fn resolve_fulcrum_ask_socket_path() -> PathBuf {
+    if let Some(path) = std::env::var_os(ENV_FULCRUM_ASK_SOCKET)
+        && !path.is_empty()
+    {
+        return PathBuf::from(path);
+    }
+    PathBuf::from(DEFAULT_FULCRUM_ASK_SOCKET)
+}
+
+/// Validates a Void XBPS package name or `<name>-<version>` operand so option
+/// injection (`--repository`, `-y`, paths, whitespace) is impossible.
+pub fn is_valid_xbps_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
 fn default_empty_object() -> Value {
@@ -143,17 +170,59 @@ impl RootErrorCode {
     }
 }
 
+/// Which standard stream a streamed command output chunk came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
 /// Root helper -> client reply frame sent after the version-1 handshake.
 ///
-/// Terminal replies (`status`, `ok`, `error`) end the exchange. Future slices
-/// may emit intermediate streaming frames before the terminal reply on the same
-/// version-1 framed connection.
+/// Intermediate [`RootReply::Output`] frames stream live output directly from
+/// the root helper to the caller before a terminal [`RootReply::Ok`],
+/// [`RootReply::Error`], or [`RootReply::Status`] frame ends the exchange.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RootReply {
     Status { version: u32, caller: CallerIdentity },
+    Output { stream: OutputStream, text: String },
     Ok { result: Value },
     Error { code: RootErrorCode, message: String },
+}
+
+/// Decision returned by Fulcrum on its root-only ask socket (ADR 0054).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FulcrumAskDecision {
+    Yes,
+    No,
+}
+
+/// Request sent by `crowbar-root-helper` to Fulcrum over `--root-helper-socket`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FulcrumAskRequest {
+    Ask { id: String, caller: String, act: String },
+    Cancel { id: String },
+}
+
+/// Reply sent by Fulcrum to `crowbar-root-helper` over `--root-helper-socket`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FulcrumAskReply {
+    Ask {
+        id: String,
+        decision: FulcrumAskDecision,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        act: String,
+    },
+    Ok,
+    Error {
+        message: String,
+    },
 }
 
 #[cfg(test)]
@@ -284,5 +353,39 @@ mod tests {
             .audit_label(),
             "thread:t-0123456789ab"
         );
+    }
+
+    #[test]
+    fn output_and_fulcrum_ask_frames_round_trip_and_validate_package_names() {
+        let out = RootReply::Output {
+            stream: OutputStream::Stdout,
+            text: "Installing ripgrep...\n".into(),
+        };
+        let decoded: RootReply = serde_json::from_slice(&serde_json::to_vec(&out).unwrap()).unwrap();
+        assert_eq!(decoded, out);
+
+        let ask = FulcrumAskRequest::Ask {
+            id: "ask-1".into(),
+            caller: "person".into(),
+            act: "action: software install\npackages: ripgrep".into(),
+        };
+        let decoded_ask: FulcrumAskRequest = serde_json::from_slice(&serde_json::to_vec(&ask).unwrap()).unwrap();
+        assert_eq!(decoded_ask, ask);
+
+        let reply = FulcrumAskReply::Ask {
+            id: "ask-1".into(),
+            decision: FulcrumAskDecision::Yes,
+            reason: None,
+            act: "action: software install\npackages: ripgrep".into(),
+        };
+        let decoded_reply: FulcrumAskReply = serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap();
+        assert_eq!(decoded_reply, reply);
+
+        assert!(is_valid_xbps_package_name("ripgrep"));
+        assert!(is_valid_xbps_package_name("libc++"));
+        assert!(is_valid_xbps_package_name("python3-3.13.0_1"));
+        for bad in ["", "-y", "--repository", "./foo", "a b", "foo/bar", "pkg;rm"] {
+            assert!(!is_valid_xbps_package_name(bad), "{bad:?} should be rejected");
+        }
     }
 }
