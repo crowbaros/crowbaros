@@ -29,8 +29,9 @@ with `grim` installed.
 cargo test --locked --test suite grim_captures -- --ignored
 ```
 
-The fresh-image Void check still needs a successful run for #346. The local
-run stopped during Base installation when `newuidmap` could not set capabilities.
+The Void compositor check saves `grim-output.png` and `grim-region.png` beside
+its log, compares the region with the same pixels of the output, and checks
+that both captures fail while the desktop is locked.
 
 ## Next, without a new record
 

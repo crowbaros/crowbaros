@@ -21,6 +21,7 @@ import argparse
 import json
 import re
 import shlex
+import subprocess
 import time
 
 import evidence
@@ -252,6 +253,52 @@ def main():
     return 1 if failed else 0
 
 
+def check_screencopy(ev):
+    """Drive Void's grim on the apps socket while the probe window is visible."""
+    def capture(selection):
+        command = f"{AS_CLIENT} timeout 10 grim {selection} -"
+        ev.log(f"guest$ {command}")
+        return subprocess.run(ev.vm.ssh_args() + [command], capture_output=True, timeout=20)
+
+    def pixels(selection, name):
+        result = capture(selection)
+        if result.returncode:
+            raise RuntimeError(f"grim failed ({result.returncode}): {result.stderr.decode(errors='replace')}")
+        image = ev.vm.work / f"grim-{name}.png"
+        image.write_bytes(result.stdout)
+        return guest.png_pixels(image)
+
+    width, height, rows = pixels("-o Virtual-1", "output")
+    sample = rows[100][300:303].hex()
+    ev.check("grim captures the visible probe window through the apps socket",
+             (width, height, sample) == (1280, 960, "1e6f8c"), f"{width}x{height}, pixel (100,100) #{sample}")
+
+    # Include the background and the window so a crop from the wrong origin fails.
+    x, y, w, h = 32, 32, 160, 120
+    rw, rh, region = pixels(f"-g '{x},{y} {w}x{h}'", "region")
+    expected = [row[3*x:3*(x+w)] for row in rows[y:y+h]]
+    ev.check("grim captures the selected region at its output coordinates",
+             (rw, rh) == (w, h) and region == expected and expected[0][:3] != rows[100][300:303],
+             f"{rw}x{rh} at ({x},{y}), compared every RGB pixel")
+
+    def control(op):
+        command = guest.ask_framed(CONTROL_SOCKET, {"op": op}, strict=True)
+        return json.loads(ev.run(f"chpst -u {SHELL}:{SHELL} {command}"))
+
+    try:
+        if control("lock").get("reply") != "ok" or control("snapshot").get("locked") is not True:
+            raise RuntimeError("Fulcrum did not confirm the desktop locked")
+        for selection in ("-o Virtual-1", f"-g '{x},{y} {w}x{h}'"):
+            result = capture(selection)
+            detail = result.stderr.decode(errors="replace").strip()
+            ev.check(f"grim refuses {selection} on the locked desktop",
+                     result.returncode == 1 and not result.stdout and "failed to copy" in detail.lower(),
+                     f"exit {result.returncode}, {len(result.stdout)} bytes, {detail}")
+    finally:
+        if control("unlock").get("reply") != "ok" or control("snapshot").get("locked") is not False:
+            raise RuntimeError("Fulcrum did not confirm the desktop unlocked")
+
+
 def run_checks(ev, built):
     vm = ev.vm
     qmp = vm.qmp()
@@ -464,18 +511,7 @@ def run_checks(ev, built):
         ev.run(f"({AS_CLIENT} crowbar-probe keylog first >/tmp/keylog-1.out 2>&1 &); true")
         wait_for(ev, "the first window", lambda: "window mapped" in vm.ssh(
             "cat /tmp/keylog-1.out 2>/dev/null", check=False).stdout)
-        # Read a known pixel of the visible probe window through an unmodified Wayland client.
-        capture = "/tmp/fulcrum-grim.ppm"
-        ev.run(f"{AS_CLIENT} timeout 10 grim -t ppm {capture}")
-        verify = ("from pathlib import Path; "
-                  f"data = Path('{capture}').read_bytes(); "
-                  "magic, geometry, maximum, rgb = data.split(b'\\n', 3); "
-                  "w, h = map(int, geometry.split()); i = 3 * (100 * w + 100); "
-                  "assert (magic, maximum) == (b'P6', b'255') and len(rgb) == 3*w*h; "
-                  "print(f'{w}x{h} {rgb[i:i+3].hex()}')")
-        sample = ev.run(f"python3 -c {shlex.quote(verify)}").strip()
-        ev.check("grim captures the visible probe window through the apps socket",
-                 sample == "1280x960 1e6f8c", sample)
+        check_screencopy(ev)
         qmp.screendump(vm.work / f"compositor-{ev.stamp}-1-first-output.png", 0)
         qmp.key("a", True)
         qmp.key("a", False)
