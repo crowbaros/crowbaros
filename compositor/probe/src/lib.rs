@@ -11,6 +11,7 @@
 
 pub mod agent_driver;
 pub mod apps;
+pub mod stream_watch;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -581,6 +582,16 @@ impl Client {
             .iter()
             .position(|event| event.object == object && event.name == name)?;
         self.events.remove(at)
+    }
+
+    /// Whether a `wl_callback.done` has arrived for `id`, taking it.
+    pub fn callback_done(&mut self, id: u32) -> bool {
+        if let Some(at) = self.done.iter().position(|done| *done == id) {
+            self.done.remove(at);
+            true
+        } else {
+            false
+        }
     }
 }
 

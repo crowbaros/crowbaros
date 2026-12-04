@@ -1252,6 +1252,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "crowbar-actions"
+version = "0.1.0"
+dependencies = [
+ "crowbar-fs",
+ "crowbar-ipc",
+ "crowbar-theme",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crowbar-calc"
 version = "0.1.0"
 
@@ -1297,6 +1309,7 @@ dependencies = [
  "anyhow",
  "base64",
  "chrono",
+ "crowbar-actions",
  "crowbar-calc",
  "crowbar-fs",
  "crowbar-ipc",

@@ -22,6 +22,21 @@ conventions:
    - Appearance actions:
      - `appearance get` (`mutates: false`, `needs_root: false`)
      - `appearance set` (`mutates: true`, `needs_root: false`)
+   - App actions:
+     - `apps list` (`mutates: false`, `needs_root: false`) — lists startable
+       desktop applications from `~/.local/share/applications` and
+       `$XDG_DATA_DIRS` (defaulting to `/usr/local/share:/usr/share`), with
+       each app's ID, localized name,
+       description, and declared `MimeType` entries, using the same XDG
+       precedence, masking, visibility, locale, and `TryExec` rules as the
+       shell's launcher.
+     - `apps start` (`mutates: true`, `needs_root: false`) — starts an app by
+       its desktop entry ID (optionally with `files` or a `link`) through
+       Base's launcher service (`$CROWBAR_LAUNCH_SOCKET`, otherwise
+       `$XDG_RUNTIME_DIR/crowbar-launcher/socket` or
+       `/run/user/<euid>/crowbar-launcher/socket`), so apps started from a
+       thread's tool call run as the person's app outside that thread's
+       control group.
    - Input actions:
      - `input get` (`mutates: false`, `needs_root: false`) — reads keyboard
        layout, key repeat rate/delay, pointer speed, and natural scrolling live
@@ -58,11 +73,11 @@ conventions:
        (`xbps-install -Suy`) through Base's root helper behind Fulcrum's ask.
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
-     (for example `appearance_get`, `appearance_set`, `input_get`, `input_set`,
-     `power_get`, `power_set`, `snapshots_list`, `software_install`,
-     `software_remove`, `software_update`; OpenCode prefixes the server name as
-     `crowbar_appearance_get`, `crowbar_input_set`, `crowbar_software_install`,
-     and so on).
+     (for example `appearance_get`, `appearance_set`, `apps_list`, `apps_start`,
+     `input_get`, `input_set`, `power_get`, `power_set`, `snapshots_list`,
+     `software_install`, `software_remove`, `software_update`; OpenCode prefixes
+     the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
+     `crowbar_software_install`, and so on).
 3. **Description format (`crowbar describe`).** `crowbar describe` prints a
    versioned JSON catalog (`schema_version: 1`) to stdout:
 

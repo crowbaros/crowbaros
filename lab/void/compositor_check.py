@@ -677,9 +677,144 @@ def run_checks(ev, built):
         qmp.screendump(vm.work / f"compositor-{ev.stamp}-4-foot.png", 0)
         ev.run("pkill -x foot; true")
 
+        check_apps_start(ev)
         run_agent_input_checks(ev, qmp)
     finally:
         qmp.close()
+
+
+def check_apps_start(ev):
+    """Verify `crowbar apps list` and `crowbar apps start` launch a real app
+    through Base's launcher service outside a Lever thread control group."""
+    vm = ev.vm
+    ev.log()
+    ev.log("== starting an app through Base's launcher with crowbar apps start (ADR 0049, ADR 0050)")
+    person_sock = f"/run/user/{PERSON_UID}/crowbar-launcher/socket"
+    thread_cg = "/sys/fs/cgroup/crowbar-lever/threads/t-appscheck001"
+    try:
+        ev.run("sv up crowbar-launcher")
+        launcher_up = wait_for(
+            ev,
+            "Base's launcher person socket",
+            lambda: vm.ssh(f"test -S {person_sock} && echo ready", check=False).stdout.strip() == "ready",
+        )
+        ev.check("Base's launcher service binds the person's launch socket", bool(launcher_up))
+        if not launcher_up:
+            return
+
+        listed_raw = ev.run(
+            f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+            "/usr/local/bin/crowbar apps list --json",
+            check=False,
+        )
+        try:
+            listed = json.loads(listed_raw)
+        except ValueError:
+            listed = {}
+        app_ids = {a.get("id") for a in listed.get("apps", []) if isinstance(a, dict)}
+        ev.check("crowbar apps list includes foot.desktop", "foot.desktop" in app_ids, f"count={len(app_ids)}")
+
+        before_foot = ev.compositor_log().count("app_id=foot")
+        ev.run(f"chpst -u {PERSON}:{PERSON} mkdir -p {thread_cg}")
+        start_out = ev.run(
+            f"sh -c 'printf \"%s\\n\" \"$$\" > {thread_cg}/cgroup.procs && "
+            f"exec chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+            "CROWBAR_THREAD_ID=t-appscheck001 sh -c "
+            "\"echo caller_cgroup=\\$(cat /proc/self/cgroup); "
+            "exec /usr/local/bin/crowbar apps start foot.desktop --json\"'",
+            check=False,
+        )
+        caller_cg = ""
+        json_lines = []
+        for line in start_out.splitlines():
+            if line.startswith("caller_cgroup="):
+                caller_cg = line.split("=", 1)[1]
+            else:
+                json_lines.append(line)
+        try:
+            started = json.loads("\n".join(json_lines))
+        except ValueError:
+            started = {}
+        ev.check(
+            "crowbar apps start runs inside the simulated thread control group and succeeds",
+            "/crowbar-lever/threads/t-appscheck001" in caller_cg
+            and started.get("id") == "foot.desktop"
+            and started.get("started") is True,
+            f"caller_cg={caller_cg!r}, reply={started!r}",
+        )
+
+        opened = wait_for(
+            ev,
+            "foot started by crowbar apps start",
+            lambda: (
+                ev.compositor_log().count("app_id=foot") > before_foot
+                and bool(vm.ssh("pgrep -x foot", check=False).stdout.strip())
+            ),
+        )
+        ev.check("crowbar apps start opens foot on Fulcrum", bool(opened))
+        foot_pid = ev.run("pgrep -x foot | head -n 1", check=False).strip()
+        if foot_pid.isdigit():
+            foot_uid = ev.run(f"awk '/^Uid:/ {{print $2}}' /proc/{foot_pid}/status", check=False).strip()
+            foot_cg = ev.run(f"cat /proc/{foot_pid}/cgroup", check=False).strip()
+            foot_env = ev.run(f"tr '\\0' '\\n' < /proc/{foot_pid}/environ", check=False)
+            ev.check(
+                "foot started by crowbar apps start runs as the person outside the thread's control group",
+                foot_uid == str(PERSON_UID)
+                and bool(foot_cg)
+                and "/crowbar-lever/threads/" not in foot_cg
+                and "WAYLAND_DISPLAY=wayland-0" in foot_env.splitlines()
+                and not any(line.startswith("CROWBAR_THREAD_ID=") for line in foot_env.splitlines()),
+                f"pid={foot_pid} uid={foot_uid} cgroup={foot_cg}",
+            )
+        else:
+            ev.check("foot started by crowbar apps start runs as the person outside the thread's control group", False, "no foot pid")
+
+        # Verify a %u entry receives an HTTPS link unchanged via real `gio launch`,
+        # while a no-placeholder entry (foot.desktop) refuses an HTTPS link with exit 2.
+        uri_desktop = f"/home/{PERSON}/.local/share/applications/crowbar-uri-check.desktop"
+        uri_script = "/tmp/crowbar-uri-check.sh"
+        uri_out = "/tmp/crowbar-uri-check.out"
+        ev.run(
+            f"rm -f {uri_script} {uri_out} {uri_out}.tmp && "
+            f"printf '#!/bin/sh\\nprintf \"%%s\\n\" \"${{1:-unset}}\" > {uri_out}.tmp && mv {uri_out}.tmp {uri_out}\\n' > {uri_script} && "
+            f"chmod 0755 {uri_script} && "
+            f"chpst -u {PERSON}:{PERSON} sh -c 'mkdir -p \"$(dirname \"$1\")\" && "
+            f"printf \"[Desktop Entry]\\nType=Application\\nName=URI Check\\nExec=/bin/sh {uri_script} %%u\\n\" > \"$1\"' _ {uri_desktop}"
+        )
+        uri_rc = ev.run(
+            f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+            "/usr/local/bin/crowbar apps start crowbar-uri-check.desktop https://example.org/crowbar-check --json >/dev/null 2>&1; echo $?",
+            check=False,
+        ).strip()
+        uri_got = ""
+        if uri_rc == "0":
+            if wait_for(ev, "URI check output", lambda: vm.ssh(f"test -f {uri_out} && echo ok", check=False).stdout.strip() == "ok"):
+                uri_got = ev.run(f"cat {uri_out}", check=False).strip()
+        foot_link_rc = ev.run(
+            f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+            "/usr/local/bin/crowbar apps start foot.desktop https://example.org/crowbar-check --json >/dev/null 2>&1; echo $?",
+            check=False,
+        ).strip()
+        ev.check(
+            "crowbar apps start delivers an HTTPS link unchanged to a %u entry and refuses it on foot.desktop",
+            uri_rc == "0" and uri_got == "https://example.org/crowbar-check" and foot_link_rc == "2",
+            f"uri_rc={uri_rc} uri_got={uri_got!r} foot_link_rc={foot_link_rc}",
+        )
+    finally:
+        ev.run("pkill -x foot; true", check=False)
+        ev.run(
+            f"rm -f /home/{PERSON}/.local/share/applications/crowbar-uri-check.desktop "
+            "/tmp/crowbar-uri-check.sh /tmp/crowbar-uri-check.out /tmp/crowbar-uri-check.out.tmp",
+            check=False,
+        )
+        ev.run(f"rmdir {thread_cg} 2>/dev/null || true", check=False)
+        ev.run("sv down crowbar-launcher", check=False)
+        wait_for(
+            ev,
+            "Base's launcher service to stop",
+            lambda: "run:" not in vm.ssh("sv status crowbar-launcher", check=False).stdout,
+            timeout=15,
+        )
 
 
 def format_driver_cmd(payload):
@@ -688,6 +823,8 @@ def format_driver_cmd(payload):
     op = payload["op"]
     if op == "snapshot":
         return "snapshot"
+    if op == "thread_socket":
+        return f"thread_socket {payload['thread']}"
     if op == "input_click":
         return f"input_click {payload['thread']} {payload['id']} {payload['x']} {payload['y']} {payload['wait_ms']}"
     if op == "input_key":
@@ -973,8 +1110,204 @@ def run_agent_input_checks(ev, qmp):
                  resume_reply.get("reply") == "ok" and resumed_key_reply.get("reply") == "input_done"
                  and "key 36 pressed" in shared_after_resume,
                  json.dumps({"resume": resume_reply, "key": resumed_key_reply}))
+
+        run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared_addr, person_addr)
     finally:
         vm.ssh("pkill -f '[c]rowbar-probe' || true", check=False)
+
+
+def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared_addr, person_addr):
+    """Exercise ext-image-copy-capture-v1 streaming on a thread's socket:
+    standing outline and active_streams in Dark and Light, zero frames on a
+    quiet source, and sustained dmabuf/SHM display stream rate (ADR 0047)."""
+    vm = ev.vm
+    ev.log()
+    ev.log("== capture streams on a thread socket, standing outline, and stream rate (ADR 0047)")
+
+    # Revoke use_window so the window's baseline capture has no standing use outline.
+    ask_shell_control({
+        "op": "revoke_share",
+        "thread": "t-check",
+        "kind": "use_window",
+        "target": shared_addr,
+    })
+
+    # Grant human-verified window and display read allowances for t-check.
+    ev.run(f"({AS_SHELL} crowbar-probe agent-surface >/tmp/agent-surface.out 2>&1 &); true")
+    wait_for(ev, "shell agent surface",
+             lambda: "agent surface mapped" in vm.ssh("cat /tmp/agent-surface.out 2>/dev/null", check=False).stdout)
+    ask_shell_control({"op": "focus_agent"})
+    time.sleep(0.2)
+    qmp.key("x", True)
+    qmp.key("x", False)
+    time.sleep(0.2)
+    grant_win = ask_shell_control({
+        "op": "grant_share",
+        "thread": "t-check",
+        "kind": "window",
+        "target": shared_addr,
+        "scope": "allowance",
+    })
+    qmp.key("x", True)
+    qmp.key("x", False)
+    time.sleep(0.2)
+    grant_disp = ask_shell_control({
+        "op": "grant_share",
+        "thread": "t-check",
+        "kind": "display",
+        "target": "Virtual-1",
+        "scope": "allowance",
+    })
+    ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
+    time.sleep(0.2)
+    ev.check("shell grants window and display allowances for streaming capture",
+             grant_win.get("reply") == "ok" and grant_disp.get("reply") == "ok",
+             json.dumps({"window": grant_win, "display": grant_disp}))
+
+    sock_reply = ask_agent_driver({"op": "thread_socket", "thread": "t-check"})
+    thread_sock = sock_reply.get("path", "")
+    ev.check("Agent driver obtains t-check's thread Wayland socket",
+             sock_reply.get("reply") == "thread_socket" and thread_sock.startswith(f"{AGENT_THREADS_DIR}/"),
+             json.dumps(sock_reply))
+    if not thread_sock:
+        return
+
+    # Keep focus on person-window so agent-shared's standing watched outline is unmistakable.
+    ask_shell_control({"op": "focus_window", "id": person_addr})
+    time.sleep(0.2)
+    agent_snap = ask_agent_driver({"op": "snapshot"})
+    shared_rect = next(
+        (w.get("rect") for w in agent_snap.get("windows", []) if w.get("id") == shared_addr),
+        None,
+    ) or {}
+
+    def top_edge_colors(png_path):
+        if not shared_rect:
+            return set()
+        width, height, rows = guest.png_pixels(png_path)
+        sx = min(max(0, shared_rect["x"] + 20), width - 1)
+        y0 = max(0, shared_rect["y"] - 4)
+        y1 = min(height, shared_rect["y"] + 8)
+        return {rows[y][3 * sx:3 * sx + 3].hex() for y in range(y0, y1)}
+
+    themes = [
+        (
+            "dark",
+            {"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"},
+            "49d7e8",
+            "5-watched-dark-before.png",
+            "6-watched-dark-after.png",
+        ),
+        (
+            "light",
+            {"op": "set_theme", "focused": "#086a78", "unfocused": "#b2c2cc", "background": "#f4f7f9"},
+            "086a78",
+            "7-watched-light-before.png",
+            "8-watched-light-after.png",
+        ),
+    ]
+    for label, theme_op, accent_hex, before_name, after_name in themes:
+        ask_shell_control(theme_op)
+        time.sleep(0.25)
+        before_path = vm.work / f"compositor-{ev.stamp}-{before_name}"
+        after_path = vm.work / f"compositor-{ev.stamp}-{after_name}"
+        qmp.screendump(before_path, 0)
+
+        out_path = f"/tmp/stream-{label}.out"
+        err_path = f"/tmp/stream-{label}.err"
+        ev.run(f"rm -f {out_path} {err_path}; ({AS_APP} WAYLAND_DISPLAY={shlex.quote(thread_sock)} "
+               f"crowbar-probe stream-watch {shlex.quote(shared_addr)} --hold-ms 3500 "
+               f">{out_path} 2>{err_path} &); true")
+        watching = wait_for(
+            ev,
+            f"stream-watch parked ({label})",
+            lambda ep=err_path: "watching" in vm.ssh(f"cat {ep} 2>/dev/null", check=False).stdout,
+            timeout=10,
+        )
+        # Wait past Fulcrum's 100 ms stream-promotion grace so the standing outline and active_streams appear.
+        time.sleep(0.35)
+        shares_during = ask_shell_control({"op": "list_shares"})
+        active_during = any(
+            s.get("thread") == "t-check" and s.get("kind") == "window" and s.get("target") == shared_addr
+            for s in shares_during.get("active_streams", [])
+        )
+        qmp.screendump(after_path, 0)
+        before_colors = top_edge_colors(before_path)
+        after_colors = top_edge_colors(after_path)
+        outline_drawn = (
+            accent_hex not in before_colors
+            and "f5fafc" not in before_colors
+            and accent_hex in after_colors
+            and "f5fafc" in after_colors
+        )
+
+        watch_json = wait_for(
+            ev,
+            f"stream-watch finish ({label})",
+            lambda op=out_path: vm.ssh(f"cat {op} 2>/dev/null", check=False).stdout.strip(),
+            timeout=15,
+        )
+        time.sleep(0.25)
+        shares_after = ask_shell_control({"op": "list_shares"})
+        active_after = bool(shares_after.get("active_streams", []))
+        ev.check(
+            f"watched window draws standing outline, holds active stream, and clears on close ({label} theme)",
+            bool(watching) and active_during and outline_drawn and bool(watch_json) and not active_after,
+            json.dumps({
+                "during": shares_during.get("active_streams"),
+                "after": shares_after.get("active_streams"),
+                "before_edge": sorted(before_colors),
+                "after_edge": sorted(after_colors),
+                "watch": watch_json,
+            }),
+        )
+
+    # Restore Dark theme after Light capture.
+    ask_shell_control({"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"})
+
+    # Quiet source produces zero extra frames while parked.
+    quiet_out = ev.run(
+        f"{AS_APP} WAYLAND_DISPLAY={shlex.quote(thread_sock)} "
+        f"crowbar-probe stream-watch {shlex.quote(shared_addr)} --quiet-ms 500"
+    )
+    quiet = json.loads(quiet_out.strip().splitlines()[-1])
+    ev.check(
+        "an idle watched window produces zero frames while quiet",
+        quiet.get("quiet_frames") == 0,
+        json.dumps(quiet),
+    )
+
+    # Sustained display stream rate over Virtual-1 while a window animates at frame cadence.
+    # Under QEMU's non-3D virtio-gpu-pci (llvmpipe), Fulcrum advertises dmabuf capture
+    # constraints (`dmabuf_offered=True`) while kms_swrast's render-node GBM allocation
+    # falls back to SHM; on real GPU hardware `--mode auto` takes the zero-copy dmabuf path.
+    ev.run(f"rm -f /tmp/stream-anim.out; ({AS_CLIENT} crowbar-probe animate stream-anim >/tmp/stream-anim.out 2>&1 &); true")
+    anim_up = wait_for(
+        ev,
+        "animating probe window",
+        lambda: "animate mapped" in vm.ssh("cat /tmp/stream-anim.out 2>/dev/null", check=False).stdout,
+        timeout=10,
+    )
+    rate_out = ev.run(
+        f"{AS_APP} WAYLAND_DISPLAY={shlex.quote(thread_sock)} "
+        f"crowbar-probe stream-watch Virtual-1 --seconds 2.0 --mode auto"
+    )
+    rate = json.loads(rate_out.strip().splitlines()[-1])
+    ev.log(
+        f"    display stream rate in graphical guest: {rate.get('fps', 0):.2f} fps "
+        f"({rate.get('frames')} frames in {rate.get('elapsed_ms')} ms, "
+        f"{rate.get('width')}x{rate.get('height')}, mode={rate.get('mode')}, "
+        f"dmabuf_offered={rate.get('dmabuf_offered')})"
+    )
+    ev.check(
+        "display stream delivers paced frames with damage on Virtual-1",
+        bool(anim_up)
+        and rate.get("dmabuf_offered") is True
+        and int(rate.get("frames", 0)) > 0
+        and rate.get("damage_frames") == rate.get("frames"),
+        json.dumps(rate),
+    )
+    ev.run("pkill -f '[c]rowbar-probe animate' || true", check=False)
 
 
 if __name__ == "__main__":

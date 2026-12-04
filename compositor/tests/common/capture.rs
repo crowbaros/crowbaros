@@ -441,6 +441,8 @@ pub struct OpenCaptureSession {
     pub width: u32,
     pub height: u32,
     pub shm_formats: Vec<u32>,
+    pub dmabuf_device: Option<Vec<u8>>,
+    pub dmabuf_formats: Vec<(u32, Vec<u64>)>,
     pub stopped: bool,
 }
 
@@ -555,7 +557,7 @@ impl ThreadWayland {
         Ok(())
     }
 
-    fn handle_shared_event(&mut self, msg: &Incoming) -> bool {
+    pub fn handle_shared_event(&mut self, msg: &Incoming) -> bool {
         let obj = msg.header.object;
         if self.outputs.contains_key(&obj) {
             let mut reader = ArgReader::new(&msg.body, self.raw.fds());
@@ -719,6 +721,8 @@ impl ThreadWayland {
             width: 0,
             height: 0,
             shm_formats: Vec::new(),
+            dmabuf_device: None,
+            dmabuf_formats: Vec::new(),
             stopped: false,
         };
         let deadline = Instant::now() + DEFAULT_TIMEOUT;
@@ -742,14 +746,25 @@ impl ThreadWayland {
                     ext_image_copy_capture_session_v1::Event::ShmFormat { format } => {
                         session.shm_formats.push(format);
                     }
+                    ext_image_copy_capture_session_v1::Event::DmabufDevice { device } => {
+                        session.dmabuf_device = Some(device);
+                    }
+                    ext_image_copy_capture_session_v1::Event::DmabufFormat { format, modifiers } => {
+                        let mods: Vec<u64> = modifiers
+                            .as_chunks::<8>()
+                            .0
+                            .iter()
+                            .copied()
+                            .map(u64::from_ne_bytes)
+                            .collect();
+                        session.dmabuf_formats.push((format, mods));
+                    }
                     ext_image_copy_capture_session_v1::Event::Done => return Ok(session),
                     ext_image_copy_capture_session_v1::Event::Stopped => {
                         session.stopped = true;
                         let _ = self.close_session(&session);
                         return Err(CaptureFailure::SessionStopped);
                     }
-                    ext_image_copy_capture_session_v1::Event::DmabufDevice { .. }
-                    | ext_image_copy_capture_session_v1::Event::DmabufFormat { .. } => {}
                 }
             } else {
                 self.handle_shared_event(&msg);

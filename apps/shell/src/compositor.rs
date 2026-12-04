@@ -87,12 +87,24 @@ pub struct ActiveWindowUse {
     pub window: String,
 }
 
-/// Complete share and active-window-use state reported by Fulcrum (`shares_changed` / `list_shares`).
+/// One window or display currently watched by an open capture stream in Fulcrum
+/// (`shares_changed` / `list_shares` `active_streams`, ADR 0047).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveCaptureStream {
+    pub thread: String,
+    pub kind: String,
+    pub target: String,
+}
+
+/// Complete share, active-window-use, and active-capture-stream state reported
+/// by Fulcrum (`shares_changed` / `list_shares`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharesSnapshot {
     pub allowances: Vec<ShareAllowance>,
     #[serde(default)]
     pub active_uses: Vec<ActiveWindowUse>,
+    #[serde(default)]
+    pub active_streams: Vec<ActiveCaptureStream>,
     #[serde(default)]
     pub stopped: bool,
 }
@@ -115,6 +127,10 @@ fn parse_shares_message(message: &serde_json::Value) -> Result<SharesSnapshot, s
         Some(val) if !val.is_null() => serde_json::from_value(val.clone())?,
         _ => Vec::new(),
     };
+    let active_streams: Vec<ActiveCaptureStream> = match message.get("active_streams") {
+        Some(val) if !val.is_null() => serde_json::from_value(val.clone())?,
+        _ => Vec::new(),
+    };
     let stopped = message
         .get("stopped")
         .and_then(serde_json::Value::as_bool)
@@ -122,6 +138,7 @@ fn parse_shares_message(message: &serde_json::Value) -> Result<SharesSnapshot, s
     Ok(SharesSnapshot {
         allowances: shares,
         active_uses,
+        active_streams,
         stopped,
     })
 }
@@ -1883,7 +1900,7 @@ mod tests {
     }
 
     #[test]
-    fn shares_changed_parses_allowances_turn_uses_and_active_uses() {
+    fn shares_changed_parses_allowances_turn_uses_active_uses_and_active_streams() {
         let msg = serde_json::json!({
             "event": "shares_changed",
             "allowances": [
@@ -1894,6 +1911,10 @@ mod tests {
             ],
             "active_uses": [
                 { "thread": "t-1", "window": "0x2" }
+            ],
+            "active_streams": [
+                { "thread": "t-1", "kind": "window", "target": "0x2" },
+                { "thread": "t-2", "kind": "display", "target": "DP-1" }
             ],
             "stopped": true
         });
@@ -1910,6 +1931,21 @@ mod tests {
                         thread: "t-1".into(),
                         window: "0x2".into(),
                     }]
+                );
+                assert_eq!(
+                    shares.active_streams,
+                    vec![
+                        ActiveCaptureStream {
+                            thread: "t-1".into(),
+                            kind: "window".into(),
+                            target: "0x2".into(),
+                        },
+                        ActiveCaptureStream {
+                            thread: "t-2".into(),
+                            kind: "display".into(),
+                            target: "DP-1".into(),
+                        },
+                    ]
                 );
                 assert!(shares.stopped);
             }

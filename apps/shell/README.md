@@ -76,6 +76,13 @@ historical behavior evidence, not a current Fedora workflow.
 - The launcher lists the system's launcher entries and the person's own, in
   `~/.local/share/applications`, which Base's launcher service reads for the
   shell ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
+  Desktop-entry discovery, parsing, merging, and `launch` requests to Base's
+  launcher service go through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
+  (`crowbar_actions::apps`, [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md))
+  so the shell's launcher and `crowbar apps list|start` share one catalog and
+  one launch path (the shell passes each entry's resolved path rather than
+  re-reading the person's home directly, since `crowbar-shell` cannot read
+  `~/.local/share/applications`).
   A person's entry takes the place of a system entry of the same ID. The
   shell reads both again on a thread of its own each time the launcher
   opens, and the list it had shows until then, so a new entry appears without
@@ -199,7 +206,10 @@ historical behavior evidence, not a current Fedora workflow.
   in an accent pill, taking precedence over `Working` while yielding to
   `Waiting`) whenever Fulcrum reports the Agent's pointer is actively using a
   window (`active_uses` in `shares_changed` / `list_shares`), and `Looking`
-  while any thread holds a live Allowance and highlights on each live take.
+  while any thread holds a live Allowance or an active capture stream
+  (`active_streams` in `shares_changed` / `list_shares`, highlighting the pill
+  and taking precedence over `Working` while yielding to `Waiting` and `Using`),
+  also highlighting briefly on each single take.
 - The person drives a thread from the drawer's message box, with slash
   commands. A `/` that begins the message lists them above the box, narrowed
   as the person

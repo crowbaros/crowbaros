@@ -614,6 +614,12 @@ impl State {
         self.clear_capture_outlines(|o| o.id == id);
     }
 
+    /// Clears any transient single-capture outline on `target` when a standing
+    /// stream outline takes over, so ending the stream removes the outline at once.
+    pub(crate) fn clear_transient_capture_outline(&mut self, target: &CaptureOutlineTarget) {
+        self.clear_capture_outlines(|o| o.target == *target);
+    }
+
     fn clear_capture_outlines(&mut self, predicate: impl Fn(&CaptureOutline) -> bool) {
         self.clear_capture_outlines_with_redraw(predicate, false);
     }
@@ -899,12 +905,16 @@ impl State {
         let allowances = self.shares.allowances_json();
         let turn_uses = self.shares.turn_uses_json();
         let active_uses = self.agent_input.active_uses_json();
+        let active_streams = self.active_streams_json();
         let mut out = format!(r#"{{"reply":"shares","allowances":{allowances}"#);
         if turn_uses != "[]" {
             out.push_str(&format!(r#","turn_uses":{turn_uses}"#));
         }
         if active_uses != "[]" {
             out.push_str(&format!(r#","active_uses":{active_uses}"#));
+        }
+        if active_streams != "[]" {
+            out.push_str(&format!(r#","active_streams":{active_streams}"#));
         }
         if self.agent_input.global_stop {
             out.push_str(r#","stopped":true"#);
@@ -920,20 +930,66 @@ impl State {
         self.agent_input_thread_ended(thread);
     }
 
-    /// Renders a capture scene using the GPU backend when available, falling
-    /// back to the CPU renderer for non-GPU scenes.
+    /// Renders a capture scene into CPU pixels (for shared-memory capture
+    /// buffers), using the GPU backend when available and falling back to the
+    /// CPU renderer for non-GPU scenes.
     pub(crate) fn render_capture(&mut self, scene: &crate::scene::Scene) -> Result<crate::image::Image, &'static str> {
         if let Some(mut backend) = self.backend.take() {
             let gpu = backend.capture_scene_gpu(self, scene);
             self.backend = Some(backend);
             if let Some(image) = gpu {
+                self.captures.shm_draws += 1;
+                self.captures.gpu_readbacks += 1;
+                return Ok(image);
+            }
+        }
+        if let Some(gles) = self.dmabufs.gpu_context() {
+            let mut renderer = self
+                .capture_renderer
+                .take()
+                .unwrap_or_else(|| crate::render::Renderer::new(gles));
+            let rendered = renderer.draw_to_image(self, scene);
+            self.capture_renderer = Some(renderer);
+            if let Ok(image) = rendered {
+                self.captures.shm_draws += 1;
+                self.captures.gpu_readbacks += 1;
                 return Ok(image);
             }
         }
         if self.scene_has_gpu_content(scene) {
             return Err("GPU capture failed for a hardware-rendered surface");
         }
+        self.captures.shm_draws += 1;
         Ok(self.draw_scene(scene))
+    }
+
+    /// Draws a capture scene straight into an already-prepared GPU dma-buf
+    /// render `target` inside `draw_damage`, with zero CPU pixel readback (ADR 0047).
+    pub(crate) fn render_capture_to_dmabuf_target(
+        &mut self,
+        target: &fulcrum_sys::gles::Target,
+        scene: &crate::scene::Scene,
+        draw_damage: &[crate::geometry::Rect],
+    ) -> Result<(), &'static str> {
+        let mut drew = false;
+        if let Some(mut backend) = self.backend.take() {
+            drew = backend.render_scene_to_target(self, scene, target, draw_damage);
+            self.backend = Some(backend);
+        }
+        if !drew && let Some(gles) = self.dmabufs.gpu_context() {
+            let mut renderer = self
+                .capture_renderer
+                .take()
+                .unwrap_or_else(|| crate::render::Renderer::new(gles));
+            renderer.draw(self, scene, target, draw_damage);
+            self.capture_renderer = Some(renderer);
+            drew = true;
+        }
+        if !drew {
+            return Err("no GPU renderer available for dma-buf capture");
+        }
+        self.captures.dmabuf_draws += 1;
+        Ok(())
     }
 
     fn parse_share_target(

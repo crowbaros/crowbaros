@@ -203,9 +203,12 @@ impl LauncherClient {
         self.request(json!({ "op": "cycle_background" })).map(drop)
     }
 
-    /// Launches a `.desktop` entry synchronously through the launcher socket.
+    /// Launches a `.desktop` entry synchronously through Base's launcher
+    /// service via `crowbar-actions` (ADR 0049).
     pub fn launch_desktop_sync(&self, desktop: &str) -> Result<()> {
-        self.request(json!({ "op": "launch", "desktop": desktop })).map(drop)
+        let socket = self.socket.as_deref().context("No launcher service")?;
+        crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), &[])
+            .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
     }
 
     /// Where the person left the Agent's surface, as the launcher service
@@ -315,8 +318,9 @@ impl LauncherClient {
                 log::warn!("Launching: {e}");
             }
             let result = (|| -> Result<()> {
-                if client.is_configured() {
-                    client.request(json!({ "op": "launch", "desktop": path }))?;
+                if let Some(socket) = client.socket.as_deref() {
+                    crowbar_actions::apps::launch_desktop_at(socket, &path, &[])
+                        .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))?;
                     return Ok(());
                 }
                 let mut child = launcher_command(&path)

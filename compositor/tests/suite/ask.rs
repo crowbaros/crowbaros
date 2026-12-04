@@ -217,7 +217,7 @@ fn confirm_chord_answers_yes_only_after_half_second_never_sooner() {
     );
 
     // Wait past the 500 ms dwell and confirm.
-    thread::sleep(ASK_DWELL + Duration::from_millis(80));
+    wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""reply":"ask""#), "{reply}");
@@ -256,7 +256,7 @@ fn real_pointer_click_on_yes_answers_after_half_second_never_sooner() {
         "Yes click counted before 500 ms"
     );
 
-    thread::sleep(ASK_DWELL + Duration::from_millis(80));
+    wait_for_ask_ready(&compositor);
     click_rect(&compositor, shown.yes_rect, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
@@ -490,7 +490,7 @@ fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
         }),
         (at_end.max_scroll, at_end.max_scroll)
     );
-    thread::sleep(ASK_DWELL + Duration::from_millis(80));
+    wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");

@@ -31,7 +31,7 @@ const MAX_RECTS: usize = 16;
 type Drawn = (Element, u64);
 
 /// What one output's frames changed.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct DamageTracker {
     /// The last scene drawn: its size, background, and elements.
     last: Option<((i32, i32), u32, Vec<Drawn>)>,
@@ -182,7 +182,7 @@ fn changed(old: &[Drawn], new: &[Drawn], since: Since<'_>) -> Vec<Rect> {
 
 /// Rectangles inside the output, with none overlapping another: those that
 /// overlap become the one around both. Too many become one.
-fn simplify(rects: Vec<Rect>, output: Rect) -> Vec<Rect> {
+pub(crate) fn simplify(rects: Vec<Rect>, output: Rect) -> Vec<Rect> {
     let mut out: Vec<Rect> = Vec::new();
     for rect in rects.iter().map(|rect| rect.intersection(&output)) {
         if rect.is_empty() {

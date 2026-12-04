@@ -16,7 +16,7 @@ use super::types::{
     AgentCommand, AgentEvent, DirEntry, DirListing, ListSnapshot, Mark, RequestView, SendShare, draft_after_send,
     human_app_name, request_view, share_request_view,
 };
-use crate::compositor::{ActiveWindowUse, ShareAllowance, Snapshot};
+use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 use crate::drawer::WINDOW_APP_ID;
 use crate::slash::{self, Menu, MenuKind, Resolve, Run, Take, Wants};
 
@@ -270,10 +270,11 @@ pub enum AgentIntent {
     /// Fulcrum reported the current set of live thread Allowances.
     #[cfg(any(test, feature = "gallery"))]
     SharesChanged(Vec<ShareAllowance>),
-    /// Fulcrum reported live thread Allowances, active window uses, and global stop state atomically.
+    /// Fulcrum reported live thread Allowances, active window uses, active capture streams, and global stop state atomically.
     SharesState {
         allowances: Vec<ShareAllowance>,
         active_uses: Vec<ActiveWindowUse>,
+        active_streams: Vec<ActiveCaptureStream>,
         stopped: bool,
     },
     /// Live `share_take` highlight turned on or off for the bar mark.
@@ -1105,6 +1106,7 @@ impl AgentController {
         );
 
         let prev_mark = self.state.mark;
+        let prev_shows_stop = self.state.mark_shows_stop();
         let was_sign_in_launched = self.state.sign_in_launched;
         let changed = self.state.apply(event, self.drawer_up);
         let sign_in_finished =
@@ -1116,6 +1118,7 @@ impl AgentController {
 
         let next_mark = self.state.mark;
         let mark_changed = next_mark != prev_mark;
+        let stop_changed = self.state.mark_shows_stop() != prev_shows_stop;
         if mark_changed {
             effects.push(AgentEffect::LogMarkChange {
                 prev: prev_mark,
@@ -1123,7 +1126,7 @@ impl AgentController {
             });
         }
         effects.push(AgentEffect::SyncMarkOverlay);
-        if mark_changed {
+        if mark_changed || stop_changed {
             effects.push(AgentEffect::NotifyMarkOverlay);
         }
 
@@ -1287,7 +1290,7 @@ impl AgentController {
             }
         }
 
-        if mark_changed {
+        if mark_changed || stop_changed {
             effects.push(AgentEffect::RefreshWindows);
         } else if (changed || notify_drawer) && self.drawer_up {
             effects.push(AgentEffect::NotifyDrawer);
@@ -1503,15 +1506,17 @@ impl AgentController {
             #[cfg(any(test, feature = "gallery"))]
             AgentIntent::SharesChanged(allowances) => {
                 let active_uses = self.state.active_uses.clone();
+                let active_streams = self.state.active_streams.clone();
                 let stopped = self.state.hands_stopped;
-                self.apply_shares_state(allowances, active_uses, stopped, &mut effects);
+                self.apply_shares_state(allowances, active_uses, active_streams, stopped, &mut effects);
             }
             AgentIntent::SharesState {
                 allowances,
                 active_uses,
+                active_streams,
                 stopped,
             } => {
-                self.apply_shares_state(allowances, active_uses, stopped, &mut effects);
+                self.apply_shares_state(allowances, active_uses, active_streams, stopped, &mut effects);
             }
             AgentIntent::ShareTakeHighlight(highlight) => {
                 if self.state.set_take_highlight(highlight) {
@@ -1721,6 +1726,7 @@ impl AgentController {
         &mut self,
         allowances: Vec<ShareAllowance>,
         active_uses: Vec<ActiveWindowUse>,
+        active_streams: Vec<ActiveCaptureStream>,
         stopped: bool,
         effects: &mut Vec<AgentEffect>,
     ) {
@@ -1819,12 +1825,17 @@ impl AgentController {
             !holders.is_empty()
         });
         let prev_mark = self.state.mark;
+        let prev_stream_active = self.state.any_capture_stream_active();
         if stopped {
             self.stop_unconfirmed = false;
         }
         let stopped = stopped || self.stop_unconfirmed;
-        let changed = self.state.set_shares_state(allowances, active_uses, stopped) || confirmed_pending;
+        let changed = self
+            .state
+            .set_shares_state(allowances, active_uses, active_streams, stopped)
+            || confirmed_pending;
         let mark_changed = self.state.mark != prev_mark;
+        let stream_changed = self.state.any_capture_stream_active() != prev_stream_active;
         if mark_changed {
             effects.push(AgentEffect::LogMarkChange {
                 prev: prev_mark,
@@ -1832,7 +1843,7 @@ impl AgentController {
             });
         }
         effects.push(AgentEffect::SyncMarkOverlay);
-        if mark_changed {
+        if mark_changed || stream_changed {
             effects.push(AgentEffect::NotifyMarkOverlay);
             effects.push(AgentEffect::RefreshWindows);
         }

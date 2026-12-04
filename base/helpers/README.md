@@ -9,7 +9,7 @@ for each helper, and the binary takes the helper from the name it runs by:
 | `crowbar-root-helper` | root | Base's root helper ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)). Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `status`) with no ask, and for the person's own `software install`, `software remove`, and `software update` acts (and batches of them), sends the exact canonical act to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`), executes XBPS directly only on Fulcrum's matching `yes`, and streams stdout/stderr straight back to the caller. |
 | `crowbar-snapshots` | root | Verifies the permanent home and reads or stages snapshots in Base's private Btrfs store. System snapshot listing is served by `crowbar-root-helper` with no `sudo` rule; `create LABEL` and `rollback LABEL` still run via `sudo` with terminal confirmation until the ask slice moves them onto the root helper. |
 | `crowbar-unlock` | root | The compositor's unlock authority ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)). It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)): `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
-| `crowbar-launcher` | root, then the person | Binds the launcher's socket, becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, and starts the desktop entries the shell asks for with `gio launch`. Reads the person's saved appearance, Input, and Power preferences for the shell from fixed filenames, with bounded size and ownership checks, and reads and saves where the person left the Agent's surface (`drawer.json`: the drawer's width as a part of its display's, and whether the surface is a window, the only two values the shell may say), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. Takes requests from the shell's user ID alone. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. Every app, and the bus itself, gets the bus's address |
+| `crowbar-launcher` | root, then the person | Binds the shell's launcher socket (`/run/crowbar-launch/socket`), becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, binds the person's private launch socket at `/run/user/1003/crowbar-launcher/socket`, and starts desktop entries with `gio launch` (with optional file or link arguments). On the shell's socket, takes requests from the shell's user ID alone: launching apps, reading the person's saved appearance, Input, and Power preferences from fixed filenames with bounded size and ownership checks, reading and saving where the person left the Agent's surface (`drawer.json`: the drawer's width as a part of its display's, and whether the surface is a window, the only two values the shell may say), quick controls, and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. On the person's socket (`0700` directory, `0600` socket), takes only `launch` requests from the person's user ID alone so `crowbar apps start` starts an app as the person's app outside any Lever thread's control group. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. Every app, and the bus itself, gets the bus's address |
 | `crowbar-shell-connect` | the shell's account | Connects the shell to the compositor's sockets, checks the compositor's account serves them, and becomes the shell with both connections |
 | `crowbar-ctrl-alt-del` | root | Takes `ctrl-alt-del` from the compositor's account alone, and sends init the SIGINT the kernel would |
 
@@ -18,12 +18,38 @@ for each helper, and the binary takes the helper from the name it runs by:
 The socket helpers check their peers with `SO_PEERCRED`. Their runit services are in
 [`../desktop/`](../desktop/).
 
-On its own socket, `crowbar-unlock` and `crowbar-launcher` take one line of
+On its own sockets, `crowbar-unlock` and `crowbar-launcher` take one line of
 JSON and answer with one. To the compositor, `crowbar-unlock` speaks the
 compositor's framing ([`crowbar-ipc`](../../libs/crowbar-ipc/src/frames.rs)):
 a length and then JSON, with the version stated first, as
 [the control channel](../../compositor/README.md#the-control-channel) has it.
 `crowbar-root-helper` speaks the same version-1 framed JSON on its socket.
+
+## The launcher service's `launch` request and person socket
+
+Both sockets accept `{"op":"launch","desktop":"<abs .desktop path>","args":[...]}`
+(`args` optional, defaulting to `[]`, at most 64 non-empty NUL-free file paths
+or links up to 4096 bytes each). `crowbar-launcher` refuses a link that is not
+a `file:` URI unless the desktop entry's `Exec=` has a `%u` or `%U` field code
+(or the entry is `DBusActivatable=true`), since `gio launch` would silently
+drop it. Files always pass: `gio launch` hands them to an `Exec=` with no
+field code as `%f`. It passes `--` before the desktop entry path and arguments
+to `gio launch` so a filename starting with `-` is never parsed as an option.
+
+Why a second socket at `/run/user/<uid>/crowbar-launcher/socket`:
+`/run/crowbar-launch/socket` stays owned by `root:crowbar-shell` (`0750`
+directory, `0660` socket) and refuses every account except `crowbar-shell` so
+no app can tamper with the shell's launcher channel or reach shell-only ops.
+`crowbar apps start` ([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md))
+runs as the person's account — at a terminal, over SSH, or inside a Lever
+thread's control group ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)) —
+and still needs Base's launcher service to start the app in the person's clean
+desktop environment and outside the thread's control group. The person socket
+lives in the person's private runtime directory (`0700` directory, `0600`
+socket), checks `SO_PEERCRED` against the person's UID alone, accepts up to
+64 KiB per line (`crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES`), and serves
+only `launch`. When `gio launch` fails, the refusal carries the bounded line
+`gio` itself wrote to the apps' log, so callers see what went wrong.
 
 ## The root helper (`crowbar-root-helper`)
 

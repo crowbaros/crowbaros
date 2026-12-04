@@ -2371,6 +2371,22 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'output_schema': {'type': 'object'},
             },
             {
+                'thing': 'apps',
+                'act': 'list',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'apps',
+                'act': 'start',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
                 'thing': 'input',
                 'act': 'get',
                 'mutates': False,
@@ -2467,6 +2483,62 @@ class CrowbarActionsChecks(unittest.TestCase):
         }
         self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(mutating_get) + '\n'))
         self.assertFalse(ok(''))
+
+    def test_boot_check_validates_crowbar_apps_start_and_cgroup_isolation(self):
+        name = "crowbar apps list and start run an app through the launcher outside a thread's control group"
+        command, ok, as_person = self.checks[name]
+        self.assertEqual(as_person, [])
+        self.assertIn('crowbar apps list --json', command)
+        self.assertIn('crowbar apps start', command)
+        uid = str(image.PERSON_UID)
+        listed = json.dumps({
+            'apps': [
+                {'id': 'foot.desktop', 'name': 'Foot', 'description': '', 'mime_types': []},
+                {
+                    'id': boot_checks.APPS_START_ENTRY,
+                    'name': 'Crowbar Apps Check',
+                    'description': 'Temporary boot check app',
+                    'mime_types': ['text/plain'],
+                },
+            ]
+        })
+        started = json.dumps({
+            'id': boot_checks.APPS_START_ENTRY,
+            'name': 'Crowbar Apps Check',
+            'started': True,
+        })
+        good = '\n'.join([
+            f'dir {uid} 700',
+            f'socket {uid} 600',
+            "root-probe refused Only the person's account may make a request",
+            'shell-probe error Permission denied',
+            'list-rc 0',
+            f'list-json {listed}',
+            'caller-cgroup 0::/crowbar-lever/threads/t-appscheck000',
+            'start-rc 0',
+            f'start-json {started}',
+            f'app-uid {uid}',
+            'app-cgroup 0::/',
+            'app-thread unset',
+            'app-wayland wayland-0',
+            'app-arg1 /tmp/crowbar-apps-check-file',
+            'uri-rc 0',
+            'uri-arg1 https://example.org/crowbar-check',
+            'link-on-file-rc 2',
+            'unknown-rc 2',
+        ]) + '\n'
+        self.assertTrue(ok(good))
+        # App running inside a thread cgroup must fail the check.
+        in_thread = good.replace('app-cgroup 0::/', 'app-cgroup 0::/crowbar-lever/threads/t-appscheck000')
+        self.assertFalse(ok(in_thread))
+        # Leaked CROWBAR_THREAD_ID must fail the check.
+        leaked_tid = good.replace('app-thread unset', 'app-thread t-appscheck000')
+        self.assertFalse(ok(leaked_tid))
+        # Wrong file argument, dropped URI, accepted link on %f, or wrong unknown-rc must fail the check.
+        self.assertFalse(ok(good.replace('app-arg1 /tmp/crowbar-apps-check-file', 'app-arg1 unset')))
+        self.assertFalse(ok(good.replace('uri-arg1 https://example.org/crowbar-check', 'uri-arg1 unset')))
+        self.assertFalse(ok(good.replace('link-on-file-rc 2', 'link-on-file-rc 0')))
+        self.assertFalse(ok(good.replace('unknown-rc 2', 'unknown-rc 0')))
 
 
 if __name__ == '__main__':

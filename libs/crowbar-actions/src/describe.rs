@@ -22,6 +22,8 @@ pub const DESCRIPTION_SCHEMA_VERSION: u32 = 1;
 pub enum ActionId {
     AppearanceGet,
     AppearanceSet,
+    AppsList,
+    AppsStart,
     InputGet,
     InputSet,
     PowerGet,
@@ -34,12 +36,14 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 12;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
         Self::AppearanceGet,
         Self::AppearanceSet,
+        Self::AppsList,
+        Self::AppsStart,
         Self::InputGet,
         Self::InputSet,
         Self::PowerGet,
@@ -55,20 +59,23 @@ impl ActionId {
         match self {
             Self::AppearanceGet => 0,
             Self::AppearanceSet => 1,
-            Self::InputGet => 2,
-            Self::InputSet => 3,
-            Self::PowerGet => 4,
-            Self::PowerSet => 5,
-            Self::SnapshotsList => 6,
-            Self::SoftwareInstall => 7,
-            Self::SoftwareRemove => 8,
-            Self::SoftwareUpdate => 9,
+            Self::AppsList => 2,
+            Self::AppsStart => 3,
+            Self::InputGet => 4,
+            Self::InputSet => 5,
+            Self::PowerGet => 6,
+            Self::PowerSet => 7,
+            Self::SnapshotsList => 8,
+            Self::SoftwareInstall => 9,
+            Self::SoftwareRemove => 10,
+            Self::SoftwareUpdate => 11,
         }
     }
 
     pub const fn thing(self) -> &'static str {
         match self {
             Self::AppearanceGet | Self::AppearanceSet => "appearance",
+            Self::AppsList | Self::AppsStart => "apps",
             Self::InputGet | Self::InputSet => "input",
             Self::PowerGet | Self::PowerSet => "power",
             Self::SnapshotsList => "snapshots",
@@ -80,7 +87,8 @@ impl ActionId {
         match self {
             Self::AppearanceGet | Self::InputGet | Self::PowerGet => "get",
             Self::AppearanceSet | Self::InputSet | Self::PowerSet => "set",
-            Self::SnapshotsList => "list",
+            Self::AppsList | Self::SnapshotsList => "list",
+            Self::AppsStart => "start",
             Self::SoftwareInstall => "install",
             Self::SoftwareRemove => "remove",
             Self::SoftwareUpdate => "update",
@@ -290,6 +298,104 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                 "additionalProperties": false
             }),
             output_schema: appearance_set_output_schema(),
+        },
+        ActionId::AppsList => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "List desktop applications that can be started.".to_string(),
+            description: "List startable desktop applications from system launcher entries and the person's own entries in ~/.local/share/applications, with each app's desktop entry ID, localized name, description, and the MIME types and URI schemes it opens.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "apps": {
+                        "type": "array",
+                        "description": "Startable desktop applications, sorted by name.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {
+                                    "type": "string",
+                                    "description": "Desktop entry ID (for example 'foot.desktop' or 'com.crowbaros.Editor.desktop')."
+                                },
+                                "name": {
+                                    "type": "string",
+                                    "description": "Localized application display name."
+                                },
+                                "description": {
+                                    "type": "string",
+                                    "description": "Localized application description or comment (empty if none)."
+                                },
+                                "mime_types": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "description": "MIME types and URI schemes (such as 'text/plain' or 'x-scheme-handler/https') the application declares it can open."
+                                }
+                            },
+                            "required": ["id", "name", "description", "mime_types"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["apps"],
+                "additionalProperties": false
+            }),
+        },
+        ActionId::AppsStart => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Start an installed desktop application by its ID.".to_string(),
+            description: "Start a desktop application by its launcher entry ID (from 'apps list') through Base's launcher service so it runs as the person's app outside any thread's control group. Optionally pass local file paths or a link (URI) to open.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Desktop entry ID from 'apps list' (for example 'foot.desktop' or 'com.crowbaros.Editor.desktop')."
+                    },
+                    "files": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "maxItems": crate::apps::MAX_START_ARGS,
+                        "description": "Optional list of file paths to open in the app (cannot be combined with 'link')."
+                    },
+                    "link": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional URI link to open in the app, such as 'https://example.org' (cannot be combined with 'files')."
+                    }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Desktop entry ID of the started application."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Display name of the started application."
+                    },
+                    "started": {
+                        "type": "boolean",
+                        "description": "Always true when Base's launcher service accepted and started the application."
+                    }
+                },
+                "required": ["id", "name", "started"],
+                "additionalProperties": false
+            }),
         },
         ActionId::InputGet => ActionDescriptor {
             thing: id.thing().to_string(),
@@ -588,6 +694,14 @@ mod tests {
         let set = descriptor_for(ActionId::AppearanceSet);
         assert!(set.mutates);
         assert!(!set.needs_root);
+
+        let apps_list = descriptor_for(ActionId::AppsList);
+        assert!(!apps_list.mutates);
+        assert!(!apps_list.needs_root);
+
+        let apps_start = descriptor_for(ActionId::AppsStart);
+        assert!(apps_start.mutates);
+        assert!(!apps_start.needs_root);
 
         let input_get = descriptor_for(ActionId::InputGet);
         assert!(!input_get.mutates);

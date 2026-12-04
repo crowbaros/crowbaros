@@ -10,6 +10,7 @@
 //!   fewer than [`RESERVE`] descriptors. The shell is served down to the
 //!   last one.
 //! - **Each client has a budget** of [`CLIENT_POOLS`] pools,
+//!   [`CLIENT_BUFFERS`] live `wl_buffer` objects (shared memory or dma-buf),
 //!   [`CLIENT_POOL_BYTES`] bytes of them mapped, and [`CLIENT_PIXEL_BYTES`]
 //!   bytes of pixels: the compositor copies each buffer a client commits,
 //!   and holds the copy until the next. It may hold [`CLIENT_EXPORTS`]
@@ -74,6 +75,8 @@ use crate::{State, client::ClientId, identity::Identity, shm::Source};
 pub const RESERVE: usize = 64;
 /// Shared-memory pools one client may hold.
 pub const CLIENT_POOLS: usize = 128;
+/// Live `wl_buffer` objects (shared memory or dma-buf) one client may hold at once.
+pub const CLIENT_BUFFERS: usize = 256;
 /// Bytes of shared-memory pools one client may hold mapped: address space,
 /// room for `foot`'s sparse pools of 512 MiB for a window each.
 pub const CLIENT_POOL_BYTES: usize = 8 * 1024 * 1024 * 1024;
@@ -127,6 +130,7 @@ pub fn raise_descriptor_limit() {
 pub enum OverBudget {
     Reserve,
     Pools,
+    Buffers,
     PoolBytes,
     PixelBytes,
     Exports,
@@ -138,6 +142,7 @@ impl std::fmt::Display for OverBudget {
         match self {
             OverBudget::Reserve => write!(f, "fewer than {RESERVE} descriptors are left"),
             OverBudget::Pools => write!(f, "the client holds {CLIENT_POOLS} pools"),
+            OverBudget::Buffers => write!(f, "the client holds {CLIENT_BUFFERS} buffers"),
             OverBudget::PoolBytes => write!(f, "the client holds {CLIENT_POOL_BYTES} bytes of shared memory"),
             OverBudget::PixelBytes => write!(f, "the client's surfaces hold {CLIENT_PIXEL_BYTES} bytes of pixels"),
             OverBudget::Exports => write!(f, "the client holds {CLIENT_EXPORTS} exported windows"),
@@ -234,6 +239,19 @@ impl State {
         }
         if pools.iter().sum::<usize>().saturating_add(bytes) > CLIENT_POOL_BYTES {
             return Err(OverBudget::PoolBytes);
+        }
+        Ok(())
+    }
+
+    /// Whether a client may hold one more `wl_buffer` (SHM or dma-buf).
+    pub(crate) fn may_make_buffer(&self, client_id: ClientId) -> Result<(), OverBudget> {
+        let buffers = self
+            .buffers
+            .values()
+            .filter(|buffer| buffer.client == client_id)
+            .count();
+        if buffers >= CLIENT_BUFFERS {
+            return Err(OverBudget::Buffers);
         }
         Ok(())
     }

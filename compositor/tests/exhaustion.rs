@@ -158,6 +158,145 @@ fn a_client_is_stopped_at_its_budget_of_pools() {
     compositor.shell().roundtrip().unwrap();
 }
 
+#[test]
+fn a_client_is_stopped_at_its_budget_of_buffers() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let shm = client.bind(wl_shm::NAME, 1).unwrap();
+    let file = rustix::fs::memfd_create("many-buffers", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+    rustix::fs::ftruncate(&file, 4096).unwrap();
+    let pool = client.new_id(wl_shm_pool::NAME);
+    client
+        .request(
+            shm,
+            wl_shm::Request::CreatePool {
+                id: pool,
+                fd: file,
+                size: 4096,
+            },
+        )
+        .unwrap();
+    let make_buf = |client: &mut Client| {
+        let id = client.new_id(wl_buffer::NAME);
+        client.request(
+            pool.0,
+            wl_shm_pool::Request::CreateBuffer {
+                id,
+                offset: 0,
+                width: 1,
+                height: 1,
+                stride: 4,
+                format: wl_shm::format::ARGB8888,
+            },
+        )?;
+        Ok::<u32, probe::Error>(id.0)
+    };
+    let mut held = Vec::new();
+    for _ in 0..limits::CLIENT_BUFFERS {
+        held.push(make_buf(&mut client).unwrap());
+    }
+    client.roundtrip().unwrap();
+    // Destroying one frees room for one more.
+    client
+        .request(held.pop().unwrap(), wl_buffer::Request::Destroy)
+        .unwrap();
+    make_buf(&mut client).unwrap();
+    client.roundtrip().unwrap();
+
+    // Exceeding the buffer cap disconnects only this client with NO_MEMORY.
+    let refused = make_buf(&mut client).and_then(|_| client.roundtrip());
+    assert!(refused.is_err(), "the compositor took a buffer over the budget");
+    let error = client.error.clone().unwrap();
+    assert_eq!(error.code, wl_display::error::NO_MEMORY, "{error:?}");
+    assert!(error.message.contains("buffers"), "{error:?}");
+    compositor.shell().roundtrip().unwrap();
+}
+
+#[test]
+fn a_client_is_stopped_at_its_budget_of_dmabuf_buffers() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let dmabuf = client.bind(zwp_linux_dmabuf_v1::NAME, 4).unwrap();
+    // Fill up to CLIENT_BUFFERS - 1 with SHM buffers, then verify the dmabuf path
+    // enforces the exact same per-client buffer budget without needing 256 FDs.
+    let shm = client.bind(wl_shm::NAME, 1).unwrap();
+    let shm_file = rustix::fs::memfd_create("many-buffers-shm", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+    rustix::fs::ftruncate(&shm_file, 4096).unwrap();
+    let pool = client.new_id(wl_shm_pool::NAME);
+    client
+        .request(
+            shm,
+            wl_shm::Request::CreatePool {
+                id: pool,
+                fd: shm_file,
+                size: 4096,
+            },
+        )
+        .unwrap();
+    for _ in 0..(limits::CLIENT_BUFFERS - 1) {
+        let id = client.new_id(wl_buffer::NAME);
+        client
+            .request(
+                pool.0,
+                wl_shm_pool::Request::CreateBuffer {
+                    id,
+                    offset: 0,
+                    width: 1,
+                    height: 1,
+                    stride: 4,
+                    format: wl_shm::format::ARGB8888,
+                },
+            )
+            .unwrap();
+    }
+    client.roundtrip().unwrap();
+
+    let dmabuf_file = rustix::fs::memfd_create("dmabuf-budget", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+    rustix::fs::ftruncate(&dmabuf_file, 4096).unwrap();
+    let make_dmabuf_buf = |client: &mut Client| {
+        let params = client.new_id(zwp_linux_buffer_params_v1::NAME);
+        client.request(dmabuf, zwp_linux_dmabuf_v1::Request::CreateParams { params_id: params })?;
+        client.request(
+            params.0,
+            zwp_linux_buffer_params_v1::Request::Add {
+                fd: dmabuf_file.try_clone()?,
+                plane_idx: 0,
+                offset: 0,
+                stride: 4,
+                modifier_hi: 0,
+                modifier_lo: 0,
+            },
+        )?;
+        let buf = client.new_id(wl_buffer::NAME);
+        client.request(
+            params.0,
+            zwp_linux_buffer_params_v1::Request::CreateImmed {
+                buffer_id: buf,
+                width: 1,
+                height: 1,
+                format: u32::from_le_bytes(*b"AR24"),
+                flags: 0,
+            },
+        )?;
+        client.request(params.0, zwp_linux_buffer_params_v1::Request::Destroy)?;
+        Ok::<u32, probe::Error>(buf.0)
+    };
+    // The 256th buffer via linux-dmabuf fits in budget.
+    make_dmabuf_buf(&mut client).unwrap();
+    client.roundtrip().unwrap();
+
+    // The 257th buffer via linux-dmabuf fails with NO_MEMORY on wl_display and disconnects only this client.
+    let refused = make_dmabuf_buf(&mut client).and_then(|_| client.roundtrip());
+    assert!(refused.is_err(), "the compositor took a dmabuf buffer over the budget");
+    let error = client.error.clone().unwrap();
+    assert_eq!(error.object, 1, "{error:?}");
+    assert_eq!(error.code, wl_display::error::NO_MEMORY, "{error:?}");
+    assert!(error.message.contains("buffers"), "{error:?}");
+    compositor.shell().roundtrip().unwrap();
+}
+
 /// An export is a handle the compositor keeps for as long as the client
 /// holds it. One window may be exported again and again.
 #[test]

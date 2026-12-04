@@ -2795,6 +2795,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             turn_only: false,
         }],
         active_uses: Vec::new(),
+        active_streams: Vec::new(),
         stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Looking);
@@ -2818,6 +2819,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             thread: "t-use".into(),
             window: "0x2".into(),
         }],
+        active_streams: Vec::new(),
         stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Using);
@@ -2879,6 +2881,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             turn_only: false,
         }],
         active_uses: Vec::new(),
+        active_streams: Vec::new(),
         stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Working);
@@ -2894,6 +2897,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
         active_uses: Vec::new(),
+        active_streams: Vec::new(),
         stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Done);
@@ -2905,6 +2909,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             thread: "t-yolo".into(),
             window: "0x2".into(),
         }],
+        active_streams: Vec::new(),
         stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Using);
@@ -2912,6 +2917,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
         active_uses: Vec::new(),
+        active_streams: Vec::new(),
         stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Idle);
@@ -2929,6 +2935,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             thread: "t-use".into(),
             window: "0x2".into(),
         }],
+        active_streams: Vec::new(),
         stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Using);
@@ -2936,6 +2943,192 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
     assert_eq!(ctrl.state().mark, Mark::Idle);
     assert!(disc_effects.contains(&AgentEffect::SyncMarkOverlay));
     assert!(disc_effects.contains(&AgentEffect::NotifyMarkOverlay));
+}
+
+#[test]
+fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends() {
+    use crate::agent::types::fullscreen_mark_overlay_output;
+    use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, Client, ShareAllowance, Snapshot, Workspace};
+
+    let mut ctrl = connected_controller();
+    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert!(!ctrl.state().any_capture_stream_active());
+
+    // 1. An active stream on a window drives Mark::Looking even with no passive
+    //    allowance (e.g. turn-scoped use share or YOLO mode), and shows over a
+    //    fullscreen window.
+    let effects = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: Vec::new(),
+        active_uses: Vec::new(),
+        active_streams: vec![ActiveCaptureStream {
+            thread: "t-watch".into(),
+            kind: "window".into(),
+            target: "0x4".into(),
+        }],
+        stopped: false,
+    });
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert!(ctrl.state().any_capture_stream_active());
+    assert!(effects.contains(&AgentEffect::LogMarkChange {
+        prev: Mark::Idle,
+        next: Mark::Looking,
+    }));
+    assert!(effects.contains(&AgentEffect::SyncMarkOverlay));
+    assert!(effects.contains(&AgentEffect::NotifyMarkOverlay));
+    assert!(effects.contains(&AgentEffect::RefreshWindows));
+
+    let snap = Snapshot {
+        connected: true,
+        workspace: 1,
+        clients: vec![Client {
+            address: "0x9".into(),
+            class: "mpv".into(),
+            title: "Video".into(),
+            workspace: Workspace { id: 1 },
+            attention: false,
+            fullscreen: true,
+            output: "DP-1".into(),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        fullscreen_mark_overlay_output(ctrl.state().mark, &snap, false).as_deref(),
+        Some("DP-1")
+    );
+
+    // 2. While a thread is Working and also streaming a display, active-stream
+    //    Looking takes precedence over Working so the person sees it is watching,
+    //    while the Stop control stays visible because the turn is still running
+    //    and both bar and fullscreen overlay refresh when Stop appears/disappears.
+    assert!(!ctrl.state().mark_shows_stop());
+    let work_start_effects = ctrl.handle_event(AgentEvent::Activity {
+        working: vec!["t-watch".into()],
+        waiting: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert!(ctrl.state().mark_shows_stop());
+    assert!(work_start_effects.contains(&AgentEffect::NotifyMarkOverlay));
+    assert!(work_start_effects.contains(&AgentEffect::RefreshWindows));
+
+    let work_end_effects = ctrl.handle_event(AgentEvent::Activity {
+        working: Vec::new(),
+        waiting: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert!(!ctrl.state().mark_shows_stop());
+    assert!(work_end_effects.contains(&AgentEffect::NotifyMarkOverlay));
+    assert!(work_end_effects.contains(&AgentEffect::RefreshWindows));
+
+    let work_restart_effects = ctrl.handle_event(AgentEvent::Activity {
+        working: vec!["t-watch".into()],
+        waiting: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert!(ctrl.state().mark_shows_stop());
+    assert!(work_restart_effects.contains(&AgentEffect::NotifyMarkOverlay));
+    assert!(work_restart_effects.contains(&AgentEffect::RefreshWindows));
+
+    // 3. Active window use (Using) and Waiting still outrank active-stream Looking.
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: Vec::new(),
+        active_uses: vec![ActiveWindowUse {
+            thread: "t-watch".into(),
+            window: "0x4".into(),
+        }],
+        active_streams: vec![ActiveCaptureStream {
+            thread: "t-watch".into(),
+            kind: "display".into(),
+            target: "DP-1".into(),
+        }],
+        stopped: false,
+    });
+    assert_eq!(ctrl.state().mark, Mark::Using);
+
+    // 4. Ending active_uses returns to Looking while the display stream stays open.
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: Vec::new(),
+        active_uses: Vec::new(),
+        active_streams: vec![ActiveCaptureStream {
+            thread: "t-watch".into(),
+            kind: "display".into(),
+            target: "DP-1".into(),
+        }],
+        stopped: false,
+    });
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+
+    // 5. Ending the stream immediately drops back to Working (while turn runs)
+    //    and then Idle once the turn ends.
+    let end_effects = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: Vec::new(),
+        active_uses: Vec::new(),
+        active_streams: Vec::new(),
+        stopped: false,
+    });
+    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert!(!ctrl.state().any_capture_stream_active());
+    assert!(end_effects.contains(&AgentEffect::NotifyMarkOverlay));
+    assert!(end_effects.contains(&AgentEffect::RefreshWindows));
+
+    let _ = ctrl.handle_event(AgentEvent::Activity {
+        working: Vec::new(),
+        waiting: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Done);
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert_eq!(ctrl.state().mark, Mark::Idle);
+
+    // 6. Starting/ending a stream while already showing calm Looking from a
+    //    passive allowance still refreshes windows/overlay so the highlight updates.
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-watch".into(),
+            kind: "window".into(),
+            target: Some("0x4".into()),
+            turn_only: false,
+        }],
+        active_uses: Vec::new(),
+        active_streams: Vec::new(),
+        stopped: false,
+    });
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert!(!ctrl.state().any_capture_stream_active());
+
+    let stream_on = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-watch".into(),
+            kind: "window".into(),
+            target: Some("0x4".into()),
+            turn_only: false,
+        }],
+        active_uses: Vec::new(),
+        active_streams: vec![ActiveCaptureStream {
+            thread: "t-watch".into(),
+            kind: "window".into(),
+            target: "0x4".into(),
+        }],
+        stopped: false,
+    });
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert!(ctrl.state().any_capture_stream_active());
+    assert!(stream_on.contains(&AgentEffect::NotifyMarkOverlay));
+    assert!(stream_on.contains(&AgentEffect::RefreshWindows));
+
+    let stream_off = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-watch".into(),
+            kind: "window".into(),
+            target: Some("0x4".into()),
+            turn_only: false,
+        }],
+        active_uses: Vec::new(),
+        active_streams: Vec::new(),
+        stopped: false,
+    });
+    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert!(!ctrl.state().any_capture_stream_active());
+    assert!(stream_off.contains(&AgentEffect::NotifyMarkOverlay));
+    assert!(stream_off.contains(&AgentEffect::RefreshWindows));
 }
 
 #[test]
@@ -2985,6 +3178,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             thread: "t-1".into(),
             window: "0x2".into(),
         }],
+        active_streams: Vec::new(),
         stopped: false,
     });
     let _ = ctrl.handle_event(AgentEvent::Activity {
@@ -3021,6 +3215,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             turn_only: false,
         }],
         active_uses: Vec::new(),
+        active_streams: Vec::new(),
         stopped: false,
     });
     assert!(
@@ -3037,6 +3232,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             turn_only: false,
         }],
         active_uses: Vec::new(),
+        active_streams: Vec::new(),
         stopped: true,
     });
     let _ = ctrl.handle_event(AgentEvent::Stopped {
@@ -3075,6 +3271,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             turn_only: false,
         }],
         active_uses: Vec::new(),
+        active_streams: Vec::new(),
         stopped: false,
     });
     assert!(!ctrl.state().hands_stopped);

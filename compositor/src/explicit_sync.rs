@@ -241,7 +241,7 @@ impl State {
                 let dmabuf = self
                     .buffers
                     .get(&buffer)
-                    .is_some_and(|buffer| matches!(buffer.source, Source::Dmabuf { .. } | Source::Gpu(_)));
+                    .is_some_and(|buffer| matches!(buffer.source, Source::Dmabuf { .. } | Source::Gpu { .. }));
                 if !dmabuf {
                     return Err(fail(error::UNSUPPORTED_BUFFER, "explicit sync is for dma-bufs"));
                 }

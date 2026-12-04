@@ -158,6 +158,24 @@ const COVERED_SURFACES: &[ParityRule] = &[
         forbidden_files: &["apps/studio-settings/src/power_config.rs"],
     },
     ParityRule {
+        surface: "The shell's launcher",
+        actions: &[ActionId::AppsList, ActionId::AppsStart],
+        required_calls: &[
+            ("apps/shell/src/catalog.rs", &["crowbar_actions::apps"]),
+            (
+                "apps/shell/src/launcher_client.rs",
+                &["crowbar_actions::apps::launch_desktop_at"],
+            ),
+        ],
+        // The shell reads launcher entries and asks Base's launcher service to
+        // start one only through `crowbar_actions::apps`.
+        forbidden_writes: &[(
+            &["apps/shell/src"],
+            &["[Desktop Entry]", "TryExec", "\"op\": \"launch\"", "\"op\":\"launch\""],
+        )],
+        forbidden_files: &[],
+    },
+    ParityRule {
         surface: "Studio Settings — Storage (Snapshots list)",
         actions: &[ActionId::SnapshotsList],
         required_calls: &[(

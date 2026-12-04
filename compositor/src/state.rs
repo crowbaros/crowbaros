@@ -155,6 +155,9 @@ pub struct State {
     pub(crate) data: crate::data_device::DataDevices,
     pub(crate) dmabufs: crate::dmabuf::Dmabufs,
     pub(crate) asks: crate::ask::Asks,
+    /// Lazy GLES renderer used for offscreen/dma-buf captures when the active
+    /// backend (such as `Headless` in GPU tests) does not own one.
+    pub(crate) capture_renderer: Option<crate::render::Renderer>,
 }
 
 impl Drop for State {
@@ -234,6 +237,7 @@ impl State {
             data: crate::data_device::DataDevices::default(),
             dmabufs: crate::dmabuf::Dmabufs::default(),
             asks: crate::ask::Asks::default(),
+            capture_renderer: None,
         };
         state.add_table_globals();
         Ok(state)
@@ -406,6 +410,8 @@ impl State {
                 TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
                 TimerKey::AgentInputPace(id) => self.agent_input_pace_tick(id),
                 TimerKey::CapturePace(session_id) => self.capture_pace_timer(session_id),
+                TimerKey::CaptureStreamPromote(session_id) => self.capture_stream_promote_timer(session_id),
+                TimerKey::CaptureStreamIdle(session_id) => self.capture_stream_idle_timer(session_id),
                 TimerKey::HumanHoldCheck => self.human_hold_timer_expired(),
                 TimerKey::AskDwell(generation) => self.ask_dwell_timer(generation),
                 TimerKey::AskProgress(generation) => self.ask_progress_timer(generation),
@@ -418,12 +424,19 @@ impl State {
         self.run_due_draws();
         self.run_due_offscreen_draws();
         // Flushing lets go of clients that are done, and a client that goes
-        // can take a window with it: draw that before the loop sleeps.
-        self.flush_clients();
-        if !self.draws_due.is_empty() || !self.offscreen_draws_due.is_empty() {
+        // can take a window or capture session with it: reconcile shares,
+        // capture streams, and draws before the loop sleeps.
+        let disconnected = self.flush_clients();
+        if disconnected {
+            self.agent_input_reconcile_owners();
+            self.reconcile_capture_state();
+            self.tell_shell_of_changes();
+            self.tell_agent_of_changes();
+        }
+        if disconnected || !self.draws_due.is_empty() || !self.offscreen_draws_due.is_empty() {
             self.run_due_draws();
             self.run_due_offscreen_draws();
-            self.flush_clients();
+            let _ = self.flush_clients();
         }
         self.answer_locks_shown();
         Ok(())
@@ -583,8 +596,9 @@ impl State {
     }
 
     /// Sends what is queued for every client, watches the sockets that are
-    /// full, and lets go of the clients that are done.
-    fn flush_clients(&mut self) {
+    /// full, and lets go of the clients that are done. Returns whether any
+    /// client disconnected.
+    fn flush_clients(&mut self) -> bool {
         let mut gone = Vec::new();
         for (id, client) in &mut self.clients {
             let flushed = match client.conn.flush() {
@@ -609,9 +623,11 @@ impl State {
                 }
             }
         }
+        let disconnected = !gone.is_empty();
         for id in gone {
             self.disconnect(id);
         }
+        disconnected
     }
 
     pub(crate) fn disconnect(&mut self, id: ClientId) {

@@ -278,8 +278,9 @@ impl Render for MarkOverlay {
         let m = self.model.read(cx);
         let p = m.palette();
         let mark_state = m.agent.state().mark;
-        let show_stop = mark_shows_stop(mark_state);
-        let pill = render_mark_pill(mark_state, m.agent.state().take_highlight, p);
+        let show_stop = m.agent.state().mark_shows_stop();
+        let mark_highlight = m.agent.state().take_highlight || m.agent.state().any_capture_stream_active();
+        let pill = render_mark_pill(mark_state, mark_highlight, p);
         let agent_view = m.agent_view.clone();
         // The overlay may be on another display than the bar, so the width
         // its Stop bounds are measured from is that of its own display.
@@ -529,9 +530,13 @@ impl Render for Bar {
                     .justify_end()
                     .gap(px(4.))
                     .when_some(
-                        render_mark_pill(m.agent.state().mark, m.agent.state().take_highlight, p),
+                        render_mark_pill(
+                            m.agent.state().mark,
+                            m.agent.state().take_highlight || m.agent.state().any_capture_stream_active(),
+                            p,
+                        ),
                         |d, pill| {
-                            let show_stop = mark_shows_stop(m.agent.state().mark);
+                            let show_stop = m.agent.state().mark_shows_stop();
                             let track = (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
                             d.child(pill).when(show_stop, |d| {
                                 d.child(render_mark_stop(p, track).on_click(

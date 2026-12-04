@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 //! Desktop-file discovery and ranking. Execution belongs to GIO, never a shell.
 //!
-//! The system's entries are read here. The person's, in a home the shell's
-//! account cannot read, come from Base's launcher service with the icons
-//! entries name, already drawn into pixels (ADR 0040), and take the place of
-//! a system entry of the same ID.
+//! Desktop-entry parsing, discovery, and merging live in `crowbar-actions`
+//! (`crowbar_actions::apps`, ADR 0049) so the shell's launcher and `crowbar
+//! apps list|start` agree on every entry. The system's entries are read here;
+//! the person's, in a home the shell's account cannot read, come from Base's
+//! launcher service with the icons entries name, already drawn into pixels
+//! (ADR 0040), and take the place of a system entry of the same ID.
+use crowbar_actions::apps as actions_apps;
 use serde::Serialize;
-use std::os::unix::fs::PermissionsExt;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    env, fs,
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -27,6 +28,20 @@ pub struct AppEntry {
     pub keywords: String,
     /// What the entry's `Icon=` names, or nothing.
     pub icon_name: String,
+}
+
+impl From<actions_apps::DesktopEntry> for AppEntry {
+    fn from(entry: actions_apps::DesktopEntry) -> Self {
+        Self {
+            id: entry.id,
+            name: entry.name,
+            description: entry.description,
+            path: entry.path,
+            wm_class: entry.wm_class,
+            keywords: entry.keywords,
+            icon_name: entry.icon_name,
+        }
+    }
 }
 
 impl AppEntry {
@@ -51,172 +66,63 @@ impl AppEntry {
     }
 }
 
-fn unescape(s: &str) -> String {
-    let mut chars = s.chars();
-    let mut out = String::new();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('s') => out.push(' '),
-            Some('n') | Some('r') | Some('t') => out.push(' '),
-            Some('\\') => out.push('\\'),
-            Some(c) => {
-                out.push('\\');
-                out.push(c);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
-fn executable(value: &str) -> bool {
-    let valid = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if value.contains('/') {
-        return valid(Path::new(value));
-    }
-    env::split_paths(&env::var_os("PATH").unwrap_or_default()).any(|p| valid(&p.join(value)))
-}
-
+#[cfg(test)]
 fn parse(id: String, path: PathBuf, text: &str, locale: &str) -> Option<AppEntry> {
-    parse_with(id, path, text, locale, executable)
-}
-
-/// An entry, with `runs` saying whether its `TryExec` program is there.
-fn parse_with(id: String, path: PathBuf, text: &str, locale: &str, runs: impl Fn(&str) -> bool) -> Option<AppEntry> {
-    let mut main = false;
-    let mut fields = BTreeMap::new();
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            main = line == "[Desktop Entry]";
-            continue;
-        }
-        if main
-            && !line.starts_with('#')
-            && let Some((key, value)) = line.split_once('=')
-        {
-            fields.insert(key.trim(), value.trim());
-        }
-    }
-    let get = |key: &str| fields.get(key).copied().unwrap_or("");
-    if get("Type") != "Application" || get("Hidden") == "true" || get("NoDisplay") == "true" {
-        return None;
-    }
-    if !get("OnlyShowIn").is_empty() && !get("OnlyShowIn").split(';').any(|x| x == "Hyprland") {
-        return None;
-    }
-    if get("NotShowIn").split(';').any(|x| x == "Hyprland") {
-        return None;
-    }
-    if !get("TryExec").is_empty() && !runs(get("TryExec")) {
-        return None;
-    }
-    if get("Exec").is_empty() && get("DBusActivatable") != "true" {
-        return None;
-    }
-    let localized = |key: &str| {
-        let lang = locale.split('_').next().unwrap_or(locale);
-        [format!("{key}[{locale}]"), format!("{key}[{lang}]"), key.to_string()]
-            .iter()
-            .find_map(|key| fields.get(key.as_str()).map(|s| unescape(s)))
-            .unwrap_or_default()
-    };
-    let name = localized("Name");
-    if name.is_empty() {
-        return None;
-    }
-    Some(AppEntry {
-        id,
-        path,
-        name,
-        description: localized("Comment"),
-        wm_class: unescape(get("StartupWMClass")),
-        keywords: localized("Keywords"),
-        icon_name: get("Icon").to_string(),
-    })
-}
-
-fn files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
-    if depth > 8 || out.len() > 10000 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            files(root, &p, depth + 1, out);
-        } else if p.extension().is_some_and(|e| e == "desktop")
-            && let Ok(rel) = p.strip_prefix(root)
-        {
-            out.push((rel.to_string_lossy().replace('/', "-"), p));
-        }
-    }
+    actions_apps::parse_desktop_entry(id, path, text, locale).map(AppEntry::from)
 }
 
 fn locale() -> String {
-    let locale = env::var("LC_MESSAGES")
-        .or_else(|_| env::var("LANG"))
-        .unwrap_or_default();
-    locale.split('.').next().unwrap_or("en_US").to_string()
+    actions_apps::current_locale()
 }
 
+/// The system's entries and this account's own. On Base the shell's account
+/// has none, and the person's come from the launcher service ([`merge`]). In
+/// a same-user session with no launcher service these are the person's.
 pub fn discover() -> Vec<AppEntry> {
-    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let data = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join(".local/share"));
-    let mut roots = vec![data];
-    roots.extend(
-        env::split_paths(&env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into()))
-            .filter(|p| p.is_absolute()),
-    );
-    let locale = locale();
-    let mut apps = Vec::new();
-    let mut seen = HashSet::new();
-    for root in roots {
-        let root = root.join("applications");
-        let mut entries = Vec::new();
-        files(&root, &root, 0, &mut entries);
-        entries.sort();
-        for (id, path) in entries {
-            // A user Hidden=true entry also masks the system entry with this ID.
-            if !seen.insert(id.clone()) {
-                continue;
-            }
-            if !fs::metadata(&path).is_ok_and(|m| m.len() <= 65536) {
-                continue;
-            }
-            if let Ok(text) = fs::read_to_string(&path)
-                && let Some(app) = parse(id, path, &text, &locale)
-            {
-                apps.push(app);
-            }
-        }
-    }
-    apps.sort_by_key(|a| a.name.to_lowercase());
-    apps
+    discover_in(
+        actions_apps::personal_application_dir().as_deref(),
+        &actions_apps::system_application_dirs(),
+        &locale(),
+    )
+}
+
+fn discover_in(personal: Option<&Path>, system: &[PathBuf], locale: &str) -> Vec<AppEntry> {
+    actions_apps::discover_personal_and_system(personal, system, locale, actions_apps::is_executable)
+        .into_iter()
+        .map(AppEntry::from)
+        .collect()
 }
 
 /// The person's entries, then the system's whose ID none of the person's
 /// has, by name. A person's entry the launcher service says is hidden still
 /// hides the system's of its ID.
 pub fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str) -> Vec<AppEntry> {
-    let ids: HashSet<&str> = person.iter().map(|e| e.id.as_str()).collect();
-    let mut apps: Vec<AppEntry> = person
+    let person_entries: Vec<actions_apps::PersonDesktopEntry> = person
         .iter()
-        .filter(|e| !e.hidden)
-        // The launcher service looked for its `TryExec` program, as the person.
-        .filter_map(|e| parse_with(e.id.clone(), e.path.clone(), &e.text, locale, |_| true))
-        .chain(system.into_iter().filter(|a| !ids.contains(a.id.as_str())))
+        .map(|e| actions_apps::PersonDesktopEntry {
+            id: e.id.clone(),
+            path: e.path.clone(),
+            text: e.text.clone(),
+            hidden: e.hidden,
+        })
         .collect();
-    apps.sort_by_key(|a| a.name.to_lowercase());
-    apps
+    let system_entries: Vec<actions_apps::DesktopEntry> = system
+        .into_iter()
+        .map(|a| actions_apps::DesktopEntry {
+            id: a.id,
+            name: a.name,
+            description: a.description,
+            path: a.path,
+            wm_class: a.wm_class,
+            keywords: a.keywords,
+            icon_name: a.icon_name,
+            mime_types: Vec::new(),
+        })
+        .collect();
+    actions_apps::merge_entries(&person_entries, system_entries, locale)
+        .into_iter()
+        .map(AppEntry::from)
+        .collect()
 }
 
 /// The launcher's entries and the icons they name, read away from the
@@ -353,7 +259,7 @@ mod tests {
             "Hidden=true",
             "NoDisplay=true",
             "OnlyShowIn=GNOME;",
-            "NotShowIn=Hyprland;",
+            "NotShowIn=CrowbarOS;",
         ] {
             assert!(parse("a".into(), "a".into(), &format!("{BASE}{extra}\n"), "en_US").is_none());
         }
@@ -544,5 +450,168 @@ mod tests {
         assert_eq!(reads, Reads::default());
         // The next call starts a thread again.
         assert!(reads.ask());
+    }
+
+    #[test]
+    fn with_no_launcher_service_the_accounts_own_entries_are_read_and_take_the_systems_place() {
+        let root = PathBuf::from("/tmp").join(format!("cb-shell-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let own = root.join("home/.local/share/applications");
+        let system = root.join("system/applications");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        let entry = |name: &str| format!("[Desktop Entry]\nType=Application\nName={name}\nExec=x\n");
+        std::fs::write(system.join("foot.desktop"), entry("System Foot")).unwrap();
+        std::fs::write(system.join("masked.desktop"), entry("Masked")).unwrap();
+        std::fs::write(own.join("foot.desktop"), entry("My Foot")).unwrap();
+        std::fs::write(own.join("mine.desktop"), entry("Mine")).unwrap();
+        std::fs::write(own.join("masked.desktop"), entry("Masked") + "Hidden=true\n").unwrap();
+
+        let apps = discover_in(Some(&own), std::slice::from_ref(&system), "en_US");
+        let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Mine", "My Foot"]);
+        assert_eq!(apps[1].path, own.join("foot.desktop"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shell_merge_matches_crowbar_actions_catalog_on_shared_fixtures() {
+        use std::ffi::OsStr;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = PathBuf::from("/tmp").join(format!("cb-shell-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let personal = home.join(".local/share/applications");
+        let bin = home.join(".local/bin");
+        let system_dir = root.join("system/applications");
+        std::fs::create_dir_all(&personal).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&system_dir).unwrap();
+
+        let tool = bin.join("my-tool");
+        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        for (id, body) in [
+            (
+                "foot.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Foot\nExec=foot\n",
+            ),
+            (
+                "editor.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Editor\nExec=editor %F\n",
+            ),
+            (
+                "masked.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Masked\nExec=masked\n",
+            ),
+            (
+                "nodisp.desktop",
+                "[Desktop Entry]\nType=Application\nName=System NoDisp\nExec=nodisp\n",
+            ),
+            (
+                "system-only.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Only\nExec=sys\n",
+            ),
+        ] {
+            std::fs::write(system_dir.join(id), body).unwrap();
+        }
+
+        // Personal symlink for foot.desktop must be skipped (system Foot remains).
+        let outside = root.join("outside.desktop");
+        std::fs::write(
+            &outside,
+            "[Desktop Entry]\nType=Application\nName=Symlink Foot\nExec=fake\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, personal.join("foot.desktop")).unwrap();
+
+        // Personal override, Hidden=true mask, NoDisplay=true mask, TryExec present and missing.
+        std::fs::write(
+            personal.join("editor.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Personal Editor\nExec=my-editor %F\n",
+        )
+        .unwrap();
+        std::fs::write(
+            personal.join("masked.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Hidden\nExec=masked\nHidden=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            personal.join("nodisp.desktop"),
+            "[Desktop Entry]\nType=Application\nName=NoDisp\nExec=nodisp\nNoDisplay=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            personal.join("tool-ok.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Local Tool\nExec=my-tool\nTryExec=my-tool\n",
+        )
+        .unwrap();
+        std::fs::write(
+            personal.join("tool-missing.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Missing Tool\nExec=missing\nTryExec=no-such-tool\n",
+        )
+        .unwrap();
+
+        let path = format!("{}:/usr/bin", bin.display());
+        let try_exec = |p: &str| actions_apps::try_exec_runs(p, OsStr::new(&path), Some(&home));
+        // SAFETY: `geteuid` has no preconditions and returns the effective UID.
+        let uid = unsafe { libc::geteuid() };
+
+        // Shell path: system entries + personal entries -> catalog::merge.
+        let shell_system: Vec<AppEntry> =
+            actions_apps::discover_system_in(std::slice::from_ref(&system_dir), "en_US", try_exec)
+                .into_iter()
+                .map(AppEntry::from)
+                .collect();
+        let person_entries: Vec<PersonEntry> = actions_apps::read_personal_entries_in(
+            &home,
+            Path::new(".local/share/applications"),
+            uid,
+            "en_US",
+            try_exec,
+        )
+        .into_iter()
+        .map(|e| PersonEntry {
+            id: e.id,
+            path: e.path,
+            text: e.text,
+            hidden: e.hidden,
+        })
+        .collect();
+        let shell_apps = merge(&person_entries, shell_system, "en_US");
+
+        // CLI path: crowbar_actions::apps::discover_personal_and_system.
+        let cli_apps = actions_apps::discover_personal_and_system(
+            Some(&personal),
+            std::slice::from_ref(&system_dir),
+            "en_US",
+            try_exec,
+        );
+
+        let shell_proj: Vec<_> = shell_apps
+            .iter()
+            .map(|a| (a.id.as_str(), a.name.as_str(), a.path.as_path()))
+            .collect();
+        let cli_proj: Vec<_> = cli_apps
+            .iter()
+            .map(|a| (a.id.as_str(), a.name.as_str(), a.path.as_path()))
+            .collect();
+        assert_eq!(shell_proj, cli_proj);
+        assert_eq!(
+            shell_apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            [
+                "tool-ok.desktop",
+                "editor.desktop",
+                "foot.desktop",
+                "system-only.desktop"
+            ]
+        );
+        assert_eq!(
+            shell_apps.iter().find(|a| a.id == "foot.desktop").unwrap().path,
+            system_dir.join("foot.desktop")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

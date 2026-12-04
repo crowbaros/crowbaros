@@ -11,9 +11,10 @@
 //!   `ext_foreign_toplevel_image_capture_source_manager_v1`: create opaque
 //!   capture sources for an output or a foreign toplevel handle.
 //! - `ext_image_copy_capture_manager_v1`: creates capture sessions and frames
-//!   that copy rendered pixels straight into a client-supplied shared-memory
-//!   `wl_buffer` with per-session damage, brief capture outline, and
-//!   `share_take` reporting.
+//!   that draw rendered scenes straight into client-supplied GPU dma-bufs (with
+//!   `wl_shm` fallback), tracking per-session damage, standing watched outlines
+//!   and `active_streams` for streaming sessions, and brief capture outlines /
+//!   `share_take` reporting for single takes.
 
 use std::{
     borrow::Cow,
@@ -42,13 +43,15 @@ use crate::{
     State,
     client::{ClientId, ObjectKind, ProtocolError},
     control::window_id,
-    damage::DamageTracker,
+    damage::{DamageTracker, simplify},
     event_loop::{TimerId, TimerKey},
+    geometry::Rect,
     image::format,
+    json::quote,
     limits::{CLIENT_CAPTURE_SESSIONS, CLIENT_CAPTURE_SOURCES, CLIENT_TOPLEVEL_LISTS},
     log,
     shares::{CaptureOutlineTarget, ShareTarget},
-    shm::BufferId,
+    shm::{BufferId, CaptureBufferKind},
     surface::SurfaceId,
 };
 
@@ -57,6 +60,15 @@ pub(crate) const CAPTURE_SOURCE_MANAGER_VERSION: u32 = 1;
 pub(crate) const COPY_CAPTURE_MANAGER_VERSION: u32 = 1;
 /// Default pacing interval (60 Hz) when a source has no known display refresh.
 const DEFAULT_CAPTURE_PACE: Duration = Duration::from_micros(16_667);
+/// How long a parked frame after frame 1 must wait for a source change before
+/// the session counts as a live stream. Keeps Lever's synchronous unchanged
+/// probe (`capture` + `wl_display.sync` + `destroy`) from triggering a stream.
+pub const STREAM_PARK_GRACE: Duration = Duration::from_millis(100);
+/// Cadence window for promoting a second+ frame to a stream, and idle grace
+/// before a stream with no waiting frame stops counting as a stream.
+pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Maximum per-frame `damage_buffer` rectangles kept before collapsing to one.
+const MAX_CLIENT_BUFFER_DAMAGE_RECTS: usize = 64;
 
 pub(crate) type ToplevelListId = u64;
 pub(crate) type ToplevelHandleId = u64;
@@ -112,8 +124,12 @@ pub(crate) struct CaptureSession {
     pub active_frame: Option<CaptureFrameId>,
     pub has_captured_first: bool,
     pub last_capture_at: Option<Instant>,
+    pub last_captured_buffer: Option<BufferId>,
     pub pending_frame: Option<(u32, BufferId)>,
     pub pace_timer: Option<TimerId>,
+    pub is_stream: bool,
+    pub stream_park_timer: Option<TimerId>,
+    pub stream_idle_timer: Option<TimerId>,
     pub damage: DamageTracker,
 }
 
@@ -121,6 +137,7 @@ pub(crate) struct CaptureFrame {
     pub client: ClientId,
     pub session_id: CaptureSessionId,
     pub buffer: Option<BufferId>,
+    pub buffer_damage: Vec<Rect>,
     pub captured: bool,
 }
 
@@ -139,6 +156,9 @@ pub(crate) struct Captures {
     pub cursor_sessions: HashMap<CursorSessionId, CursorSession>,
     pub last_fingerprint: Option<u64>,
     pub force_reconcile: bool,
+    pub dmabuf_draws: u64,
+    pub shm_draws: u64,
+    pub gpu_readbacks: u64,
 }
 
 struct WindowVisMeta {
@@ -490,17 +510,18 @@ impl State {
                         active_frame: None,
                         has_captured_first: false,
                         last_capture_at: None,
+                        last_captured_buffer: None,
                         pending_frame: None,
                         pace_timer: None,
+                        is_stream: false,
+                        stream_park_timer: None,
+                        stream_idle_timer: None,
                         damage: DamageTracker::default(),
                     },
                 );
                 self.captures.force_reconcile = true;
                 if let Some((w, h)) = initial_size {
                     self.send_session_constraints(client_id, session.0, w as u32, h as u32);
-                    if self.capture_source_outline_visible(source_kind) {
-                        self.queue_redraw_all();
-                    }
                 } else if let Some(client) = self.clients.get_mut(&client_id) {
                     client.send(session.0, ext_image_copy_capture_session_v1::Event::Stopped);
                 }
@@ -629,8 +650,12 @@ impl State {
                         active_frame: None,
                         has_captured_first: false,
                         last_capture_at: None,
+                        last_captured_buffer: None,
                         pending_frame: None,
                         pace_timer: None,
+                        is_stream: false,
+                        stream_park_timer: None,
+                        stream_idle_timer: None,
                         damage: DamageTracker::default(),
                     },
                 );
@@ -683,6 +708,7 @@ impl State {
                         client: client_id,
                         session_id,
                         buffer: None,
+                        buffer_damage: Vec::new(),
                         captured: false,
                     },
                 );
@@ -752,6 +778,16 @@ impl State {
                         message: format!("invalid buffer damage ({x}, {y}, {width}x{height})"),
                     });
                 }
+                if let Some(frame) = self.captures.frames.get_mut(&frame_id) {
+                    let rect = Rect::new(x, y, width, height);
+                    if frame.buffer_damage.len() >= MAX_CLIENT_BUFFER_DAMAGE_RECTS {
+                        let merged = frame.buffer_damage.iter().fold(rect, |acc, r| acc.union(r));
+                        frame.buffer_damage.clear();
+                        frame.buffer_damage.push(merged);
+                    } else {
+                        frame.buffer_damage.push(rect);
+                    }
+                }
                 Ok(())
             }
             ext_image_copy_capture_frame_v1::Request::Capture => {
@@ -807,7 +843,19 @@ impl State {
         }
     }
 
+    /// Whether a session's timer handler is running for a timer the session
+    /// has since replaced: the timer it holds now is still set. A turn takes
+    /// the timers that ran out before it reads its clients, so a request
+    /// read in the same turn can replace one that is already on its way.
+    fn capture_timer_was_replaced(&self, held: Option<TimerId>) -> bool {
+        held.is_some_and(|timer| self.event_loop.timer_is_set(timer))
+    }
+
     pub(crate) fn capture_pace_timer(&mut self, session_id: CaptureSessionId) {
+        let held = self.captures.sessions.get(&session_id).and_then(|s| s.pace_timer);
+        if self.capture_timer_was_replaced(held) {
+            return;
+        }
         let pending = self.captures.sessions.get_mut(&session_id).and_then(|s| {
             s.pace_timer = None;
             s.pending_frame
@@ -815,6 +863,68 @@ impl State {
         });
         if let Some((client_id, frame_object, buffer_id)) = pending {
             self.execute_capture_frame(client_id, frame_object, session_id, buffer_id, true);
+        }
+    }
+
+    /// Promotes a session to a live stream once a parked frame after frame 1
+    /// has waited past [`STREAM_PARK_GRACE`], distinguishing real watchers
+    /// from Lever's synchronous unchanged probe.
+    pub(crate) fn capture_stream_promote_timer(&mut self, session_id: CaptureSessionId) {
+        let held = self
+            .captures
+            .sessions
+            .get(&session_id)
+            .and_then(|s| s.stream_park_timer);
+        if self.capture_timer_was_replaced(held) {
+            return;
+        }
+        let mut cancel_idle = None;
+        let mut promoted_source = None;
+        if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+            session.stream_park_timer = None;
+            if session.session_alive && !session.stopped && session.pending_frame.is_some() && !session.is_stream {
+                session.is_stream = true;
+                cancel_idle = session.stream_idle_timer.take();
+                promoted_source = Some(session.source);
+            }
+        }
+        if let Some(timer) = cancel_idle {
+            self.event_loop.cancel_timer(timer);
+        }
+        if let Some(source) = promoted_source {
+            if let Some(target) = self.capture_source_outline_target(source) {
+                self.clear_transient_capture_outline(&target);
+            }
+            if self.capture_source_outline_visible(source) {
+                self.queue_redraw_all();
+            }
+        }
+    }
+
+    /// Ends a session's stream state after [`STREAM_IDLE_TIMEOUT`] with no
+    /// waiting frame. A frame that completes in the turn this timer runs out
+    /// has set a new one, and the stream lasts until that one runs out.
+    pub(crate) fn capture_stream_idle_timer(&mut self, session_id: CaptureSessionId) {
+        let held = self
+            .captures
+            .sessions
+            .get(&session_id)
+            .and_then(|s| s.stream_idle_timer);
+        if self.capture_timer_was_replaced(held) {
+            return;
+        }
+        let mut cleared_source = None;
+        if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+            session.stream_idle_timer = None;
+            if session.is_stream && session.pending_frame.is_none() {
+                session.is_stream = false;
+                cleared_source = Some(session.source);
+            }
+        }
+        if let Some(source) = cleared_source
+            && self.capture_source_outline_visible(source)
+        {
+            self.queue_redraw_all();
         }
     }
 
@@ -827,9 +937,32 @@ impl State {
         from_pending: bool,
     ) {
         let fail_frame = |state: &mut State, reason: u32| {
+            let mut cancel_pace = None;
+            let mut cancel_park = None;
+            let mut arm_idle = false;
             if let Some(session) = state.captures.sessions.get_mut(&session_id) {
                 session.pending_frame = None;
-                if let Some(timer) = session.pace_timer.take() {
+                cancel_pace = session.pace_timer.take();
+                cancel_park = session.stream_park_timer.take();
+                if session.is_stream && session.session_alive && !session.stopped && session.stream_idle_timer.is_none()
+                {
+                    arm_idle = true;
+                }
+            }
+            if let Some(timer) = cancel_pace {
+                state.event_loop.cancel_timer(timer);
+            }
+            if let Some(timer) = cancel_park {
+                state.event_loop.cancel_timer(timer);
+            }
+            if arm_idle {
+                let timer = state.event_loop.set_timer(
+                    Instant::now() + STREAM_IDLE_TIMEOUT,
+                    TimerKey::CaptureStreamIdle(session_id),
+                );
+                if let Some(session) = state.captures.sessions.get_mut(&session_id) {
+                    session.stream_idle_timer = Some(timer);
+                } else {
                     state.event_loop.cancel_timer(timer);
                 }
             }
@@ -849,18 +982,31 @@ impl State {
             }
         }
 
-        let Some((thread_socket, source, paint_cursors, last_size, stopped, has_captured_first, last_capture_at)) =
-            self.captures.sessions.get(&session_id).map(|s| {
-                (
-                    s.thread_socket,
-                    s.source,
-                    s.paint_cursors,
-                    s.last_size,
-                    s.stopped,
-                    s.has_captured_first,
-                    s.last_capture_at,
-                )
-            })
+        let Some((
+            thread_socket,
+            source,
+            paint_cursors,
+            last_size,
+            stopped,
+            session_alive,
+            has_captured_first,
+            last_capture_at,
+            last_captured_buffer,
+            active_frame,
+        )) = self.captures.sessions.get(&session_id).map(|s| {
+            (
+                s.thread_socket,
+                s.source,
+                s.paint_cursors,
+                s.last_size,
+                s.stopped,
+                s.session_alive,
+                s.has_captured_first,
+                s.last_capture_at,
+                s.last_captured_buffer,
+                s.active_frame,
+            )
+        })
         else {
             fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
             return;
@@ -890,6 +1036,7 @@ impl State {
         if last_size != Some(current_size) {
             let session_obj = self.captures.sessions.get_mut(&session_id).map(|s| {
                 s.last_size = Some(current_size);
+                s.last_captured_buffer = None;
                 (s.session_alive, s.object)
             });
             if let Some((true, session_obj)) = session_obj {
@@ -902,14 +1049,14 @@ impl State {
             return;
         }
 
-        // Verify the attached SHM buffer matches the session's constraints before rendering.
-        if !self.is_valid_shm_capture_buffer(buffer_id, current_size) {
+        // Verify the attached buffer (SHM or GPU dma-buf) matches the session's constraints.
+        let Some(buffer_kind) = self.capture_buffer_kind(buffer_id, current_size) else {
             fail_frame(
                 self,
                 ext_image_copy_capture_frame_v1::failure_reason::BUFFER_CONSTRAINTS,
             );
             return;
-        }
+        };
 
         let scene = match source {
             CaptureSourceKind::Output(number) => self.display_capture_scene_native(number, paint_cursors),
@@ -928,6 +1075,7 @@ impl State {
         if scene.size != current_size {
             let session_obj = self.captures.sessions.get_mut(&session_id).map(|s| {
                 s.last_size = Some(scene.size);
+                s.last_captured_buffer = None;
                 (s.session_alive, s.object)
             });
             if let Some((true, session_obj)) = session_obj {
@@ -953,74 +1101,188 @@ impl State {
             let due = last_capture_at.map(|t| t + self.capture_pacing_interval(source));
             if !changed || due.is_some_and(|d| now < d) {
                 let arm_deadline = if changed { due } else { None };
-                let mut redraw = false;
+                let mut cancel_pace = None;
+                let mut cancel_idle = None;
+                let mut arm_park = false;
+                let mut arm_pace = None;
                 if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                    if session.pending_frame.is_none() {
-                        redraw = true;
-                    }
                     session.pending_frame = Some((frame_object, buffer_id));
+                    if session.is_stream {
+                        cancel_idle = session.stream_idle_timer.take();
+                    } else if session.session_alive && session.stream_park_timer.is_none() {
+                        arm_park = true;
+                    }
                     if let Some(deadline) = arm_deadline {
                         if session.pace_timer.is_none() {
-                            session.pace_timer =
-                                Some(self.event_loop.set_timer(deadline, TimerKey::CapturePace(session_id)));
+                            arm_pace = Some(deadline);
                         }
-                    } else if let Some(timer) = session.pace_timer.take() {
+                    } else {
+                        cancel_pace = session.pace_timer.take();
+                    }
+                }
+                if let Some(timer) = cancel_pace {
+                    self.event_loop.cancel_timer(timer);
+                }
+                if let Some(timer) = cancel_idle {
+                    self.event_loop.cancel_timer(timer);
+                }
+                if let Some(deadline) = arm_pace {
+                    let timer = self.event_loop.set_timer(deadline, TimerKey::CapturePace(session_id));
+                    if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+                        session.pace_timer = Some(timer);
+                    } else {
                         self.event_loop.cancel_timer(timer);
                     }
                 }
-                if redraw && self.capture_source_outline_visible(source) {
-                    self.queue_redraw_all();
+                if arm_park {
+                    let timer = self
+                        .event_loop
+                        .set_timer(now + STREAM_PARK_GRACE, TimerKey::CaptureStreamPromote(session_id));
+                    if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+                        session.stream_park_timer = Some(timer);
+                    } else {
+                        self.event_loop.cancel_timer(timer);
+                    }
                 }
                 return;
             }
         }
 
         // Ready to render and fill the client buffer.
+        let mut cancel_pace = None;
+        let mut cancel_park = None;
         if let Some(session) = self.captures.sessions.get_mut(&session_id) {
             session.pending_frame = None;
-            if let Some(timer) = session.pace_timer.take() {
-                self.event_loop.cancel_timer(timer);
-            }
+            cancel_pace = session.pace_timer.take();
+            cancel_park = session.stream_park_timer.take();
+        }
+        if let Some(timer) = cancel_pace {
+            self.event_loop.cancel_timer(timer);
+        }
+        if let Some(timer) = cancel_park {
+            self.event_loop.cancel_timer(timer);
         }
 
-        let image = match self.render_capture(&scene) {
-            Ok(image) => image,
-            Err(err) => {
-                log::warning!("capture frame render failed: {err}");
-                fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::UNKNOWN);
-                return;
+        let frame_buffer_damage = active_frame
+            .and_then(|fid| self.captures.frames.get_mut(&fid))
+            .map(|f| std::mem::take(&mut f.buffer_damage))
+            .unwrap_or_default();
+
+        let damage_rects = match buffer_kind {
+            CaptureBufferKind::Shm => {
+                let image = match self.render_capture(&scene) {
+                    Ok(image) => image,
+                    Err(err) => {
+                        log::warning!("capture frame render failed: {err}");
+                        fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::UNKNOWN);
+                        return;
+                    }
+                };
+                if let Err(err) = self.write_capture_buffer(buffer_id, &image) {
+                    log::warning!("capture frame buffer write failed: {err}");
+                    fail_frame(
+                        self,
+                        ext_image_copy_capture_frame_v1::failure_reason::BUFFER_CONSTRAINTS,
+                    );
+                    return;
+                }
+                let mut tracker = self
+                    .captures
+                    .sessions
+                    .get_mut(&session_id)
+                    .map(|s| std::mem::take(&mut s.damage))
+                    .unwrap_or_default();
+                let rects = tracker.damage(self, &scene, 1);
+                if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+                    session.damage = tracker;
+                }
+                rects
+            }
+            CaptureBufferKind::Dmabuf => {
+                // Validate/acquire the GPU render target BEFORE advancing session damage.
+                let target = match self.take_dmabuf_capture_target(buffer_id) {
+                    Ok(target) => target,
+                    Err(err) => {
+                        log::warning!("capture dma-buf target failed: {err}");
+                        fail_frame(
+                            self,
+                            ext_image_copy_capture_frame_v1::failure_reason::BUFFER_CONSTRAINTS,
+                        );
+                        return;
+                    }
+                };
+                let mut next_tracker = self
+                    .captures
+                    .sessions
+                    .get(&session_id)
+                    .map(|s| s.damage.clone())
+                    .unwrap_or_default();
+                let rects = next_tracker.damage(self, &scene, 1);
+                let whole = Rect::new(0, 0, scene.size.0, scene.size.1);
+                let draw_damage = if !has_captured_first
+                    || (last_captured_buffer != Some(buffer_id) && frame_buffer_damage.is_empty())
+                {
+                    vec![whole]
+                } else {
+                    let combined: Vec<Rect> = rects.iter().copied().chain(frame_buffer_damage).collect();
+                    let simplified = simplify(combined, whole);
+                    if simplified.is_empty() { vec![whole] } else { simplified }
+                };
+                let draw_result = self.render_capture_to_dmabuf_target(&target, &scene, &draw_damage);
+                self.restore_dmabuf_capture_target(buffer_id, target);
+                if let Err(err) = draw_result {
+                    log::warning!("capture dma-buf draw failed: {err}");
+                    fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::UNKNOWN);
+                    return;
+                }
+                if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+                    session.damage = next_tracker;
+                }
+                rects
             }
         };
 
-        if let Err(err) = self.write_capture_buffer(buffer_id, &image) {
-            log::warning!("capture frame buffer write failed: {err}");
-            fail_frame(
-                self,
-                ext_image_copy_capture_frame_v1::failure_reason::BUFFER_CONSTRAINTS,
-            );
-            return;
+        let now = Instant::now();
+        let (was_stream, now_stream, old_idle) = if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+            let was = session.is_stream;
+            let promote_cadence = has_captured_first
+                && session_alive
+                && last_capture_at.is_some_and(|prev| now.saturating_duration_since(prev) <= STREAM_IDLE_TIMEOUT);
+            let now_stream = session_alive && (was || promote_cadence);
+            session.has_captured_first = true;
+            session.last_capture_at = Some(now);
+            session.last_captured_buffer = Some(buffer_id);
+            session.is_stream = now_stream;
+            let old_idle = session.stream_idle_timer.take();
+            (was, now_stream, old_idle)
+        } else {
+            (false, false, None)
+        };
+        if let Some(timer) = old_idle {
+            self.event_loop.cancel_timer(timer);
         }
-
-        // Compute damage relative to the previous frame in this session.
-        // The first frame in a session always reports full damage.
-        let damage_rects = {
-            let mut tracker = self
-                .captures
-                .sessions
-                .get_mut(&session_id)
-                .map(|s| std::mem::take(&mut s.damage))
-                .unwrap_or_default();
-            let rects = tracker.damage(self, &scene, 1);
+        if now_stream {
+            let idle_timer = self
+                .event_loop
+                .set_timer(now + STREAM_IDLE_TIMEOUT, TimerKey::CaptureStreamIdle(session_id));
             if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                session.damage = tracker;
-                session.has_captured_first = true;
-                session.last_capture_at = Some(Instant::now());
+                session.stream_idle_timer = Some(idle_timer);
+            } else {
+                self.event_loop.cancel_timer(idle_timer);
             }
-            rects
-        };
+            if !was_stream {
+                if let Some(target) = self.capture_source_outline_target(source) {
+                    self.clear_transient_capture_outline(&target);
+                }
+                if self.capture_source_outline_visible(source) {
+                    self.queue_redraw_all();
+                }
+            }
+        }
 
-        // Side effects matching previous captures: consume one-shot share,
-        // draw the brief outline, emit `share_take`, and nudge hidden windows once.
+        // Side effects: always consume one-shot shares and nudge hidden windows;
+        // single captures draw the brief 1.5s outline and emit `share_take`,
+        // while live streams hold the standing outline and `active_streams`.
         match source {
             CaptureSourceKind::Window(surface) => {
                 let disp_ws = self.window_display_and_workspace_for_use(surface);
@@ -1030,9 +1292,11 @@ impl State {
                     disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)),
                     self.workspace,
                 );
-                let canonical_id = window_id(surface);
-                self.show_capture_outline(CaptureOutlineTarget::Window(surface));
-                self.emit_share_take(&thread_id, "window", Some(&canonical_id));
+                if !now_stream {
+                    let canonical_id = window_id(surface);
+                    self.show_capture_outline(CaptureOutlineTarget::Window(surface));
+                    self.emit_share_take(&thread_id, "window", Some(&canonical_id));
+                }
                 if !self.window_is_shown(surface) {
                     self.nudge_offscreen_window_once(surface);
                 }
@@ -1045,8 +1309,10 @@ impl State {
                         None,
                         self.workspace,
                     );
-                    self.show_capture_outline(CaptureOutlineTarget::Display(name.clone()));
-                    self.emit_share_take(&thread_id, "display", Some(&name));
+                    if !now_stream {
+                        self.show_capture_outline(CaptureOutlineTarget::Display(name.clone()));
+                        self.emit_share_take(&thread_id, "display", Some(&name));
+                    }
                 }
             }
             CaptureSourceKind::Closed => {}
@@ -1089,6 +1355,9 @@ impl State {
     }
 
     fn send_session_constraints(&mut self, client_id: ClientId, object: u32, width: u32, height: u32) {
+        let dmabuf = self
+            .capture_dmabuf_constraints()
+            .map(|(device, formats)| (device.to_ne_bytes().to_vec(), formats.to_vec()));
         if let Some(client) = self.clients.get_mut(&client_id) {
             client.send(
                 object,
@@ -1106,6 +1375,22 @@ impl State {
                     format: format::XRGB8888,
                 },
             );
+            if let Some((device, formats)) = dmabuf {
+                client.send(
+                    object,
+                    ext_image_copy_capture_session_v1::Event::DmabufDevice { device },
+                );
+                for (fourcc, modifiers) in formats {
+                    let encoded: Vec<u8> = modifiers.into_iter().flat_map(u64::to_ne_bytes).collect();
+                    client.send(
+                        object,
+                        ext_image_copy_capture_session_v1::Event::DmabufFormat {
+                            format: fourcc,
+                            modifiers: encoded,
+                        },
+                    );
+                }
+            }
             client.send(object, ext_image_copy_capture_session_v1::Event::Done);
         }
     }
@@ -1130,16 +1415,19 @@ impl State {
         }
     }
 
-    /// Returns whether `session` currently holds a standing stream outline.
-    /// A newly opened session before its first frame or a session with an
-    /// active/parked frame counts as an active stream; a session left open
-    /// with no frame after its first capture (such as Lever's idle damage
-    /// tracking session, #538) does not hold a standing outline.
+    /// Returns whether `session` currently counts as an active capture stream
+    /// (holding a standing outline and reporting to the shell's Looking mark).
+    ///
+    /// A session becomes a stream when either a frame after frame 1 stays
+    /// parked waiting for a change past [`STREAM_PARK_GRACE`] (100 ms) or a
+    /// subsequent frame completes within [`STREAM_IDLE_TIMEOUT`] (2 s) of the
+    /// previous frame, and clears immediately on session close/stop or after
+    /// [`STREAM_IDLE_TIMEOUT`] idle with no waiting frame.
     fn session_holds_stream_outline(session: &CaptureSession) -> bool {
         session.session_alive
             && !session.stopped
             && !matches!(session.source, CaptureSourceKind::Closed)
-            && (!session.has_captured_first || session.active_frame.is_some())
+            && session.is_stream
     }
 
     /// Targets that currently have a live, non-stopped capture stream open
@@ -1163,30 +1451,99 @@ impl State {
         targets
     }
 
+    /// Deterministic JSON array of currently active capture streams for the
+    /// shell's control channel (`shares_changed` / `list_shares`).
+    pub(crate) fn active_streams_json(&self) -> String {
+        if self.locked() {
+            return "[]".to_string();
+        }
+        let mut entries: Vec<(String, &'static str, String)> = Vec::new();
+        for session in self.captures.sessions.values() {
+            if !Self::session_holds_stream_outline(session) {
+                continue;
+            }
+            let Some(thread_id) = self.thread_id_for_socket(session.thread_socket) else {
+                continue;
+            };
+            let entry = match session.source {
+                CaptureSourceKind::Window(surface) => (thread_id.to_string(), "window", window_id(surface)),
+                CaptureSourceKind::Output(number) => {
+                    let Some(name) = self.outputs.iter().find(|o| o.number == number).map(|o| o.name.clone()) else {
+                        continue;
+                    };
+                    (thread_id.to_string(), "display", name)
+                }
+                CaptureSourceKind::Closed => continue,
+            };
+            entries.push(entry);
+        }
+        entries.sort();
+        entries.dedup();
+        if entries.is_empty() {
+            return "[]".to_string();
+        }
+        let mut out = String::from("[");
+        for (idx, (thread, kind, target)) in entries.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                r#"{{"thread":{},"kind":{},"target":{}}}"#,
+                quote(thread),
+                quote(kind),
+                quote(target)
+            ));
+        }
+        out.push(']');
+        out
+    }
+
     #[doc(hidden)]
     pub fn has_open_capture_stream(&self) -> bool {
         !self.locked() && self.captures.sessions.values().any(Self::session_holds_stream_outline)
     }
 
+    /// Capture render counters `(dmabuf_draws, shm_draws, gpu_readbacks)` for tests.
+    #[doc(hidden)]
+    pub fn capture_draw_counts(&self) -> (u64, u64, u64) {
+        (
+            self.captures.dmabuf_draws,
+            self.captures.shm_draws,
+            self.captures.gpu_readbacks,
+        )
+    }
+
     fn stop_capture_session(&mut self, session_id: CaptureSessionId) {
         let mut notify_session = None;
         let mut fail_pending = None;
-        let mut cancel_timer = None;
+        let mut cancel_timers = Vec::new();
         let mut redraw_source = None;
         if let Some(s) = self.captures.sessions.get_mut(&session_id) {
             if let Some((frame_object, _)) = s.pending_frame.take() {
                 fail_pending = Some((s.client, frame_object));
             }
-            cancel_timer = s.pace_timer.take();
+            if let Some(t) = s.pace_timer.take() {
+                cancel_timers.push(t);
+            }
+            if let Some(t) = s.stream_park_timer.take() {
+                cancel_timers.push(t);
+            }
+            if let Some(t) = s.stream_idle_timer.take() {
+                cancel_timers.push(t);
+            }
+            let was_stream = s.is_stream;
+            s.is_stream = false;
             if !s.stopped {
                 s.stopped = true;
                 if s.session_alive {
                     notify_session = Some((s.client, s.object));
-                    redraw_source = Some(s.source);
+                    if was_stream {
+                        redraw_source = Some(s.source);
+                    }
                 }
             }
         }
-        if let Some(timer) = cancel_timer {
+        for timer in cancel_timers {
             self.event_loop.cancel_timer(timer);
         }
         if let Some((client_id, frame_object)) = fail_pending
@@ -1378,16 +1735,37 @@ impl State {
                     None => self.stop_capture_session(session_id),
                     Some(size) if last_size != Some(size) => {
                         let mut fail_pending = None;
-                        let mut cancel_timer = None;
+                        let mut cancel_timers = Vec::new();
+                        let mut arm_idle = false;
                         if let Some(session) = self.captures.sessions.get_mut(&session_id) {
                             session.last_size = Some(size);
+                            session.last_captured_buffer = None;
                             if let Some((frame_object, _)) = session.pending_frame.take() {
                                 fail_pending = Some(frame_object);
                             }
-                            cancel_timer = session.pace_timer.take();
+                            if let Some(t) = session.pace_timer.take() {
+                                cancel_timers.push(t);
+                            }
+                            if let Some(t) = session.stream_park_timer.take() {
+                                cancel_timers.push(t);
+                            }
+                            if session.is_stream && session.session_alive && session.stream_idle_timer.is_none() {
+                                arm_idle = true;
+                            }
                         }
-                        if let Some(timer) = cancel_timer {
+                        for timer in cancel_timers {
                             self.event_loop.cancel_timer(timer);
+                        }
+                        if arm_idle {
+                            let timer = self.event_loop.set_timer(
+                                Instant::now() + STREAM_IDLE_TIMEOUT,
+                                TimerKey::CaptureStreamIdle(session_id),
+                            );
+                            if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+                                session.stream_idle_timer = Some(timer);
+                            } else {
+                                self.event_loop.cancel_timer(timer);
+                            }
                         }
                         if session_alive {
                             self.send_session_constraints(client_id, object, size.0 as u32, size.1 as u32);
@@ -1617,19 +1995,28 @@ impl State {
     }
 
     pub(crate) fn forget_capture_session_object(&mut self, session_id: CaptureSessionId) {
-        let mut cancel_timer = None;
+        let mut cancel_timers = Vec::new();
         let mut redraw_source = None;
         if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-            if session.session_alive && !session.stopped {
+            if session.is_stream && session.session_alive && !session.stopped {
                 redraw_source = Some(session.source);
             }
+            session.is_stream = false;
             session.session_alive = false;
+            if let Some(t) = session.stream_park_timer.take() {
+                cancel_timers.push(t);
+            }
+            if let Some(t) = session.stream_idle_timer.take() {
+                cancel_timers.push(t);
+            }
             if session.active_frame.is_none() {
-                cancel_timer = session.pace_timer.take();
+                if let Some(t) = session.pace_timer.take() {
+                    cancel_timers.push(t);
+                }
                 self.captures.sessions.remove(&session_id);
             }
         }
-        if let Some(timer) = cancel_timer {
+        for timer in cancel_timers {
             self.event_loop.cancel_timer(timer);
         }
         if let Some(source) = redraw_source
@@ -1640,30 +2027,45 @@ impl State {
     }
 
     pub(crate) fn forget_capture_frame(&mut self, frame_id: CaptureFrameId) {
-        let mut cancel_timer = None;
-        let mut redraw_source = None;
+        let mut cancel_timers = Vec::new();
+        let mut arm_idle_for = None;
         if let Some(frame) = self.captures.frames.remove(&frame_id)
             && let Some(session) = self.captures.sessions.get_mut(&frame.session_id)
         {
             if session.active_frame == Some(frame_id) {
                 session.active_frame = None;
                 session.pending_frame = None;
-                cancel_timer = session.pace_timer.take();
-                if session.has_captured_first && session.session_alive && !session.stopped {
-                    redraw_source = Some(session.source);
+                if let Some(t) = session.pace_timer.take() {
+                    cancel_timers.push(t);
+                }
+                if let Some(t) = session.stream_park_timer.take() {
+                    cancel_timers.push(t);
+                }
+                if session.is_stream && session.session_alive && !session.stopped && session.stream_idle_timer.is_none()
+                {
+                    arm_idle_for = Some(frame.session_id);
                 }
             }
             if !session.session_alive {
+                if let Some(t) = session.stream_idle_timer.take() {
+                    cancel_timers.push(t);
+                }
                 self.captures.sessions.remove(&frame.session_id);
             }
         }
-        if let Some(timer) = cancel_timer {
+        for timer in cancel_timers {
             self.event_loop.cancel_timer(timer);
         }
-        if let Some(source) = redraw_source
-            && self.capture_source_outline_visible(source)
-        {
-            self.queue_redraw_all();
+        if let Some(session_id) = arm_idle_for {
+            let timer = self.event_loop.set_timer(
+                Instant::now() + STREAM_IDLE_TIMEOUT,
+                TimerKey::CaptureStreamIdle(session_id),
+            );
+            if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+                session.stream_idle_timer = Some(timer);
+            } else {
+                self.event_loop.cancel_timer(timer);
+            }
         }
     }
 
@@ -1673,16 +2075,21 @@ impl State {
             .captures
             .sessions
             .values()
-            .filter(|s| s.client == client_id && s.session_alive && !s.stopped)
+            .filter(|s| s.client == client_id && s.is_stream && s.session_alive && !s.stopped)
             .map(|s| s.source)
             .collect();
-        let timers: Vec<TimerId> = self
-            .captures
-            .sessions
-            .values_mut()
-            .filter(|s| s.client == client_id)
-            .filter_map(|s| s.pace_timer.take())
-            .collect();
+        let mut timers = Vec::new();
+        for s in self.captures.sessions.values_mut().filter(|s| s.client == client_id) {
+            if let Some(t) = s.pace_timer.take() {
+                timers.push(t);
+            }
+            if let Some(t) = s.stream_park_timer.take() {
+                timers.push(t);
+            }
+            if let Some(t) = s.stream_idle_timer.take() {
+                timers.push(t);
+            }
+        }
         for timer in timers {
             self.event_loop.cancel_timer(timer);
         }
