@@ -482,7 +482,12 @@ pub fn set_with(paths: &InputPaths, args: &InputSetArgs, bridge: &dyn FulcrumBri
 
         let live = match bridge.configure_input(&next) {
             Ok(()) => true,
-            Err(FulcrumError::NotConfigured(_)) => false,
+            Err(FulcrumError::NotConfigured(_)) => {
+                if let Some(layout) = &args.layout {
+                    validate_layout(layout)?;
+                }
+                false
+            }
             Err(err) => return Err(err.into_action_error()),
         };
 
@@ -785,6 +790,38 @@ mod tests {
         .unwrap();
         assert_eq!(updated.layout, "custom_layout");
         assert!(updated.live);
+    }
+
+    #[test]
+    fn bridge_disappearing_between_read_and_configure_still_validates_layout_offline() {
+        struct DisappearingBridge;
+        impl FulcrumBridge for DisappearingBridge {
+            fn load_input_config(&self) -> Result<InputSettings, FulcrumError> {
+                Ok(InputSettings::default())
+            }
+            fn configure_input(&self, _: &InputSettings) -> Result<(), FulcrumError> {
+                Err(FulcrumError::NotConfigured("socket vanished".into()))
+            }
+            fn load_power_config(&self) -> Result<PowerSettings, FulcrumError> {
+                Err(FulcrumError::NotConfigured("unused".into()))
+            }
+            fn configure_power(&self, _: &PowerSettings) -> Result<(), FulcrumError> {
+                Err(FulcrumError::NotConfigured("unused".into()))
+            }
+        }
+
+        let fx = Fixture::new("vanishing-bridge");
+        let err = set_with(
+            &fx.paths,
+            &InputSetArgs {
+                layout: Some("definitely-not-a-layout".into()),
+                ..Default::default()
+            },
+            &DisappearingBridge,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert!(!fx.paths.input_path().exists());
     }
 
     #[test]
