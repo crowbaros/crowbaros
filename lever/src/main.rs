@@ -36,7 +36,6 @@ const USAGE: &str = "usage: crowbar-lever \
   --state <dir> \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
-  [--fulcrum-socket <path>] \
   [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] \
   [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-watch <dir>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>]] \
@@ -48,7 +47,6 @@ struct Options {
     shell_uid: u32,
     person_socket: PathBuf,
     person_uid: u32,
-    fulcrum_socket: Option<PathBuf>,
     fulcrum_wayland_socket: Option<PathBuf>,
     cgroup_dir: PathBuf,
     harness: Option<HarnessConfig>,
@@ -65,7 +63,6 @@ fn parse_options(args: &[String]) -> Option<Options> {
     let mut shell_uid = None;
     let mut person_socket = None;
     let mut person_uid = None;
-    let mut fulcrum_socket = None;
     let mut fulcrum_wayland_socket = None;
     let mut cgroup_dir = None;
     let mut harness_program = None;
@@ -92,7 +89,6 @@ fn parse_options(args: &[String]) -> Option<Options> {
             "--shell-uid" if shell_uid.is_none() => shell_uid = Some(value.parse::<u32>().ok()?),
             "--person-socket" if person_socket.is_none() => person_socket = Some(PathBuf::from(value)),
             "--person-uid" if person_uid.is_none() => person_uid = Some(value.parse::<u32>().ok()?),
-            "--fulcrum-socket" if fulcrum_socket.is_none() => fulcrum_socket = Some(PathBuf::from(value)),
             "--fulcrum-wayland-socket" if fulcrum_wayland_socket.is_none() => {
                 fulcrum_wayland_socket = Some(PathBuf::from(value));
             }
@@ -170,7 +166,6 @@ fn parse_options(args: &[String]) -> Option<Options> {
         shell_uid: shell_uid?,
         person_socket: person_socket?,
         person_uid: person_uid?,
-        fulcrum_socket,
         fulcrum_wayland_socket,
         cgroup_dir: cgroup_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_CGROUP_DIR)),
         harness,
@@ -606,7 +601,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         &options.state,
         &options.person_socket,
         &options.surface_socket,
-        options.fulcrum_socket.as_deref(),
+        options.fulcrum_wayland_socket.as_deref(),
     ) {
         Ok(bound) => bound,
         Err(err) => {
@@ -626,7 +621,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         options.harness,
         Box::new(AcpHarnessFactory),
         discoverer,
-        options.fulcrum_socket,
+        options.fulcrum_wayland_socket,
         tool_socket.clone(),
         options.idle_timeout,
         options.stop_timeout,
@@ -634,9 +629,6 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         options.discovery_debounce,
     );
     service.set_cgroups(cgroups);
-    if let Some(wl_socket) = options.fulcrum_wayland_socket {
-        service.set_fulcrum_wayland_socket(wl_socket);
-    }
     if let Some(timeout) = options.discovery_timeout {
         service.set_live_list_timeout(timeout);
     }
@@ -758,23 +750,19 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             });
             i
         });
-        // Watch Fulcrum's persistent Agent sockets for peer hangup (`POLLRDHUP` /
-        // `POLLHUP`) so an otherwise idle Lever wakes immediately if Fulcrum
-        // restarts and reconnects on `on_wake`.
-        if let Some(fd) = service.fulcrum_fd() {
+        // Watch Fulcrum's persistent Wayland manager socket for context/closed
+        // events (`POLLIN`) and peer hangup (`POLLRDHUP` / `POLLHUP`) so an
+        // otherwise idle Lever drains events and wakes immediately if Fulcrum
+        // restarts.
+        let fulcrum_wayland_idx = service.fulcrum_wayland_fd().map(|fd| {
+            let i = pollfds.len();
             pollfds.push(libc::pollfd {
                 fd,
-                events: libc::POLLRDHUP,
+                events: libc::POLLIN | libc::POLLRDHUP,
                 revents: 0,
             });
-        }
-        if let Some(fd) = service.fulcrum_wayland_fd() {
-            pollfds.push(libc::pollfd {
-                fd,
-                events: libc::POLLRDHUP,
-                revents: 0,
-            });
-        }
+            i
+        });
 
         // A peer whose requests wait, and who has made room for their
         // replies, is answered now and not at the next thing that happens.
@@ -848,6 +836,11 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             && pollfds[i].revents & libc::POLLIN != 0
         {
             service.on_actions_changed(log);
+        }
+        if let Some(i) = fulcrum_wayland_idx
+            && pollfds[i].revents & (libc::POLLIN | libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0
+        {
+            service.on_fulcrum_wayland_readable();
         }
         if let Some(i) = capture_worker_idx
             && pollfds[i].revents & libc::POLLIN != 0

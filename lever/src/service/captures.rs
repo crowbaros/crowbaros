@@ -257,9 +257,7 @@ impl Service {
     }
 
     fn fetch_capture_snapshot(&mut self) -> Option<DesktopContext> {
-        self.fulcrum
-            .as_mut()
-            .and_then(|c| c.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT))
+        self.fetch_fulcrum_snapshot()
     }
 
     fn reclassify_if_not_shared(&mut self, target: &CaptureTarget, err: FulcrumError) -> FulcrumError {
