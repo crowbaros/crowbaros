@@ -4,15 +4,30 @@
 use crate::appearance::{self, Appearance, AppearanceGetArgs, AppearancePaths, AppearanceSetArgs};
 use crate::describe::ActionId;
 use crate::error::ActionError;
+use crate::root_helper;
+use crate::snapshots::{self, SnapshotInventory, SnapshotsListArgs};
 use serde_json::Value;
+use std::path::Path;
 
 /// Execute a named OS action from a JSON arguments object and return its typed
-/// JSON answer.
+/// JSON answer using the default root helper socket.
 pub fn run_json(
     thing: &str,
     act: &str,
     args: Value,
     paths: &AppearancePaths,
+) -> Result<(ActionId, Value), ActionError> {
+    run_json_with(thing, act, args, Some(paths), &root_helper::default_socket_path())
+}
+
+/// Execute a named OS action from a JSON arguments object using optional
+/// appearance paths and an explicit root helper socket path.
+pub fn run_json_with(
+    thing: &str,
+    act: &str,
+    args: Value,
+    paths: Option<&AppearancePaths>,
+    root_helper_socket: &Path,
 ) -> Result<(ActionId, Value), ActionError> {
     let Some(id) = ActionId::from_parts(thing, act) else {
         return Err(ActionError::invalid_input(format!(
@@ -28,12 +43,14 @@ pub fn run_json(
     };
     let value = match id {
         ActionId::AppearanceGet => {
+            let paths = paths.ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))?;
             let _: AppearanceGetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance get: {e}")))?;
             let result = appearance::get(paths)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::AppearanceSet => {
+            let paths = paths.ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))?;
             let parsed: AppearanceSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance set: {e}")))?;
             let result = appearance::set_with_motion(paths, &parsed, &appearance::NoAnimations)?;
@@ -52,6 +69,12 @@ pub fn run_json(
                 map.insert("warnings".to_string(), serde_json::json!(warnings));
             }
             value
+        }
+        ActionId::SnapshotsList => {
+            let _: SnapshotsListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for snapshots list: {e}")))?;
+            let result = snapshots::list_at(root_helper_socket)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
     };
     Ok((id, value))
@@ -74,6 +97,27 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 if let Some(warnings) = output.get("warnings").and_then(Value::as_array) {
                     for warning in warnings.iter().filter_map(Value::as_str) {
                         lines.push(format!("warning: {warning}"));
+                    }
+                }
+                lines.join("\n")
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::SnapshotsList => {
+            if let Ok(inv) = serde_json::from_value::<SnapshotInventory>(output.clone()) {
+                let mut lines = Vec::new();
+                if let Some(pending) = &inv.pending {
+                    lines.push(format!("pending: {pending}"));
+                }
+                if inv.snapshots.is_empty() {
+                    lines.push("No system snapshots yet.".to_string());
+                } else {
+                    for snap in &inv.snapshots {
+                        let size = snap
+                            .exclusive_bytes
+                            .map_or_else(|| "size unavailable".to_string(), |n| format!("{n} bytes exclusive"));
+                        lines.push(format!("{}\t{}\t{size}", snap.label, snap.created));
                     }
                 }
                 lines.join("\n")

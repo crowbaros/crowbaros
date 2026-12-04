@@ -28,6 +28,10 @@ impl TempHome {
     }
 
     fn run(&self, args: &[&str], stdin_data: Option<&str>) -> Output {
+        self.run_with_env(args, stdin_data, &[])
+    }
+
+    fn run_with_env(&self, args: &[&str], stdin_data: Option<&str>, extra_env: &[(&str, &str)]) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_crowbar"));
         cmd.args(args)
             .env_clear()
@@ -36,6 +40,9 @@ impl TempHome {
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
         if stdin_data.is_some() {
             cmd.stdin(Stdio::piped());
         } else {
@@ -229,4 +236,148 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     let stderr_text = String::from_utf8(human_err.stderr).unwrap();
     assert!(stderr_text.contains("corrupt-state"), "{stderr_text}");
     assert!(Path::new(&home.appearance_json()).is_file());
+}
+
+#[test]
+fn snapshots_list_calls_root_helper_forwards_thread_id_and_maps_errors() {
+    use crowbar_ipc::frames::{self, FramedStream};
+    use crowbar_ipc::root_helper::{
+        ENV_SOCKET_PATH, MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct, RootReply, RootRequest,
+    };
+    use serde_json::json;
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
+
+    let home = TempHome::new("snapshots");
+    let sock_path = PathBuf::from("/tmp").join(format!(
+        "cb-cli-snap-{}-{}.sock",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_file(&sock_path);
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    // Serve three requests: person (human), thread (json + stdin), empty thread id (treated as unset).
+    let server = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let (stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+            let hello = framed.read_frame_bytes_before(deadline).unwrap();
+            assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+            framed
+                .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+                .unwrap();
+            let req: RootRequest = framed.read_frame_before(deadline).unwrap();
+            seen.push(req);
+            framed
+                .write_frame_before(
+                    &RootReply::Ok {
+                        result: json!({
+                            "snapshots": [
+                                {
+                                    "label": "before-upgrade",
+                                    "created": "2026-12-04 10:00:00 +0000",
+                                    "exclusive_bytes": 2048
+                                }
+                            ],
+                            "pending": null
+                        }),
+                    },
+                    deadline,
+                )
+                .unwrap();
+        }
+        seen
+    });
+
+    let sock_str = sock_path.to_str().unwrap();
+
+    // 1. Human output as the person (no CROWBAR_THREAD_ID).
+    let human = home.run_with_env(&["snapshots", "list"], None, &[(ENV_SOCKET_PATH, sock_str)]);
+    assert!(
+        human.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("before-upgrade"), "{text}");
+    assert!(text.contains("2048 bytes exclusive"), "{text}");
+
+    // 2. JSON output via --input - with CROWBAR_THREAD_ID set (as Lever runs it).
+    let thread_json = home.run_with_env(
+        &["snapshots", "list", "--json", "--input", "-"],
+        Some("{}"),
+        &[(ENV_SOCKET_PATH, sock_str), ("CROWBAR_THREAD_ID", "t-0123456789ab")],
+    );
+    assert!(
+        thread_json.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&thread_json.stderr)
+    );
+    let val: Value = serde_json::from_slice(&thread_json.stdout).unwrap();
+    assert_eq!(val["pending"], Value::Null);
+    assert_eq!(val["snapshots"][0]["label"], "before-upgrade");
+
+    // 3. Empty CROWBAR_THREAD_ID is treated as unset (None).
+    let empty_tid = home.run_with_env(
+        &["snapshots", "list", "--json"],
+        None,
+        &[(ENV_SOCKET_PATH, sock_str), ("CROWBAR_THREAD_ID", "")],
+    );
+    assert!(empty_tid.status.success());
+
+    let seen = server.join().unwrap();
+    assert_eq!(
+        seen,
+        vec![
+            RootRequest::Act {
+                act: RootAct::Action {
+                    thing: "snapshots".into(),
+                    act: "list".into(),
+                    args: json!({}),
+                },
+                thread_id: None,
+            },
+            RootRequest::Act {
+                act: RootAct::Action {
+                    thing: "snapshots".into(),
+                    act: "list".into(),
+                    args: json!({}),
+                },
+                thread_id: Some("t-0123456789ab".into()),
+            },
+            RootRequest::Act {
+                act: RootAct::Action {
+                    thing: "snapshots".into(),
+                    act: "list".into(),
+                    args: json!({}),
+                },
+                thread_id: None,
+            },
+        ]
+    );
+
+    let _ = fs::remove_file(&sock_path);
+
+    // 4. Missing root helper socket exits 4 (unavailable).
+    let missing = home.run_with_env(&["snapshots", "list", "--json"], None, &[(ENV_SOCKET_PATH, sock_str)]);
+    assert_eq!(
+        missing.status.code(),
+        Some(i32::from(ErrorKind::Unavailable.exit_code()))
+    );
+    let err_json: Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(err_json["error"]["kind"], "unavailable");
+
+    // 5. Unexpected argument exits 2 (invalid-input).
+    let extra = home.run_with_env(
+        &["snapshots", "list", "extra", "--json"],
+        None,
+        &[(ENV_SOCKET_PATH, sock_str)],
+    );
+    assert_eq!(
+        extra.status.code(),
+        Some(i32::from(ErrorKind::InvalidInput.exit_code()))
+    );
 }
