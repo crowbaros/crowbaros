@@ -1,0 +1,1719 @@
+[19:29:57] Void guest check at 16bae28fee9263c280cb4d7a11c0b13da298fd0a on a disposable copy of the cached Base lab image.
+[19:30:21] guest$ xbps-query -p pkgver grim
+[19:30:21]     grim-1.5.0_1
+[19:30:21]
+[19:30:21] == the binaries in the guest are the ones that were built
+[19:30:21] guest$ sha256sum /usr/local/bin/crowbar-compositor /usr/local/bin/crowbar-probe
+[19:30:21]     ac8b6202117798084275444df51423409d3b998fc1f11a87089ce482462f4ceb  /usr/local/bin/crowbar-compositor
+[19:30:21]     e973d8f60a580c7cbacd1c6fd0a66c300ec39580fc103a0c5d04a50170314f6c  /usr/local/bin/crowbar-probe
+[19:30:21] PASS: the guest runs the binaries built above
+[19:30:21]
+[19:30:21] == the guest: Void Linux, UEFI, runit, seatd, no systemd
+[19:30:21] guest$ uname -sr; cat /etc/os-release | head -2
+[19:30:21]     Linux 6.18.65_1
+[19:30:21]     NAME="Void"
+[19:30:21]     ID="void"
+[19:30:21] guest$ ps -o pid,user,args -p 1
+[19:30:21]       PID USER     COMMAND
+[19:30:21]         1 root     runit
+[19:30:21] guest$ ls /run/systemd 2>&1; pgrep -l 'systemd|elogind' || echo 'no systemd or elogind process'
+[19:30:21]     ls: cannot access '/run/systemd': No such file or directory
+[19:30:21]     no systemd or elogind process
+[19:30:21] PASS: no systemd and no elogind in the guest
+[19:30:21] guest$ sv status seatd
+[19:30:22]     run: seatd: (pid 601) 17s; run: log: (pid 599) 17s
+[19:30:22] PASS: seatd runs under runit
+[19:30:22]
+[19:30:22] == what the binary links, and the Void package each library comes from
+[19:30:22] guest$ ldd /usr/local/bin/crowbar-compositor
+[19:30:22]     	linux-vdso.so.1 (0x00007f7183a6c000)
+[19:30:22]     	libinput.so.10 => /usr/lib/libinput.so.10 (0x00007f7183800000)
+[19:30:22]     	libxkbcommon.so.0 => /usr/lib/libxkbcommon.so.0 (0x00007f7183799000)
+[19:30:22]     	libgcc_s.so.1 => /usr/lib/libgcc_s.so.1 (0x00007f718376c000)
+[19:30:22]     	libm.so.6 => /usr/lib/libm.so.6 (0x00007f718367e000)
+[19:30:22]     	libc.so.6 => /usr/lib/libc.so.6 (0x00007f7183494000)
+[19:30:22]     	/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2 (0x00007f7183a6e000)
+[19:30:22]     	libmtdev.so.1 => /usr/lib/libmtdev.so.1 (0x00007f718348d000)
+[19:30:22]     	libudev.so.1 => /usr/lib/libudev.so.1 (0x00007f7183463000)
+[19:30:22]     	libevdev.so.2 => /usr/lib/libevdev.so.2 (0x00007f7183445000)
+[19:30:22]     	libwacom.so.9 => /usr/lib/libwacom.so.9 (0x00007f7183434000)
+[19:30:22]     	liblua5.4.so.5.4 => /usr/lib/liblua5.4.so.5.4 (0x00007f71833ed000)
+[19:30:22]     	libgudev-1.0.so.0 => /usr/lib/libgudev-1.0.so.0 (0x00007f71833e0000)
+[19:30:22]     	libgobject-2.0.so.0 => /usr/lib/libgobject-2.0.so.0 (0x00007f718337a000)
+[19:30:22]     	libglib-2.0.so.0 => /usr/lib/libglib-2.0.so.0 (0x00007f7183224000)
+[19:30:22]     	libffi.so.7 => /usr/lib/libffi.so.7 (0x00007f7183218000)
+[19:30:22]     	libpcre2-8.so.0 => /usr/lib/libpcre2-8.so.0 (0x00007f7183167000)
+[19:30:22] guest$ for lib in $(ldd /usr/local/bin/crowbar-compositor | awk '$3 ~ /^\// {print $3}'); do xbps-query -o "$(readlink -f $lib)" | cut -d: -f1; done | sort -u
+[19:30:23]     eudev-libudev-3.2.14_2
+[19:30:23]     glib-2.88.3_1
+[19:30:23]     glibc-2.41_1
+[19:30:23]     libevdev-1.14.0_1
+[19:30:23]     libffi-3.3_2
+[19:30:23]     libgcc-14.2.1+20250405_4
+[19:30:23]     libgudev-238_1
+[19:30:23]     libinput-1.31.3_2
+[19:30:23]     libpcre2-10.49_1
+[19:30:23]     libwacom-2.20.0_1
+[19:30:23]     libxkbcommon-1.13.2_1
+[19:30:23]     lua54-5.4.9_1
+[19:30:23]     mtdev-1.1.7_1
+[19:30:23] PASS: the binary's libraries all resolve
+[19:30:23]
+[19:30:23] == stop Base's boot-time desktop services and start Fulcrum on virtual terminal 2
+[19:30:23] guest$ sv down crowbar-shell crowbar-compositor crowbar-launcher crowbar-unlock crowbar-ctrl-alt-del
+[19:30:23] guest$ pids=$(pidof crowbar-compositor crowbaros-shell 2>/dev/null || true); [ -n "$pids" ] && kill $pids || true; pkill -f '/usr/local/bin/crowbar-(shell-connect|launcher|unlock|ctrl-alt-del)' || true
+[19:30:24] guest$ rm -rf /run/crowbar-trusted /run/crowbar-apps /run/crowbar-launch /run/crowbar-displays /run/crowbar-unlock /run/crowbar-ctrl-alt-del /run/user/1000 /run/user/1001 /run/user/1003
+[19:30:24] guest$ install -d -o crowbar-compositor -g crowbar-compositor -m 700 /run/user/1000; install -d -m 755 /run/crowbar; install -d -o crowbar-compositor -g crowbar-shell -m 2750 /run/crowbar/compositor-shell; install -d -o crowbar-compositor -g crowbar -m 2750 /run/crowbar-apps; install -d -o crowbar-compositor -g crowbar -m 2750 /run/crowbar/compositor-agent; install -d -o crowbar-compositor -g crowbar -m 2750 /run/crowbar/compositor-agent/threads
+[19:30:24] guest$ openvt -c 2 -s -f -- chpst -u crowbar-compositor:crowbar-compositor:_seatd env HOME=/home/crowbar-compositor XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=seatd FULCRUM_LOG=debug sh -c 'echo /proc/$$/fd/* >/tmp/started-with; exec crowbar-compositor --backend tty --shell-socket /run/crowbar/compositor-shell/wayland --shell-uid 1001 --shell-control-socket /run/crowbar/compositor-shell/control --apps-socket /run/crowbar-apps/wayland-0 --apps-uid 1003 --agent-wayland-socket /run/crowbar/compositor-agent/wayland >/tmp/compositor.log 2>&1'
+[19:30:24] PASS: the compositor starts on a TTY
+[19:30:24] PASS: the seat comes from seatd
+[19:30:24] PASS: the display is a DRM device
+[19:30:24] PASS: the first output is up
+[19:30:24] guest$ cat /sys/class/tty/tty0/active; ls -l /run/seatd.sock; ps -o uid=,tty=,args= -C crowbar-compositor; id -u crowbar-compositor; getent group _seatd
+[19:30:24]     tty2
+[19:30:24]     srwxrwx--- 1 root _seatd 0 Dec  4 19:30 /run/seatd.sock
+[19:30:24]      1000 tty2     crowbar-compositor --backend tty --shell-socket /run/crowbar/compositor-shell/wayland --shell-uid 1001 --shell-control-socket /run/crowbar/compositor-shell/control --apps-socket /run/crowbar-apps/wayland-0 --apps-uid 1003 --agent-wayland-socket /run/crowbar/compositor-agent/wayland
+[19:30:24]     1000
+[19:30:24]     _seatd:x:996:crowbar-compositor
+[19:30:24] PASS: the compositor runs as its own user, the only member of _seatd
+[19:30:24] guest$ pidof crowbar-compositor
+[19:30:25]     1063
+[19:30:25] guest$ pgrep -P 1063 || echo 'no child process'
+[19:30:25]     no child process
+[19:30:25] PASS: the compositor started no process
+[19:30:25] guest$ cd /proc/1063 && for fd in fd/*; do flags=$(awk '/^flags:/ {print $2}' fdinfo/${fd#fd/}); [ $(( 0$flags & 02000000 )) -ne 0 ] || echo INHERITABLE ${fd#fd/} $(readlink $fd); done; echo looked at $(ls fd | wc -l) descriptors
+[19:30:25]     INHERITABLE 0 /dev/tty2
+[19:30:25]     INHERITABLE 1 /tmp/compositor.log
+[19:30:25]     INHERITABLE 2 /tmp/compositor.log
+[19:30:25]     INHERITABLE 4 /dev/tty2
+[19:30:25]     looked at 30 descriptors
+[19:30:25] guest$ cat /tmp/started-with
+[19:30:25]     /proc/1063/fd/0 /proc/1063/fd/1 /proc/1063/fd/2 /proc/1063/fd/3 /proc/1063/fd/4
+[19:30:25] PASS: every descriptor the compositor opened on the TTY is close-on-exec
+[19:30:25]
+[19:30:25] == routes around the compositor that ADR 0014 names: input devices and tracing
+[19:30:25] guest$ modprobe uinput 2>&1; ls -l /dev/uinput /dev/input/ 2>&1
+[19:30:25]     crw------- 1 root root 10, 223 Dec  4 19:30 /dev/uinput
+[19:30:25]
+[19:30:25]     /dev/input/:
+[19:30:25]     total 0
+[19:30:25]     drwxr-xr-x 2 root root     200 Dec  4 19:30 by-path
+[19:30:25]     crw-rw---- 1 root input 13, 64 Dec  4 19:30 event0
+[19:30:25]     crw-rw---- 1 root input 13, 65 Dec  4 19:30 event1
+[19:30:25]     crw-rw---- 1 root input 13, 66 Dec  4 19:30 event2
+[19:30:25]     crw-rw---- 1 root input 13, 67 Dec  4 19:30 event3
+[19:30:25]     crw-rw---- 1 root input 13, 68 Dec  4 19:30 event4
+[19:30:25]     crw-rw---- 1 root input 13, 69 Dec  4 19:30 event5
+[19:30:25]     crw-rw---- 1 root input 13, 70 Dec  4 19:30 event6
+[19:30:25]     crw-rw---- 1 root input 13, 63 Dec  4 19:30 mice
+[19:30:25]     crw-rw---- 1 root input 13, 32 Dec  4 19:30 mouse0
+[19:30:25]     crw-rw---- 1 root input 13, 33 Dec  4 19:30 mouse1
+[19:30:25]     crw-rw---- 1 root input 13, 34 Dec  4 19:30 mouse2
+[19:30:25] guest$ id crowbar
+[19:30:25]     uid=1003(crowbar) gid=1003(crowbar) groups=1003(crowbar),4(wheel),12(audio),998(socklog),994(bluetooth),992(netdev)
+[19:30:25] PASS: the person's account is in neither _seatd nor input
+[19:30:25] guest$ sh -c 'test -c /dev/uinput && exec 3<>/dev/uinput && echo OPENED' 2>&1
+[19:30:25]     OPENED
+[19:30:25] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar sh -c 'test -c /dev/uinput && exec 3<>/dev/uinput && echo OPENED' 2>&1
+[19:30:25]     sh: 1: cannot create /dev/uinput: Permission denied
+[19:30:25] PASS: root can open /dev/uinput and the person's account is refused
+[19:30:25] guest$ sh -c 'for d in /dev/input/event*; do out=$( (exec 3<$d) 2>&1 ) && echo OPENED $d || echo FAILED $d: $out; done'
+[19:30:26]     OPENED /dev/input/event0
+[19:30:26]     OPENED /dev/input/event1
+[19:30:26]     OPENED /dev/input/event2
+[19:30:26]     OPENED /dev/input/event3
+[19:30:26]     OPENED /dev/input/event4
+[19:30:26]     OPENED /dev/input/event5
+[19:30:26]     OPENED /dev/input/event6
+[19:30:26] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar sh -c 'for d in /dev/input/event*; do out=$( (exec 3<$d) 2>&1 ) && echo OPENED $d || echo FAILED $d: $out; done'
+[19:30:26]     FAILED /dev/input/event0: sh: 1: cannot open /dev/input/event0: Permission denied
+[19:30:26]     FAILED /dev/input/event1: sh: 1: cannot open /dev/input/event1: Permission denied
+[19:30:26]     FAILED /dev/input/event2: sh: 1: cannot open /dev/input/event2: Permission denied
+[19:30:26]     FAILED /dev/input/event3: sh: 1: cannot open /dev/input/event3: Permission denied
+[19:30:26]     FAILED /dev/input/event4: sh: 1: cannot open /dev/input/event4: Permission denied
+[19:30:26]     FAILED /dev/input/event5: sh: 1: cannot open /dev/input/event5: Permission denied
+[19:30:26]     FAILED /dev/input/event6: sh: 1: cannot open /dev/input/event6: Permission denied
+[19:30:26] PASS: root can read every input device and the person's account is refused each one
+[19:30:26] guest$ cat /proc/sys/kernel/yama/ptrace_scope 2>&1 || echo 'no Yama ptrace_scope'
+[19:30:26]     1
+[19:30:26]
+[19:30:26] == the compositor's sockets: only the apps' and Lever manager sockets answer the person's account
+[19:30:26] guest$ find / -xdev -type s 2>/dev/null; find /run /tmp /dev -type s 2>/dev/null
+[19:30:26]     /home/crowbar/.local/state/crowbaros/lever/tools.sock
+[19:30:26]     /run/crowbar-apps/wayland-0
+[19:30:26]     /run/crowbar/compositor-agent/wayland
+[19:30:26]     /run/crowbar/compositor-shell/control
+[19:30:26]     /run/crowbar/compositor-shell/wayland
+[19:30:26]     /run/crowbar-lever/surface
+[19:30:26]     /run/seatd.sock
+[19:30:26]     /run/dbus/system_bus_socket
+[19:30:26]     /run/dhcpcd/sock
+[19:30:26]     /run/udev/control
+[19:30:26]     /dev/log
+[19:30:26] guest$ ls -A /run/user/1000
+[19:30:26] PASS: the compositor made its four sockets and no other
+[19:30:26] guest$ for s in /dev/log /home/crowbar/.local/state/crowbaros/lever/tools.sock /run/crowbar-apps/wayland-0 /run/crowbar-lever/surface /run/crowbar/compositor-agent/wayland /run/crowbar/compositor-shell/control /run/crowbar/compositor-shell/wayland /run/dbus/system_bus_socket /run/dhcpcd/sock /run/seatd.sock /run/udev/control; do chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=$s timeout 3 crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED $s; done; echo asked
+[19:30:26]     ANSWERED /run/crowbar-apps/wayland-0
+[19:30:26]     ANSWERED /run/crowbar/compositor-agent/wayland
+[19:30:26]     asked
+[19:30:26] PASS: of the 11 sockets on the machine, only the apps' and Lever manager sockets answer the person's account
+[19:30:26] guest$ chmod o+rx /run/crowbar/compositor-shell; chmod o+rw /run/crowbar/compositor-shell/wayland /run/crowbar/compositor-shell/control
+[19:30:27] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar/compositor-shell/wayland timeout 3 crowbar-probe globals 2>&1 && echo ANSWERED; echo asked
+[19:30:27]     crowbar-probe: Connection reset by peer (os error 104)
+[19:30:27]     asked
+[19:30:27] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op":"snapshot"}' 5 0 2>&1
+[19:30:27] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op":"set_theme","focused":"#112233","unfocused":"#445566","background":"#778899"}' 5 0 2>&1
+[19:30:27] guest$ chmod 2750 /run/crowbar/compositor-shell; chmod 660 /run/crowbar/compositor-shell/wayland /run/crowbar/compositor-shell/control
+[19:30:27] PASS: given the shell's socket on purpose, an app is refused on its user ID
+[19:30:27] PASS: given the shell's control channel on purpose, an app is refused on its user ID
+[19:30:27] PASS: an ordinary app cannot set the compositor theme
+[19:30:27] PASS: the compositor logs both refusals - it logged 3
+[19:30:27] guest$ chmod o+rx /run/crowbar-apps; chmod o+rw /run/crowbar-apps/wayland-0
+[19:30:27] guest$ for as in '' 'chpst -u crowbar-shell:crowbar-shell'; do $as env WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 timeout 3 crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED "$as"; done; echo asked
+[19:30:28]     asked
+[19:30:28] guest$ chmod 2750 /run/crowbar-apps; chmod 660 /run/crowbar-apps/wayland-0
+[19:30:28] PASS: a peer that is not the person, root or the shell, is refused at the apps' socket - the compositor logged 2
+[19:30:28] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar/compositor-agent/wayland wayland-info | grep ^interface
+[19:30:28]     interface: 'crowbar_agent_manager_v1',                   version:  1, name: 18
+[19:30:28]     interface: 'crowbar_agent_context_v1',                   version:  1, name: 19
+[19:30:28] PASS: Lever's manager connection is offered exactly the policy's list
+[19:30:28] guest$ chmod o+rx /run/crowbar/compositor-agent; chmod o+rw /run/crowbar/compositor-agent/wayland
+[19:30:28] guest$ for as in '' 'chpst -u crowbar-shell:crowbar-shell'; do $as env WAYLAND_DISPLAY=/run/crowbar/compositor-agent/wayland timeout 3 crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED "$as"; done; echo asked
+[19:30:28]     asked
+[19:30:28] guest$ chmod 2750 /run/crowbar/compositor-agent; chmod 660 /run/crowbar/compositor-agent/wayland
+[19:30:28] PASS: a peer that is not the person, root or the shell, is refused at Fulcrum's Agent Wayland socket - the compositor logged 2
+[19:30:28]
+[19:30:28] == what the shell is offered, and its control channel (wayland-info inside the guest)
+[19:30:28] guest$ chpst -u crowbar-shell:crowbar-shell env HOME=/home/crowbar-shell WAYLAND_DISPLAY=/run/crowbar/compositor-shell/wayland wayland-info | grep -E "^interface|name:"
+[19:30:29]     interface: 'wl_compositor',                              version:  6, name:  1
+[19:30:29]     interface: 'wl_subcompositor',                           version:  1, name:  2
+[19:30:29]     interface: 'zxdg_output_manager_v1',                     version:  2, name:  3
+[19:30:29]     		name: 'Virtual-1'
+[19:30:29]     interface: 'zwlr_screencopy_manager_v1',                 version:  1, name:  4
+[19:30:29]     interface: 'wl_shm',                                     version:  2, name:  5
+[19:30:29]     interface: 'xdg_wm_base',                                version:  6, name:  6
+[19:30:29]     interface: 'zwlr_layer_shell_v1',                        version:  4, name:  7
+[19:30:29]     interface: 'wl_seat',                                    version:  7, name:  8
+[19:30:29]     	name: seat0
+[19:30:29]     interface: 'wl_data_device_manager',                     version:  3, name:  9
+[19:30:29]     interface: 'wp_presentation',                            version:  2, name: 10
+[19:30:29]     interface: 'wp_fractional_scale_manager_v1',             version:  1, name: 11
+[19:30:29]     interface: 'wp_viewporter',                              version:  1, name: 12
+[19:30:29]     interface: 'zwp_primary_selection_device_manager_v1',    version:  1, name: 13
+[19:30:29]     interface: 'zwp_idle_inhibit_manager_v1',                version:  1, name: 14
+[19:30:29]     interface: 'wp_cursor_shape_manager_v1',                 version:  2, name: 15
+[19:30:29]     interface: 'zxdg_exporter_v2',                           version:  1, name: 16
+[19:30:29]     interface: 'zxdg_importer_v2',                           version:  1, name: 17
+[19:30:29]     interface: 'wl_output',                                  version:  4, name: 25
+[19:30:29]     	name: Virtual-1
+[19:30:29]     interface: 'zwp_linux_dmabuf_v1',                        version:  4, name: 26
+[19:30:29]     interface: 'wp_linux_drm_syncobj_manager_v1',            version:  1, name: 27
+[19:30:29] PASS: the shell is offered exactly the policy's list
+[19:30:29] PASS: none of the shell's refused globals is offered to it
+[19:30:29] guest$ chpst -u crowbar-shell:crowbar-shell env HOME=/home/crowbar-shell WAYLAND_DISPLAY=/run/crowbar/compositor-shell/wayland crowbar-probe guess wp_security_context_manager_v1 ext_foreign_toplevel_list_v1 ext_image_copy_capture_manager_v1 ext_output_image_capture_source_manager_v1 ext_foreign_toplevel_image_capture_source_manager_v1 crowbar_agent_manager_v1 crowbar_agent_context_v1 crowbar_agent_ops_v1 2>&1; echo exit $?
+[19:30:29]     wp_security_context_manager_v1: refused at every number it could guess
+[19:30:29]     ext_foreign_toplevel_list_v1: refused at every number it could guess
+[19:30:29]     ext_image_copy_capture_manager_v1: refused at every number it could guess
+[19:30:29]     ext_output_image_capture_source_manager_v1: refused at every number it could guess
+[19:30:29]     ext_foreign_toplevel_image_capture_source_manager_v1: refused at every number it could guess
+[19:30:29]     crowbar_agent_manager_v1: refused at every number it could guess
+[19:30:29]     crowbar_agent_context_v1: refused at every number it could guess
+[19:30:29]     crowbar_agent_ops_v1: refused at every number it could guess
+[19:30:29]     exit 0
+[19:30:29] PASS: each of the 8 shell-refused globals is refused at every global number it could guess
+[19:30:29] guest$ chpst -u crowbar-shell:crowbar-shell env HOME=/home/crowbar-shell WAYLAND_DISPLAY=/run/crowbar/compositor-shell/wayland crowbar-probe layer 2>&1 || true
+[19:30:29]     layer surface created, size (1280, 60)
+[19:30:29] PASS: the shell can create a layer surface
+[19:30:29] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op":"snapshot"}' 5 0 2>&1
+[19:30:29]     {"reply":"snapshot","workspace":1,"active":null,"locked":false,"windows":[]}
+[19:30:29] PASS: the shell's user ID is served on the control channel
+[19:30:29]
+[19:30:29] == what an app at the apps' socket is offered, as the person's account
+[19:30:29] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 wayland-info | grep ^interface
+[19:30:29]     interface: 'wl_compositor',                              version:  6, name:  1
+[19:30:29]     interface: 'wl_subcompositor',                           version:  1, name:  2
+[19:30:29]     interface: 'zxdg_output_manager_v1',                     version:  2, name:  3
+[19:30:29]     interface: 'zwlr_screencopy_manager_v1',                 version:  1, name:  4
+[19:30:29]     interface: 'wl_shm',                                     version:  2, name:  5
+[19:30:29]     interface: 'xdg_wm_base',                                version:  6, name:  6
+[19:30:29]     interface: 'wl_seat',                                    version:  7, name:  8
+[19:30:29]     interface: 'wl_data_device_manager',                     version:  3, name:  9
+[19:30:29]     interface: 'wp_presentation',                            version:  2, name: 10
+[19:30:29]     interface: 'wp_fractional_scale_manager_v1',             version:  1, name: 11
+[19:30:29]     interface: 'wp_viewporter',                              version:  1, name: 12
+[19:30:29]     interface: 'zwp_primary_selection_device_manager_v1',    version:  1, name: 13
+[19:30:29]     interface: 'zwp_idle_inhibit_manager_v1',                version:  1, name: 14
+[19:30:29]     interface: 'wp_cursor_shape_manager_v1',                 version:  2, name: 15
+[19:30:29]     interface: 'zxdg_exporter_v2',                           version:  1, name: 16
+[19:30:29]     interface: 'zxdg_importer_v2',                           version:  1, name: 17
+[19:30:29]     interface: 'wl_output',                                  version:  4, name: 25
+[19:30:29]     interface: 'zwp_linux_dmabuf_v1',                        version:  4, name: 26
+[19:30:29]     interface: 'wp_linux_drm_syncobj_manager_v1',            version:  1, name: 27
+[19:30:29] PASS: an app is offered exactly the policy's list
+[19:30:29] PASS: an app is offered all the shell is offered but layer shell
+[19:30:29]
+[19:30:29] == an app asks for layer shell, session lock, security contexts, thread capture, and agent manager, which it is refused
+[19:30:29] PASS: none of them is offered to it
+[19:30:29] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 crowbar-probe guess zwlr_layer_shell_v1 ext_session_lock_manager_v1 wp_security_context_manager_v1 ext_foreign_toplevel_list_v1 ext_image_copy_capture_manager_v1 ext_output_image_capture_source_manager_v1 ext_foreign_toplevel_image_capture_source_manager_v1 crowbar_agent_manager_v1 crowbar_agent_context_v1 crowbar_agent_ops_v1 2>&1; echo exit $?
+[19:30:29]     zwlr_layer_shell_v1: refused at every number it could guess
+[19:30:29]     ext_session_lock_manager_v1: refused at every number it could guess
+[19:30:29]     wp_security_context_manager_v1: refused at every number it could guess
+[19:30:29]     ext_foreign_toplevel_list_v1: refused at every number it could guess
+[19:30:29]     ext_image_copy_capture_manager_v1: refused at every number it could guess
+[19:30:29]     ext_output_image_capture_source_manager_v1: refused at every number it could guess
+[19:30:29]     ext_foreign_toplevel_image_capture_source_manager_v1: refused at every number it could guess
+[19:30:29]     crowbar_agent_manager_v1: refused at every number it could guess
+[19:30:29]     crowbar_agent_context_v1: refused at every number it could guess
+[19:30:29]     crowbar_agent_ops_v1: refused at every number it could guess
+[19:30:29]     exit 0
+[19:30:29] PASS: each of the 10 is refused at every global number it could guess
+[19:30:29] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 crowbar-probe layer 2>&1 || true
+[19:30:29]     crowbar-probe: zwlr_layer_shell_v1 is not offered to this client
+[19:30:29] PASS: an app cannot create a layer surface
+[19:30:29]
+[19:30:29] == keys from the virtual keyboard, through the kernel and libinput
+[19:30:29] guest$ (chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 crowbar-probe keylog first >/tmp/keylog-1.out 2>&1 &); true
+[19:30:30] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 timeout 10 grim -o Virtual-1 -
+[19:30:30] PASS: grim captures the visible probe window through the apps socket - 1280x960, pixel (100,100) #1e6f8c
+[19:30:30] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 timeout 10 grim -g '32,32 160x120' -
+[19:30:30] PASS: grim captures the selected region at its output coordinates - 160x120 at (32,32), compared every RGB pixel
+[19:30:30] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "lock"}' 5 1
+[19:30:30]     {"reply":"ok"}
+[19:30:30] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "snapshot"}' 5 1
+[19:30:30]     {"reply":"snapshot","workspace":1,"active":null,"locked":true,"windows":[{"id":"0x4","app_id":"org.crowbaros.Probe","title":"first","workspace":1,"attention":false,"fullscreen":false,"output":"Virtual-1"}]}
+[19:30:30] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 timeout 10 grim -o Virtual-1 -
+[19:30:30] PASS: grim refuses -o Virtual-1 on the locked desktop - exit 1, 0 bytes, failed to copy output Virtual-1
+[19:30:30] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 timeout 10 grim -g '32,32 160x120' -
+[19:30:30] PASS: grim refuses -g '32,32 160x120' on the locked desktop - exit 1, 0 bytes, failed to copy output Virtual-1
+[19:30:30] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "unlock"}' 5 1
+[19:30:31]     {"reply":"ok"}
+[19:30:31] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "snapshot"}' 5 1
+[19:30:31]     {"reply":"snapshot","workspace":1,"active":"0x4","locked":false,"windows":[{"id":"0x4","app_id":"org.crowbaros.Probe","title":"first","workspace":1,"attention":false,"fullscreen":false,"output":"Virtual-1"}]}
+[19:30:32] guest$ cat /tmp/keylog-1.out
+[19:30:32]        0.002 window mapped
+[19:30:32]        0.686 enter held=[]
+[19:30:32]        0.686 leave
+[19:30:32]        1.185 enter held=[]
+[19:30:32]        1.349 key 30 pressed
+[19:30:32]        1.499 key 30 released
+[19:30:32] PASS: a new window takes the keyboard, and a plain key reaches it
+[19:30:34] guest$ cat /tmp/keylog-1.out
+[19:30:34]        0.002 window mapped
+[19:30:34]        0.686 enter held=[]
+[19:30:34]        0.686 leave
+[19:30:34]        1.185 enter held=[]
+[19:30:34]        1.349 key 30 pressed
+[19:30:34]        1.499 key 30 released
+[19:30:34]        3.365 key 48 pressed
+[19:30:34]        3.515 key 48 released
+[19:30:34] PASS: a click on the window keeps the keyboard there, and a plain key reaches it
+[19:30:34]
+[19:30:34] == to the console and back, while a second keyboard is unplugged
+[19:30:34] guest$ rm -f /tmp/unplug; cat >/tmp/second-keyboard.py <<'EOF'
+import fcntl, os, struct, time
+fd = os.open('/dev/uinput', os.O_WRONLY)
+fcntl.ioctl(fd, 0x40045564, 1)  # UI_SET_EVBIT EV_KEY
+fcntl.ioctl(fd, 0x40045565, 30)  # UI_SET_KEYBIT KEY_A
+fcntl.ioctl(fd, 0x405c5503, struct.pack('HHHH80sI', 3, 1, 1, 1, b'crowbar-second-keyboard', 0))
+fcntl.ioctl(fd, 0x5501)  # UI_DEV_CREATE
+while not os.path.exists('/tmp/unplug'):
+    time.sleep(0.1)
+fcntl.ioctl(fd, 0x5502)  # UI_DEV_DESTROY
+EOF
+(python3 /tmp/second-keyboard.py >/tmp/second-keyboard.out 2>&1 &); true
+[19:30:34] PASS: the compositor takes the second keyboard
+[19:30:34] guest$ chvt 1
+[19:30:35] PASS: the session pauses for the console
+[19:30:35] guest$ touch /tmp/unplug; for i in $(seq 50); do grep -q crowbar-second-keyboard /proc/bus/input/devices || break; sleep 0.1; done
+[19:30:35] guest$ cat /proc/bus/input/devices
+[19:30:35]     I: Bus=0011 Vendor=0001 Product=0001 Version=ab41
+[19:30:35]     N: Name="AT Translated Set 2 keyboard"
+[19:30:35]     P: Phys=isa0060/serio0/input0
+[19:30:35]     S: Sysfs=/devices/platform/i8042/serio0/input/input0
+[19:30:35]     U: Uniq=
+[19:30:35]     H: Handlers=sysrq kbd leds event0
+[19:30:35]     B: PROP=0
+[19:30:35]     B: EV=120013
+[19:30:35]     B: KEY=402000007 ff803078f800d001 feffffdfffcfffff fffffffffffffffe
+[19:30:35]     B: MSC=10
+[19:30:35]     B: LED=7
+[19:30:35]
+[19:30:35]     I: Bus=0019 Vendor=0000 Product=0001 Version=0000
+[19:30:35]     N: Name="Power Button"
+[19:30:35]     P: Phys=LNXPWRBN/button/input0
+[19:30:35]     S: Sysfs=/devices/platform/LNXPWRBN:00/input/input2
+[19:30:35]     U: Uniq=
+[19:30:35]     H: Handlers=kbd event1
+[19:30:35]     B: PROP=0
+[19:30:35]     B: EV=3
+[19:30:35]     B: KEY=8000 10000000000000 0
+[19:30:35]
+[19:30:35]     I: Bus=0011 Vendor=0002 Product=0013 Version=0006
+[19:30:35]     N: Name="VirtualPS/2 VMware VMMouse"
+[19:30:35]     P: Phys=isa0060/serio1/input1
+[19:30:35]     S: Sysfs=/devices/platform/i8042/serio1/input/input4
+[19:30:35]     U: Uniq=
+[19:30:35]     H: Handlers=mouse0 event2
+[19:30:35]     B: PROP=0
+[19:30:35]     B: EV=b
+[19:30:35]     B: KEY=70000 0 0 0 0
+[19:30:35]     B: ABS=3
+[19:30:35]
+[19:30:35]     I: Bus=0011 Vendor=0002 Product=0013 Version=0006
+[19:30:35]     N: Name="VirtualPS/2 VMware VMMouse"
+[19:30:35]     P: Phys=isa0060/serio1/input0
+[19:30:35]     S: Sysfs=/devices/platform/i8042/serio1/input/input3
+[19:30:35]     U: Uniq=
+[19:30:35]     H: Handlers=mouse1 event3
+[19:30:35]     B: PROP=1
+[19:30:35]     B: EV=7
+[19:30:35]     B: KEY=30000 0 0 0 0
+[19:30:35]     B: REL=103
+[19:30:35]
+[19:30:35]     I: Bus=0010 Vendor=001f Product=0001 Version=0100
+[19:30:35]     N: Name="PC Speaker"
+[19:30:35]     P: Phys=isa0061/input0
+[19:30:35]     S: Sysfs=/devices/platform/pcspkr/input/input5
+[19:30:35]     U: Uniq=
+[19:30:35]     H: Handlers=kbd event4
+[19:30:35]     B: PROP=0
+[19:30:35]     B: EV=40001
+[19:30:35]     B: SND=6
+[19:30:35]
+[19:30:35]     I: Bus=0006 Vendor=0627 Product=0001 Version=0001
+[19:30:35]     N: Name="QEMU Virtio Keyboard"
+[19:30:35]     P: Phys=virtio2/input0
+[19:30:35]     S: Sysfs=/devices/pci0000:00/0000:00:03.0/virtio2/input/input6
+[19:30:35]     U: Uniq=
+[19:30:35]     H: Handlers=sysrq kbd leds event5
+[19:30:35]     B: PROP=0
+[19:30:35]     B: EV=120003
+[19:30:35]     B: KEY=ffffffffff ffffffffffffffff ffffffffffffffff fffffffffffffffe
+[19:30:35]     B: LED=7
+[19:30:35]
+[19:30:35]     I: Bus=0006 Vendor=0627 Product=0003 Version=0002
+[19:30:35]     N: Name="QEMU Virtio Tablet"
+[19:30:35]     P: Phys=virtio3/input0
+[19:30:35]     S: Sysfs=/devices/pci0000:00/0000:00:04.0/virtio3/input/input7
+[19:30:35]     U: Uniq=
+[19:30:35]     H: Handlers=mouse2 event6
+[19:30:35]     B: PROP=0
+[19:30:35]     B: EV=f
+[19:30:35]     B: KEY=30400 1f0000 0 0 0 0
+[19:30:35]     B: REL=100
+[19:30:35]     B: ABS=3
+[19:30:35] PASS: the second keyboard is unplugged while the console shows
+[19:30:35] guest$ chvt 2
+[19:30:35] PASS: the session comes back to the desktop
+[19:30:37] guest$ cat /tmp/keylog-1.out
+[19:30:38]        0.002 window mapped
+[19:30:38]        0.686 enter held=[]
+[19:30:38]        0.686 leave
+[19:30:38]        1.185 enter held=[]
+[19:30:38]        1.349 key 30 pressed
+[19:30:38]        1.499 key 30 released
+[19:30:38]        3.365 key 48 pressed
+[19:30:38]        3.515 key 48 released
+[19:30:38]        6.791 key 46 pressed
+[19:30:38]        6.942 key 46 released
+[19:30:38] PASS: back on the desktop, the keyboard that stayed still types into the window
+[19:30:38]
+[19:30:38] == a still desktop draws no frames (ADR 0020)
+[19:30:51]     frames drawn: 8 then 8; times the compositor's process ran: 1078 then 1088
+[19:30:51] PASS: ten seconds with a window on screen and nothing changing draw no frame
+[19:30:51] PASS: the compositor's process barely ran in those ten seconds - it ran 10 times, of 1088 since it started
+[19:30:55]     frames drawn after the pointer moved: 18
+[19:30:55] PASS: moving the pointer, which the compositor draws, draws frames again
+[19:31:03] PASS: and the desktop is still again afterwards
+[19:31:03]
+[19:31:03] == plug a second monitor in
+[19:31:04] PASS: the hotplug reaches the compositor through udev
+[19:31:04] PASS: the second output comes up
+[19:31:04] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 wayland-info | grep -A12 "interface: 'wl_output'" | grep -E "name:|width:"
+[19:31:05]     interface: 'wl_output',                                  version:  4, name: 25
+[19:31:05]     	name: Virtual-1
+[19:31:05]     	physical_width: 0 mm, physical_height: 0 mm,
+[19:31:05]     		width: 1280 px, height: 960 px, refresh: 74.998 Hz,
+[19:31:05]     interface: 'zwp_linux_dmabuf_v1',                        version:  4, name: 26
+[19:31:05]     interface: 'wl_output',                                  version:  4, name: 28
+[19:31:05]     	name: Virtual-2
+[19:31:05]     	physical_width: 0 mm, physical_height: 0 mm,
+[19:31:05]     		width: 1024 px, height: 768 px, refresh: 74.993 Hz,
+[19:31:05] PASS: a client is told of both outputs
+[19:31:06] screens: <guest-run-directory>/compositor-20261204T192957Z-*.png
+[19:31:06]
+[19:31:06] == Void's own foot, as an app at the apps' socket
+[19:31:06] guest$ (chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 foot --working-directory=/home/crowbar sh -c 'echo foot on the CrowbarOS compositor; sleep 60' >/tmp/foot.out 2>&1 &); true
+[19:31:06] guest$ cat /tmp/foot.out 2>/dev/null || true
+[19:31:06]     warn: main.c:495: 'C' is not a UTF-8 locale, falling back to 'C.UTF-8'
+[19:31:06]     warn: wayland.c:1874: compositor does not implement XDG activation, bell.urgent will fall back to coloring the window margins red
+[19:31:06]     warn: wayland.c:1888: compositor does not implement the xdg-toplevel-icon protocol
+[19:31:06]     warn: wayland.c:1893: text input interface not implemented by compositor; IME will be disabled
+[19:31:06] guest$ pgrep -x foot || echo 'foot is not running'
+[19:31:06]     1569
+[19:31:06] PASS: foot opens a window and keeps running
+[19:31:06] guest$ ps -o uid= -C foot || true
+[19:31:06]      1003
+[19:31:06] PASS: foot runs as the person's account
+[19:31:06] guest$ pkill -x foot; true
+[19:31:06]
+[19:31:06] == Agent input, human step-in hold, and Super+Escape global stop (ADR 0046)
+[19:31:06] guest$ pkill -f '[c]rowbar-probe' || true; rm -f /tmp/agent-shared.out /tmp/agent-person.out /tmp/agent-surface.out /tmp/agent-driver.out /tmp/agent-driver.sock
+[19:31:07] guest$ (chpst -u crowbar:crowbar env HOME=/home/crowbar crowbar-probe agent-driver /run/crowbar/compositor-agent/wayland /tmp/agent-driver.sock >/tmp/agent-driver.out 2>&1 &); true
+[19:31:07] PASS: the persistent Wayland Agent driver connects
+[19:31:07] guest$ (chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 crowbar-probe inputlog agent-shared >/tmp/agent-shared.out 2>&1 &); true
+[19:31:07] guest$ (chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 crowbar-probe inputlog person-window >/tmp/agent-person.out 2>&1 &); true
+[19:31:07] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "snapshot"}' 10 0
+[19:31:07]     {"reply":"snapshot","workspace":1,"active":"0x15","locked":false,"windows":[{"id":"0x12","app_id":"org.crowbaros.Probe","title":"agent-shared","workspace":1,"attention":false,"fullscreen":false,"output":"Virtual-1"},{"id":"0x15","app_id":"org.crowbaros.Probe","title":"person-window","workspace":1,"attention":false,"fullscreen":false,"output":"Virtual-1"}]}
+[19:31:07] PASS: both probe windows appear in Fulcrum's snapshot - [{"id": "0x12", "app_id": "org.crowbaros.Probe", "title": "agent-shared", "workspace": 1, "attention": false, "fullscreen": false, "output": "Virtual-1"}, {"id": "0x15", "app_id": "org.crowbaros.Probe", "title": "person-window", "workspace": 1, "attention": false, "fullscreen": false, "output": "Virtual-1"}]
+[19:31:07] guest$ (chpst -u crowbar-shell:crowbar-shell env HOME=/home/crowbar-shell WAYLAND_DISPLAY=/run/crowbar/compositor-shell/wayland crowbar-probe agent-surface >/tmp/agent-surface.out 2>&1 &); true
+[19:31:08] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "focus_agent"}' 10 0
+[19:31:08]     {"reply":"ok"}
+[19:31:08] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "grant_share", "thread": "t-check", "kind": "use_window", "target": "0x12", "scope": "allowance"}' 10 0
+[19:31:09]     {"reply":"ok"}
+[19:31:09] PASS: shell grants a human-verified use_window allowance on the shared window - {"reply": "ok"}
+[19:31:09] guest$ pkill -f '[c]rowbar-probe agent-surface' || true
+[19:31:09] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "focus_window", "id": "0x15"}' 10 0
+[19:31:09]     {"reply":"ok"}
+[19:31:09] guest$ python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' 'input_click t-check 0x12 100 100 50'
+[19:31:10]     {"reply":"input_done","drawn":false}
+[19:31:10] guest$ rm -f /tmp/agent-concurrent.out; (python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' 'input_text t-check 0x12 50 aaaaaaaaaaaaaaaaaaaaaaaa' >/tmp/agent-concurrent.out 2>&1 &); true
+[19:31:11] guest$ cat /tmp/agent-shared.out
+[19:31:11]        0.003 window mapped
+[19:31:11]        0.226 enter held=[]
+[19:31:11]        0.226 leave
+[19:31:11]        2.581 button 272 pressed
+[19:31:11]        2.581 button 272 released
+[19:31:11]        2.764 enter held=[]
+[19:31:11]        2.764 key 30 pressed
+[19:31:11]        2.764 key 30 released
+[19:31:11]        2.789 key 30 pressed
+[19:31:11]        2.789 key 30 released
+[19:31:11]        2.815 key 30 pressed
+[19:31:11]        2.815 key 30 released
+[19:31:11]        2.840 key 30 pressed
+[19:31:11]        2.840 key 30 released
+[19:31:11]        2.865 key 30 pressed
+[19:31:11]        2.865 key 30 released
+[19:31:11]        2.891 key 30 pressed
+[19:31:11]        2.891 key 30 released
+[19:31:11]        2.916 key 30 pressed
+[19:31:11]        2.916 key 30 released
+[19:31:11]        2.941 key 30 pressed
+[19:31:11]        2.941 key 30 released
+[19:31:11]        2.966 key 30 pressed
+[19:31:11]        2.966 key 30 released
+[19:31:11]        2.992 key 30 pressed
+[19:31:11]        2.992 key 30 released
+[19:31:11]        3.017 key 30 pressed
+[19:31:11]        3.017 key 30 released
+[19:31:11]        3.042 key 30 pressed
+[19:31:11]        3.042 key 30 released
+[19:31:11]        3.068 key 30 pressed
+[19:31:11]        3.068 key 30 released
+[19:31:11]        3.093 key 30 pressed
+[19:31:11]        3.093 key 30 released
+[19:31:11]        3.118 key 30 pressed
+[19:31:11]        3.119 key 30 released
+[19:31:11]        3.144 key 30 pressed
+[19:31:11]        3.144 key 30 released
+[19:31:11]        3.169 key 30 pressed
+[19:31:11]        3.169 key 30 released
+[19:31:11]        3.195 key 30 pressed
+[19:31:11]        3.195 key 30 released
+[19:31:11]        3.221 key 30 pressed
+[19:31:11]        3.221 key 30 released
+[19:31:11]        3.246 key 30 pressed
+[19:31:11]        3.246 key 30 released
+[19:31:11]        3.271 key 30 pressed
+[19:31:11]        3.271 key 30 released
+[19:31:11]        3.296 key 30 pressed
+[19:31:11]        3.297 key 30 released
+[19:31:11]        3.322 key 30 pressed
+[19:31:11]        3.322 key 30 released
+[19:31:11]        3.347 key 30 pressed
+[19:31:11]        3.347 key 30 released
+[19:31:11] guest$ cat /tmp/agent-person.out
+[19:31:11]        0.002 window mapped
+[19:31:11]        0.608 enter held=[]
+[19:31:11]        0.608 leave
+[19:31:11]        1.896 enter held=[]
+[19:31:11]        2.678 key 25 pressed
+[19:31:11]        2.828 key 25 released
+[19:31:11]        2.979 key 16 pressed
+[19:31:11]        3.130 key 16 released
+[19:31:11] PASS: Agent click and concurrent paced typing reach only the shared window while person keys reach only the person's window
+[19:31:11] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "focus_window", "id": "0x12"}' 10 0
+[19:31:11]     {"reply":"ok"}
+[19:31:11] guest$ python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' 'input_key t-check 0x12 f 50'
+[19:31:12]     {"reply":"input_done","drawn":false}
+[19:31:12] guest$ cat /tmp/agent-shared.out
+[19:31:12]        0.003 window mapped
+[19:31:12]        0.226 enter held=[]
+[19:31:12]        0.226 leave
+[19:31:12]        2.581 button 272 pressed
+[19:31:12]        2.581 button 272 released
+[19:31:12]        2.764 enter held=[]
+[19:31:12]        2.764 key 30 pressed
+[19:31:12]        2.764 key 30 released
+[19:31:12]        2.789 key 30 pressed
+[19:31:12]        2.789 key 30 released
+[19:31:12]        2.815 key 30 pressed
+[19:31:12]        2.815 key 30 released
+[19:31:12]        2.840 key 30 pressed
+[19:31:12]        2.840 key 30 released
+[19:31:12]        2.865 key 30 pressed
+[19:31:12]        2.865 key 30 released
+[19:31:12]        2.891 key 30 pressed
+[19:31:12]        2.891 key 30 released
+[19:31:12]        2.916 key 30 pressed
+[19:31:12]        2.916 key 30 released
+[19:31:12]        2.941 key 30 pressed
+[19:31:12]        2.941 key 30 released
+[19:31:12]        2.966 key 30 pressed
+[19:31:12]        2.966 key 30 released
+[19:31:12]        2.992 key 30 pressed
+[19:31:12]        2.992 key 30 released
+[19:31:12]        3.017 key 30 pressed
+[19:31:12]        3.017 key 30 released
+[19:31:12]        3.042 key 30 pressed
+[19:31:12]        3.042 key 30 released
+[19:31:12]        3.068 key 30 pressed
+[19:31:12]        3.068 key 30 released
+[19:31:12]        3.093 key 30 pressed
+[19:31:12]        3.093 key 30 released
+[19:31:12]        3.118 key 30 pressed
+[19:31:12]        3.119 key 30 released
+[19:31:12]        3.144 key 30 pressed
+[19:31:12]        3.144 key 30 released
+[19:31:12]        3.169 key 30 pressed
+[19:31:12]        3.169 key 30 released
+[19:31:12]        3.195 key 30 pressed
+[19:31:12]        3.195 key 30 released
+[19:31:12]        3.221 key 30 pressed
+[19:31:12]        3.221 key 30 released
+[19:31:12]        3.246 key 30 pressed
+[19:31:12]        3.246 key 30 released
+[19:31:12]        3.271 key 30 pressed
+[19:31:12]        3.271 key 30 released
+[19:31:12]        3.296 key 30 pressed
+[19:31:12]        3.297 key 30 released
+[19:31:12]        3.322 key 30 pressed
+[19:31:12]        3.322 key 30 released
+[19:31:12]        3.347 key 30 pressed
+[19:31:12]        3.347 key 30 released
+[19:31:12]        4.272 leave
+[19:31:12]        4.272 enter held=[]
+[19:31:12]        4.595 leave
+[19:31:12]        4.595 enter held=[]
+[19:31:12]        4.595 key 33 pressed
+[19:31:12]        4.595 key 33 released
+[19:31:12] PASS: focusing the shared window without sending keys or buttons does not hold the Agent - {"reply": "input_done", "drawn": false}
+[19:31:12] guest$ rm -f /tmp/agent-abort.out; (python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' 'input_text t-check 0x12 50 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' >/tmp/agent-abort.out 2>&1 &); true
+[19:31:13] guest$ python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' 'input_key t-check 0x12 h 50'
+[19:31:13]     {"reply":"error","code":"stepped_in","message":"the person stepped in to this window"}
+[19:31:13] guest$ cat /tmp/agent-shared.out
+[19:31:13]        0.003 window mapped
+[19:31:13]        0.226 enter held=[]
+[19:31:13]        0.226 leave
+[19:31:13]        2.581 button 272 pressed
+[19:31:13]        2.581 button 272 released
+[19:31:13]        2.764 enter held=[]
+[19:31:13]        2.764 key 30 pressed
+[19:31:13]        2.764 key 30 released
+[19:31:13]        2.789 key 30 pressed
+[19:31:13]        2.789 key 30 released
+[19:31:13]        2.815 key 30 pressed
+[19:31:13]        2.815 key 30 released
+[19:31:13]        2.840 key 30 pressed
+[19:31:13]        2.840 key 30 released
+[19:31:13]        2.865 key 30 pressed
+[19:31:13]        2.865 key 30 released
+[19:31:13]        2.891 key 30 pressed
+[19:31:13]        2.891 key 30 released
+[19:31:13]        2.916 key 30 pressed
+[19:31:13]        2.916 key 30 released
+[19:31:13]        2.941 key 30 pressed
+[19:31:13]        2.941 key 30 released
+[19:31:13]        2.966 key 30 pressed
+[19:31:13]        2.966 key 30 released
+[19:31:13]        2.992 key 30 pressed
+[19:31:13]        2.992 key 30 released
+[19:31:13]        3.017 key 30 pressed
+[19:31:13]        3.017 key 30 released
+[19:31:13]        3.042 key 30 pressed
+[19:31:13]        3.042 key 30 released
+[19:31:13]        3.068 key 30 pressed
+[19:31:13]        3.068 key 30 released
+[19:31:13]        3.093 key 30 pressed
+[19:31:13]        3.093 key 30 released
+[19:31:13]        3.118 key 30 pressed
+[19:31:13]        3.119 key 30 released
+[19:31:13]        3.144 key 30 pressed
+[19:31:13]        3.144 key 30 released
+[19:31:13]        3.169 key 30 pressed
+[19:31:13]        3.169 key 30 released
+[19:31:13]        3.195 key 30 pressed
+[19:31:13]        3.195 key 30 released
+[19:31:13]        3.221 key 30 pressed
+[19:31:13]        3.221 key 30 released
+[19:31:13]        3.246 key 30 pressed
+[19:31:13]        3.246 key 30 released
+[19:31:13]        3.271 key 30 pressed
+[19:31:13]        3.271 key 30 released
+[19:31:13]        3.296 key 30 pressed
+[19:31:13]        3.297 key 30 released
+[19:31:13]        3.322 key 30 pressed
+[19:31:13]        3.322 key 30 released
+[19:31:13]        3.347 key 30 pressed
+[19:31:13]        3.347 key 30 released
+[19:31:13]        4.272 leave
+[19:31:13]        4.272 enter held=[]
+[19:31:13]        4.595 leave
+[19:31:13]        4.595 enter held=[]
+[19:31:13]        4.595 key 33 pressed
+[19:31:13]        4.595 key 33 released
+[19:31:13]        5.186 key 48 pressed
+[19:31:13]        5.186 key 48 released
+[19:31:13]        5.211 key 48 pressed
+[19:31:13]        5.211 key 48 released
+[19:31:13]        5.237 key 48 pressed
+[19:31:13]        5.237 key 48 released
+[19:31:13]        5.262 key 48 pressed
+[19:31:13]        5.262 key 48 released
+[19:31:13]        5.286 leave
+[19:31:13]        5.286 enter held=[44]
+[19:31:13]        5.286 key 44 pressed
+[19:31:13]        5.436 key 44 released
+[19:31:13] PASS: person key in the shared window aborts in-flight paced input and refuses further ops with stepped_in - {"aborted": {"reply": "error", "code": "stepped_in", "message": "the person stepped in to this window"}, "held": {"reply": "error", "code": "stepped_in", "message": "the person stepped in to this window"}}
+[19:31:15] guest$ python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' 'input_key t-check 0x12 h 50'
+[19:31:15]     {"reply":"input_done","drawn":false}
+[19:31:16] guest$ cat /tmp/agent-shared.out
+[19:31:16]        0.003 window mapped
+[19:31:16]        0.226 enter held=[]
+[19:31:16]        0.226 leave
+[19:31:16]        2.581 button 272 pressed
+[19:31:16]        2.581 button 272 released
+[19:31:16]        2.764 enter held=[]
+[19:31:16]        2.764 key 30 pressed
+[19:31:16]        2.764 key 30 released
+[19:31:16]        2.789 key 30 pressed
+[19:31:16]        2.789 key 30 released
+[19:31:16]        2.815 key 30 pressed
+[19:31:16]        2.815 key 30 released
+[19:31:16]        2.840 key 30 pressed
+[19:31:16]        2.840 key 30 released
+[19:31:16]        2.865 key 30 pressed
+[19:31:16]        2.865 key 30 released
+[19:31:16]        2.891 key 30 pressed
+[19:31:16]        2.891 key 30 released
+[19:31:16]        2.916 key 30 pressed
+[19:31:16]        2.916 key 30 released
+[19:31:16]        2.941 key 30 pressed
+[19:31:16]        2.941 key 30 released
+[19:31:16]        2.966 key 30 pressed
+[19:31:16]        2.966 key 30 released
+[19:31:16]        2.992 key 30 pressed
+[19:31:16]        2.992 key 30 released
+[19:31:16]        3.017 key 30 pressed
+[19:31:16]        3.017 key 30 released
+[19:31:16]        3.042 key 30 pressed
+[19:31:16]        3.042 key 30 released
+[19:31:16]        3.068 key 30 pressed
+[19:31:16]        3.068 key 30 released
+[19:31:16]        3.093 key 30 pressed
+[19:31:16]        3.093 key 30 released
+[19:31:16]        3.118 key 30 pressed
+[19:31:16]        3.119 key 30 released
+[19:31:16]        3.144 key 30 pressed
+[19:31:16]        3.144 key 30 released
+[19:31:16]        3.169 key 30 pressed
+[19:31:16]        3.169 key 30 released
+[19:31:16]        3.195 key 30 pressed
+[19:31:16]        3.195 key 30 released
+[19:31:16]        3.221 key 30 pressed
+[19:31:16]        3.221 key 30 released
+[19:31:16]        3.246 key 30 pressed
+[19:31:16]        3.246 key 30 released
+[19:31:16]        3.271 key 30 pressed
+[19:31:16]        3.271 key 30 released
+[19:31:16]        3.296 key 30 pressed
+[19:31:16]        3.297 key 30 released
+[19:31:16]        3.322 key 30 pressed
+[19:31:16]        3.322 key 30 released
+[19:31:16]        3.347 key 30 pressed
+[19:31:16]        3.347 key 30 released
+[19:31:16]        4.272 leave
+[19:31:16]        4.272 enter held=[]
+[19:31:16]        4.595 leave
+[19:31:16]        4.595 enter held=[]
+[19:31:16]        4.595 key 33 pressed
+[19:31:16]        4.595 key 33 released
+[19:31:16]        5.186 key 48 pressed
+[19:31:16]        5.186 key 48 released
+[19:31:16]        5.211 key 48 pressed
+[19:31:16]        5.211 key 48 released
+[19:31:16]        5.237 key 48 pressed
+[19:31:16]        5.237 key 48 released
+[19:31:16]        5.262 key 48 pressed
+[19:31:16]        5.262 key 48 released
+[19:31:16]        5.286 leave
+[19:31:16]        5.286 enter held=[44]
+[19:31:16]        5.286 key 44 pressed
+[19:31:16]        5.436 key 44 released
+[19:31:16]        8.456 leave
+[19:31:16]        8.456 enter held=[]
+[19:31:16]        8.456 key 35 pressed
+[19:31:16]        8.456 key 35 released
+[19:31:16] PASS: after the quiet period elapses, Agent input succeeds again in the shared window - {"reply": "input_done", "drawn": false}
+[19:31:16] guest$ python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' snapshot
+[19:31:16]     {"displays":[{"x":0,"y":0,"width":1280,"height":960},{"x":1280,"y":0,"width":1024,"height":768}],"windows":[{"id":"0x12","rect":{"x":48,"y":48,"width":480,"height":320}},{"id":"0x15","rect":{"x":80,"y":80,"width":480,"height":320}}]}
+[19:31:17] guest$ python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' 'input_key t-check 0x12 k 50'
+[19:31:17]     {"reply":"error","code":"stepped_in","message":"the person stepped in to this window"}
+[19:31:17] guest$ cat /tmp/agent-shared.out
+[19:31:17]        0.003 window mapped
+[19:31:17]        0.226 enter held=[]
+[19:31:17]        0.226 leave
+[19:31:17]        2.581 button 272 pressed
+[19:31:17]        2.581 button 272 released
+[19:31:17]        2.764 enter held=[]
+[19:31:17]        2.764 key 30 pressed
+[19:31:17]        2.764 key 30 released
+[19:31:17]        2.789 key 30 pressed
+[19:31:17]        2.789 key 30 released
+[19:31:17]        2.815 key 30 pressed
+[19:31:17]        2.815 key 30 released
+[19:31:17]        2.840 key 30 pressed
+[19:31:17]        2.840 key 30 released
+[19:31:17]        2.865 key 30 pressed
+[19:31:17]        2.865 key 30 released
+[19:31:17]        2.891 key 30 pressed
+[19:31:17]        2.891 key 30 released
+[19:31:17]        2.916 key 30 pressed
+[19:31:17]        2.916 key 30 released
+[19:31:17]        2.941 key 30 pressed
+[19:31:17]        2.941 key 30 released
+[19:31:17]        2.966 key 30 pressed
+[19:31:17]        2.966 key 30 released
+[19:31:17]        2.992 key 30 pressed
+[19:31:17]        2.992 key 30 released
+[19:31:17]        3.017 key 30 pressed
+[19:31:17]        3.017 key 30 released
+[19:31:17]        3.042 key 30 pressed
+[19:31:17]        3.042 key 30 released
+[19:31:17]        3.068 key 30 pressed
+[19:31:17]        3.068 key 30 released
+[19:31:17]        3.093 key 30 pressed
+[19:31:17]        3.093 key 30 released
+[19:31:17]        3.118 key 30 pressed
+[19:31:17]        3.119 key 30 released
+[19:31:17]        3.144 key 30 pressed
+[19:31:17]        3.144 key 30 released
+[19:31:17]        3.169 key 30 pressed
+[19:31:17]        3.169 key 30 released
+[19:31:17]        3.195 key 30 pressed
+[19:31:17]        3.195 key 30 released
+[19:31:17]        3.221 key 30 pressed
+[19:31:17]        3.221 key 30 released
+[19:31:17]        3.246 key 30 pressed
+[19:31:17]        3.246 key 30 released
+[19:31:17]        3.271 key 30 pressed
+[19:31:17]        3.271 key 30 released
+[19:31:17]        3.296 key 30 pressed
+[19:31:17]        3.297 key 30 released
+[19:31:17]        3.322 key 30 pressed
+[19:31:17]        3.322 key 30 released
+[19:31:17]        3.347 key 30 pressed
+[19:31:17]        3.347 key 30 released
+[19:31:17]        4.272 leave
+[19:31:17]        4.272 enter held=[]
+[19:31:17]        4.595 leave
+[19:31:17]        4.595 enter held=[]
+[19:31:17]        4.595 key 33 pressed
+[19:31:17]        4.595 key 33 released
+[19:31:17]        5.186 key 48 pressed
+[19:31:17]        5.186 key 48 released
+[19:31:17]        5.211 key 48 pressed
+[19:31:17]        5.211 key 48 released
+[19:31:17]        5.237 key 48 pressed
+[19:31:17]        5.237 key 48 released
+[19:31:17]        5.262 key 48 pressed
+[19:31:17]        5.262 key 48 released
+[19:31:17]        5.286 leave
+[19:31:17]        5.286 enter held=[44]
+[19:31:17]        5.286 key 44 pressed
+[19:31:17]        5.436 key 44 released
+[19:31:17]        8.456 leave
+[19:31:17]        8.456 enter held=[]
+[19:31:17]        8.456 key 35 pressed
+[19:31:17]        8.456 key 35 released
+[19:31:17]        9.353 leave
+[19:31:17]        9.353 enter held=[]
+[19:31:17]        9.353 button 272 pressed
+[19:31:17]        9.502 button 272 released
+[19:31:17] PASS: a person's click in the shared window holds Agent input with stepped_in - {"rect": {"x": 48, "y": 48, "width": 480, "height": 320}, "reply": {"reply": "error", "code": "stepped_in", "message": "the person stepped in to this window"}}
+[19:31:19] guest$ python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' 'input_key t-check 0x12 k 50'
+[19:31:19]     {"reply":"input_done","drawn":false}
+[19:31:20] guest$ cat /tmp/agent-shared.out
+[19:31:20]        0.003 window mapped
+[19:31:20]        0.226 enter held=[]
+[19:31:20]        0.226 leave
+[19:31:20]        2.581 button 272 pressed
+[19:31:20]        2.581 button 272 released
+[19:31:20]        2.764 enter held=[]
+[19:31:20]        2.764 key 30 pressed
+[19:31:20]        2.764 key 30 released
+[19:31:20]        2.789 key 30 pressed
+[19:31:20]        2.789 key 30 released
+[19:31:20]        2.815 key 30 pressed
+[19:31:20]        2.815 key 30 released
+[19:31:20]        2.840 key 30 pressed
+[19:31:20]        2.840 key 30 released
+[19:31:20]        2.865 key 30 pressed
+[19:31:20]        2.865 key 30 released
+[19:31:20]        2.891 key 30 pressed
+[19:31:20]        2.891 key 30 released
+[19:31:20]        2.916 key 30 pressed
+[19:31:20]        2.916 key 30 released
+[19:31:20]        2.941 key 30 pressed
+[19:31:20]        2.941 key 30 released
+[19:31:20]        2.966 key 30 pressed
+[19:31:20]        2.966 key 30 released
+[19:31:20]        2.992 key 30 pressed
+[19:31:20]        2.992 key 30 released
+[19:31:20]        3.017 key 30 pressed
+[19:31:20]        3.017 key 30 released
+[19:31:20]        3.042 key 30 pressed
+[19:31:20]        3.042 key 30 released
+[19:31:20]        3.068 key 30 pressed
+[19:31:20]        3.068 key 30 released
+[19:31:20]        3.093 key 30 pressed
+[19:31:20]        3.093 key 30 released
+[19:31:20]        3.118 key 30 pressed
+[19:31:20]        3.119 key 30 released
+[19:31:20]        3.144 key 30 pressed
+[19:31:20]        3.144 key 30 released
+[19:31:20]        3.169 key 30 pressed
+[19:31:20]        3.169 key 30 released
+[19:31:20]        3.195 key 30 pressed
+[19:31:20]        3.195 key 30 released
+[19:31:20]        3.221 key 30 pressed
+[19:31:20]        3.221 key 30 released
+[19:31:20]        3.246 key 30 pressed
+[19:31:20]        3.246 key 30 released
+[19:31:20]        3.271 key 30 pressed
+[19:31:20]        3.271 key 30 released
+[19:31:20]        3.296 key 30 pressed
+[19:31:20]        3.297 key 30 released
+[19:31:20]        3.322 key 30 pressed
+[19:31:20]        3.322 key 30 released
+[19:31:20]        3.347 key 30 pressed
+[19:31:20]        3.347 key 30 released
+[19:31:20]        4.272 leave
+[19:31:20]        4.272 enter held=[]
+[19:31:20]        4.595 leave
+[19:31:20]        4.595 enter held=[]
+[19:31:20]        4.595 key 33 pressed
+[19:31:20]        4.595 key 33 released
+[19:31:20]        5.186 key 48 pressed
+[19:31:20]        5.186 key 48 released
+[19:31:20]        5.211 key 48 pressed
+[19:31:20]        5.211 key 48 released
+[19:31:20]        5.237 key 48 pressed
+[19:31:20]        5.237 key 48 released
+[19:31:20]        5.262 key 48 pressed
+[19:31:20]        5.262 key 48 released
+[19:31:20]        5.286 leave
+[19:31:20]        5.286 enter held=[44]
+[19:31:20]        5.286 key 44 pressed
+[19:31:20]        5.436 key 44 released
+[19:31:20]        8.456 leave
+[19:31:20]        8.456 enter held=[]
+[19:31:20]        8.456 key 35 pressed
+[19:31:20]        8.456 key 35 released
+[19:31:20]        9.353 leave
+[19:31:20]        9.353 enter held=[]
+[19:31:20]        9.353 button 272 pressed
+[19:31:20]        9.502 button 272 released
+[19:31:20]       12.418 leave
+[19:31:20]       12.418 enter held=[]
+[19:31:20]       12.418 key 37 pressed
+[19:31:20]       12.418 key 37 released
+[19:31:20] PASS: after the click's quiet period, Agent input succeeds again in the shared window - {"reply": "input_done", "drawn": false}
+[19:31:21] guest$ python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' 'input_key t-check 0x12 j 50'
+[19:31:21]     {"reply":"error","code":"stopped","message":"the person stopped the Agent's hands"}
+[19:31:21] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "list_shares"}' 10 0
+[19:31:21]     {"reply":"shares","allowances":[{"thread":"t-check","kind":"use_window","target":"0x12"}],"stopped":true}
+[19:31:21] guest$ cat /tmp/agent-shared.out
+[19:31:21]        0.003 window mapped
+[19:31:21]        0.226 enter held=[]
+[19:31:21]        0.226 leave
+[19:31:21]        2.581 button 272 pressed
+[19:31:21]        2.581 button 272 released
+[19:31:21]        2.764 enter held=[]
+[19:31:21]        2.764 key 30 pressed
+[19:31:21]        2.764 key 30 released
+[19:31:21]        2.789 key 30 pressed
+[19:31:21]        2.789 key 30 released
+[19:31:21]        2.815 key 30 pressed
+[19:31:21]        2.815 key 30 released
+[19:31:21]        2.840 key 30 pressed
+[19:31:21]        2.840 key 30 released
+[19:31:21]        2.865 key 30 pressed
+[19:31:21]        2.865 key 30 released
+[19:31:21]        2.891 key 30 pressed
+[19:31:21]        2.891 key 30 released
+[19:31:21]        2.916 key 30 pressed
+[19:31:21]        2.916 key 30 released
+[19:31:21]        2.941 key 30 pressed
+[19:31:21]        2.941 key 30 released
+[19:31:21]        2.966 key 30 pressed
+[19:31:21]        2.966 key 30 released
+[19:31:21]        2.992 key 30 pressed
+[19:31:21]        2.992 key 30 released
+[19:31:21]        3.017 key 30 pressed
+[19:31:21]        3.017 key 30 released
+[19:31:21]        3.042 key 30 pressed
+[19:31:21]        3.042 key 30 released
+[19:31:21]        3.068 key 30 pressed
+[19:31:21]        3.068 key 30 released
+[19:31:21]        3.093 key 30 pressed
+[19:31:21]        3.093 key 30 released
+[19:31:21]        3.118 key 30 pressed
+[19:31:21]        3.119 key 30 released
+[19:31:21]        3.144 key 30 pressed
+[19:31:21]        3.144 key 30 released
+[19:31:21]        3.169 key 30 pressed
+[19:31:21]        3.169 key 30 released
+[19:31:21]        3.195 key 30 pressed
+[19:31:21]        3.195 key 30 released
+[19:31:21]        3.221 key 30 pressed
+[19:31:21]        3.221 key 30 released
+[19:31:21]        3.246 key 30 pressed
+[19:31:21]        3.246 key 30 released
+[19:31:21]        3.271 key 30 pressed
+[19:31:21]        3.271 key 30 released
+[19:31:21]        3.296 key 30 pressed
+[19:31:21]        3.297 key 30 released
+[19:31:21]        3.322 key 30 pressed
+[19:31:21]        3.322 key 30 released
+[19:31:21]        3.347 key 30 pressed
+[19:31:21]        3.347 key 30 released
+[19:31:21]        4.272 leave
+[19:31:21]        4.272 enter held=[]
+[19:31:21]        4.595 leave
+[19:31:21]        4.595 enter held=[]
+[19:31:21]        4.595 key 33 pressed
+[19:31:21]        4.595 key 33 released
+[19:31:21]        5.186 key 48 pressed
+[19:31:21]        5.186 key 48 released
+[19:31:21]        5.211 key 48 pressed
+[19:31:21]        5.211 key 48 released
+[19:31:21]        5.237 key 48 pressed
+[19:31:21]        5.237 key 48 released
+[19:31:21]        5.262 key 48 pressed
+[19:31:21]        5.262 key 48 released
+[19:31:21]        5.286 leave
+[19:31:21]        5.286 enter held=[44]
+[19:31:21]        5.286 key 44 pressed
+[19:31:21]        5.436 key 44 released
+[19:31:21]        8.456 leave
+[19:31:21]        8.456 enter held=[]
+[19:31:21]        8.456 key 35 pressed
+[19:31:21]        8.456 key 35 released
+[19:31:21]        9.353 leave
+[19:31:21]        9.353 enter held=[]
+[19:31:21]        9.353 button 272 pressed
+[19:31:21]        9.502 button 272 released
+[19:31:21]       12.418 leave
+[19:31:21]       12.418 enter held=[]
+[19:31:21]       12.418 key 37 pressed
+[19:31:21]       12.418 key 37 released
+[19:31:21]       12.887 leave
+[19:31:21]       12.887 enter held=[125]
+[19:31:21]       12.887 key 125 pressed
+[19:31:21]       13.340 key 125 released
+[19:31:21] PASS: Super+Escape refuses Agent input with stopped and preserves the active use_window allowance - {"stopped_reply": {"reply": "error", "code": "stopped", "message": "the person stopped the Agent's hands"}, "shares": {"reply": "shares", "allowances": [{"thread": "t-check", "kind": "use_window", "target": "0x12"}], "stopped": true}}
+[19:31:21] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
+import json, socket, struct, sys
+strict = len(sys.argv) > 4 and sys.argv[4] == "1"
+def send(message):
+    s.sendall(struct.pack(">I", len(message)) + message)
+def read():
+    length = f.read(4)
+    if len(length) < 4:
+        raise EOFError("peer closed before frame length")
+    size = struct.unpack(">I", length)[0]
+    message = f.read(size)
+    if len(message) < size:
+        raise EOFError("peer closed mid-frame")
+    return message
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(float(sys.argv[3]))
+try:
+    s.connect(sys.argv[1])
+    f = s.makefile("rb")
+    send(b'"'"'{"version":1}'"'"')
+    hello = read()
+    if hello != b'"'"'{"version":1}'"'"':
+        raise EOFError(f"unexpected version handshake: {hello!r}")
+    send(sys.argv[2].encode())
+    while True:
+        message = read()
+        try:
+            parsed = json.loads(message)
+        except ValueError:
+            break
+        if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
+            break
+    print(message.decode(errors="replace"))
+except (OSError, EOFError) as err:
+    if strict:
+        print(f"{sys.argv[1]}: {err}", file=sys.stderr)
+        sys.exit(1)
+' /run/crowbar/compositor-shell/control '{"op": "resume_agent"}' 10 0
+[19:31:21]     {"reply":"ok"}
+[19:31:21] guest$ python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+s.connect('"'"'/tmp/agent-driver.sock'"'"')
+s.sendall((sys.argv[1] + '"'"'\n'"'"').encode())
+print(s.makefile('"'"'rb'"'"').readline().decode().strip())
+' 'input_key t-check 0x12 j 50'
+[19:31:21]     {"reply":"input_done","drawn":false}
+[19:31:22] guest$ cat /tmp/agent-shared.out
+[19:31:22]        0.003 window mapped
+[19:31:22]        0.226 enter held=[]
+[19:31:22]        0.226 leave
+[19:31:22]        2.581 button 272 pressed
+[19:31:22]        2.581 button 272 released
+[19:31:22]        2.764 enter held=[]
+[19:31:22]        2.764 key 30 pressed
+[19:31:22]        2.764 key 30 released
+[19:31:22]        2.789 key 30 pressed
+[19:31:22]        2.789 key 30 released
+[19:31:22]        2.815 key 30 pressed
+[19:31:22]        2.815 key 30 released
+[19:31:22]        2.840 key 30 pressed
+[19:31:22]        2.840 key 30 released
+[19:31:22]        2.865 key 30 pressed
+[19:31:22]        2.865 key 30 released
+[19:31:22]        2.891 key 30 pressed
+[19:31:22]        2.891 key 30 released
+[19:31:22]        2.916 key 30 pressed
+[19:31:22]        2.916 key 30 released
+[19:31:22]        2.941 key 30 pressed
+[19:31:22]        2.941 key 30 released
+[19:31:22]        2.966 key 30 pressed
+[19:31:22]        2.966 key 30 released
+[19:31:22]        2.992 key 30 pressed
+[19:31:22]        2.992 key 30 released
+[19:31:22]        3.017 key 30 pressed
+[19:31:22]        3.017 key 30 released
+[19:31:22]        3.042 key 30 pressed
+[19:31:22]        3.042 key 30 released
+[19:31:22]        3.068 key 30 pressed
+[19:31:22]        3.068 key 30 released
+[19:31:22]        3.093 key 30 pressed
+[19:31:22]        3.093 key 30 released
+[19:31:22]        3.118 key 30 pressed
+[19:31:22]        3.119 key 30 released
+[19:31:22]        3.144 key 30 pressed
+[19:31:22]        3.144 key 30 released
+[19:31:22]        3.169 key 30 pressed
+[19:31:22]        3.169 key 30 released
+[19:31:22]        3.195 key 30 pressed
+[19:31:22]        3.195 key 30 released
+[19:31:22]        3.221 key 30 pressed
+[19:31:22]        3.221 key 30 released
+[19:31:22]        3.246 key 30 pressed
+[19:31:22]        3.246 key 30 released
+[19:31:22]        3.271 key 30 pressed
+[19:31:22]        3.271 key 30 released
+[19:31:22]        3.296 key 30 pressed
+[19:31:22]        3.297 key 30 released
+[19:31:22]        3.322 key 30 pressed
+[19:31:22]        3.322 key 30 released
+[19:31:22]        3.347 key 30 pressed
+[19:31:22]        3.347 key 30 released
+[19:31:22]        4.272 leave
+[19:31:22]        4.272 enter held=[]
+[19:31:22]        4.595 leave
+[19:31:22]        4.595 enter held=[]
+[19:31:22]        4.595 key 33 pressed
+[19:31:22]        4.595 key 33 released
+[19:31:22]        5.186 key 48 pressed
+[19:31:22]        5.186 key 48 released
+[19:31:22]        5.211 key 48 pressed
+[19:31:22]        5.211 key 48 released
+[19:31:22]        5.237 key 48 pressed
+[19:31:22]        5.237 key 48 released
+[19:31:22]        5.262 key 48 pressed
+[19:31:22]        5.262 key 48 released
+[19:31:22]        5.286 leave
+[19:31:22]        5.286 enter held=[44]
+[19:31:22]        5.286 key 44 pressed
+[19:31:22]        5.436 key 44 released
+[19:31:22]        8.456 leave
+[19:31:22]        8.456 enter held=[]
+[19:31:22]        8.456 key 35 pressed
+[19:31:22]        8.456 key 35 released
+[19:31:22]        9.353 leave
+[19:31:22]        9.353 enter held=[]
+[19:31:22]        9.353 button 272 pressed
+[19:31:22]        9.502 button 272 released
+[19:31:22]       12.418 leave
+[19:31:22]       12.418 enter held=[]
+[19:31:22]       12.418 key 37 pressed
+[19:31:22]       12.418 key 37 released
+[19:31:22]       12.887 leave
+[19:31:22]       12.887 enter held=[125]
+[19:31:22]       12.887 key 125 pressed
+[19:31:22]       13.340 key 125 released
+[19:31:22]       14.310 leave
+[19:31:22]       14.310 enter held=[]
+[19:31:22]       14.310 key 36 pressed
+[19:31:22]       14.310 key 36 released
+[19:31:22] PASS: resuming after Super+Escape lets Agent input continue without re-sharing - {"resume": {"reply": "ok"}, "key": {"reply": "input_done", "drawn": false}}
+[19:31:26] RESULT: 64 passed, 0 failed
