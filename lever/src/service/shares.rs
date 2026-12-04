@@ -3,7 +3,8 @@
 //! (ADR 0044).
 
 use super::Service;
-use super::turns::{ShareActState, ShareAuditMatch, map_capture_point, map_capture_rect};
+use super::captures::AnswerShareCtx;
+use super::turns::{ShareActState, ShareAuditMatch, map_capture_point};
 use super::wire::{
     Broadcast, PeerReply, RequestOutcome, act_event_json, error_outcome, error_outcome_for_request,
     share_request_event_json, subagent_act_event_json, to_wire, unix_now,
@@ -117,6 +118,18 @@ impl PendingInputOp {
             _ => "use_window",
         }
     }
+
+    pub(super) fn wants_capture(&self) -> bool {
+        match self {
+            Self::Click { capture, .. }
+            | Self::Drag { capture, .. }
+            | Self::Scroll { capture, .. }
+            | Self::Type { capture, .. }
+            | Self::Key { capture, .. }
+            | Self::Wait { capture, .. } => *capture,
+            Self::Zoom { .. } | Self::ReadTerminal { .. } => false,
+        }
+    }
 }
 
 /// An MCP `read_clipboard`, `read_selection`, `capture_window`,
@@ -134,6 +147,9 @@ pub(super) struct WaitingShare {
     pub(super) input_op: Option<PendingInputOp>,
     pub(super) record: ShareRequestWire,
     pub(super) created_at: Instant,
+    /// True while an asynchronous off-loop Wayland capture is fulfilling this
+    /// card's `answer-share` approval.
+    pub(super) resolving: bool,
 }
 
 /// An attached PNG image (clipboard image, window capture, or display capture)
@@ -341,7 +357,7 @@ fn format_mcp_selection(payload: SelectionPayload, now: i64) -> (String, ShareAu
     }
 }
 
-fn format_mcp_capture(payload: CapturePayload, now: i64) -> (String, Option<McpImageBlock>, ShareAudit) {
+pub(super) fn format_mcp_capture(payload: CapturePayload, now: i64) -> (String, Option<McpImageBlock>, ShareAudit) {
     let summary = fulcrum::format_capture_summary(fulcrum::CaptureMeta {
         kind: &payload.kind,
         target: Some(&payload.target),
@@ -370,6 +386,17 @@ fn format_mcp_capture(payload: CapturePayload, now: i64) -> (String, Option<McpI
         timestamp: now,
     };
     (text, image, audit)
+}
+
+/// Result of preparing attached shares on `send`/`steer`/`queue`: clipboard
+/// shares are read synchronously, while visual window/display shares are
+/// handed off to [`CaptureWorker`] off the poll loop.
+pub(super) enum PreparedAttachedShares {
+    Ready(AttachedSharePayload),
+    NeedsVisuals {
+        pre_attached: AttachedSharePayload,
+        visual_shares: Vec<SendShare>,
+    },
 }
 
 impl Service {
@@ -402,28 +429,25 @@ impl Service {
         Ok(())
     }
 
-    /// Fetches explicit clipboard/selection/window/display shares attached on
-    /// `send` from Fulcrum once, wrapping text in escaped untrusted-content
-    /// fences, holding images in memory only, and returning only lightweight
-    /// audit metadata for SQLite.
-    ///
-    /// Fails explicitly when the person attached a Share that Fulcrum cannot
-    /// satisfy (locked, not shared, missing target, timeout, or unavailable)
-    /// rather than silently sending the message without the attachment.
-    pub(super) fn fetch_attached_shares(
+    /// Reads any attached clipboard/selection shares synchronously from Fulcrum
+    /// and collects any visual window/display shares so Lever captures and
+    /// encodes them off its poll loop on the thread's Wayland socket.
+    pub(super) fn prepare_attached_shares(
         &mut self,
         thread_id: &str,
         shares: &[SendShare],
         _log: &mut Log,
-    ) -> Result<AttachedSharePayload, RequestOutcome> {
+    ) -> Result<PreparedAttachedShares, RequestOutcome> {
         let mut out = AttachedSharePayload {
             thread_id: thread_id.to_string(),
             ..Default::default()
         };
         if shares.is_empty() {
-            return Ok(out);
+            return Ok(PreparedAttachedShares::Ready(out));
         }
-        if self.fulcrum.is_none() {
+        let has_clipboard = shares.iter().any(|s| s.kind == "clipboard");
+        let mut visual_shares = Vec::new();
+        if has_clipboard && self.fulcrum.is_none() {
             return Err(error_outcome(
                 "share-failed",
                 "Could not read the attached share: Fulcrum is not connected.",
@@ -441,12 +465,12 @@ impl Service {
             {
                 out.pending_alias = Some(alias.to_string());
             }
-            let client = self.fulcrum.as_mut().expect("checked above");
             let once_token = (share.scope == "once" && !is_use)
                 .then_some(share.token.as_deref())
                 .flatten();
             match share.kind.as_str() {
                 "clipboard" => {
+                    let client = self.fulcrum.as_mut().expect("checked above");
                     let read = match client.read_clipboard(
                         &fulcrum_key,
                         true,
@@ -575,139 +599,8 @@ impl Service {
                         });
                     }
                 }
-                "window" | "use_window" => {
-                    let target = share.target.as_deref().unwrap_or("");
-                    let cap = match client.capture_window(&fulcrum_key, target, once_token, fulcrum::SHARE_READ_TIMEOUT)
-                    {
-                        Ok(cap) => cap,
-                        Err(FulcrumError::Locked) => {
-                            return Err(error_outcome(
-                                "locked",
-                                "The desktop is locked; windows cannot be captured or used right now.",
-                            ));
-                        }
-                        Err(FulcrumError::NotShared) => {
-                            return Err(error_outcome(
-                                "not-shared",
-                                "Fulcrum has no active share for that window.",
-                            ));
-                        }
-                        Err(FulcrumError::NotFound(_)) => {
-                            return Err(error_outcome("share-failed", "The shared window is no longer open."));
-                        }
-                        Err(FulcrumError::NotVisible(msg)) => {
-                            return Err(error_outcome(
-                                "share-failed",
-                                &format!("That window cannot be captured right now: {msg}"),
-                            ));
-                        }
-                        Err(FulcrumError::InUse(msg))
-                        | Err(FulcrumError::SteppedIn(msg))
-                        | Err(FulcrumError::Stopped(msg))
-                        | Err(FulcrumError::InvalidRequest(msg))
-                        | Err(FulcrumError::Unavailable(msg)) => {
-                            return Err(error_outcome(
-                                "share-failed",
-                                &format!("Could not capture the shared window: {msg}"),
-                            ));
-                        }
-                    };
-                    self.turns.remember_window_capture(thread_id, &cap.target, &cap);
-                    out.images.push(AttachedShareImage {
-                        kind: "window".to_string(),
-                        use_share: share.kind == "use_window",
-                        target: Some(cap.target.clone()),
-                        app_id: cap.app_id.clone(),
-                        title: cap.title.clone(),
-                        width: Some(cap.width),
-                        height: Some(cap.height),
-                        scale: Some(cap.scale),
-                        image: PromptImage {
-                            mime_type: cap.mime.clone(),
-                            data_base64: cap.data_base64,
-                        },
-                    });
-                    out.audits.push(ShareAudit {
-                        kind: share.kind.clone(),
-                        target: Some(cap.target),
-                        title: cap.title,
-                        app_id: cap.app_id,
-                        width: Some(cap.width),
-                        height: Some(cap.height),
-                        scale: Some(cap.scale),
-                        mime: cap.mime,
-                        bytes: cap.bytes as u64,
-                        truncated: false,
-                        timestamp: now,
-                    });
-                }
-                "display" | "use_display" => {
-                    let target = share.target.as_deref().unwrap_or("");
-                    let cap =
-                        match client.capture_display(&fulcrum_key, target, once_token, fulcrum::SHARE_READ_TIMEOUT) {
-                            Ok(cap) => cap,
-                            Err(FulcrumError::Locked) => {
-                                return Err(error_outcome(
-                                    "locked",
-                                    "The desktop is locked; displays cannot be captured or used right now.",
-                                ));
-                            }
-                            Err(FulcrumError::NotShared) => {
-                                return Err(error_outcome(
-                                    "not-shared",
-                                    "Fulcrum has no active share for that display.",
-                                ));
-                            }
-                            Err(FulcrumError::NotFound(_)) => {
-                                return Err(error_outcome(
-                                    "share-failed",
-                                    "The shared display is no longer connected.",
-                                ));
-                            }
-                            Err(FulcrumError::NotVisible(_)) => {
-                                return Err(error_outcome(
-                                    "share-failed",
-                                    "The shared display is not currently visible.",
-                                ));
-                            }
-                            Err(FulcrumError::InUse(msg))
-                            | Err(FulcrumError::SteppedIn(msg))
-                            | Err(FulcrumError::Stopped(msg))
-                            | Err(FulcrumError::InvalidRequest(msg))
-                            | Err(FulcrumError::Unavailable(msg)) => {
-                                return Err(error_outcome(
-                                    "share-failed",
-                                    &format!("Could not capture the shared display: {msg}"),
-                                ));
-                            }
-                        };
-                    out.images.push(AttachedShareImage {
-                        kind: "display".to_string(),
-                        use_share: share.kind == "use_display",
-                        target: Some(cap.target.clone()),
-                        app_id: None,
-                        title: None,
-                        width: Some(cap.width),
-                        height: Some(cap.height),
-                        scale: Some(cap.scale),
-                        image: PromptImage {
-                            mime_type: cap.mime.clone(),
-                            data_base64: cap.data_base64,
-                        },
-                    });
-                    out.audits.push(ShareAudit {
-                        kind: share.kind.clone(),
-                        target: Some(cap.target),
-                        title: None,
-                        app_id: None,
-                        width: Some(cap.width),
-                        height: Some(cap.height),
-                        scale: Some(cap.scale),
-                        mime: cap.mime,
-                        bytes: cap.bytes as u64,
-                        truncated: false,
-                        timestamp: now,
-                    });
+                "window" | "use_window" | "display" | "use_display" => {
+                    visual_shares.push(share.clone());
                 }
                 _ => {}
             }
@@ -715,7 +608,14 @@ impl Service {
         if !blocks.is_empty() {
             out.prompt = Some(blocks.join("\n\n"));
         }
-        Ok(out)
+        if visual_shares.is_empty() {
+            Ok(PreparedAttachedShares::Ready(out))
+        } else {
+            Ok(PreparedAttachedShares::NeedsVisuals {
+                pre_attached: out,
+                visual_shares,
+            })
+        }
     }
 
     /// Resolves fetched share images (clipboard PNGs, window captures, display
@@ -872,29 +772,6 @@ impl Service {
                 }
                 Ok((text, None, audit))
             }
-            mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE => {
-                let id = target.ok_or_else(|| FulcrumError::Unavailable("Missing window ID.".to_string()))?;
-                let res = match client.capture_window(thread_id, id, token, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.capture_window(alias.as_deref().unwrap(), id, token, fulcrum::SHARE_READ_TIMEOUT)
-                    }
-                    other => other,
-                }?;
-                self.turns.remember_window_capture(thread_id, &res.target, &res);
-                Ok(format_mcp_capture(res, now))
-            }
-            mcp::TOOL_CAPTURE_DISPLAY => {
-                let name = target.ok_or_else(|| FulcrumError::Unavailable("Missing display name.".to_string()))?;
-                let res = match client.capture_display(thread_id, name, token, fulcrum::SHARE_READ_TIMEOUT) {
-                    Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.capture_display(alias.as_deref().unwrap(), name, token, fulcrum::SHARE_READ_TIMEOUT)
-                    }
-                    other => other,
-                }?;
-                Ok(format_mcp_capture(res, now))
-            }
             other => Err(FulcrumError::Unavailable(format!("Unknown share tool: {other}"))),
         }
     }
@@ -962,6 +839,27 @@ impl Service {
             mcp::TOOL_CAPTURE_DISPLAY => "display",
             _ => "clipboard",
         };
+        if matches!(
+            tool,
+            mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE | mcp::TOOL_CAPTURE_DISPLAY
+        ) {
+            let Some(target) = target else {
+                return RequestOutcome {
+                    reply: Some(mcp_result_json(
+                        false,
+                        if kind == "display" {
+                            "Missing display name.".to_string()
+                        } else {
+                            "Missing window ID.".to_string()
+                        },
+                        None,
+                    )),
+                    subscribe: None,
+                    broadcasts: Vec::new(),
+                };
+            };
+            return self.start_mcp_visual_capture(peer_id, thread_id, turn, tool, kind, target, None);
+        }
         match self.read_share_from_fulcrum(thread_id, tool, target.as_deref(), None) {
             Ok((text, image, audit)) => {
                 let payload_hint = (audit.mime != "empty" && (image.is_none() || matches!(kind, "window" | "display")))
@@ -1039,6 +937,7 @@ impl Service {
                         input_op: None,
                         record: record.clone(),
                         created_at: Instant::now(),
+                        resolving: false,
                     },
                 );
                 RequestOutcome {
@@ -1053,17 +952,13 @@ impl Service {
         }
     }
 
-    /// Executes one Agent input or zoom op against Fulcrum, mapping capture pixel
-    /// coordinates to window-local logical coordinates and caching fresh captures.
-    fn execute_input_op(
-        &mut self,
-        thread_id: &str,
-        op: &PendingInputOp,
-        token: Option<&str>,
-    ) -> Result<(String, Option<McpImageBlock>, Option<ShareAudit>), FulcrumError> {
+    /// Executes one Agent input op against Fulcrum's JSON socket, mapping
+    /// capture pixel coordinates to window-local logical coordinates. Any
+    /// requested post-wait capture is taken afterward on the thread's Wayland
+    /// socket off Lever's poll loop.
+    fn execute_input_op(&mut self, thread_id: &str, op: &PendingInputOp) -> Result<InputDonePayload, FulcrumError> {
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
         let coords = self.turns.last_window_capture(thread_id, op.window_id());
-        let now = unix_now();
         if let PendingInputOp::Key { key, .. } = op
             && self.terminal_reads.active.is_some()
             && super::terminal::is_foot_pipe_chord(key)
@@ -1075,32 +970,6 @@ impl Service {
         let Some(client) = self.fulcrum.as_mut() else {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         };
-
-        if let PendingInputOp::Zoom {
-            id,
-            x,
-            y,
-            width,
-            height,
-        } = op
-        {
-            let crop = map_capture_rect(id, *x, *y, *width, *height, coords).map_err(FulcrumError::InvalidRequest)?;
-            let res = match client.capture_window_cropped(thread_id, id, token, Some(crop), fulcrum::SHARE_READ_TIMEOUT)
-            {
-                Ok(ok) => Ok(ok),
-                Err(FulcrumError::NotShared) if alias.is_some() => client.capture_window_cropped(
-                    alias.as_deref().unwrap(),
-                    id,
-                    token,
-                    Some(crop),
-                    fulcrum::SHARE_READ_TIMEOUT,
-                ),
-                other => other,
-            }?;
-            let (base_text, image, audit) = format_mcp_capture(res, now);
-            let text = format!("Zoomed region ({x}, {y}, {width}x{height}): {base_text}");
-            return Ok((text, image, Some(audit)));
-        }
 
         // Map pixel coordinates before talking to Fulcrum so out-of-bounds or
         // uncached coordinates are cleanly refused instead of silently clamped.
@@ -1199,11 +1068,13 @@ impl Service {
                 | PendingInputOp::Wait { wait_ms, capture, .. } => (*wait_ms, *capture),
                 PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. } => (None, false),
             };
-            if let Some(ms) = wait_ms {
+            let effective_wait_ms = match (wait_ms, capture) {
+                (Some(ms), _) => Some(ms),
+                (None, true) => Some(500),
+                (None, false) => None,
+            };
+            if let Some(ms) = effective_wait_ms {
                 req["wait_ms"] = json!(ms);
-            }
-            if capture {
-                req["capture"] = json!(true);
             }
             let pacing_budget_ms = match op {
                 PendingInputOp::Type { text, .. } => ((text.chars().count() as u64).saturating_mul(30)).min(12_000),
@@ -1214,33 +1085,24 @@ impl Service {
                 | PendingInputOp::Zoom { .. }
                 | PendingInputOp::ReadTerminal { .. } => 0,
             };
-            let timeout = Duration::from_millis(wait_ms.unwrap_or(500) + pacing_budget_ms + 4000);
+            let timeout = Duration::from_millis(effective_wait_ms.unwrap_or(500) + pacing_budget_ms + 4000);
             (req, timeout)
         };
 
         let (req, timeout) = build_req(thread_id);
-        let done: InputDonePayload = match client.send_input_op(&req, timeout) {
+        match client.send_input_op(&req, timeout) {
             Ok(ok) => Ok(ok),
             Err(FulcrumError::NotShared) if alias.is_some() => {
                 let (alias_req, alias_timeout) = build_req(alias.as_deref().unwrap());
                 client.send_input_op(&alias_req, alias_timeout)
             }
             other => other,
-        }?;
-
-        let summary = describe_input_done(op, done.drawn);
-        if let Some(cap) = done.capture {
-            self.turns.remember_window_capture(thread_id, &cap.target, &cap);
-            let (cap_text, image, audit) = format_mcp_capture(cap, now);
-            Ok((format!("{summary} {cap_text}"), image, Some(audit)))
-        } else {
-            Ok((summary, None, None))
         }
     }
 
     /// Records one Agent input act (including exact typed text for `type`) in
     /// Lever's SQLite thread record and broadcasts it to subscribed peers.
-    fn record_input_act(
+    pub(super) fn record_input_act(
         &mut self,
         thread_id: &str,
         turn: u64,
@@ -1357,22 +1219,27 @@ impl Service {
         op: PendingInputOp,
     ) -> RequestOutcome {
         self.turns.fulcrum_turn_active.insert(thread_id.to_string());
+        if let PendingInputOp::Zoom {
+            id,
+            x,
+            y,
+            width,
+            height,
+        } = op
+        {
+            return self.start_mcp_zoom_capture(peer_id, thread_id, turn, id, x, y, width, height, None);
+        }
         let kind = op.share_kind();
         let target = Some(op.window_id().to_string());
-        match self.execute_input_op(thread_id, &op, None) {
-            Ok((text, image, audit)) => {
-                if let Some(audit) = audit {
-                    let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                    self.turns
-                        .record_share_audit(thread_id, "window", audit, Some(text.as_str()), extra_payload);
+        match self.execute_input_op(thread_id, &op) {
+            Ok(done) => {
+                if op.wants_capture() {
+                    return self.start_post_input_capture(peer_id, thread_id, turn, subagent_id, op, done.drawn, None);
                 }
-                let broadcasts = if matches!(op, PendingInputOp::Zoom { .. }) {
-                    Vec::new()
-                } else {
-                    self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, true, None)
-                };
+                let text = describe_input_done(&op, done.drawn);
+                let broadcasts = self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, true, None);
                 RequestOutcome {
-                    reply: Some(mcp_result_json(true, text, image)),
+                    reply: Some(mcp_result_json(true, text, None)),
                     subscribe: None,
                     broadcasts,
                 }
@@ -1380,11 +1247,8 @@ impl Service {
             Err(FulcrumError::NotShared) => {
                 if self.surface_peers.is_empty() {
                     let msg = format_input_refusal(&FulcrumError::NotShared, kind, false);
-                    let broadcasts = if matches!(op, PendingInputOp::Zoom { .. }) {
-                        Vec::new()
-                    } else {
-                        self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg))
-                    };
+                    let broadcasts =
+                        self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg));
                     return RequestOutcome {
                         reply: Some(mcp_result_json(false, msg, None)),
                         subscribe: None,
@@ -1415,6 +1279,7 @@ impl Service {
                         input_op: Some(op),
                         record: record.clone(),
                         created_at: Instant::now(),
+                        resolving: false,
                     },
                 );
                 RequestOutcome {
@@ -1428,11 +1293,7 @@ impl Service {
             }
             Err(err) => {
                 let msg = format_input_refusal(&err, kind, true);
-                let broadcasts = if matches!(op, PendingInputOp::Zoom { .. }) {
-                    Vec::new()
-                } else {
-                    self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg))
-                };
+                let broadcasts = self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg));
                 RequestOutcome {
                     reply: Some(mcp_result_json(false, msg, None)),
                     subscribe: None,
@@ -1443,7 +1304,7 @@ impl Service {
     }
 
     /// Handles `op: "answer-share"` from the drawer's inline Share card.
-    pub(super) fn handle_answer_share(&mut self, value: &Value) -> RequestOutcome {
+    pub(super) fn handle_answer_share(&mut self, peer_id: u64, value: &Value) -> RequestOutcome {
         let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
             return error_outcome("invalid-request", "Expected a non-empty string thread field.");
         };
@@ -1461,24 +1322,29 @@ impl Service {
             );
         }
         self.turns.fulcrum_turn_active.insert(thread_id.to_string());
-        let Some((tool, kind, target, turn, subagent_id, input_op)) = self
+        let Some((waiting_peer_id, tool, kind, target, turn, subagent_id, input_op, resolving)) = self
             .turns
             .waiting_shares
             .get(request_id)
             .filter(|w| w.thread_id == thread_id)
             .map(|w| {
                 (
+                    w.peer_id,
                     w.tool.clone(),
                     w.kind.clone(),
                     w.target.clone(),
                     w.turn,
                     w.subagent_id.clone(),
                     w.input_op.clone(),
+                    w.resolving,
                 )
             })
         else {
             return error_outcome_for_request("no-request", "That share request no longer waits.", request_id);
         };
+        if resolving {
+            return error_outcome_for_request("working", "That share request is already being answered.", request_id);
+        }
 
         if answer == "no" {
             let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
@@ -1527,30 +1393,57 @@ impl Service {
             if let PendingInputOp::ReadTerminal { id, scope } = op {
                 return self.handle_answer_share_read_terminal(request_id, thread_id, answer, &id, &scope);
             }
-            let exec_result = if answer == "once" {
-                match self.execute_input_op(thread_id, &op, Some(request_id)) {
-                    Err(FulcrumError::NotShared) => self.execute_input_op(thread_id, &op, None),
-                    other => other,
-                }
-            } else {
-                self.execute_input_op(thread_id, &op, None)
+            let answer_ctx = AnswerShareCtx {
+                shell_peer_id: peer_id,
+                request_id: request_id.to_string(),
+                answer: answer.to_string(),
             };
-            return match exec_result {
-                Ok((text, image, audit)) => {
-                    let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
-                    if let Some(audit) = audit {
-                        let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                        self.turns
-                            .record_share_audit(thread_id, "window", audit, Some(text.as_str()), extra_payload);
+            if let PendingInputOp::Zoom {
+                id,
+                x,
+                y,
+                width,
+                height,
+            } = op
+            {
+                if let Some(w) = self.turns.waiting_shares.get_mut(request_id) {
+                    w.resolving = true;
+                }
+                return self.start_mcp_zoom_capture(
+                    waiting_peer_id,
+                    thread_id,
+                    turn,
+                    id,
+                    x,
+                    y,
+                    width,
+                    height,
+                    Some(answer_ctx),
+                );
+            }
+            return match self.execute_input_op(thread_id, &op) {
+                Ok(done) => {
+                    if op.wants_capture() {
+                        if let Some(w) = self.turns.waiting_shares.get_mut(request_id) {
+                            w.resolving = true;
+                        }
+                        return self.start_post_input_capture(
+                            waiting_peer_id,
+                            thread_id,
+                            turn,
+                            subagent_id,
+                            op,
+                            done.drawn,
+                            Some(answer_ctx),
+                        );
                     }
-                    let mut broadcasts = if matches!(op, PendingInputOp::Zoom { .. }) {
-                        Vec::new()
-                    } else {
-                        self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, true, None)
-                    };
+                    let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
+                    let text = describe_input_done(&op, done.drawn);
+                    let mut broadcasts =
+                        self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, true, None);
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: waiting.peer_id,
-                        message: mcp_result_json(true, text, image),
+                        message: mcp_result_json(true, text, None),
                         subscribe: None,
                     });
                     let mut record = waiting.record;
@@ -1567,26 +1460,16 @@ impl Service {
                         broadcasts,
                     }
                 }
-                Err(FulcrumError::NotShared) => {
-                    let msg = if matches!(op, PendingInputOp::Zoom { .. }) {
-                        "Fulcrum has no active capture or use share for this thread; answer the share card in the Agent's surface first."
-                    } else {
-                        "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first."
-                    };
-                    error_outcome_for_request("not-shared", msg, request_id)
-                }
+                Err(FulcrumError::NotShared) => error_outcome_for_request(
+                    "not-shared",
+                    "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first.",
+                    request_id,
+                ),
                 Err(err) => {
-                    // The person's share grant itself succeeded in Fulcrum (it was not
-                    // `NotShared`), so mark the card answered and return `ok` to the shell
-                    // so the shell does NOT revoke the grant/allowance the person just gave.
-                    // Report the act failure cleanly to the waiting MCP tool call.
                     let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
                     let msg = format_input_refusal(&err, &kind, true);
-                    let mut broadcasts = if matches!(op, PendingInputOp::Zoom { .. }) {
-                        Vec::new()
-                    } else {
-                        self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg))
-                    };
+                    let mut broadcasts =
+                        self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg));
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: waiting.peer_id,
                         message: mcp_result_json(false, msg, None),
@@ -1607,6 +1490,31 @@ impl Service {
                     }
                 }
             };
+        }
+
+        if matches!(
+            tool.as_str(),
+            mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE | mcp::TOOL_CAPTURE_DISPLAY
+        ) {
+            let Some(target) = target else {
+                return error_outcome_for_request("invalid-request", "Missing capture target.", request_id);
+            };
+            if let Some(w) = self.turns.waiting_shares.get_mut(request_id) {
+                w.resolving = true;
+            }
+            return self.start_mcp_visual_capture(
+                waiting_peer_id,
+                thread_id,
+                turn,
+                &tool,
+                &kind,
+                target,
+                Some(AnswerShareCtx {
+                    shell_peer_id: peer_id,
+                    request_id: request_id.to_string(),
+                    answer: answer.to_string(),
+                }),
+            );
         }
 
         // Verify the grant against Fulcrum before completing the paused MCP call:
@@ -1720,7 +1628,7 @@ impl Service {
             .turns
             .waiting_shares
             .iter()
-            .filter(|(_, w)| which(w))
+            .filter(|(_, w)| !w.resolving && which(w))
             .map(|(id, _)| id.clone())
             .collect();
         ids.sort();
@@ -1760,6 +1668,7 @@ impl Service {
         self.turns
             .waiting_shares
             .values()
+            .filter(|w| !w.resolving)
             .map(|w| self.share_request_timeout.saturating_sub(w.created_at.elapsed()))
             .min()
     }
@@ -1768,7 +1677,7 @@ impl Service {
     pub(super) fn expire_waiting_shares(&mut self) -> Vec<Broadcast> {
         let timeout = self.share_request_timeout;
         self.withdraw_waiting_shares(
-            |w| w.created_at.elapsed() >= timeout,
+            |w| !w.resolving && w.created_at.elapsed() >= timeout,
             "The share request timed out before the person answered.",
         )
     }
@@ -1850,6 +1759,9 @@ impl Service {
             if let Some(alias) = alias {
                 client.revoke_thread_shares(&alias, fulcrum::SNAPSHOT_TIMEOUT);
             }
+        }
+        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
+            mgr.destroy_thread_socket(thread_id);
         }
         if let Some(entries) = self.capture_files.remove(thread_id) {
             for entry in entries {
@@ -2059,7 +1971,7 @@ impl Service {
     }
 }
 
-fn describe_input_done(op: &PendingInputOp, drawn: bool) -> String {
+pub(super) fn describe_input_done(op: &PendingInputOp, drawn: bool) -> String {
     let drawn_suffix = if drawn { " (window updated)" } else { "" };
     match op {
         PendingInputOp::Click {
@@ -2184,7 +2096,7 @@ pub(super) fn format_input_refusal(err: &FulcrumError, kind: &str, surface_attac
     }
 }
 
-fn share_kind_noun(kind: &str) -> &'static str {
+pub(super) fn share_kind_noun(kind: &str) -> &'static str {
     match kind {
         "selection" => "primary selection",
         "window" | "use_window" => "window",
@@ -2193,7 +2105,7 @@ fn share_kind_noun(kind: &str) -> &'static str {
     }
 }
 
-fn share_locked_message(kind: &str) -> &'static str {
+pub(super) fn share_locked_message(kind: &str) -> &'static str {
     match kind {
         "window" | "display" => "The desktop is locked; captures cannot be taken while locked.",
         "use_window" | "use_display" => "The desktop is locked; windows cannot be used while locked.",
@@ -2201,7 +2113,7 @@ fn share_locked_message(kind: &str) -> &'static str {
     }
 }
 
-fn share_unavailable_message(kind: &str, msg: &str) -> String {
+pub(super) fn share_unavailable_message(kind: &str, msg: &str) -> String {
     match kind {
         "window" => format!("Window capture is not available right now: {msg}"),
         "display" => format!("Display capture is not available right now: {msg}"),

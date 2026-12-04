@@ -50,10 +50,14 @@ class CompositorOnBase(unittest.TestCase):
         self.assertEqual(compositor_check.PERSON_UID, base.PERSON_UID)
         self.assertIn(f'HOME=/home/{base.LAB_ACCOUNT["name"]}', compositor_check.AS_APP)
 
-    def test_apps_refused_matches_policy_source(self):
+    def test_apps_and_shell_refused_match_policy_source(self):
         self.assertEqual(
             set(compositor_check.apps_refused()),
-            {'zwlr_layer_shell_v1', 'ext_session_lock_manager_v1', 'wp_security_context_manager_v1'},
+            compositor_check.APPS_REFUSED_EXPECTED,
+        )
+        self.assertEqual(
+            set(compositor_check.shell_refused()),
+            compositor_check.SHELL_REFUSED_EXPECTED,
         )
 
     def test_stop_desktop_services_stops_base_services_and_clears_boot_sockets(self):

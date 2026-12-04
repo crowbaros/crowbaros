@@ -26,7 +26,7 @@ use std::{
             net::{UnixListener, UnixStream},
         },
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -74,6 +74,25 @@ impl State {
         Ok(())
     }
 
+    /// Starts listening on Lever's own Wayland socket, checked against `uid`
+    /// (`--apps-uid`), and prepares `<socket_dir>/threads/` for per-thread
+    /// Wayland sockets (ADR 0047).
+    pub fn listen_for_agent_wayland(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
+        let threads_dir = socket
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("threads");
+        self.configure_thread_sockets_dir(threads_dir, uid)?;
+        self.listen_for(
+            &TrustedPart {
+                socket: socket.to_path_buf(),
+                uid,
+            },
+            Identity::Lever,
+        )
+    }
+
     fn listen_for(&mut self, part: &TrustedPart, identity: Identity) -> io::Result<()> {
         match fs::remove_file(&part.socket) {
             Ok(()) => {}
@@ -112,6 +131,20 @@ impl State {
                                 log::warning!("refused a connection ({identity:?}): {over}");
                                 continue;
                             }
+                            if identity == Identity::Lever {
+                                // Lever holds one Wayland manager connection:
+                                // a new connection from the person's UID
+                                // replaces the old one and ends its thread sockets.
+                                let previous: Vec<crate::client::ClientId> = self
+                                    .clients
+                                    .iter()
+                                    .filter(|(_, client)| client.identity == Identity::Lever)
+                                    .map(|(id, _)| *id)
+                                    .collect();
+                                for old in previous {
+                                    self.disconnect(old);
+                                }
+                            }
                             self.add_client(stream, identity, pid);
                         }
                         // Dropping the stream closes it. The peer learns
@@ -147,7 +180,7 @@ impl State {
         }
     }
 
-    fn add_client(&mut self, stream: UnixStream, identity: Identity, pid: Option<u32>) {
+    pub(crate) fn add_client(&mut self, stream: UnixStream, identity: Identity, pid: Option<u32>) {
         self.next_client += 1;
         let id = self.next_client;
         let mut client = match crate::client::Client::new(id, stream, identity) {

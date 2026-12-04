@@ -44,6 +44,7 @@ crowbar-lever \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
   [--fulcrum-socket <path>] \
+  [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] \
   [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>] [--harness-watch <dir>]...] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>]
@@ -54,7 +55,8 @@ On Base:
 - `--state` is `$HOME/.local/state/crowbaros/lever`
 - `--surface-socket` is `/run/crowbar-lever/surface`, for `crowbar-shell`'s UID
 - `--person-socket` is `/run/user/1003/crowbar-lever/person`, for the person's UID
-- `--fulcrum-socket` is `/run/crowbar-trusted/agent/compositor`, Fulcrum's agent socket for desktop context
+- `--fulcrum-socket` is `/run/crowbar-trusted/agent/compositor`, Fulcrum's agent socket for desktop context, shares, and input
+- `--fulcrum-wayland-socket` is `/run/crowbar-trusted/agent/wayland`, Fulcrum's Wayland manager socket (`crowbar_agent_manager_v1`, ADR 0047) where Lever creates one dedicated Wayland socket per active thread and sets `WAYLAND_DISPLAY` on that thread's harness process (cleaning the socket up when the thread is archived, deleted, or when Lever exits)
 - `--cgroup-dir` is `/sys/fs/cgroup/crowbar-lever`, delegated to the person by `base/desktop/lever-run` (with Lever itself placed in `/sys/fs/cgroup/crowbar-lever/lever` and each thread's harness spawned in `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`)
 - `--harness` is `/usr/local/bin/opencode` with `--harness-arg acp` and
   `--harness-name OpenCode`
@@ -378,10 +380,15 @@ ACP today:
   `zoom(id, x, y, width, height)` (native-resolution cropped window capture), and
   `read_terminal(id, scope?)` (`scope`: `"visible"` default or `"scrollback"`), which
   read the clipboard (text capped at 64 KiB or `image/png` as an MCP `image`
-  content block), primary selection, a window/display PNG capture (downscaled
-  to at most 1920px on the longest edge and excluding the Agent's surface, mark
-  overlay, and ask cards, returned as an MCP `image` content block alongside a
-  brief metadata text block), or a shared `foot` terminal window as exact plain
+  content block), primary selection, a window/display PNG capture taken over
+  the thread's Wayland socket via `ext-image-copy-capture-v1`,
+  `ext-image-capture-source-v1`, and `ext-foreign-toplevel-list-v1` using
+  `fulcrum-wire` on a dedicated capture worker thread off Lever's poll loop
+  (ADR 0047: cropping `zoom` at native resolution, scaling to at most 1920px on
+  the longest edge, encoding PNG in Lever, and excluding the Agent's surface,
+  mark overlay, ask cards, capture outline, and Agent's pointer, returned as an
+  MCP `image` content block alongside a brief metadata text block), or a shared
+  `foot` terminal window as exact plain
   UTF-8 text (capped at 64 KiB — head for `visible`, most recent tail for
   `scrollback` — wrapped in escaped `<shared-terminal>` untrusted fences;
   refuses non-`foot` windows (identifying `foot` by its Wayland `app_id`,

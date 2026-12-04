@@ -88,7 +88,7 @@ jobs:
               compositor/*|.github/workflows/compositor.yml) compositor=true ;;
             esac
             case "$f" in
-              lever/*|libs/crowbar-ipc/*|.github/workflows/ci.yml) lever=true ;;
+              lever/*|libs/crowbar-ipc/*|compositor/wire/*|.github/workflows/ci.yml) lever=true ;;
             esac
             case "$f" in
               crowbar-install/*|.github/workflows/ci.yml) install=true ;;

@@ -182,7 +182,6 @@ pub(crate) struct PacedTarget {
     pub(crate) conn_id: u64,
     pub(crate) thread: String,
     pub(crate) surface: SurfaceId,
-    pub(crate) want_capture: bool,
     pub(crate) wait_ms: u64,
 }
 
@@ -194,12 +193,11 @@ pub(crate) struct PendingPacedOp {
 }
 
 /// An Agent input op waiting for the target window to commit a new frame (or
-/// time out) before returning done / a fresh capture.
+/// time out) before returning done.
 pub(crate) struct PendingInputWait {
     pub(crate) conn_id: u64,
     pub(crate) thread: String,
     pub(crate) surface: SurfaceId,
-    pub(crate) want_capture: bool,
     pub(crate) abort_on_step_in: bool,
     pub(crate) timer: TimerId,
 }
@@ -2076,29 +2074,12 @@ impl State {
 
     /// Parses and validates `capture` and `wait_ms` before any side effect or
     /// ownership claim occurs.
-    fn parse_wait_and_capture(
-        request: &BTreeMap<String, Value>,
-        default_wait_override: Option<u64>,
-    ) -> Result<(bool, u64), String> {
-        let want_capture = match request.get("capture") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            _ => return Err("capture must be a boolean".into()),
-        };
-        let wait_ms = match request.get("wait_ms") {
-            None | Some(Value::Null) => {
-                if let Some(ms) = default_wait_override {
-                    ms
-                } else if want_capture {
-                    DEFAULT_CAPTURE_WAIT_MS
-                } else {
-                    0
-                }
-            }
-            Some(Value::Number(n)) if *n >= 0 && (*n as u64) <= MAX_WAIT_MS => *n as u64,
-            _ => return Err(format!("wait_ms must be 0..={MAX_WAIT_MS}")),
-        };
-        Ok((want_capture, wait_ms))
+    fn parse_wait_ms(request: &BTreeMap<String, Value>, default_wait: u64) -> Result<u64, String> {
+        match request.get("wait_ms") {
+            None | Some(Value::Null) => Ok(default_wait),
+            Some(Value::Number(n)) if *n >= 0 && (*n as u64) <= MAX_WAIT_MS => Ok(*n as u64),
+            _ => Err(format!("wait_ms must be 0..={MAX_WAIT_MS}")),
+        }
     }
 
     /// Finishes an input op: either returns immediately or defers the reply
@@ -2108,12 +2089,11 @@ impl State {
         conn_id: u64,
         thread: &str,
         surface: SurfaceId,
-        want_capture: bool,
         wait_ms: u64,
         abort_on_step_in: bool,
     ) -> Option<String> {
         if wait_ms == 0 {
-            return Some(self.build_input_done_reply(conn_id, thread, surface, false, want_capture, abort_on_step_in));
+            return Some(self.build_input_done_reply(conn_id, thread, surface, false, abort_on_step_in));
         }
         self.agent_input.next_wait += 1;
         let wait_id = self.agent_input.next_wait;
@@ -2127,7 +2107,6 @@ impl State {
                 conn_id,
                 thread: thread.to_string(),
                 surface,
-                want_capture,
                 abort_on_step_in,
                 timer,
             },
@@ -2144,7 +2123,6 @@ impl State {
         thread: &str,
         surface: SurfaceId,
         drawn: bool,
-        want_capture: bool,
         check_human_hold: bool,
     ) -> String {
         if self.locked() {
@@ -2176,13 +2154,7 @@ impl State {
         ) {
             return error_reply_with_code("not_shared", "window is no longer shared for use with this thread");
         }
-        if !want_capture {
-            return format!(r#"{{"reply":"input_done","drawn":{drawn}}}"#);
-        }
-        match self.render_window_capture_fields(thread, surface) {
-            Ok(fields) => format!(r#"{{"reply":"input_done","drawn":{drawn},"capture":{{{fields}}}}}"#),
-            Err((code, msg)) => error_reply_with_code(code, &msg),
-        }
+        format!(r#"{{"reply":"input_done","drawn":{drawn}}}"#)
     }
 
     /// Called when any surface commits a buffer; wakes any Agent input op
@@ -2205,7 +2177,6 @@ impl State {
                     &pending.thread,
                     pending.surface,
                     true,
-                    pending.want_capture,
                     pending.abort_on_step_in,
                 );
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
@@ -2224,7 +2195,6 @@ impl State {
             &pending.thread,
             pending.surface,
             false,
-            pending.want_capture,
             pending.abort_on_step_in,
         );
         self.deactivate_offscreen_window_if_inactive(pending.surface);
@@ -2460,14 +2430,8 @@ impl State {
     }
 
     fn finish_paced_op(&mut self, paced: &PacedTarget) {
-        if let Some(reply) = self.finish_or_wait_input(
-            paced.conn_id,
-            &paced.thread,
-            paced.surface,
-            paced.want_capture,
-            paced.wait_ms,
-            true,
-        ) {
+        if let Some(reply) = self.finish_or_wait_input(paced.conn_id, &paced.thread, paced.surface, paced.wait_ms, true)
+        {
             self.finish_agent_async_reply(paced.conn_id, &reply);
         }
     }
@@ -2787,8 +2751,8 @@ impl State {
             Some(Value::Number(n)) if (1..=3).contains(n) => *n as u32,
             _ => return Some(error_reply_with_code("invalid_request", "count must be 1, 2, or 3")),
         };
-        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, None) {
-            Ok(parsed) => parsed,
+        let wait_ms = match Self::parse_wait_ms(request, 0) {
+            Ok(ms) => ms,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
         let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)], true) {
@@ -2808,13 +2772,12 @@ impl State {
                 self.send_agent_pointer_button(&thread, target.client_id, button, true);
                 self.send_agent_pointer_button(&thread, target.client_id, button, false);
             }
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true);
+            return self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true);
         }
         let paced = PacedTarget {
             conn_id,
             thread: thread.clone(),
             surface: target.surface,
-            want_capture,
             wait_ms,
         };
         let start = self.glide_start_for(&thread, target.surface, target.rect, (x, y));
@@ -2835,7 +2798,7 @@ impl State {
                 );
                 return None;
             }
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true);
+            return self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true);
         }
         let _ = self.send_agent_pointer_move(&thread, &target, start);
         self.schedule_paced_op(
@@ -2870,8 +2833,8 @@ impl State {
                 Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
             },
         };
-        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, None) {
-            Ok(parsed) => parsed,
+        let wait_ms = match Self::parse_wait_ms(request, 0) {
+            Ok(ms) => ms,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
         // Validate both endpoints before claiming window ownership or delivering any event.
@@ -2891,7 +2854,6 @@ impl State {
             conn_id,
             thread: thread.clone(),
             surface: target.surface,
-            want_capture,
             wait_ms,
         };
         let pace = self.should_pace_window(target.surface);
@@ -2955,8 +2917,8 @@ impl State {
                 "scroll requires non-zero dx or dy",
             ));
         }
-        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, None) {
-            Ok(parsed) => parsed,
+        let wait_ms = match Self::parse_wait_ms(request, 0) {
+            Ok(ms) => ms,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
         let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)], true) {
@@ -2973,14 +2935,14 @@ impl State {
         if !self.should_pace_window(target.surface) {
             let _ = self.send_agent_pointer_move(&thread, &target, (x, y));
             self.send_agent_pointer_scroll(target.client_id, dx, dy);
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true);
+            return self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true);
         }
         let start = self.glide_start_for(&thread, target.surface, target.rect, (x, y));
         let points = glide_points(start, (x, y), GLIDE_SPEED_PX_PER_SEC, GLIDE_MIN_MS, GLIDE_MAX_MS, 0);
         if points.len() <= 1 {
             let _ = self.send_agent_pointer_move(&thread, &target, (x, y));
             self.send_agent_pointer_scroll(target.client_id, dx, dy);
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true);
+            return self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true);
         }
         let _ = self.send_agent_pointer_move(&thread, &target, start);
         self.schedule_paced_op(
@@ -2988,7 +2950,6 @@ impl State {
                 conn_id,
                 thread,
                 surface: target.surface,
-                want_capture,
                 wait_ms,
             },
             PACE_TICK,
@@ -3015,8 +2976,8 @@ impl State {
                 ));
             }
         };
-        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, None) {
-            Ok(parsed) => parsed,
+        let wait_ms = match Self::parse_wait_ms(request, 0) {
+            Ok(ms) => ms,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
         let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[], true) {
@@ -3045,7 +3006,7 @@ impl State {
         for &m in modifiers.iter().rev() {
             self.send_agent_evdev_key(&thread, target.client_id, m, false);
         }
-        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true)
+        self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true)
     }
 
     pub(crate) fn agent_input_text(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
@@ -3066,8 +3027,8 @@ impl State {
             }
             _ => return Some(error_reply_with_code("invalid_request", "text must be a UTF-8 string")),
         };
-        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, None) {
-            Ok(parsed) => parsed,
+        let wait_ms = match Self::parse_wait_ms(request, 0) {
+            Ok(ms) => ms,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
         let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[], true) {
@@ -3126,7 +3087,7 @@ impl State {
             for stroke in strokes {
                 self.send_agent_stroke(&thread, target.client_id, stroke);
             }
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true);
+            return self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true);
         }
         for &stroke in &strokes[..initial_len] {
             self.send_agent_stroke(&thread, target.client_id, stroke);
@@ -3136,7 +3097,6 @@ impl State {
                 conn_id,
                 thread,
                 surface: target.surface,
-                want_capture,
                 wait_ms,
             },
             interval,
@@ -3155,8 +3115,8 @@ impl State {
             Ok(t) => t,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
-        let (want_capture, wait_ms) = match Self::parse_wait_and_capture(request, Some(DEFAULT_CAPTURE_WAIT_MS)) {
-            Ok(parsed) => parsed,
+        let wait_ms = match Self::parse_wait_ms(request, DEFAULT_CAPTURE_WAIT_MS) {
+            Ok(ms) => ms,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
         // Read-only wait does not claim exclusive window_owner and does not block
@@ -3166,7 +3126,7 @@ impl State {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
-        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, false)
+        self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, false)
     }
 
     /// Parses a key or chord specification like `"Return"`, `"Ctrl+c"`,

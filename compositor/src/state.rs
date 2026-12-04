@@ -6,7 +6,17 @@ use std::{borrow::Cow, collections::HashMap, io, os::fd::AsFd, time::Duration};
 use fulcrum_wire::{
     ArgReader, ConnectionError, DecodeError, Incoming,
     protocol::{
+        crowbar_agent_v1::{crowbar_agent_manager_v1, crowbar_thread_socket_v1},
         cursor_shape_v1::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
+        ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
+        ext_image_capture_source_v1::{
+            ext_foreign_toplevel_image_capture_source_manager_v1, ext_image_capture_source_v1,
+            ext_output_image_capture_source_manager_v1,
+        },
+        ext_image_copy_capture_v1::{
+            ext_image_copy_capture_cursor_session_v1, ext_image_copy_capture_frame_v1,
+            ext_image_copy_capture_manager_v1, ext_image_copy_capture_session_v1,
+        },
         fractional_scale_v1::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
         idle_inhibit_unstable_v1::{zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1},
         linux_dmabuf_v1::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_v1},
@@ -134,8 +144,16 @@ pub struct State {
     pub(crate) clipboard: crate::clipboard::Clipboard,
     pub(crate) shares: crate::shares::Shares,
     pub(crate) agent_input: crate::agent_input::AgentInput,
+    pub(crate) thread_sockets: crate::thread_sockets::ThreadSockets,
+    pub(crate) captures: crate::capture::Captures,
     pub(crate) data: crate::data_device::DataDevices,
     pub(crate) dmabufs: crate::dmabuf::Dmabufs,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.cleanup_all_thread_sockets();
+    }
 }
 
 impl State {
@@ -203,6 +221,8 @@ impl State {
             clipboard: Default::default(),
             shares: Default::default(),
             agent_input: Default::default(),
+            thread_sockets: Default::default(),
+            captures: Default::default(),
             data: crate::data_device::DataDevices::default(),
             dmabufs: crate::dmabuf::Dmabufs::default(),
         };
@@ -275,6 +295,31 @@ impl State {
             crate::xdg_foreign::XDG_FOREIGN_VERSION,
             GlobalKind::Importer,
         );
+        self.add_global(
+            &crowbar_agent_manager_v1::INFO,
+            crate::thread_sockets::AGENT_MANAGER_VERSION,
+            GlobalKind::AgentManager,
+        );
+        self.add_global(
+            &ext_foreign_toplevel_list_v1::INFO,
+            crate::capture::FOREIGN_TOPLEVEL_LIST_VERSION,
+            GlobalKind::ForeignToplevelList,
+        );
+        self.add_global(
+            &ext_output_image_capture_source_manager_v1::INFO,
+            crate::capture::CAPTURE_SOURCE_MANAGER_VERSION,
+            GlobalKind::OutputCaptureSourceManager,
+        );
+        self.add_global(
+            &ext_foreign_toplevel_image_capture_source_manager_v1::INFO,
+            crate::capture::CAPTURE_SOURCE_MANAGER_VERSION,
+            GlobalKind::ToplevelCaptureSourceManager,
+        );
+        self.add_global(
+            &ext_image_copy_capture_manager_v1::INFO,
+            crate::capture::COPY_CAPTURE_MANAGER_VERSION,
+            GlobalKind::CopyCaptureManager,
+        );
     }
 
     /// Hands work to the compositor from another thread.
@@ -315,6 +360,7 @@ impl State {
                 Token::Control(id) => self.control_ready(id, readiness),
                 Token::Clipboard => self.clipboard_ready(),
                 Token::AgentShareRead(read_id) => self.agent_share_read_ready(read_id),
+                Token::ThreadListener(sock_id) => self.accept_thread_socket(sock_id),
                 Token::Held(surface) => self.release_held(surface),
                 Token::Backend(source) => {
                     if let Some(mut backend) = self.backend.take() {
@@ -329,6 +375,7 @@ impl State {
         for timer in timers {
             match timer {
                 TimerKey::RetryListener(index) => self.retry_listener(index),
+                TimerKey::RetryThreadListener(sock_id) => self.retry_thread_listener(sock_id),
                 TimerKey::FrameWait(output, draw) => self.wait_over(output, Some(draw)),
                 TimerKey::OffscreenFrameWait(workspace, draw) => self.offscreen_wait_over(workspace, draw),
                 TimerKey::Clipboard(generation) => self.clipboard_timeout(generation),
@@ -338,9 +385,11 @@ impl State {
                 TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
                 TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
                 TimerKey::AgentInputPace(id) => self.agent_input_pace_tick(id),
+                TimerKey::CapturePace(session_id) => self.capture_pace_timer(session_id),
             }
         }
         self.agent_input_reconcile_owners();
+        self.reconcile_capture_state();
         self.tell_shell_of_changes();
         self.run_due_draws();
         self.run_due_offscreen_draws();
@@ -541,12 +590,18 @@ impl State {
         }
     }
 
-    fn disconnect(&mut self, id: ClientId) {
+    pub(crate) fn disconnect(&mut self, id: ClientId) {
         self.agent_input_client_disconnected(id);
+        self.forget_client_captures(id);
         if let Some(client) = self.clients.remove(&id) {
+            let identity = client.identity;
             self.event_loop.remove(client.conn.stream().as_fd());
             for object in client.objects.values() {
                 self.forget(&object.kind);
+            }
+            if identity == crate::identity::Identity::Lever {
+                self.close_thread_sockets_for_owner(id);
+                self.shares_lever_wayland_disconnected();
             }
             log::debug!("client {id} disconnected");
         }
@@ -578,6 +633,19 @@ impl State {
             ObjectKind::IdleInhibitor(inhibitor) => self.forget_inhibitor(*inhibitor),
             ObjectKind::Exported(export) => self.forget_export(*export),
             ObjectKind::Imported(import) => self.forget_import(*import),
+            ObjectKind::ThreadSocket(Some(sock_id)) => self.close_thread_socket(*sock_id, false),
+            ObjectKind::ForeignToplevelList(list_id) => {
+                self.captures.toplevel_lists.remove(list_id);
+            }
+            ObjectKind::ForeignToplevelHandle(handle_id) => self.forget_toplevel_handle(*handle_id),
+            ObjectKind::CaptureSource(source_id) => {
+                self.captures.sources.remove(source_id);
+            }
+            ObjectKind::CaptureSession(session_id) => self.forget_capture_session_object(*session_id),
+            ObjectKind::CaptureFrame(frame_id) => self.forget_capture_frame(*frame_id),
+            ObjectKind::CaptureCursorSession(cursor_id) => {
+                self.captures.cursor_sessions.remove(cursor_id);
+            }
             _ => {}
         }
     }
@@ -761,6 +829,43 @@ impl State {
                 ObjectKind::Viewport(surface) => {
                     wp_viewport::Request::decode(opcode, &mut args).map(|request| Request::Viewport(*surface, request))
                 }
+                ObjectKind::AgentManager => {
+                    crowbar_agent_manager_v1::Request::decode(opcode, &mut args).map(Request::AgentManager)
+                }
+                ObjectKind::ThreadSocket(sock_id) => crowbar_thread_socket_v1::Request::decode(opcode, &mut args)
+                    .map(|request| Request::ThreadSocket(*sock_id, request)),
+                ObjectKind::ForeignToplevelList(list_id) => {
+                    ext_foreign_toplevel_list_v1::Request::decode(opcode, &mut args)
+                        .map(|request| Request::ForeignToplevelList(*list_id, request))
+                }
+                ObjectKind::ForeignToplevelHandle(handle_id) => {
+                    ext_foreign_toplevel_handle_v1::Request::decode(opcode, &mut args)
+                        .map(|request| Request::ForeignToplevelHandle(*handle_id, request))
+                }
+                ObjectKind::OutputCaptureSourceManager => {
+                    ext_output_image_capture_source_manager_v1::Request::decode(opcode, &mut args)
+                        .map(Request::OutputCaptureSourceManager)
+                }
+                ObjectKind::ToplevelCaptureSourceManager => {
+                    ext_foreign_toplevel_image_capture_source_manager_v1::Request::decode(opcode, &mut args)
+                        .map(Request::ToplevelCaptureSourceManager)
+                }
+                ObjectKind::CaptureSource(source_id) => ext_image_capture_source_v1::Request::decode(opcode, &mut args)
+                    .map(|request| Request::CaptureSource(*source_id, request)),
+                ObjectKind::CopyCaptureManager => ext_image_copy_capture_manager_v1::Request::decode(opcode, &mut args)
+                    .map(Request::CopyCaptureManager),
+                ObjectKind::CaptureSession(session_id) => {
+                    ext_image_copy_capture_session_v1::Request::decode(opcode, &mut args)
+                        .map(|request| Request::CaptureSession(*session_id, request))
+                }
+                ObjectKind::CaptureFrame(frame_id) => {
+                    ext_image_copy_capture_frame_v1::Request::decode(opcode, &mut args)
+                        .map(|request| Request::CaptureFrame(*frame_id, request))
+                }
+                ObjectKind::CaptureCursorSession(cursor_id) => {
+                    ext_image_copy_capture_cursor_session_v1::Request::decode(opcode, &mut args)
+                        .map(|request| Request::CaptureCursorSession(*cursor_id, request))
+                }
                 ObjectKind::Unimplemented => {
                     *client.conn.fds() = fds;
                     return Err(ProtocolError {
@@ -842,6 +947,29 @@ impl State {
             Request::Importer(request) => self.importer_request(client_id, request)?,
             Request::Exported(export, zxdg_exported_v2::Request::Destroy) => self.forget_export(export),
             Request::Imported(import, request) => self.imported_request(client_id, id, import, request)?,
+            Request::AgentManager(request) => self.agent_manager_request(client_id, id, request)?,
+            Request::ThreadSocket(sock_id, request) => self.thread_socket_request(sock_id, request)?,
+            Request::ForeignToplevelList(list_id, request) => self.foreign_toplevel_list_request(list_id, request)?,
+            Request::ForeignToplevelHandle(handle_id, request) => {
+                self.foreign_toplevel_handle_request(handle_id, request)?
+            }
+            Request::OutputCaptureSourceManager(request) => {
+                self.output_capture_source_manager_request(client_id, id, request)?
+            }
+            Request::ToplevelCaptureSourceManager(request) => {
+                self.toplevel_capture_source_manager_request(client_id, id, request)?
+            }
+            Request::CaptureSource(source_id, request) => self.capture_source_request(source_id, request)?,
+            Request::CopyCaptureManager(request) => self.copy_capture_manager_request(client_id, id, request)?,
+            Request::CaptureSession(session_id, request) => {
+                self.copy_capture_session_request(client_id, id, session_id, request)?
+            }
+            Request::CaptureFrame(frame_id, request) => {
+                self.copy_capture_frame_request(client_id, id, frame_id, request)?
+            }
+            Request::CaptureCursorSession(cursor_id, request) => {
+                self.copy_capture_cursor_session_request(client_id, id, cursor_id, request)?
+            }
         }
         if destructor && let Some(client) = self.clients.get_mut(&client_id) {
             client.destroy(id);
@@ -945,6 +1073,26 @@ enum Request {
         wp_linux_drm_syncobj_timeline_v1::Request,
     ),
     PresentationFeedback(wp_presentation_feedback::Request),
+    AgentManager(crowbar_agent_manager_v1::Request),
+    ThreadSocket(Option<u64>, crowbar_thread_socket_v1::Request),
+    ForeignToplevelList(crate::capture::ToplevelListId, ext_foreign_toplevel_list_v1::Request),
+    ForeignToplevelHandle(
+        crate::capture::ToplevelHandleId,
+        ext_foreign_toplevel_handle_v1::Request,
+    ),
+    OutputCaptureSourceManager(ext_output_image_capture_source_manager_v1::Request),
+    ToplevelCaptureSourceManager(ext_foreign_toplevel_image_capture_source_manager_v1::Request),
+    CaptureSource(crate::capture::CaptureSourceId, ext_image_capture_source_v1::Request),
+    CopyCaptureManager(ext_image_copy_capture_manager_v1::Request),
+    CaptureSession(
+        crate::capture::CaptureSessionId,
+        ext_image_copy_capture_session_v1::Request,
+    ),
+    CaptureFrame(crate::capture::CaptureFrameId, ext_image_copy_capture_frame_v1::Request),
+    CaptureCursorSession(
+        crate::capture::CursorSessionId,
+        ext_image_copy_capture_cursor_session_v1::Request,
+    ),
 }
 
 impl From<ConnectionError> for ProtocolError {

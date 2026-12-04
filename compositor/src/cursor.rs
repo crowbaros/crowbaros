@@ -114,6 +114,52 @@ impl State {
         elements
     }
 
+    /// The person's pointer image in a window's logical coordinates, for
+    /// `ext-image-copy-capture-v1` window captures with `PAINT_CURSORS`.
+    /// Never includes the Agent's pointer.
+    pub(crate) fn window_cursor_elements(&self, window_rect: Rect) -> Vec<Element> {
+        let (x, y) = self.pointer;
+        let at = (
+            (x as i32).saturating_sub(window_rect.x),
+            (y as i32).saturating_sub(window_rect.y),
+        );
+        let bounds = Rect::new(0, 0, window_rect.width, window_rect.height);
+        let mut elements = Vec::new();
+        if let Some(surface) = self.drag_icon()
+            && let Some(icon) = self.surfaces.get(&surface)
+        {
+            let (dx, dy) = icon.current.drag_offset;
+            self.push_tree_public(
+                surface,
+                (at.0.saturating_add(dx), at.1.saturating_add(dy)),
+                &mut elements,
+            );
+        }
+        let own_shape = match self.seat.cursor {
+            None => Some(crate::xcursor::DEFAULT_SHAPE),
+            Some(Cursor::Shape(shape)) => Some(shape),
+            Some(Cursor::Hidden) => None,
+            Some(Cursor::Surface { surface, hotspot }) => {
+                self.push_tree_public(
+                    surface,
+                    (at.0.saturating_sub(hotspot.0), at.1.saturating_sub(hotspot.1)),
+                    &mut elements,
+                );
+                None
+            }
+        };
+        if let Some(shape) = own_shape {
+            elements.push(self.own_pointer(at, shape));
+        }
+        elements.retain(|element| match element {
+            Element::Surface { rect, .. }
+            | Element::Solid { rect, .. }
+            | Element::Cursor { rect, .. }
+            | Element::AgentPointer { rect, .. } => intersects(rect, &bounds),
+        });
+        elements
+    }
+
     /// The pointer on one output, as a cursor plane would show it.
     pub(crate) fn pointer_image(&self, output: u64) -> PointerImage {
         let Some(output) = self.outputs.iter().find(|o| o.number == output) else {

@@ -50,6 +50,7 @@ mod seat;
 mod summon;
 mod surfaces;
 mod table;
+mod thread_capture;
 mod viewporter;
 mod windows;
 mod workspaces;

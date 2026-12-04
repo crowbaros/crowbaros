@@ -25,7 +25,10 @@ path = "src/bin/stub_harness.rs"
 [dependencies]
 agent-client-protocol-schema = { version = "=1.22.0", default-features = false }
 crowbar-ipc = { path = "../libs/crowbar-ipc" }
+fulcrum-wire = { path = "../compositor/wire" }
 libc = "0.2"
+png = "0.18"
 rusqlite = { version = "0.40", features = ["bundled"] }
+rustix = { version = "1", default-features = false, features = ["std", "event", "fs", "pipe"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

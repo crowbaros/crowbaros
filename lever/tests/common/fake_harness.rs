@@ -127,6 +127,7 @@ struct Inner {
     /// even while stdout has not emitted `HarnessEvent::Exited` (simulating a
     /// surviving child holding the stdout pipe open).
     exited_threads: HashSet<String>,
+    wayland_displays: Vec<(Option<String>, Option<std::path::PathBuf>)>,
     spawns: usize,
 }
 
@@ -240,6 +241,10 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().spawn_error = err;
     }
 
+    pub fn wayland_displays(&self) -> Vec<(Option<String>, Option<std::path::PathBuf>)> {
+        self.inner.lock().unwrap().wayland_displays.clone()
+    }
+
     pub fn set_decline_steer(&self, decline: bool) {
         self.inner.lock().unwrap().decline_steer = decline;
     }
@@ -335,6 +340,8 @@ impl HarnessFactory for FakeHarnessFactory {
             return Err(HarnessSpawnError::Harness(err));
         }
         g.spawns += 1;
+        g.wayland_displays
+            .push((options.thread_id.clone(), options.wayland_display.clone()));
         g.fault = None;
         if let Some(tid) = options.thread_id.as_deref() {
             if let Some(sid) = g.thread_to_session.remove(tid) {

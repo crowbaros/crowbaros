@@ -17,7 +17,11 @@ in its `<copyright>` element. `fulcrum-codegen` turns them into
 | `primary-selection-unstable-v1.xml` | wayland-protocols 1.49, `unstable/primary-selection/` |
 | `xdg-foreign-unstable-v2.xml` | wayland-protocols 1.49, `unstable/xdg-foreign/` |
 | `cursor-shape-v1.xml` | wayland-protocols 1.49, `staging/cursor-shape/`. Its tablet request names `zwp_tablet_tool_v2`, which Fulcrum does not speak: no client is offered tablets, so none holds a tool to name |
+| `ext-foreign-toplevel-list-v1.xml` | wayland-protocols 1.50, `staging/ext-foreign-toplevel-list/`. Offered only on a thread's Wayland socket, filtered to windows that thread may see (ADR 0047) |
+| `ext-image-capture-source-v1.xml` | wayland-protocols 1.50, `staging/ext-image-capture-source/`. Offered only on a thread's Wayland socket (ADR 0047) |
+| `ext-image-copy-capture-v1.xml` | wayland-protocols 1.50, `staging/ext-image-copy-capture/`. Offered only on a thread's Wayland socket, gated by thread Shares and lock state (ADR 0047) |
 | `wlr-layer-shell-unstable-v1.xml` | [wlr-protocols](https://gitlab.freedesktop.org/wlroots/wlr-protocols) `1106a4a1c57562ddd438c547da4c0d6dc150d624`, `unstable/` |
+| `crowbar-agent-v1.xml` | CrowbarOS's own protocol (ADR 0047): Lever's manager interface for creating and ending per-thread Wayland sockets |
 
 Speaking a protocol is not offering it. CrowbarOS's ADR 0032 decides which
 client is offered which global, and a global with no row is offered to

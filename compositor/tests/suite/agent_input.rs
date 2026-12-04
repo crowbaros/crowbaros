@@ -155,9 +155,11 @@ fn use_share_gates_input_satisfies_capture_and_capture_share_stays_read_only() {
     );
 
     // Capture succeeds under the live use share WITHOUT consuming it.
-    let cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{win_id}"}}"#));
-    assert!(cap.contains(r#""reply":"capture""#), "{cap}");
-    assert!(cap.contains(r#""logical_width":300,"logical_height":200"#), "{cap}");
+    let mut lever = compositor.lever_wayland();
+    let t1_sock = lever.create_thread_socket("t-1").unwrap();
+    let mut t1 = crate::common::capture::ThreadWayland::connect(&t1_sock.path).unwrap();
+    let cap = t1.capture_window(&win_id).expect("use_window satisfies capture");
+    assert_eq!((cap.width, cap.height), (300, 200));
 
     // Multiple input ops succeed during the same turn.
     let click = agent.ask(&format!(
@@ -193,8 +195,10 @@ fn use_share_gates_input_satisfies_capture_and_capture_share_stays_read_only() {
         r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":60,"y":40}}"#
     ));
     assert!(after_end.contains(r#""code":"not_shared""#), "{after_end}");
-    let cap_after_end = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{win_id}"}}"#));
-    assert!(cap_after_end.contains(r#""code":"not_shared""#), "{cap_after_end}");
+    assert!(matches!(
+        t1.capture_window(&win_id),
+        Err(crate::common::capture::CaptureFailure::NotListed)
+    ));
 }
 
 #[test]
@@ -258,12 +262,17 @@ fn display_use_protects_shell_surfaces_and_checks_each_event() {
     assert!(covered.contains(r#""code":"not_shared""#), "{covered}");
 
     // Display use also satisfies display & window capture without sharing twice.
-    let dcap = agent.ask(r#"{"op":"capture_display","thread":"t-disp","name":"TEST-1"}"#);
-    assert!(dcap.contains(r#""reply":"capture""#), "{dcap}");
-    let wcap = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-disp","id":"{win_id}"}}"#
-    ));
-    assert!(wcap.contains(r#""reply":"capture""#), "{wcap}");
+    let mut lever = compositor.lever_wayland();
+    let disp_sock = lever.create_thread_socket("t-disp").unwrap();
+    let mut t_disp = crate::common::capture::ThreadWayland::connect(&disp_sock.path).unwrap();
+    let dcap = t_disp
+        .capture_display("TEST-1")
+        .expect("use_display satisfies capture_display");
+    assert!(dcap.width > 0 && dcap.height > 0);
+    let wcap = t_disp
+        .capture_window(&win_id)
+        .expect("use_display satisfies capture_window");
+    assert!(wcap.width > 0 && wcap.height > 0);
 }
 
 #[test]
@@ -638,9 +647,12 @@ fn input_wait_and_capture_waits_for_window_commit_and_returns_fresh_capture() {
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
     let win_id = first_window_id(&snap);
 
-    // Request a click that waits up to 2000ms for the window to draw and returns a capture.
+    // Request a click that waits up to 2000ms for the window to draw; then capture on the thread's socket.
+    let mut lever = compositor.lever_wayland();
+    let wait_sock = lever.create_thread_socket("t-wait").unwrap();
+    let mut t_wait = crate::common::capture::ThreadWayland::connect(&wait_sock.path).unwrap();
     agent.send(&format!(
-        r#"{{"op":"input_click","thread":"t-wait","id":"{win_id}","x":40,"y":40,"wait_ms":2000,"capture":true}}"#
+        r#"{{"op":"input_click","thread":"t-wait","id":"{win_id}","x":40,"y":40,"wait_ms":2000}}"#
     ));
     // Wait until the paced glide finishes and delivers the click, then commit a new frame.
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -657,13 +669,14 @@ fn input_wait_and_capture_waits_for_window_commit_and_returns_fresh_capture() {
         }
     }
     assert!(saw_release, "app must receive paced click release before redrawing");
-    // Now commit a new frame on the window; Fulcrum should wake and return drawn:true + capture immediately.
+    // Now commit a new frame on the window; Fulcrum should wake and return drawn:true immediately.
     app.redraw(&win, (240, 160), 0xffcc_3322).unwrap();
     let reply = agent.message();
     assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
     assert!(reply.contains(r#""drawn":true"#), "{reply}");
-    assert!(reply.contains(r#""capture":{"kind":"window""#), "{reply}");
-    assert!(reply.contains(r#""logical_width":240,"logical_height":160"#), "{reply}");
+    let cap = t_wait.capture_window(&win_id).expect("post-wait Wayland capture");
+    assert_eq!((cap.width, cap.height), (240, 160));
+    assert_eq!(cap.pixel_rgba(120, 80), [0xcc, 0x33, 0x22, 0xff]);
 }
 
 #[test]
@@ -1038,15 +1051,18 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         "input_text should clear Caps Lock (evdev 58) before typing lowercase: {text_keys:?}"
     );
 
-    // 6. Crop overflow in capture_window must return invalid_request without panicking.
-    let bad_crop = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-owner","id":"{win_id}","crop_x":2147483647,"crop_y":0,"crop_w":1,"crop_h":1}}"#
+    // 6. Removed "capture" field on input ops is rejected with invalid_request.
+    let bad_capture_field = agent.ask(&format!(
+        r#"{{"op":"input_wait","thread":"t-owner","id":"{win_id}","wait_ms":10,"capture":true}}"#
     ));
-    assert!(bad_crop.contains(r#""code":"invalid_request""#), "{bad_crop}");
+    assert!(
+        bad_capture_field.contains(r#""code":"invalid_request""#),
+        "{bad_capture_field}"
+    );
 
-    // 7. Turning off YOLO while a wait-for-draw capture is pending cancels the wait cleanly.
+    // 7. Turning off YOLO while an input_wait is pending cancels the wait cleanly.
     agent.send(&format!(
-        r#"{{"op":"input_wait","thread":"t-owner","id":"{win_id}","wait_ms":2000,"capture":true}}"#
+        r#"{{"op":"input_wait","thread":"t-owner","id":"{win_id}","wait_ms":2000}}"#
     ));
     std::thread::sleep(Duration::from_millis(40));
     compositor.with(|state| state.set_yolo_mode(false));
@@ -1182,41 +1198,40 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
 
     // 2. Grant use_window allowance on WaitTarget, then start `input_wait` (no prior
     //    click/key, so thread does NOT hold window_owner) with BOTH capture:false and
-    //    capture:true, and verify `revoke_share` cancels IMMEDIATELY (< 1s, not 5s timeout).
+    // 2. Grant use_window, start an unowned `input_wait`, and verify `revoke_share`
+    //    cancels IMMEDIATELY (< 1s, not 5s timeout).
     let _shell = setup_drawer(&compositor, &mut shell_control);
-    for want_capture in [false, true] {
-        human_press_on_agent(&compositor);
-        let grant = ask_reply(
-            &mut shell_control,
-            &format!(
-                r#"{{"op":"grant_share","thread":"t-wait-rev","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#
-            ),
-        );
-        assert_eq!(grant, r#"{"reply":"ok"}"#);
+    human_press_on_agent(&compositor);
+    let grant = ask_reply(
+        &mut shell_control,
+        &format!(
+            r#"{{"op":"grant_share","thread":"t-wait-rev","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#
+        ),
+    );
+    assert_eq!(grant, r#"{"reply":"ok"}"#);
 
-        agent.send(&format!(
-            r#"{{"op":"input_wait","thread":"t-wait-rev","id":"{win_id}","wait_ms":5000,"capture":{want_capture}}}"#
-        ));
-        std::thread::sleep(Duration::from_millis(40));
-        let start = Instant::now();
-        let revoked = ask_reply(
-            &mut shell_control,
-            &format!(r#"{{"op":"revoke_share","thread":"t-wait-rev","kind":"use_window","target":"{win_id}"}}"#),
-        );
-        assert_eq!(revoked, r#"{"reply":"ok"}"#);
-        let reply = agent.message();
-        let elapsed = start.elapsed();
-        assert!(
-            reply.contains(r#""code":"not_shared""#),
-            "revoke_share must cancel unowned input_wait (capture={want_capture}): {reply}"
-        );
-        assert!(
-            elapsed < Duration::from_secs(1),
-            "revoke_share must cancel unowned input_wait immediately, took {elapsed:?}"
-        );
-    }
+    agent.send(&format!(
+        r#"{{"op":"input_wait","thread":"t-wait-rev","id":"{win_id}","wait_ms":5000}}"#
+    ));
+    std::thread::sleep(Duration::from_millis(40));
+    let start = Instant::now();
+    let revoked = ask_reply(
+        &mut shell_control,
+        &format!(r#"{{"op":"revoke_share","thread":"t-wait-rev","kind":"use_window","target":"{win_id}"}}"#),
+    );
+    assert_eq!(revoked, r#"{"reply":"ok"}"#);
+    let reply = agent.message();
+    let elapsed = start.elapsed();
+    assert!(
+        reply.contains(r#""code":"not_shared""#),
+        "revoke_share must cancel unowned input_wait: {reply}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "revoke_share must cancel unowned input_wait immediately, took {elapsed:?}"
+    );
 
-    // 3. Switching away from the window's workspace while an `input_wait(capture: false)`
+    // 3. Switching away from the window's workspace while an `input_wait`
     //    is pending keeps the wait alive (#532), and committing a new frame on the
     //    hidden window wakes it immediately with `drawn: true`.
     human_press_on_agent(&compositor);
@@ -1228,7 +1243,7 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
     );
     assert_eq!(grant, r#"{"reply":"ok"}"#);
     agent.send(&format!(
-        r#"{{"op":"input_wait","thread":"t-wait-ws","id":"{win_id}","wait_ms":5000,"capture":false}}"#
+        r#"{{"op":"input_wait","thread":"t-wait-ws","id":"{win_id}","wait_ms":5000}}"#
     ));
     std::thread::sleep(Duration::from_millis(40));
     compositor.with(|state| state.show_workspace(2));
@@ -1444,49 +1459,38 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         "standing outline must clear when YOLO mode turns off"
     );
 
-    // Captures (both capture_window and capture_display) must exclude the
+    // Captures (both window and display) must exclude the
     // standing use outline and drawn Agent pointer.
     compositor.with(|state| state.set_yolo_mode(true));
     let reply5 = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-cap","id":"{win_id}","x":80,"y":60}}"#
     ));
     assert!(reply5.contains(r#""reply":"input_done""#), "{reply5}");
-    let cap_win = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-cap","id":"{win_id}"}}"#
-    ));
-    let cap_png =
-        super::agent_socket::decode_base64_for_test(super::agent_socket::extract_json_str(&cap_win, "data_base64"));
-    let (cw, _ch, crgba) = super::agent_socket::decode_png_rgba(&cap_png);
-    let outline_px = ((3 * cw as usize) + 3) * 4;
+    let mut lever = compositor.lever_wayland();
+    let cap_sock = lever.create_thread_socket("t-cap").unwrap();
+    let mut t_cap = crate::common::capture::ThreadWayland::connect(&cap_sock.path).unwrap();
+    let cap_win = t_cap.capture_window(&win_id).expect("window capture under YOLO");
     assert_eq!(
-        &crgba[outline_px..outline_px + 4],
-        &[0x22, 0x33, 0x44, 0xff],
-        "capture_window must exclude the standing use outline"
+        cap_win.pixel_rgba(3, 3),
+        [0x22, 0x33, 0x44, 0xff],
+        "window capture must exclude the standing use outline"
     );
-    let ptr_px = ((64 * cw as usize) + 84) * 4;
     assert_eq!(
-        &crgba[ptr_px..ptr_px + 4],
-        &[0x22, 0x33, 0x44, 0xff],
-        "capture_window must exclude the drawn Agent pointer"
+        cap_win.pixel_rgba(84, 64),
+        [0x22, 0x33, 0x44, 0xff],
+        "window capture must exclude the drawn Agent pointer"
     );
     let out_name = compositor.with(|state| state.outputs()[0].name.clone());
-    let cap_disp = agent.ask(&format!(
-        r#"{{"op":"capture_display","thread":"t-cap","name":"{out_name}"}}"#
-    ));
-    let disp_png =
-        super::agent_socket::decode_base64_for_test(super::agent_socket::extract_json_str(&cap_disp, "data_base64"));
-    let (dw, _dh, drgba) = super::agent_socket::decode_png_rgba(&disp_png);
-    let d_outline_px = (((wy + 3) as usize * dw as usize) + (wx + 3) as usize) * 4;
+    let cap_disp = t_cap.capture_display(&out_name).expect("display capture under YOLO");
     assert_eq!(
-        &drgba[d_outline_px..d_outline_px + 4],
-        &[0x22, 0x33, 0x44, 0xff],
-        "capture_display must exclude the standing use outline"
+        cap_disp.pixel_rgba((wx + 3) as u32, (wy + 3) as u32),
+        [0x22, 0x33, 0x44, 0xff],
+        "display capture must exclude the standing use outline"
     );
-    let d_ptr_px = (((wy + 64) as usize * dw as usize) + (wx + 84) as usize) * 4;
     assert_eq!(
-        &drgba[d_ptr_px..d_ptr_px + 4],
-        &[0x22, 0x33, 0x44, 0xff],
-        "capture_display must exclude the drawn Agent pointer"
+        cap_disp.pixel_rgba((wx + 84) as u32, (wy + 64) as u32),
+        [0x22, 0x33, 0x44, 0xff],
+        "display capture must exclude the drawn Agent pointer"
     );
 }
 
@@ -1620,10 +1624,13 @@ fn wait_for_draw_and_capture_waits_until_paced_input_finishes() {
     app.roundtrip().unwrap();
     app.take_keys().unwrap();
 
-    // Send 10 chars (~225ms paced typing) with wait_ms=2000 and capture=true.
+    // Send 10 chars (~225ms paced typing) with wait_ms=2000; then capture on the thread's socket.
+    let mut lever = compositor.lever_wayland();
+    let pwait_sock = lever.create_thread_socket("t-pwait").unwrap();
+    let mut t_pwait = crate::common::capture::ThreadWayland::connect(&pwait_sock.path).unwrap();
     let started = Instant::now();
     agent.send(&format!(
-        r#"{{"op":"input_text","thread":"t-pwait","id":"{win_id}","text":"abcdefghij","wait_ms":2000,"capture":true}}"#
+        r#"{{"op":"input_text","thread":"t-pwait","id":"{win_id}","text":"abcdefghij","wait_ms":2000}}"#
     ));
     // Commit an early frame mid-typing; Fulcrum must NOT treat this as post-input draw!
     std::thread::sleep(Duration::from_millis(50));
@@ -1656,15 +1663,10 @@ fn wait_for_draw_and_capture_waits_until_paced_input_finishes() {
     let reply = agent.message();
     assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
     assert!(reply.contains(r#""drawn":true"#), "{reply}");
-    assert!(reply.contains(r#""capture":{"kind":"window""#), "{reply}");
-    // Decode the embedded capture PNG to prove Fulcrum captured the post-typing
-    // redraw (0xffcc_3322) rather than the mid-typing redraw (0xff33_4455).
-    let png = super::agent_socket::decode_base64_for_test(super::agent_socket::extract_json_str(&reply, "data_base64"));
-    let (cw, ch, rgba) = super::agent_socket::decode_png_rgba(&png);
-    let center = (((ch as usize / 2) * cw as usize) + (cw as usize / 2)) * 4;
+    let cap = t_pwait.capture_window(&win_id).expect("post-typing Wayland capture");
     assert_eq!(
-        &rgba[center..center + 4],
-        &[0xcc, 0x33, 0x22, 0xff],
+        cap.pixel_rgba(cap.width / 2, cap.height / 2),
+        [0xcc, 0x33, 0x22, 0xff],
         "capture must show the post-typing redraw (0xffcc_3322), not the mid-typing frame (0xff33_4455)"
     );
 }
@@ -2682,11 +2684,13 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
     );
 
     // Read-only capture still works during hold so the Agent can look again.
-    let cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{main_id}"}}"#));
-    assert!(
-        cap.contains(r#""reply":"capture""#),
-        "capture_window must remain allowed during human hold: {cap}"
-    );
+    let mut lever = compositor.lever_wayland();
+    let t1_sock = lever.create_thread_socket("t-1").unwrap();
+    let mut t1 = crate::common::capture::ThreadWayland::connect(&t1_sock.path).unwrap();
+    let cap = t1
+        .capture_window(&main_id)
+        .expect("window capture must remain allowed during human hold");
+    assert!(cap.width > 0 && cap.height > 0);
 
     // Unrelated app process (OtherApp) is NOT held.
     let other_ok = agent.ask(&format!(
@@ -3627,11 +3631,17 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     //      prematurely waking the wait,
     //    - attaching a newly rendered green buffer wakes the wait with drawn:true and green PNG,
     //    - IdleWin stays quiet and physical display frames_drawn stays unchanged.
+    let mut lever = compositor.lever_wayland();
+    let t1_sock = lever.create_thread_socket("t-1").unwrap();
+    let mut t1 = crate::common::capture::ThreadWayland::connect(&t1_sock.path).unwrap();
+    let ro_sock = lever.create_thread_socket("t-ro").unwrap();
+    let mut t_ro = crate::common::capture::ThreadWayland::connect(&ro_sock.path).unwrap();
+
     let (display_frames_before, _) = compositor.wait_until_still();
     app.take_pointer_events().unwrap();
     let click_start = Instant::now();
     agent.send(&format!(
-        r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":320,"y":120,"wait_ms":2000,"capture":true}}"#
+        r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":320,"y":120,"wait_ms":2000}}"#
     ));
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut saw_release = false;
@@ -3676,21 +3686,18 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         app.frames_done > frames_after_first,
         "off-screen window must continue receiving frame callbacks while driven"
     );
-    // Now commit the newly rendered green frame -> wakes wait_ms with drawn:true + green capture!
+    // Now commit the newly rendered green frame -> wakes wait_ms with drawn:true!
     app.redraw(&win, (400, 260), 0xff22_cc44).unwrap();
     let click_reply = agent.message();
     assert!(
         click_reply.contains(r#""reply":"input_done""#) && click_reply.contains(r#""drawn":true"#),
         "wait-for-draw on hidden window must wake on new buffer commit: {click_reply}"
     );
-    let png =
-        super::agent_socket::decode_base64_for_test(super::agent_socket::extract_json_str(&click_reply, "data_base64"));
-    let (cw, ch, rgba) = super::agent_socket::decode_png_rgba(&png);
-    assert_eq!((cw, ch), (400, 260));
-    let center = ((ch / 2) * cw + (cw / 2)) as usize * 4;
+    let cap = t1.capture_window(&win_id).expect("capture hidden window after redraw");
+    assert_eq!((cap.width, cap.height), (400, 260));
     assert_eq!(
-        &rgba[center..center + 3],
-        &[0x22, 0xcc, 0x44],
+        cap.pixel_rgba(cap.width / 2, cap.height / 2),
+        [0x22, 0xcc, 0x44, 0xff],
         "capture must contain newly drawn green frame from hidden workspace"
     );
 
@@ -3834,10 +3841,10 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     );
     assert_eq!(app.frames_done, quiet_frames);
 
-    // 7. Read-only capture_window on hidden W1 nudges the pending frame callback ONCE
+    // 7. Read-only window capture on hidden W1 nudges the pending frame callback ONCE
     //    and does not keep spinning afterwards.
-    let ro_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ro","id":"{win_id}"}}"#));
-    assert!(ro_cap.contains(r#""reply":"capture""#), "{ro_cap}");
+    let ro_cap = t_ro.capture_window(&win_id).expect("read-only capture on hidden W1");
+    assert_eq!((ro_cap.width, ro_cap.height), (400, 260));
     let nudge_deadline = Instant::now() + Duration::from_secs(1);
     while app.frames_done == quiet_frames && Instant::now() < nudge_deadline {
         app.wait_for_events(Duration::from_millis(50)).unwrap();
@@ -3845,7 +3852,7 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     assert_eq!(
         app.frames_done,
         quiet_frames + 1,
-        "read-only capture_window must advance one pending frame callback"
+        "read-only window capture must advance one pending frame callback"
     );
     app.commit_unchanged(win.surface).unwrap();
     app.roundtrip().unwrap();
@@ -3854,22 +3861,24 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     assert_eq!(
         app.frames_done,
         quiet_frames + 1,
-        "read-only capture_window must not leave hidden workspace spinning"
+        "read-only window capture must not leave hidden workspace spinning"
     );
 
-    // 8. Locking while on W2 refuses both capture_window and input on hidden W1, even in YOLO mode.
+    // 8. Locking while on W2 refuses both capture and input on hidden W1, even in YOLO mode.
     compositor.with(|s| s.set_yolo_mode(true));
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
-    let locked_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ro","id":"{win_id}"}}"#));
-    assert!(locked_cap.contains(r#""code":"locked""#), "{locked_cap}");
+    assert!(matches!(
+        t_ro.capture_window(&win_id),
+        Err(crate::common::capture::CaptureFailure::NotListed)
+    ));
     let locked_inp = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-1","id":"{win_id}","key":"a"}}"#
     ));
     assert!(locked_inp.contains(r#""code":"locked""#), "{locked_inp}");
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
 
-    let unlocked_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ro","id":"{win_id}"}}"#));
-    assert!(unlocked_cap.contains(r#""reply":"capture""#), "{unlocked_cap}");
+    let unlocked_cap = t_ro.capture_window(&win_id).expect("capture works again after unlock");
+    assert_eq!((unlocked_cap.width, unlocked_cap.height), (400, 260));
     let unlocked_inp = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-1","id":"{win_id}","key":"a"}}"#
     ));
@@ -3993,17 +4002,16 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         .unwrap();
 
     // 1. Hidden-workspace capture includes mapped popups on BackWin.
-    let cap = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-disp","id":"{back_id}"}}"#
-    ));
-    assert!(cap.contains(r#""reply":"capture""#), "{cap}");
-    let png = super::agent_socket::decode_base64_for_test(super::agent_socket::extract_json_str(&cap, "data_base64"));
-    let (w, h, rgba) = super::agent_socket::decode_png_rgba(&png);
-    assert_eq!((w, h), (360, 260));
-    let pop_px = (50 * w + 50) as usize * 4;
+    let mut lever = compositor.lever_wayland();
+    let disp_sock = lever.create_thread_socket("t-disp").unwrap();
+    let mut t_disp = crate::common::capture::ThreadWayland::connect(&disp_sock.path).unwrap();
+    let cap = t_disp
+        .capture_window(&back_id)
+        .expect("hidden-workspace window capture");
+    assert_eq!((cap.width, cap.height), (360, 260));
     assert_eq!(
-        &rgba[pop_px..pop_px + 3],
-        &[0xee, 0x88, 0x22],
+        cap.pixel_rgba(50, 50),
+        [0xee, 0x88, 0x22, 0xff],
         "off-workspace window capture must render mapped popups"
     );
 
@@ -4093,12 +4101,12 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
     let w5_id = nth_window_id(&snap_all, 3);
 
     for (label, target_id) in [("VisibleW2", &w2_id), ("SecretW5", &w5_id)] {
-        let cap_denied = agent.ask(&format!(
-            r#"{{"op":"capture_window","thread":"t-disp","id":"{target_id}"}}"#
-        ));
         assert!(
-            cap_denied.contains(r#""code":"not_shared""#),
-            "W1-pinned use_display must refuse capture_window on {label}: {cap_denied}"
+            matches!(
+                t_disp.capture_window(target_id),
+                Err(crate::common::capture::CaptureFailure::NotListed)
+            ),
+            "W1-pinned use_display must refuse window capture on {label}"
         );
         let click_denied = agent.ask(&format!(
             r#"{{"op":"input_click","thread":"t-disp","id":"{target_id}","x":30,"y":30}}"#
@@ -4108,10 +4116,12 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
             "W1-pinned use_display must refuse input_click on {label}: {click_denied}"
         );
     }
-    let disp_cap_w2 = agent.ask(r#"{"op":"capture_display","thread":"t-disp","name":"TEST-1"}"#);
     assert!(
-        disp_cap_w2.contains(r#""code":"not_shared""#),
-        "W1-pinned use_display must refuse capture_display while W2 is showing: {disp_cap_w2}"
+        matches!(
+            t_disp.capture_display("TEST-1"),
+            Err(crate::common::capture::CaptureFailure::SessionStopped)
+        ),
+        "W1-pinned use_display must refuse display capture while W2 is showing"
     );
 
     // 5. Unmapping an active hidden window's popup must not wake physical displays.
@@ -4127,18 +4137,17 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         "unmapping a hidden active window's popup must not wake physical displays"
     );
 
-    // 6. Returning to W1 allows capture_display("TEST-1") again; moving CoverWin
+    // 6. Returning to W1 allows display capture on "TEST-1" again; moving CoverWin
     //    off W1 (Super+Shift+3) revokes W1-pinned use_display access and cancels
     //    even an unowned pending input_wait immediately (sending wl_surface.leave).
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
         r#"{"reply":"ok"}"#
     );
-    let disp_cap_w1 = agent.ask(r#"{"op":"capture_display","thread":"t-disp","name":"TEST-1"}"#);
-    assert!(
-        disp_cap_w1.contains(r#""reply":"capture""#),
-        "W1-pinned use_display must allow capture_display when back on W1: {disp_cap_w1}"
-    );
+    let disp_cap_w1 = t_disp
+        .capture_display("TEST-1")
+        .expect("W1-pinned use_display must allow display capture when back on W1");
+    assert!(disp_cap_w1.width > 0 && disp_cap_w1.height > 0);
     assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-disp"}"#), r#"{"reply":"ok"}"#);
     assert_eq!(
         ask_reply(
@@ -4151,7 +4160,7 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
     let _ = cover_app.take_event(cover_win.surface, "leave");
     let wait_start = Instant::now();
     agent.send(&format!(
-        r#"{{"op":"input_wait","thread":"t-disp","id":"{cover_id}","wait_ms":2000,"capture":false}}"#
+        r#"{{"op":"input_wait","thread":"t-disp","id":"{cover_id}","wait_ms":2000}}"#
     ));
     std::thread::sleep(Duration::from_millis(25));
     compositor.chord(&[125, 42, 4]); // Super+Shift+3 moves CoverWin to W3.
@@ -4337,7 +4346,7 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
     let _ = app.take_event(win.surface, "enter");
     let _ = app.take_event(win.surface, "leave");
     agent.send(&format!(
-        r#"{{"op":"input_wait","thread":"t-1","id":"{win_id}","wait_ms":80,"capture":false}}"#
+        r#"{{"op":"input_wait","thread":"t-1","id":"{win_id}","wait_ms":80}}"#
     ));
     let wait_reply = agent.message();
     assert!(
@@ -4449,11 +4458,11 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         r#"{"reply":"ok"}"#
     );
     let hid_click = agent.ask(&format!(
-        r#"{{"op":"input_click","thread":"t-c","id":"{win_id}","x":40,"y":40,"capture":true}}"#
+        r#"{{"op":"input_click","thread":"t-c","id":"{win_id}","x":40,"y":40}}"#
     ));
     assert!(hid_click.contains(r#""reply":"input_done""#), "{hid_click}");
     let vis_click = agent.ask(&format!(
-        r#"{{"op":"input_click","thread":"t-c","id":"{vis_id}","x":40,"y":40,"capture":true}}"#
+        r#"{{"op":"input_click","thread":"t-c","id":"{vis_id}","x":40,"y":40}}"#
     ));
     assert!(vis_click.contains(r#""reply":"input_done""#), "{vis_click}");
     let (frames_before_close, passes_before_close) = compositor.wait_until_still();
@@ -4547,7 +4556,7 @@ fn subsurface_position_change_without_new_buffer_wakes_input_wait() {
     // Wait for a visual update, then only move the already-buffered subsurface
     // (no new buffer attach and no damage) and commit the parent.
     agent.send(&format!(
-        r#"{{"op":"input_wait","thread":"t-sub","id":"{win_id}","wait_ms":1500,"capture":false}}"#
+        r#"{{"op":"input_wait","thread":"t-sub","id":"{win_id}","wait_ms":1500}}"#
     ));
     std::thread::sleep(Duration::from_millis(30));
     app.request(sub.0, wl_subsurface::Request::SetPosition { x: 80, y: 60 })

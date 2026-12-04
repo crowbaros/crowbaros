@@ -42,6 +42,11 @@ pub(crate) enum GlobalKind {
     CursorShapeManager,
     Exporter,
     Importer,
+    AgentManager,
+    ForeignToplevelList,
+    OutputCaptureSourceManager,
+    ToplevelCaptureSourceManager,
+    CopyCaptureManager,
     /// A global a test added, of an interface Fulcrum may not even know.
     Planted,
 }
@@ -218,11 +223,29 @@ impl State {
             GlobalKind::CursorShapeManager => ObjectKind::CursorShapeManager,
             GlobalKind::Exporter => ObjectKind::Exporter,
             GlobalKind::Importer => ObjectKind::Importer,
+            GlobalKind::AgentManager => ObjectKind::AgentManager,
+            GlobalKind::ForeignToplevelList => ObjectKind::ForeignToplevelList(0),
+            GlobalKind::OutputCaptureSourceManager => ObjectKind::OutputCaptureSourceManager,
+            GlobalKind::ToplevelCaptureSourceManager => ObjectKind::ToplevelCaptureSourceManager,
+            GlobalKind::CopyCaptureManager => ObjectKind::CopyCaptureManager,
             GlobalKind::Planted => {
                 self.planted_binds += 1;
                 ObjectKind::Unimplemented
             }
         };
+        if kind == GlobalKind::ForeignToplevelList {
+            let list_id = self.prepare_foreign_toplevel_list(client_id, id.id)?;
+            let client = self.clients.get_mut(&client_id).expect("checked above");
+            client.create(
+                fulcrum_wire::NewId(id.id),
+                interface,
+                info,
+                id.version,
+                ObjectKind::ForeignToplevelList(list_id),
+            )?;
+            self.finish_foreign_toplevel_list_bound(client_id, id.id, list_id);
+            return Ok(());
+        }
         let client = self.clients.get_mut(&client_id).expect("checked above");
         client.create(fulcrum_wire::NewId(id.id), interface, info, id.version, object_kind)?;
         match kind {

@@ -89,6 +89,28 @@ pub(crate) enum ObjectKind {
     /// A `wp_linux_drm_syncobj_surface_v1`, for its surface.
     SyncobjSurface(crate::surface::SurfaceId),
     SyncobjTimeline(crate::explicit_sync::TimelineId),
+    /// Lever's manager global for creating per-thread Wayland sockets (ADR 0047).
+    AgentManager,
+    /// A per-thread Wayland socket handle on Lever's manager connection.
+    ThreadSocket(Option<u64>),
+    /// `ext_foreign_toplevel_list_v1` bound on a thread's socket.
+    ForeignToplevelList(crate::capture::ToplevelListId),
+    /// `ext_foreign_toplevel_handle_v1` emitted on a thread's socket.
+    ForeignToplevelHandle(crate::capture::ToplevelHandleId),
+    /// `ext_output_image_capture_source_manager_v1`.
+    OutputCaptureSourceManager,
+    /// `ext_foreign_toplevel_image_capture_source_manager_v1`.
+    ToplevelCaptureSourceManager,
+    /// `ext_image_capture_source_v1`.
+    CaptureSource(crate::capture::CaptureSourceId),
+    /// `ext_image_copy_capture_manager_v1`.
+    CopyCaptureManager,
+    /// `ext_image_copy_capture_session_v1`.
+    CaptureSession(crate::capture::CaptureSessionId),
+    /// `ext_image_copy_capture_frame_v1`.
+    CaptureFrame(crate::capture::CaptureFrameId),
+    /// `ext_image_copy_capture_cursor_session_v1`.
+    CaptureCursorSession(crate::capture::CursorSessionId),
     /// The object of a global a test planted. Any request on it is a
     /// protocol error.
     Unimplemented,

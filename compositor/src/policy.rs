@@ -1,13 +1,14 @@
 //! What each client is offered.
 //!
-//! This is the one place that decides it, from CrowbarOS's ADR 0032: the
-//! shell and the person's apps are the two kinds of client. The registry
-//! advertises a global to a client, and lets the client bind it, only if
-//! [`offers`] says so.
+//! This is the one place that decides it, from CrowbarOS's ADR 0032 and
+//! ADR 0047: the shell, the person's apps, Lever's manager connection, and
+//! clients of a thread's Wayland socket. The registry advertises a global to a
+//! client, and lets the client bind it, only if [`offers`] says so.
 //!
-//! Each kind of client is offered every global the compositor has, less a
-//! short list, as on any desktop. A global the compositor gains later is
-//! offered to both unless it is added to a list here.
+//! The shell, the person's apps, and a thread's clients are each offered every
+//! global the compositor has, less a short list. A global the compositor gains
+//! later is offered to them unless it is added to a list here. Lever's manager
+//! connection is offered only its own manager global.
 //!
 //! A list can name a global the compositor does not create yet.
 
@@ -15,40 +16,71 @@ use crate::identity::Identity;
 
 /// What an app is refused: layer shell, so that only the shell draws the
 /// bar, the dock, the launcher, the wallpaper, and the lock screen; session
-/// lock, so that no app can lock the desktop or draw its lock screen; and
-/// security contexts, with which a client could make another way in.
+/// lock, so that no app can lock the desktop or draw its lock screen;
+/// security contexts, with which a client could make another way in; the
+/// capture and foreign toplevel list globals, which are offered only on a
+/// thread's Wayland socket (ADR 0047); and Lever's manager global.
 pub const APPS_REFUSED: &[&str] = &[
     "zwlr_layer_shell_v1",
     "ext_session_lock_manager_v1",
     "wp_security_context_manager_v1",
+    "ext_foreign_toplevel_list_v1",
+    "ext_image_copy_capture_manager_v1",
+    "ext_output_image_capture_source_manager_v1",
+    "ext_foreign_toplevel_image_capture_source_manager_v1",
+    "crowbar_agent_manager_v1",
 ];
 
-/// What the shell is refused: security contexts.
-pub const SHELL_REFUSED: &[&str] = &["wp_security_context_manager_v1"];
+/// What the shell is refused: security contexts, the thread-only capture and
+/// foreign toplevel list globals, and Lever's manager global.
+pub const SHELL_REFUSED: &[&str] = &[
+    "wp_security_context_manager_v1",
+    "ext_foreign_toplevel_list_v1",
+    "ext_image_copy_capture_manager_v1",
+    "ext_output_image_capture_source_manager_v1",
+    "ext_foreign_toplevel_image_capture_source_manager_v1",
+    "crowbar_agent_manager_v1",
+];
+
+/// What a client of a thread's Wayland socket is refused: layer shell, session
+/// lock, security contexts, and Lever's manager global. It is offered every
+/// standard desktop global plus the capture and foreign toplevel list globals.
+pub const THREAD_REFUSED: &[&str] = &[
+    "zwlr_layer_shell_v1",
+    "ext_session_lock_manager_v1",
+    "wp_security_context_manager_v1",
+    "crowbar_agent_manager_v1",
+];
+
+/// The only global offered on Lever's own Wayland manager connection.
+pub const LEVER_OFFERED: &[&str] = &["crowbar_agent_manager_v1"];
 
 /// Whether a client with this identity is offered the global with this
 /// interface name.
 pub fn offers(identity: &Identity, interface: &str) -> bool {
-    let refused = match identity {
-        Identity::Shell => SHELL_REFUSED,
-        Identity::App => APPS_REFUSED,
-    };
-    !refused.contains(&interface)
+    match identity {
+        Identity::Shell => !SHELL_REFUSED.contains(&interface),
+        Identity::App => !APPS_REFUSED.contains(&interface),
+        Identity::Thread(_) => !THREAD_REFUSED.contains(&interface),
+        Identity::Lever => LEVER_OFFERED.contains(&interface),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const EVERYONE: [Identity; 2] = [Identity::Shell, Identity::App];
+    const DESKTOP: [Identity; 2] = [Identity::Shell, Identity::App];
+    const CAPTURE_GLOBALS: [&str; 4] = [
+        "ext_foreign_toplevel_list_v1",
+        "ext_image_copy_capture_manager_v1",
+        "ext_output_image_capture_source_manager_v1",
+        "ext_foreign_toplevel_image_capture_source_manager_v1",
+    ];
 
     #[test]
-    fn an_app_is_refused_layer_shell_session_lock_and_security_contexts() {
-        for interface in [
-            "zwlr_layer_shell_v1",
-            "ext_session_lock_manager_v1",
-            "wp_security_context_manager_v1",
-        ] {
+    fn an_app_is_refused_layer_shell_session_lock_security_contexts_and_capture() {
+        for interface in APPS_REFUSED {
             assert!(!offers(&Identity::App, interface), "{interface}");
         }
     }
@@ -57,11 +89,38 @@ mod tests {
     fn layer_shell_is_for_the_shell_alone() {
         assert!(offers(&Identity::Shell, "zwlr_layer_shell_v1"));
         assert!(!offers(&Identity::App, "zwlr_layer_shell_v1"));
+        assert!(!offers(&Identity::Thread(1), "zwlr_layer_shell_v1"));
+        assert!(!offers(&Identity::Lever, "zwlr_layer_shell_v1"));
+    }
+
+    #[test]
+    fn capture_and_toplevel_list_globals_are_for_a_threads_socket_alone() {
+        for interface in CAPTURE_GLOBALS {
+            assert!(offers(&Identity::Thread(1), interface), "thread should get {interface}");
+            assert!(!offers(&Identity::App, interface), "app must be refused {interface}");
+            assert!(
+                !offers(&Identity::Shell, interface),
+                "shell must be refused {interface}"
+            );
+            assert!(
+                !offers(&Identity::Lever, interface),
+                "lever must be refused {interface}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_manager_is_for_levers_connection_alone() {
+        assert!(offers(&Identity::Lever, "crowbar_agent_manager_v1"));
+        assert!(!offers(&Identity::App, "crowbar_agent_manager_v1"));
+        assert!(!offers(&Identity::Shell, "crowbar_agent_manager_v1"));
+        assert!(!offers(&Identity::Thread(1), "crowbar_agent_manager_v1"));
+        assert!(!offers(&Identity::Lever, "wl_compositor"));
     }
 
     #[test]
     fn nobody_is_offered_security_contexts() {
-        for identity in EVERYONE {
+        for identity in [Identity::Shell, Identity::App, Identity::Thread(1), Identity::Lever] {
             assert!(!offers(&identity, "wp_security_context_manager_v1"), "{identity:?}");
         }
     }
@@ -76,6 +135,7 @@ mod tests {
         ] {
             assert!(offers(&Identity::App, interface), "{interface}");
             assert!(offers(&Identity::Shell, interface), "{interface}");
+            assert!(offers(&Identity::Thread(1), interface), "{interface}");
         }
         for interface in SHELL_REFUSED {
             assert!(APPS_REFUSED.contains(interface), "{interface}");
@@ -83,13 +143,13 @@ mod tests {
     }
 
     #[test]
-    fn a_global_the_compositor_gains_later_is_offered_to_everyone() {
+    fn a_global_the_compositor_gains_later_is_offered_to_desktop_clients() {
         for interface in [
             "zxdg_output_manager_v1",
             "xdg_activation_v1",
             "a_global_the_compositor_gains_later",
         ] {
-            for identity in EVERYONE {
+            for identity in DESKTOP {
                 assert!(offers(&identity, interface), "{interface} to {identity:?}");
             }
         }

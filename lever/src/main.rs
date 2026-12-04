@@ -37,6 +37,7 @@ const USAGE: &str = "usage: crowbar-lever \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
   [--fulcrum-socket <path>] \
+  [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] \
   [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-watch <dir>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>]] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>]";
@@ -48,6 +49,7 @@ struct Options {
     person_socket: PathBuf,
     person_uid: u32,
     fulcrum_socket: Option<PathBuf>,
+    fulcrum_wayland_socket: Option<PathBuf>,
     cgroup_dir: PathBuf,
     harness: Option<HarnessConfig>,
     idle_timeout: Duration,
@@ -64,6 +66,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
     let mut person_socket = None;
     let mut person_uid = None;
     let mut fulcrum_socket = None;
+    let mut fulcrum_wayland_socket = None;
     let mut cgroup_dir = None;
     let mut harness_program = None;
     let mut harness_name = None;
@@ -90,6 +93,9 @@ fn parse_options(args: &[String]) -> Option<Options> {
             "--person-socket" if person_socket.is_none() => person_socket = Some(PathBuf::from(value)),
             "--person-uid" if person_uid.is_none() => person_uid = Some(value.parse::<u32>().ok()?),
             "--fulcrum-socket" if fulcrum_socket.is_none() => fulcrum_socket = Some(PathBuf::from(value)),
+            "--fulcrum-wayland-socket" if fulcrum_wayland_socket.is_none() => {
+                fulcrum_wayland_socket = Some(PathBuf::from(value));
+            }
             "--cgroup-dir" if cgroup_dir.is_none() => cgroup_dir = Some(PathBuf::from(value)),
             "--harness" if harness_program.is_none() => harness_program = Some(value.clone()),
             "--harness-name" if harness_name.is_none() => harness_name = Some(value.clone()),
@@ -165,6 +171,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
         person_socket: person_socket?,
         person_uid: person_uid?,
         fulcrum_socket,
+        fulcrum_wayland_socket,
         cgroup_dir: cgroup_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_CGROUP_DIR)),
         harness,
         idle_timeout: idle_timeout.unwrap_or(DEFAULT_IDLE_TIMEOUT),
@@ -627,6 +634,9 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         options.discovery_debounce,
     );
     service.set_cgroups(cgroups);
+    if let Some(wl_socket) = options.fulcrum_wayland_socket {
+        service.set_fulcrum_wayland_socket(wl_socket);
+    }
     if let Some(timeout) = options.discovery_timeout {
         service.set_live_list_timeout(timeout);
     }
@@ -646,8 +656,9 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         let watcher_fd = service.watcher_fd();
         let discovery_fd = service.discovery_fd();
         let actions_watcher_fd = service.actions_watcher_fd();
+        let capture_worker_fd = service.capture_worker_fd();
 
-        let mut pollfds = Vec::with_capacity(11 + peers.len() + harness_fds.len() * 2);
+        let mut pollfds = Vec::with_capacity(13 + peers.len() + harness_fds.len() * 2);
         pollfds.push(libc::pollfd {
             fd: signals.fd(),
             events: libc::POLLIN,
@@ -738,10 +749,26 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             });
             i
         });
-        // Watch Fulcrum's persistent Agent socket for peer hangup (`POLLRDHUP` /
+        let capture_worker_idx = capture_worker_fd.map(|fd| {
+            let i = pollfds.len();
+            pollfds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            i
+        });
+        // Watch Fulcrum's persistent Agent sockets for peer hangup (`POLLRDHUP` /
         // `POLLHUP`) so an otherwise idle Lever wakes immediately if Fulcrum
         // restarts and reconnects on `on_wake`.
         if let Some(fd) = service.fulcrum_fd() {
+            pollfds.push(libc::pollfd {
+                fd,
+                events: libc::POLLRDHUP,
+                revents: 0,
+            });
+        }
+        if let Some(fd) = service.fulcrum_wayland_fd() {
             pollfds.push(libc::pollfd {
                 fd,
                 events: libc::POLLRDHUP,
@@ -821,6 +848,13 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             && pollfds[i].revents & libc::POLLIN != 0
         {
             service.on_actions_changed(log);
+        }
+        if let Some(i) = capture_worker_idx
+            && pollfds[i].revents & libc::POLLIN != 0
+        {
+            let got = service.on_capture_ready(log);
+            effects.broadcasts.extend(got.broadcasts);
+            effects.replies.extend(got.replies);
         }
         deliver_replies(&effects.replies, &mut peers, &keep, log);
         deliver_broadcasts(&effects.broadcasts, &mut peers, &keep, log, &service);
@@ -1155,5 +1189,25 @@ mod tests {
 
         // Duplicate --cgroup-dir is rejected.
         assert!(parse_options(&base(&["--cgroup-dir", "/tmp/a", "--cgroup-dir", "/tmp/b"])).is_none());
+
+        // --fulcrum-wayland-socket parses cleanly and rejects duplicates.
+        let wl = parse_options(&base(&[
+            "--fulcrum-wayland-socket",
+            "/run/crowbar-trusted/agent/wayland",
+        ]))
+        .unwrap();
+        assert_eq!(
+            wl.fulcrum_wayland_socket,
+            Some(PathBuf::from("/run/crowbar-trusted/agent/wayland"))
+        );
+        assert!(
+            parse_options(&base(&[
+                "--fulcrum-wayland-socket",
+                "/tmp/a",
+                "--fulcrum-wayland-socket",
+                "/tmp/b",
+            ]))
+            .is_none()
+        );
     }
 }

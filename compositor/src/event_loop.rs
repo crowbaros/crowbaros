@@ -47,6 +47,8 @@ pub enum Token {
     Clipboard,
     /// An asynchronous clipboard or primary selection read for the Agent socket.
     AgentShareRead(u64),
+    /// A per-thread Wayland socket listener (ADR 0047), by thread socket ID.
+    ThreadListener(u64),
 }
 
 impl Token {
@@ -63,6 +65,7 @@ impl Token {
             Token::AgentListener => (11, 0),
             Token::Clipboard => (12, 0),
             Token::AgentShareRead(id) => (13, id),
+            Token::ThreadListener(id) => (14, id),
         };
         debug_assert!(value < 1 << 56);
         (kind << 56) | value
@@ -82,6 +85,7 @@ impl Token {
             11 => Token::AgentListener,
             12 => Token::Clipboard,
             13 => Token::AgentShareRead(value),
+            14 => Token::ThreadListener(value),
             _ => return None,
         })
     }
@@ -101,6 +105,8 @@ pub struct Readiness {
 pub enum TimerKey {
     /// Listen again on a path socket that could not accept.
     RetryListener(usize),
+    /// Listen again on a per-thread Wayland socket that could not accept.
+    RetryThreadListener(u64),
     /// One frame time after the draw with this number on this output, for a
     /// backend that does not hear when the display shows a frame.
     FrameWait(u64, u64),
@@ -122,6 +128,8 @@ pub enum TimerKey {
     AgentInputWait(u64),
     /// The next paced pointer glide, drag, multi-click, or typing step for an Agent input op.
     AgentInputPace(u64),
+    /// The next capture frame on a streaming `ext_image_copy_capture_session_v1` is due.
+    CapturePace(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

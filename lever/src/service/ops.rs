@@ -121,7 +121,7 @@ impl Service {
 
         match op {
             "answer" => self.handle_answer(value, log),
-            "answer-share" => self.handle_answer_share(value),
+            "answer-share" => self.handle_answer_share(peer_id, value),
             "set-mode" => self.handle_set_mode(peer_id, value, log),
             "set-default-mode" => self.handle_set_default_mode(value, log),
             "watch" => {
@@ -351,6 +351,7 @@ impl Service {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_send_target(
         &mut self,
         peer_id: u64,
@@ -358,13 +359,15 @@ impl Service {
         value: &Value,
         parsed: &ParsedSend<'_>,
         from_queue: bool,
+        queued_share: Option<AttachedSharePayload>,
+        pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> Result<SendTarget, RequestOutcome> {
         let woken = parsed
             .requested_thread
             .and_then(|tid| self.turns.harness_turn_to_take_over(tid));
         let Some(tid) = parsed.requested_thread else {
-            let tid = format!("t-{}", sys::random_hex(6));
+            let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
             let cwd = parsed.requested_cwd.map(str::to_string).unwrap_or_else(default_cwd);
             let mode = parsed
                 .requested_mode
@@ -428,7 +431,18 @@ impl Service {
         // A message for a thread with messages waiting waits behind them.
         let steer_pending = !self.turns.working_turns.contains_key(tid) && self.turns.has_pending_steer(tid);
         if !from_queue && (self.has_queued(tid) || steer_pending) {
-            return Err(self.queue_message(peer_id, is_person, tid, &meta, parsed.text, &parsed.shares, wanted, log));
+            return Err(self.queue_message(
+                peer_id,
+                is_person,
+                value,
+                tid,
+                &meta,
+                parsed.text,
+                &parsed.shares,
+                queued_share,
+                wanted,
+                log,
+            ));
         }
         if busy {
             // A message sent while the person's turn works is taken into that
@@ -439,12 +453,14 @@ impl Service {
                 return Err(self.steer_into_turn(
                     peer_id,
                     is_person,
+                    value,
                     tid,
                     turn,
                     &session_id,
                     &meta,
                     parsed.text,
                     &parsed.shares,
+                    queued_share,
                     wanted,
                     log,
                 ));
@@ -453,10 +469,12 @@ impl Service {
                 return Err(self.queue_message(
                     peer_id,
                     is_person,
+                    value,
                     tid,
                     &meta,
                     parsed.text,
                     &parsed.shares,
+                    queued_share,
                     wanted,
                     log,
                 ));
@@ -520,6 +538,20 @@ impl Service {
         queued_share: Option<AttachedSharePayload>,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.send_message_with_shares_and_thread(peer_id, is_person, value, from_queue, queued_share, None, log)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn send_message_with_shares_and_thread(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        value: &Value,
+        from_queue: bool,
+        queued_share: Option<AttachedSharePayload>,
+        pre_thread_id: Option<String>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let parsed = match self.parse_send_request(value) {
             Ok(p) => p,
             Err(outcome) => return outcome,
@@ -555,7 +587,16 @@ impl Service {
             );
         }
 
-        let target = match self.resolve_send_target(peer_id, is_person, value, &parsed, from_queue, log) {
+        let target = match self.resolve_send_target(
+            peer_id,
+            is_person,
+            value,
+            &parsed,
+            from_queue,
+            queued_share.clone(),
+            pre_thread_id,
+            log,
+        ) {
             Ok(target) => target,
             Err(outcome) => return outcome,
         };
@@ -574,8 +615,22 @@ impl Service {
             if let Err(outcome) = self.validate_send_shares(&parsed.shares, target.new_thread) {
                 return outcome;
             }
-            match self.fetch_attached_shares(&target.thread_id, &parsed.shares, log) {
-                Ok(attached) => attached,
+            match self.prepare_attached_shares(&target.thread_id, &parsed.shares, log) {
+                Ok(super::shares::PreparedAttachedShares::Ready(attached)) => attached,
+                Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
+                    pre_attached,
+                    visual_shares,
+                }) => {
+                    return self.start_send_visual_captures(
+                        peer_id,
+                        is_person,
+                        value.clone(),
+                        from_queue,
+                        target.thread_id,
+                        pre_attached,
+                        visual_shares,
+                    );
+                }
                 Err(outcome) => return outcome,
             }
         } else {

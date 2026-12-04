@@ -325,6 +325,7 @@ impl Service {
                 input_op: Some(op),
                 record: record.clone(),
                 created_at: Instant::now(),
+                resolving: false,
             },
         );
         Broadcast {

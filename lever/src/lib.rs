@@ -20,3 +20,4 @@ pub mod sys;
 pub mod terminal_pipe;
 pub mod version;
 pub mod watcher;
+pub mod wayland;

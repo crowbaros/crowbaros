@@ -1068,6 +1068,8 @@ impl Service {
             "The turn ended before the terminal read finished.",
             true,
         );
+        self.captures
+            .cancel_for_turn(thread_id, Some(turn), "The turn ended before the capture finished.");
         let unsaved = self
             .turns
             .working_turns
@@ -1127,6 +1129,7 @@ impl Service {
                     .map(|a| a.req.thread_id.clone()),
             )
             .chain(self.terminal_reads.queued.iter().map(|q| q.thread_id.clone()))
+            .chain(self.captures.pending_thread_ids())
             .chain(self.turns.drain_wanted.iter().cloned())
             .chain(self.turns.queued_shares.values().map(|s| s.thread_id.clone()))
             .chain(self.turns.pending_steers.iter().map(|s| s.thread_id.clone()))
@@ -1162,7 +1165,8 @@ impl Service {
         let live = self.turns.working_turns.contains_key(thread_id)
             || self.turns.has_working_subagent(thread_id)
             || self.turns.has_waiting_request(thread_id)
-            || self.terminal_reads.has_work_for_thread(thread_id);
+            || self.terminal_reads.has_work_for_thread(thread_id)
+            || self.captures.has_work_for_thread(thread_id);
         if !live {
             match self.store.thread_meta(thread_id) {
                 Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
@@ -1196,6 +1200,8 @@ impl Service {
             "This turn was stopped.",
             true,
         );
+        self.captures
+            .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
 
         // Stop drops what waits on the thread, behind the turn it stops or
         // the ones before it, and what the harness has yet to say it took:
@@ -1583,6 +1589,8 @@ impl Service {
             "The turn failed before the terminal read finished.",
             true,
         );
+        self.captures
+            .cancel_for_turn(thread_id, Some(turn), "The turn failed before the capture finished.");
         self.turns.working_turns.remove(thread_id);
         self.turns.forget_desktop_context(thread_id);
         broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(message), log));

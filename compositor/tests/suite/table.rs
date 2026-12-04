@@ -70,3 +70,29 @@ fn a_global_made_while_clients_are_connected_still_passes_the_table() {
     assert_eq!(outputs(shell.interfaces()), 2);
     assert!(!client.interfaces().iter().any(|name| name == "zwlr_layer_shell_v1"));
 }
+
+#[test]
+fn lever_and_thread_sockets_offer_only_their_policy_globals() {
+    let compositor = Compositor::start();
+
+    let lever_probe = common::connect(&compositor.agent_wayland_socket()).expect("Lever socket accepts person uid");
+    assert_eq!(lever_probe.interfaces(), ["crowbar_agent_manager_v1"]);
+    drop(lever_probe);
+
+    let mut lever = compositor.lever_wayland();
+    assert_eq!(lever.globals(), ["crowbar_agent_manager_v1"]);
+
+    let thread_sock = lever.create_thread_socket("t-table").expect("create thread socket");
+    let thread_probe = common::connect(&thread_sock.path).expect("thread socket accepts person uid");
+
+    let mut expected = EVERY_CLIENT.to_vec();
+    expected.extend([
+        "ext_foreign_toplevel_image_capture_source_manager_v1",
+        "ext_foreign_toplevel_list_v1",
+        "ext_image_copy_capture_manager_v1",
+        "ext_output_image_capture_source_manager_v1",
+    ]);
+    assert_eq!(thread_probe.interfaces(), sorted(expected));
+
+    lever.destroy_thread_socket(&thread_sock).unwrap();
+}

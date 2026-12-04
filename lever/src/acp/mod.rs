@@ -254,6 +254,7 @@ impl AcpHarness {
                 mcp_server: None,
                 thread_id: None,
                 cgroup_dir: None,
+                wayland_display: None,
             },
         )
         .map_err(|e| e.to_string())
@@ -275,12 +276,18 @@ impl AcpHarness {
     ) -> Result<Self, HarnessSpawnError> {
         let cgroup_dir = options.cgroup_dir.clone();
         let thread_id = options.thread_id.clone();
+        let wayland_display = options.wayland_display.clone();
         let (mut env_set, mut env_remove) = dialect.prepare_spawn_env(config, options);
         env_set.retain(|(k, _)| k != crate::actions::ENV_THREAD_ID);
         if let Some(tid) = thread_id.filter(|s| !s.is_empty()) {
             env_set.push((crate::actions::ENV_THREAD_ID.to_string(), tid));
         } else {
             env_remove.push(crate::actions::ENV_THREAD_ID);
+        }
+        if let Some(socket) = wayland_display {
+            env_set.retain(|(k, _)| k != "WAYLAND_DISPLAY");
+            env_remove.retain(|k| *k != "WAYLAND_DISPLAY");
+            env_set.push(("WAYLAND_DISPLAY".to_string(), socket.to_string_lossy().into_owned()));
         }
         let transport = AcpTransport::spawn(
             &config.name,

@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="crowbar_agent_v1">
+  <copyright>
+    Copyright © 2026 CrowbarOS contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="CrowbarOS Agent thread sockets and control">
+    Fulcrum's private Wayland protocol for Lever and Agent threads (ADR 0047).
+    Lever binds crowbar_agent_manager_v1 on its own Wayland connection to create
+    and end a dedicated Wayland socket for each thread.
+  </description>
+
+  <interface name="crowbar_agent_manager_v1" version="1">
+    <description summary="create and manage per-thread Wayland sockets">
+      Offered only on Lever's own Wayland connection to Fulcrum. Never offered
+      to the shell, the person's apps, or clients of a thread's socket.
+    </description>
+
+    <request name="create_thread_socket">
+      <description summary="create a Wayland socket bound to one thread">
+        Creates a dedicated listening Wayland socket whose clients Fulcrum ties
+        to thread_id. Fulcrum responds on the new crowbar_thread_socket_v1 with
+        either ready(path) or failed(reason).
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_thread_socket_v1"/>
+      <arg name="thread_id" type="string"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Destroys this manager object. Existing thread sockets remain open until
+        destroyed or until Lever disconnects.
+      </description>
+    </request>
+  </interface>
+
+  <interface name="crowbar_thread_socket_v1" version="1">
+    <description summary="a Wayland socket belonging to one Agent thread">
+      Represents a listening Wayland socket tied to one thread. Destroying this
+      object closes the listening socket, removes its socket file, and
+      disconnects clients connected through it.
+    </description>
+
+    <event name="ready">
+      <description summary="the thread socket is listening">
+        Sent once Fulcrum has bound and started listening on the thread's
+        Wayland socket. path is the absolute filesystem path of the socket.
+      </description>
+      <arg name="path" type="string"/>
+    </event>
+
+    <event name="failed">
+      <description summary="the thread socket could not be created">
+        Sent if Fulcrum could not create the socket (invalid thread_id, client
+        limit or descriptor reserve exceeded, or I/O error).
+      </description>
+      <arg name="reason" type="string"/>
+    </event>
+
+    <event name="closed">
+      <description summary="the thread socket was closed by the compositor">
+        Sent if Fulcrum closed the thread socket before the client destroyed
+        this object.
+      </description>
+    </event>
+
+    <request name="destroy" type="destructor">
+      <description summary="close and remove the thread socket">
+        Closes the listening socket, removes its filesystem entry, and
+        disconnects any clients attached to it.
+      </description>
+    </request>
+  </interface>
+</protocol>
