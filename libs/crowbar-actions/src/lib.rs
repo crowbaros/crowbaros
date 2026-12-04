@@ -7,6 +7,7 @@
 //! Agent's tools from `crowbar describe`.
 
 pub mod appearance;
+pub mod apps;
 pub mod describe;
 pub mod dispatch;
 pub mod error;

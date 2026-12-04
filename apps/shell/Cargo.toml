@@ -12,6 +12,7 @@ description = "CrowbarOS desktop bar, dock and application launcher"
 gallery = []
 
 [dependencies]
+crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-calc = { path = "../../libs/crowbar-calc" }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }

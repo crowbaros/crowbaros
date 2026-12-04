@@ -9,6 +9,11 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
+/// Maximum encoded newline-terminated JSON request accepted by Base's launcher
+/// service on the person's launch socket, shared between `crowbar-launcher`
+/// and `crowbar-actions`.
+pub const MAX_LAUNCH_REQUEST_BYTES: usize = 64 * 1024;
+
 /// Errors returned by bounded newline-JSON exchanges.
 #[derive(Debug)]
 pub enum LineError {

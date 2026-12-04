@@ -11,15 +11,16 @@
 
 use crate::sys::{self, Account};
 use base64::Engine;
+use crowbar_actions::apps as actions_apps;
 use resvg::{tiny_skia, usvg};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -57,8 +58,6 @@ const MAX_LATE: usize = 4;
 pub const MAX_REPLY_BYTES: usize = 4 << 20;
 /// The longest `Icon=` value looked up.
 const MAX_ICON_NAME: usize = 1024;
-/// How many entries of a folder are looked at, at most.
-const MAX_SCANNED: usize = 65536;
 /// How many launcher entries of a folder are listed, at most, before sorting.
 const MAX_LISTED: usize = 4096;
 /// The hicolor theme's PNG sizes, in the order they are looked for: the
@@ -128,78 +127,6 @@ impl Places {
             read: read_owned,
             draw,
         }
-    }
-
-    /// Whether a program's path is in the person's home or the system's own
-    /// folders of programs, which answer at once, by its plain names alone:
-    /// a path with `..` or `.` in it may lead anywhere, as to a mount that
-    /// hangs, and is never looked at.
-    fn quick_to_look_at(&self, program: &Path) -> bool {
-        let plain = program.is_absolute()
-            && program
-                .components()
-                .skip(1)
-                .all(|part| matches!(part, Component::Normal(_)));
-        plain
-            && (program.starts_with(&self.home)
-                || ["/usr", "/bin", "/sbin"]
-                    .iter()
-                    .any(|folder| program.starts_with(folder)))
-    }
-
-    /// Looks for a program one part of its path at a time, following no
-    /// link, so no look leaves the folders that answer at once. A link at its
-    /// end is read, not followed, and the program it names is looked for the
-    /// same way, once. Anything else that would lead elsewhere is not known.
-    fn look_for(&self, program: &Path, links_left: u8) -> Found {
-        // A path only a folder answers to is never a program, wherever it
-        // is, and saying so takes no look.
-        if names_a_folder(program) {
-            return Found::Missing;
-        }
-        if !self.quick_to_look_at(program) {
-            return Found::NotKnown;
-        }
-        let parts: Vec<_> = program.components().skip(1).collect();
-        let mut prefix = PathBuf::from("/");
-        for (index, part) in parts.iter().enumerate() {
-            prefix.push(part);
-            let info = match (self.lstat)(&prefix) {
-                Ok(info) => info,
-                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
-                    return Found::Missing;
-                }
-                Err(_) => return Found::NotKnown,
-            };
-            let last = index + 1 == parts.len();
-            if info.file_type().is_symlink() {
-                if !last || links_left == 0 {
-                    return Found::NotKnown;
-                }
-                let Ok(target) = std::fs::read_link(&prefix) else {
-                    return Found::NotKnown;
-                };
-                if names_a_folder(&target) {
-                    return Found::Missing;
-                }
-                let target = match prefix.parent() {
-                    Some(folder) if target.is_relative() => match beside(folder, &target) {
-                        Some(target) => target,
-                        None => return Found::NotKnown,
-                    },
-                    _ => target,
-                };
-                return self.look_for(&target, links_left - 1);
-            }
-            if last {
-                return if info.is_file() && info.permissions().mode() & 0o111 != 0 {
-                    Found::Runs
-                } else {
-                    Found::Missing
-                };
-            }
-        }
-        Found::Missing
     }
 
     fn owners(&self) -> Owners {
@@ -353,62 +280,10 @@ fn desktop_keys(text: &str) -> Keys<'_> {
     keys
 }
 
-/// Whether a path ends in `/` or `/.`, which only a folder answers to. Its
-/// parts drop that ending, so it is checked on the path as written.
-fn names_a_folder(path: &Path) -> bool {
-    let bytes = path.as_os_str().as_bytes();
-    bytes.ends_with(b"/") || bytes.ends_with(b"/.") || bytes == b"."
-}
-
-/// A link's relative target, as a path from the link's own folder, every
-/// part of which has been looked at and is no link: each `..` it starts with
-/// takes off one of that folder's parts, as the folder holds no link for it
-/// to go through. A `..` after a name, which might be a link, or one past
-/// `/`, gives no path.
-fn beside(folder: &Path, target: &Path) -> Option<PathBuf> {
-    let mut path = folder.to_path_buf();
-    let mut named = false;
-    for part in target.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir if !named => {
-                if !path.pop() {
-                    return None;
-                }
-            }
-            Component::Normal(name) => {
-                named = true;
-                path.push(name);
-            }
-            _ => return None,
-        }
-    }
-    Some(path)
-}
-
-/// What a look for a program found.
-#[derive(Debug, PartialEq)]
-enum Found {
-    /// An executable file.
-    Runs,
-    /// Nothing, or no executable file.
-    Missing,
-    /// Not known: the look would have led out of the folders that answer at once.
-    NotKnown,
-}
-
 /// Whether `program` is an executable file, by its full path or on the
-/// person's `PATH`, as the launcher sees it. Only the person's home and the
-/// system's own folders of programs are looked in, following no link out of
-/// them (`Places::look_for`). A full path whose look is not known is taken
-/// to be there, so a mount that hangs holds nothing up. On the `PATH`, only
-/// a program found counts.
+/// person's `PATH`, using the shared `TryExec` rule in `crowbar-actions`.
 fn executable(program: &str, path: &str, places: &Places) -> bool {
-    if program.contains('/') {
-        let program = Path::new(program);
-        return program.is_absolute() && places.look_for(program, 1) != Found::Missing;
-    }
-    std::env::split_paths(path).any(|dir| places.look_for(&dir.join(program), 1) == Found::Runs)
+    actions_apps::try_exec_runs_with_lstat(program, OsStr::new(path), Some(&places.home), places.lstat)
 }
 
 /// What a path is, following no link at its end.
@@ -456,11 +331,9 @@ fn open_systems(path: &Path) -> io::Result<File> {
 /// Who may own a file that is read.
 #[derive(Clone, Copy)]
 pub enum Owner {
-    /// The person, with the file's one link.
-    Person,
     /// The system.
     System,
-    /// Either.
+    /// Either the person (with the file's one link) or the system.
     Either,
 }
 
@@ -470,7 +343,6 @@ pub fn read_owned(mut file: File, owners: Owners, owner: Owner, max: u64) -> Res
     let persons = info.uid() == owners.person && info.nlink() == 1;
     let systems = info.uid() == owners.system;
     let owned = match owner {
-        Owner::Person => persons,
         Owner::System => systems,
         Owner::Either => persons || systems,
     };
@@ -491,42 +363,22 @@ pub fn read_owned(mut file: File, owners: Owners, owner: Owner, max: u64) -> Res
     Ok(data)
 }
 
-/// The file names of the person's entries, sorted. A folder that is not
-/// there, or is not the person's own, holds none, and the system's icons
+/// The file names of the person's entries, sorted, using the shared
+/// personal-directory selection rule in `crowbar-actions`. A folder that is
+/// not there, or is not the person's own, holds none, and the system's icons
 /// are still drawn.
 fn person_entry_names(places: &Places) -> Vec<String> {
-    let names = (|| -> Result<Vec<String>, String> {
-        let folder = match open_beneath(&places.home, Path::new(APPLICATIONS)) {
-            Ok(folder) => folder,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e.to_string()),
-        };
-        let info = folder.metadata().map_err(|e| e.to_string())?;
-        if !info.is_dir() || info.uid() != places.uid {
-            return Err("not a folder of the person's own".into());
-        }
-        // The folder's own descriptor, so its listing is of the folder just opened.
-        let listing = std::fs::read_dir(format!("/proc/self/fd/{}", folder.as_raw_fd())).map_err(|e| e.to_string())?;
-        Ok(listing
-            .take(MAX_SCANNED)
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter(|name| name.ends_with(".desktop") && !name.starts_with('.'))
-            .take(MAX_LISTED)
-            .collect())
-    })();
-    let mut names = names.unwrap_or_else(|error| {
+    actions_apps::read_personal_entry_names(&places.home, Path::new(APPLICATIONS), places.uid).unwrap_or_else(|error| {
         eprintln!("crowbar-launcher: The person's launcher entries cannot be read: {error}");
         Vec::new()
-    });
-    names.sort();
-    names
+    })
 }
 
 /// The person's entry of this file name, if it is a regular file of theirs,
-/// with one link, of at most 64 KiB of UTF-8.
+/// with one link, of at most 64 KiB of UTF-8, using the shared reader in
+/// `crowbar-actions`.
 fn person_entry(places: &Places, name: &str) -> Option<String> {
-    let file = open_beneath(&places.home, &Path::new(APPLICATIONS).join(name)).ok()?;
-    String::from_utf8(read_owned(file, places.owners(), Owner::Person, MAX_ENTRY_BYTES).ok()?).ok()
+    actions_apps::read_personal_entry_text(&places.home, &Path::new(APPLICATIONS).join(name), places.uid)
 }
 
 /// The person's folder of launcher entries, in their home.
@@ -996,6 +848,7 @@ fn draw_svg(bytes: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::sys::tests::TempDir;
+    use std::os::unix::fs::PermissionsExt;
 
     const PATH: &str = "/usr/bin:/bin";
     const RED_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#ff0000"/></svg>"##;
@@ -1888,10 +1741,6 @@ mod tests {
         // Out of the quick folders by `..`: never looked at, and not found.
         // Up to `/`, then down to /mnt: a path out of the quick folders.
         let ups = "../".repeat(bin.components().count() - 1);
-        assert_eq!(
-            beside(&bin, Path::new(&format!("{ups}mnt/crowbar-stalls/tool"))),
-            Some("/mnt/crowbar-stalls/tool".into())
-        );
         std::os::unix::fs::symlink(format!("{ups}mnt/crowbar-stalls/tool"), bin.join("out")).unwrap();
         // A `..` after a name, which might itself be a link, is not resolved.
         std::os::unix::fs::symlink("../lib/../lib/app/app", bin.join("twisty")).unwrap();
@@ -1917,14 +1766,136 @@ mod tests {
         let reply = quick_reply_with(&places, &bin.display().to_string());
         assert_eq!(listed_ids(&reply), ["bare-app.desktop", "full-app.desktop"]);
         assert_eq!(STALLED_LOOKS.load(Ordering::Acquire), 0);
-        assert_eq!(
-            beside(Path::new("/usr/bin"), Path::new("../lib/foo/foo")),
-            Some("/usr/lib/foo/foo".into())
+    }
+
+    #[test]
+    fn cli_and_shell_resolve_the_same_entries_including_symlinks_hardlinks_masking_and_try_exec() {
+        let home = Fixture::new();
+        let bin = home.home().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = home.write("home/.local/bin/tool", "#!/bin/sh\n");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let sys_apps = home.dir.0.join("system/applications");
+        std::fs::create_dir_all(&sys_apps).unwrap();
+        for (id, body) in [
+            (
+                "foot.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Foot\nExec=foot\n",
+            ),
+            (
+                "editor.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Editor\nExec=editor %F\n",
+            ),
+            (
+                "masked.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Masked\nExec=masked\n",
+            ),
+            (
+                "hardlink-target.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Hardlink\nExec=hl\n",
+            ),
+            (
+                "try-masked.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Try\nExec=try\n",
+            ),
+            (
+                "system-only.desktop",
+                "[Desktop Entry]\nType=Application\nName=System Only\nExec=sys\n",
+            ),
+        ] {
+            std::fs::write(sys_apps.join(id), body).unwrap();
+        }
+
+        let person_apps = home.home().join(".local/share/applications");
+        // Personal symlink for foot.desktop: must be skipped and keep System Foot in both callers.
+        let outside = home.write(
+            "outside-foot.desktop",
+            "[Desktop Entry]\nType=Application\nName=Symlink Foot\nExec=fake\n",
         );
-        assert_eq!(beside(Path::new("/usr/bin"), Path::new("../../../etc")), None);
-        assert_eq!(beside(Path::new("/usr/bin"), Path::new("x/../y")), None);
-        assert!(names_a_folder(Path::new("../lib/app/")));
-        assert!(names_a_folder(Path::new("/usr/lib/app/.")));
-        assert!(!names_a_folder(Path::new("../lib/app/app")));
+        std::os::unix::fs::symlink(&outside, person_apps.join("foot.desktop")).unwrap();
+        // Personal hard-linked entry: must be skipped and keep System Hardlink in both callers.
+        let hl = person_apps.join("hardlink-target.desktop");
+        std::fs::write(
+            &hl,
+            "[Desktop Entry]\nType=Application\nName=Personal Hardlink\nExec=fake\n",
+        )
+        .unwrap();
+        std::fs::hard_link(&hl, home.dir.0.join("second-link")).unwrap();
+        // Personal override for editor.desktop.
+        std::fs::write(
+            person_apps.join("editor.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Personal Editor\nExec=my-editor %F\n",
+        )
+        .unwrap();
+        // Personal Hidden=true masks System Masked.
+        std::fs::write(
+            person_apps.join("masked.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Masked\nExec=masked\nHidden=true\n",
+        )
+        .unwrap();
+        // Personal failed TryExec masks System Try.
+        std::fs::write(
+            person_apps.join("try-masked.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Broken Try\nExec=try\nTryExec=no-such-crowbar-tool\n",
+        )
+        .unwrap();
+        // Personal relative TryExec with slash is hidden.
+        std::fs::write(
+            person_apps.join("try-relative.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Relative Try\nExec=try\nTryExec=bin/tool\n",
+        )
+        .unwrap();
+        // Personal TryExec=tool present on PATH is shown.
+        std::fs::write(
+            person_apps.join("my-tool.desktop"),
+            "[Desktop Entry]\nType=Application\nName=My Tool\nExec=tool\nTryExec=tool\n",
+        )
+        .unwrap();
+
+        let path = format!("{}:/usr/bin", bin.display());
+        let places = home.places();
+        let launcher_reply = reply(&places, &path).unwrap();
+        let person_entries: Vec<actions_apps::PersonDesktopEntry> =
+            serde_json::from_value(launcher_reply["entries"].clone()).unwrap();
+
+        let home_dir = home.home();
+        let try_exec = |p: &str| actions_apps::try_exec_runs(p, OsStr::new(&path), Some(&home_dir));
+        let shell_system = actions_apps::discover_system_in(std::slice::from_ref(&sys_apps), "en_US", try_exec);
+        let shell_catalog = actions_apps::merge_entries(&person_entries, shell_system, "en_US");
+        let cli_catalog = actions_apps::discover_personal_and_system(
+            Some(&person_apps),
+            std::slice::from_ref(&sys_apps),
+            "en_US",
+            try_exec,
+        );
+
+        let project = |entries: &[actions_apps::DesktopEntry]| {
+            entries
+                .iter()
+                .map(|e| (e.id.clone(), e.name.clone(), e.path.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(project(&cli_catalog), project(&shell_catalog));
+        let resolved_ids: Vec<&str> = cli_catalog.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            resolved_ids,
+            [
+                "my-tool.desktop",
+                "editor.desktop",
+                "foot.desktop",
+                "hardlink-target.desktop",
+                "system-only.desktop",
+            ]
+        );
+        // Verify foot.desktop kept the system entry and editor.desktop took the personal entry.
+        assert_eq!(
+            cli_catalog.iter().find(|e| e.id == "foot.desktop").unwrap().path,
+            sys_apps.join("foot.desktop")
+        );
+        assert_eq!(
+            cli_catalog.iter().find(|e| e.id == "editor.desktop").unwrap().path,
+            person_apps.join("editor.desktop")
+        );
     }
 }

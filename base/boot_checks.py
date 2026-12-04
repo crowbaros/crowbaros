@@ -863,8 +863,8 @@ def crowbar_install_refuses_root(out):
 def crowbar_describes_its_actions(out):
     """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
     `crowbar describe` prints a valid schema-1 catalog containing the
-    appearance, input, power, and snapshot listing actions with their types
-    and mutation/root flags."""
+    appearance, apps, input, power, and snapshot listing actions with their
+    types and mutation/root flags."""
     first, sep, body = out.partition("\n")
     if first.strip() != "path /usr/local/bin/crowbar" or not sep:
         return False
@@ -885,6 +885,8 @@ def crowbar_describes_its_actions(out):
     expected = [
         (("appearance", "get"), False, False),
         (("appearance", "set"), True, False),
+        (("apps", "list"), False, False),
+        (("apps", "start"), True, False),
         (("input", "get"), False, False),
         (("input", "set"), True, False),
         (("power", "get"), False, False),
@@ -903,6 +905,123 @@ def crowbar_describes_its_actions(out):
         ):
             return False
     return True
+
+
+LAUNCHER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-launcher/socket"
+LAUNCHER_PERSON_PROBE = """
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(sys.argv[1])
+    s.settimeout(1)
+    try:
+        data = s.recv(4096)
+    except socket.timeout:
+        data = b""
+    s.settimeout(3)
+    if not data:
+        s.sendall(b'{"op":"launch","desktop":"/usr/share/applications/foot.desktop"}\\n')
+    while b"\\n" not in data and (more := s.recv(4096)):
+        data += more
+except OSError as error:
+    print("error", error.strerror or error)
+    sys.exit(0)
+reply = json.loads(data)
+print("ok" if reply.get("ok") else "refused", reply.get("error", ""))
+"""
+LAUNCHER_PERSON_IN_GUEST = (
+    f"lp_probe() {{ chpst -u \"$1\" python3 -c {shlex.quote(LAUNCHER_PERSON_PROBE)} "
+    f"{LAUNCHER_PERSON_SOCKET} 2>&1; }}; "
+)
+APPS_START_ENTRY = "crowbar-apps-check.desktop"
+APPS_START_ENTRY_TEXT = (
+    "[Desktop Entry]\n"
+    "Type=Application\n"
+    "Name=Crowbar Apps Check\n"
+    "Comment=Temporary boot check app\n"
+    "Exec=/bin/sh /tmp/crowbar-apps-check.sh %f\n"
+    "MimeType=text/plain;\n"
+)
+APPS_START_URI_ENTRY = "crowbar-apps-uri-check.desktop"
+APPS_START_URI_ENTRY_TEXT = (
+    "[Desktop Entry]\n"
+    "Type=Application\n"
+    "Name=Crowbar Apps URI Check\n"
+    "Comment=Temporary boot check URI app\n"
+    "Exec=/bin/sh /tmp/crowbar-apps-uri-check.sh %u\n"
+    "MimeType=x-scheme-handler/https;\n"
+)
+APPS_START_HELPER = (
+    "#!/bin/sh\n"
+    "out=/tmp/crowbar-apps-check.out\n"
+    "{\n"
+    "  echo \"app-uid $(id -u)\"\n"
+    "  echo \"app-cgroup $(cat /proc/self/cgroup)\"\n"
+    "  echo \"app-thread ${CROWBAR_THREAD_ID:-unset}\"\n"
+    "  echo \"app-wayland ${WAYLAND_DISPLAY:-unset}\"\n"
+    "  echo \"app-arg1 ${1:-unset}\"\n"
+    "} > \"$out.tmp\" && mv \"$out.tmp\" \"$out\"\n"
+)
+APPS_START_URI_HELPER = (
+    "#!/bin/sh\n"
+    "out=/tmp/crowbar-apps-uri-check.out\n"
+    "printf 'uri-arg1 %s\\n' \"${1:-unset}\" > \"$out.tmp\" && mv \"$out.tmp\" \"$out\"\n"
+)
+
+
+def crowbar_apps_start_works(out):
+    """Whether Base's launcher person socket has private 0700/0600 permissions
+    and refuses root and `crowbar-shell`, `crowbar apps list` includes both
+    system and personal entries, `crowbar apps start` called from inside a
+    Lever thread control group starts the app as the person outside that
+    thread's control group with `WAYLAND_DISPLAY=wayland-0`, no
+    `CROWBAR_THREAD_ID`, and its file argument delivered, a `%u` entry receives
+    an HTTPS link unchanged, a `%f` entry refuses an HTTPS link with exit 2,
+    and an unknown ID is refused with exit 2."""
+    lines = labelled(out)
+    uid = str(image.PERSON_UID)
+    if (
+        only(lines, "dir") != f"{uid} 700"
+        or only(lines, "socket") != f"{uid} 600"
+        or only(lines, "root-probe") != "refused Only the person's account may make a request"
+        or only(lines, "shell-probe") != "error Permission denied"
+    ):
+        return False
+    if only(lines, "list-rc") != "0" or only(lines, "start-rc") != "0" or only(lines, "uri-rc") != "0":
+        return False
+    try:
+        listed = json.loads(only(lines, "list-json") or "")
+        started = json.loads(only(lines, "start-json") or "")
+    except ValueError:
+        return False
+    apps = listed.get("apps") if isinstance(listed, dict) else None
+    if not isinstance(apps, list):
+        return False
+    by_id = {a.get("id"): a for a in apps if isinstance(a, dict)}
+    personal = by_id.get(APPS_START_ENTRY)
+    if (
+        "foot.desktop" not in by_id
+        or not personal
+        or personal.get("name") != "Crowbar Apps Check"
+        or personal.get("mime_types") != ["text/plain"]
+    ):
+        return False
+    if started != {"id": APPS_START_ENTRY, "name": "Crowbar Apps Check", "started": True}:
+        return False
+    caller_cg = only(lines, "caller-cgroup") or ""
+    app_cg = only(lines, "app-cgroup") or ""
+    return (
+        "/crowbar-lever/threads/t-appscheck000" in caller_cg
+        and bool(app_cg)
+        and "/crowbar-lever/threads/" not in app_cg
+        and only(lines, "app-uid") == uid
+        and only(lines, "app-thread") == "unset"
+        and only(lines, "app-wayland") == "wayland-0"
+        and only(lines, "app-arg1") == "/tmp/crowbar-apps-check-file"
+        and only(lines, "uri-arg1") == "https://example.org/crowbar-check"
+        and only(lines, "link-on-file-rc") == "2"
+        and only(lines, "unknown-rc") == "2"
+    )
 
 
 ROOT_HELPER_SOCKET = "/run/crowbar-root-helper/socket"
@@ -1267,6 +1386,62 @@ CHECKS = [
     ("crowbar is on PATH and describes its actions",
      "echo \"path $(command -v crowbar)\"; crowbar describe",
      lambda out: crowbar_describes_its_actions(out), "person"),
+    # `crowbar apps list` and `crowbar apps start` (ADR 0049, ADR 0050):
+    # starts an app through Base's launcher service person socket so an app
+    # started from a Lever thread control group runs as the person's app
+    # outside that thread's control group, with its file argument delivered.
+    ("crowbar apps list and start run an app through the launcher outside a thread's control group",
+     PERSON_IN_GUEST + LAUNCHER_PERSON_IN_GUEST
+     + wait_in_guest(f"[ -S {LAUNCHER_PERSON_SOCKET} ]")
+     + f"stat -c 'dir %u %a' {LAUNCHER_PERSON_SOCKET.rsplit('/', 1)[0]}; "
+     f"stat -c 'socket %u %a' {LAUNCHER_PERSON_SOCKET}; "
+     "echo \"root-probe $(lp_probe root)\"; "
+     "echo \"shell-probe $(lp_probe crowbar-shell)\"; "
+     "a=\"$h/.local/share/applications\"; "
+     "rm -f /tmp/crowbar-apps-check.sh /tmp/crowbar-apps-check.out /tmp/crowbar-apps-check.out.tmp "
+     "/tmp/crowbar-apps-uri-check.sh /tmp/crowbar-apps-uri-check.out /tmp/crowbar-apps-uri-check.out.tmp; "
+     f"printf %s {shlex.quote(APPS_START_HELPER)} > /tmp/crowbar-apps-check.sh; "
+     f"printf %s {shlex.quote(APPS_START_URI_HELPER)} > /tmp/crowbar-apps-uri-check.sh; "
+     "chmod 0755 /tmp/crowbar-apps-check.sh /tmp/crowbar-apps-uri-check.sh; "
+     "chpst -u \"$u\" sh -c 'mkdir -p \"$1\" && printf %s \"$2\" > \"$1/$3\" && printf %s \"$4\" > \"$1/$5\"' "
+     f"_ \"$a\" {shlex.quote(APPS_START_ENTRY_TEXT)} {APPS_START_ENTRY} "
+     f"{shlex.quote(APPS_START_URI_ENTRY_TEXT)} {APPS_START_URI_ENTRY}; "
+     "list_out=$(chpst -u \"$u\" env HOME=\"$h\" XDG_RUNTIME_DIR=\"/run/user/"
+     f"{image.PERSON_UID}\" /usr/local/bin/crowbar apps list --json 2>&1); "
+     "echo \"list-rc $?\"; "
+     "echo \"list-json $(printf '%s' \"$list_out\" | tr '\\n' ' ')\"; "
+     f"cg={LEVER_CGROUP}/threads/t-appscheck000; "
+     "chpst -u \"$u\" mkdir -p \"$cg\"; "
+     "start_out=$(sh -c "
+     "'printf \"%s\\n\" \"$$\" > \"$1/cgroup.procs\" && "
+     "exec chpst -u \"$2\" env HOME=\"$3\" XDG_RUNTIME_DIR=\"/run/user/"
+     f"{image.PERSON_UID}\" CROWBAR_THREAD_ID=t-appscheck000 sh -c "
+     "\"echo caller-cgroup \\$(cat /proc/self/cgroup) >&3; "
+     f"exec /usr/local/bin/crowbar apps start {APPS_START_ENTRY} /tmp/crowbar-apps-check-file --json\"' "
+     "_ \"$cg\" \"$u\" \"$h\" 3>&1 2>&1); rc=$?; "
+     "printf '%s\\n' \"$start_out\" | grep '^caller-cgroup '; "
+     "echo \"start-rc $rc\"; "
+     "echo \"start-json $(printf '%s\\n' \"$start_out\" | grep -v '^caller-cgroup ' | tr '\\n' ' ')\"; "
+     + wait_in_guest("[ -f /tmp/crowbar-apps-check.out ]", 10)
+     + "cat /tmp/crowbar-apps-check.out 2>/dev/null || true; "
+     "chpst -u \"$u\" env HOME=\"$h\" XDG_RUNTIME_DIR=\"/run/user/"
+     f"{image.PERSON_UID}\" /usr/local/bin/crowbar apps start {APPS_START_URI_ENTRY} "
+     "https://example.org/crowbar-check --json >/dev/null 2>&1; "
+     "echo \"uri-rc $?\"; "
+     + wait_in_guest("[ -f /tmp/crowbar-apps-uri-check.out ]", 10)
+     + "cat /tmp/crowbar-apps-uri-check.out 2>/dev/null || true; "
+     "chpst -u \"$u\" env HOME=\"$h\" XDG_RUNTIME_DIR=\"/run/user/"
+     f"{image.PERSON_UID}\" /usr/local/bin/crowbar apps start {APPS_START_ENTRY} "
+     "https://example.org/crowbar-check --json >/dev/null 2>&1; "
+     "echo \"link-on-file-rc $?\"; "
+     "chpst -u \"$u\" env HOME=\"$h\" XDG_RUNTIME_DIR=\"/run/user/"
+     f"{image.PERSON_UID}\" /usr/local/bin/crowbar apps start no-such-app.desktop --json >/dev/null 2>&1; "
+     "echo \"unknown-rc $?\"; "
+     f"chpst -u \"$u\" rm -f \"$a/{APPS_START_ENTRY}\" \"$a/{APPS_START_URI_ENTRY}\"; "
+     "rm -f /tmp/crowbar-apps-check.sh /tmp/crowbar-apps-check.out /tmp/crowbar-apps-check.out.tmp "
+     "/tmp/crowbar-apps-uri-check.sh /tmp/crowbar-apps-uri-check.out /tmp/crowbar-apps-uri-check.out.tmp; "
+     "rmdir \"$cg\" 2>/dev/null || true",
+     lambda out: crowbar_apps_start_works(out)),
     # The root helper (ADR 0054): runs as root, serves only the person's UID,
     # refuses crowbar-shell, root, and other accounts, refuses system changes,
     # lists system snapshots through `crowbar snapshots list --json`, and has no
