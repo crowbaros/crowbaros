@@ -16,6 +16,7 @@
 pub mod agent;
 mod agent_input;
 pub mod backend;
+mod capture;
 mod client;
 pub mod clipboard;
 pub mod connections;
@@ -58,6 +59,7 @@ pub mod shares;
 mod shm;
 mod state;
 mod surface;
+mod thread_sockets;
 mod viewporter;
 mod windows;
 pub mod workspaces;

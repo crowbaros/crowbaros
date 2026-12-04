@@ -434,7 +434,7 @@ pub fn emit(protocol: &Protocol) -> String {
     writeln!(out, "//! The `{}` protocol.\n", protocol.name).unwrap();
     writeln!(
         out,
-        "#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding)]\n"
+        "#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception)]\n"
     )
     .unwrap();
     writeln!(

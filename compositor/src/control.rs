@@ -411,16 +411,6 @@ impl State {
                 Ok(()) => self.agent_read_selection(id, &parsed),
                 Err(message) => Some(error_reply(&message)),
             },
-            "capture_window" => Some(
-                match only(&["thread", "id", "token", "crop_x", "crop_y", "crop_w", "crop_h"]) {
-                    Ok(()) => self.agent_capture_window(id, &parsed),
-                    Err(message) => error_reply(&message),
-                },
-            ),
-            "capture_display" => Some(match only(&["thread", "name", "token"]) {
-                Ok(()) => self.agent_capture_display(id, &parsed),
-                Err(message) => error_reply(&message),
-            }),
             "revoke_thread_shares" => Some(
                 only(&["thread"])
                     .and_then(|()| self.agent_revoke_thread_shares(&parsed))
@@ -431,29 +421,27 @@ impl State {
                     .and_then(|()| self.agent_end_turn(&parsed))
                     .unwrap_or_else(|message| error_reply(&message)),
             ),
-            "input_click" => match only(&["thread", "id", "x", "y", "button", "count", "wait_ms", "capture"]) {
+            "input_click" => match only(&["thread", "id", "x", "y", "button", "count", "wait_ms"]) {
                 Ok(()) => self.agent_input_click(id, &parsed),
                 Err(message) => Some(error_reply_with_code("invalid_request", &message)),
             },
-            "input_drag" => match only(&[
-                "thread", "id", "from_x", "from_y", "to_x", "to_y", "button", "wait_ms", "capture",
-            ]) {
+            "input_drag" => match only(&["thread", "id", "from_x", "from_y", "to_x", "to_y", "button", "wait_ms"]) {
                 Ok(()) => self.agent_input_drag(id, &parsed),
                 Err(message) => Some(error_reply_with_code("invalid_request", &message)),
             },
-            "input_scroll" => match only(&["thread", "id", "x", "y", "dx", "dy", "wait_ms", "capture"]) {
+            "input_scroll" => match only(&["thread", "id", "x", "y", "dx", "dy", "wait_ms"]) {
                 Ok(()) => self.agent_input_scroll(id, &parsed),
                 Err(message) => Some(error_reply_with_code("invalid_request", &message)),
             },
-            "input_key" => match only(&["thread", "id", "key", "wait_ms", "capture"]) {
+            "input_key" => match only(&["thread", "id", "key", "wait_ms"]) {
                 Ok(()) => self.agent_input_key(id, &parsed),
                 Err(message) => Some(error_reply_with_code("invalid_request", &message)),
             },
-            "input_text" => match only(&["thread", "id", "text", "wait_ms", "capture"]) {
+            "input_text" => match only(&["thread", "id", "text", "wait_ms"]) {
                 Ok(()) => self.agent_input_text(id, &parsed),
                 Err(message) => Some(error_reply_with_code("invalid_request", &message)),
             },
-            "input_wait" => match only(&["thread", "id", "wait_ms", "capture"]) {
+            "input_wait" => match only(&["thread", "id", "wait_ms"]) {
                 Ok(()) => self.agent_input_wait(id, &parsed),
                 Err(message) => Some(error_reply_with_code("invalid_request", &message)),
             },

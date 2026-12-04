@@ -352,4 +352,66 @@ impl State {
     pub(crate) fn buffer_size(&self, buffer: BufferId) -> Option<(i32, i32)> {
         self.buffers.get(&buffer).map(Buffer::size)
     }
+
+    /// Whether `buffer_id` is an SHM `wl_buffer` matching `size` and a
+    /// supported capture pixel format (`ARGB8888` or `XRGB8888`).
+    pub(crate) fn is_valid_shm_capture_buffer(&self, buffer_id: BufferId, size: (i32, i32)) -> bool {
+        let Some(buffer) = self.buffers.get(&buffer_id) else {
+            return false;
+        };
+        let Source::Pool(pool_id) = buffer.source else {
+            return false;
+        };
+        if !self.pools.contains_key(&pool_id) {
+            return false;
+        }
+        (buffer.width, buffer.height) == size
+            && (buffer.format == format::ARGB8888 || buffer.format == format::XRGB8888)
+    }
+
+    /// Writes a rendered capture [`Image`] into a client-supplied shared-memory
+    /// `wl_buffer`.
+    pub(crate) fn write_capture_buffer(&self, buffer_id: BufferId, image: &Image) -> std::io::Result<()> {
+        let Some(buffer) = self.buffers.get(&buffer_id) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "capture buffer no longer exists",
+            ));
+        };
+        if (buffer.width, buffer.height) != (image.width, image.height) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "capture buffer size mismatch",
+            ));
+        }
+        let Source::Pool(pool_id) = buffer.source else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "capture buffer is not shared memory",
+            ));
+        };
+        let Some(pool) = self.pools.get(&pool_id) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "capture buffer pool no longer exists",
+            ));
+        };
+        let alpha_mask = if buffer.format == format::XRGB8888 {
+            0xff00_0000
+        } else {
+            0
+        };
+        if alpha_mask == 0 && cfg!(target_endian = "little") {
+            pool.file.write_pixels(
+                buffer.offset,
+                buffer.stride as usize,
+                buffer.width as usize,
+                &image.pixels,
+            )
+        } else {
+            let encoded: Vec<u32> = image.pixels.iter().map(|&px| (px | alpha_mask).to_le()).collect();
+            pool.file
+                .write_pixels(buffer.offset, buffer.stride as usize, buffer.width as usize, &encoded)
+        }
+    }
 }

@@ -83,6 +83,14 @@ pub const CLIENT_PIXEL_BYTES: usize = 512 * 1024 * 1024;
 /// handle the compositor keeps: many more than an app that asks a portal
 /// for a dialog at a time needs.
 pub const CLIENT_EXPORTS: usize = 256;
+/// Per-thread Wayland sockets Lever may hold open at once (ADR 0047).
+pub const MAX_THREAD_SOCKETS: usize = 64;
+/// Active `ext_image_copy_capture_session_v1` objects one client may hold at once.
+pub const CLIENT_CAPTURE_SESSIONS: usize = 16;
+/// Active `ext_image_capture_source_v1` objects one client may hold at once.
+pub const CLIENT_CAPTURE_SOURCES: usize = 64;
+/// Active `ext_foreign_toplevel_list_v1` objects one client may hold at once.
+pub const CLIENT_TOPLEVEL_LISTS: usize = 16;
 
 /// The descriptors this process may hold, as its soft limit says.
 pub fn descriptor_limit() -> usize {
@@ -114,6 +122,7 @@ pub enum OverBudget {
     PoolBytes,
     PixelBytes,
     Exports,
+    ThreadSockets,
 }
 
 impl std::fmt::Display for OverBudget {
@@ -124,19 +133,20 @@ impl std::fmt::Display for OverBudget {
             OverBudget::PoolBytes => write!(f, "the client holds {CLIENT_POOL_BYTES} bytes of shared memory"),
             OverBudget::PixelBytes => write!(f, "the client's surfaces hold {CLIENT_PIXEL_BYTES} bytes of pixels"),
             OverBudget::Exports => write!(f, "the client holds {CLIENT_EXPORTS} exported windows"),
+            OverBudget::ThreadSockets => write!(f, "already holding {MAX_THREAD_SOCKETS} thread sockets"),
         }
     }
 }
 
 impl State {
     /// The descriptors the compositor holds now: its event loop's, its
-    /// listeners, its connections, the descriptors waiting in connections to
-    /// be read as requests or to be sent, its pools, the dma-bufs it reads,
-    /// and the eventfds of held commits.
+    /// listeners, its per-thread listeners, its connections, the descriptors
+    /// waiting in connections to be read as requests or to be sent, its pools,
+    /// the dma-bufs it reads, and the eventfds of held commits.
     pub fn descriptors_held(&self) -> usize {
         // The event loop's epoll and its waker.
         let own = 2;
-        let listeners = self.listeners.len();
+        let listeners = self.listeners.len() + self.thread_socket_count();
         let connections: usize = self
             .clients
             .values()
@@ -163,34 +173,34 @@ impl State {
 
     /// Whether one more client with this identity may be accepted.
     pub(crate) fn may_connect(&self, identity: Identity) -> Result<(), OverBudget> {
-        if identity == Identity::App && self.descriptors_left() <= RESERVE {
+        if !identity.is_shell() && self.descriptors_left() <= RESERVE {
             return Err(OverBudget::Reserve);
         }
         Ok(())
     }
 
-    fn is_app(&self, client_id: ClientId) -> bool {
+    fn is_unprivileged(&self, client_id: ClientId) -> bool {
         self.clients
             .get(&client_id)
-            .is_some_and(|client| client.identity == Identity::App)
+            .is_some_and(|client| !client.identity.is_shell())
     }
 
     /// Whether the compositor may make one more descriptor for a client, or
     /// keep one that is in a request's hands and so in no count.
     pub(crate) fn may_hold_descriptor(&self, client_id: ClientId) -> Result<(), OverBudget> {
-        if self.is_app(client_id) && self.descriptors_left() <= RESERVE {
+        if self.is_unprivileged(client_id) && self.descriptors_left() <= RESERVE {
             return Err(OverBudget::Reserve);
         }
         Ok(())
     }
 
     /// Whether what a client has just sent may stay, where `before` were
-    /// left before it arrived. The count already has what is kept. An app
-    /// whose requests let go of as much as it sent has taken nothing, even
-    /// while the shell is using its reserve.
+    /// left before it arrived. The count already has what is kept. A non-shell
+    /// client whose requests let go of as much as it sent has taken nothing,
+    /// even while the shell is using its reserve.
     pub(crate) fn may_keep_descriptors(&self, client_id: ClientId, before: usize) -> Result<(), OverBudget> {
         let left = self.descriptors_left();
-        if self.is_app(client_id) && left < RESERVE && left < before {
+        if self.is_unprivileged(client_id) && left < RESERVE && left < before {
             return Err(OverBudget::Reserve);
         }
         Ok(())

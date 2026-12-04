@@ -116,6 +116,44 @@ impl BufferFile {
             }),
         }
     }
+
+    /// Writes tightly packed four-byte pixels into a shared-memory file at
+    /// `offset` with row `stride`, preserving the file's seek position.
+    pub fn write_pixels(&self, offset: usize, stride: usize, width: usize, pixels: &[u32]) -> io::Result<()> {
+        let bad_layout = || io::Error::new(io::ErrorKind::InvalidInput, "pixel rows do not fit the buffer");
+        if width == 0 || pixels.is_empty() || !pixels.len().is_multiple_of(width) {
+            return Err(bad_layout());
+        }
+        let rows = pixels.len() / width;
+        let row_bytes = width.checked_mul(size_of::<u32>()).ok_or_else(bad_layout)?;
+        let end = stride
+            .checked_mul(rows - 1)
+            .and_then(|distance| offset.checked_add(distance))
+            .and_then(|last_row| last_row.checked_add(row_bytes));
+        if stride < row_bytes || end.is_none_or(|end| end > self.len) {
+            return Err(bad_layout());
+        }
+        let Storage::File(file) = &self.storage else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot write SHM capture pixels into a DMA-BUF",
+            ));
+        };
+        let access = fcntl_getfl(file)? & (OFlags::ACCMODE | OFlags::PATH);
+        if access != OFlags::RDWR {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the pool file is not writable",
+            ));
+        }
+        check_file_size(file.metadata()?.len(), end.unwrap())?;
+
+        // SAFETY: pixels is a valid slice of initialized u32 values.
+        let bytes = unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), mem::size_of_val(pixels)) };
+        write_rows(offset, stride, row_bytes, bytes, |at, row| {
+            file.write_all_at(row, at as u64)
+        })
+    }
 }
 
 fn read_rows(
@@ -130,6 +168,22 @@ fn read_rows(
     }
     for (row, destination) in destination.chunks_exact_mut(row_bytes).enumerate() {
         read(offset + row * stride, destination)?;
+    }
+    Ok(())
+}
+
+fn write_rows(
+    offset: usize,
+    stride: usize,
+    row_bytes: usize,
+    source: &[u8],
+    mut write: impl FnMut(usize, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    if stride == row_bytes {
+        return write(offset, source);
+    }
+    for (row, source) in source.chunks_exact(row_bytes).enumerate() {
+        write(offset + row * stride, source)?;
     }
     Ok(())
 }
@@ -185,5 +239,20 @@ mod tests {
     #[test]
     fn an_empty_pool_is_refused() {
         assert!(BufferFile::new(memfd(0), 0).is_err());
+    }
+
+    #[test]
+    fn a_buffer_writes_its_rows_at_the_given_offset() {
+        let fd = memfd(64);
+        let buffer = BufferFile::new(fd.try_clone().unwrap(), 64).unwrap();
+        let src = [0x1122_3344u32.to_le(), 0x5566_7788u32.to_le()];
+        buffer.write_pixels(4, 12, 1, &src).unwrap();
+        let mut out = [0u32; 2];
+        buffer.read_pixels(4, 12, 1, &mut out).unwrap();
+        assert_eq!(out, src);
+        assert_eq!(rustix::fs::seek(&fd, rustix::fs::SeekFrom::Current(0)).unwrap(), 0);
+        // Truncating below the target region is refused safely without panicking.
+        rustix::fs::ftruncate(&fd, 4).unwrap();
+        assert!(buffer.write_pixels(4, 12, 1, &src).is_err());
     }
 }

@@ -2,7 +2,11 @@
 
 //! Every protocol Fulcrum speaks, generated from `protocols/`.
 
+pub mod crowbar_agent_v1;
 pub mod cursor_shape_v1;
+pub mod ext_foreign_toplevel_list_v1;
+pub mod ext_image_capture_source_v1;
+pub mod ext_image_copy_capture_v1;
 pub mod fractional_scale_v1;
 pub mod idle_inhibit_unstable_v1;
 pub mod linux_dmabuf_v1;
@@ -19,8 +23,19 @@ use crate::codec::InterfaceInfo;
 
 /// Every interface of every protocol.
 pub static INTERFACES: &[&InterfaceInfo] = &[
+    &crowbar_agent_v1::crowbar_agent_manager_v1::INFO,
+    &crowbar_agent_v1::crowbar_thread_socket_v1::INFO,
     &cursor_shape_v1::wp_cursor_shape_manager_v1::INFO,
     &cursor_shape_v1::wp_cursor_shape_device_v1::INFO,
+    &ext_foreign_toplevel_list_v1::ext_foreign_toplevel_list_v1::INFO,
+    &ext_foreign_toplevel_list_v1::ext_foreign_toplevel_handle_v1::INFO,
+    &ext_image_capture_source_v1::ext_image_capture_source_v1::INFO,
+    &ext_image_capture_source_v1::ext_output_image_capture_source_manager_v1::INFO,
+    &ext_image_capture_source_v1::ext_foreign_toplevel_image_capture_source_manager_v1::INFO,
+    &ext_image_copy_capture_v1::ext_image_copy_capture_manager_v1::INFO,
+    &ext_image_copy_capture_v1::ext_image_copy_capture_session_v1::INFO,
+    &ext_image_copy_capture_v1::ext_image_copy_capture_frame_v1::INFO,
+    &ext_image_copy_capture_v1::ext_image_copy_capture_cursor_session_v1::INFO,
     &fractional_scale_v1::wp_fractional_scale_manager_v1::INFO,
     &fractional_scale_v1::wp_fractional_scale_v1::INFO,
     &idle_inhibit_unstable_v1::zwp_idle_inhibit_manager_v1::INFO,
@@ -92,10 +107,32 @@ pub fn reencode(
 ) -> Option<Result<crate::codec::ArgWriter, crate::codec::DecodeError>> {
     let mut out = crate::codec::ArgWriter::default();
     let decoded = match (interface, request) {
+        ("crowbar_agent_manager_v1", true) => crowbar_agent_v1::crowbar_agent_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_agent_manager_v1", false) => crowbar_agent_v1::crowbar_agent_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_thread_socket_v1", true) => crowbar_agent_v1::crowbar_thread_socket_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_thread_socket_v1", false) => crowbar_agent_v1::crowbar_thread_socket_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_cursor_shape_manager_v1", true) => cursor_shape_v1::wp_cursor_shape_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_cursor_shape_manager_v1", false) => cursor_shape_v1::wp_cursor_shape_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_cursor_shape_device_v1", true) => cursor_shape_v1::wp_cursor_shape_device_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_cursor_shape_device_v1", false) => cursor_shape_v1::wp_cursor_shape_device_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_foreign_toplevel_list_v1", true) => ext_foreign_toplevel_list_v1::ext_foreign_toplevel_list_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_foreign_toplevel_list_v1", false) => ext_foreign_toplevel_list_v1::ext_foreign_toplevel_list_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_foreign_toplevel_handle_v1", true) => ext_foreign_toplevel_list_v1::ext_foreign_toplevel_handle_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_foreign_toplevel_handle_v1", false) => ext_foreign_toplevel_list_v1::ext_foreign_toplevel_handle_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_image_capture_source_v1", true) => ext_image_capture_source_v1::ext_image_capture_source_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_image_capture_source_v1", false) => ext_image_capture_source_v1::ext_image_capture_source_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_output_image_capture_source_manager_v1", true) => ext_image_capture_source_v1::ext_output_image_capture_source_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_output_image_capture_source_manager_v1", false) => ext_image_capture_source_v1::ext_output_image_capture_source_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_foreign_toplevel_image_capture_source_manager_v1", true) => ext_image_capture_source_v1::ext_foreign_toplevel_image_capture_source_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_foreign_toplevel_image_capture_source_manager_v1", false) => ext_image_capture_source_v1::ext_foreign_toplevel_image_capture_source_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_image_copy_capture_manager_v1", true) => ext_image_copy_capture_v1::ext_image_copy_capture_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_image_copy_capture_manager_v1", false) => ext_image_copy_capture_v1::ext_image_copy_capture_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_image_copy_capture_session_v1", true) => ext_image_copy_capture_v1::ext_image_copy_capture_session_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_image_copy_capture_session_v1", false) => ext_image_copy_capture_v1::ext_image_copy_capture_session_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_image_copy_capture_frame_v1", true) => ext_image_copy_capture_v1::ext_image_copy_capture_frame_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_image_copy_capture_frame_v1", false) => ext_image_copy_capture_v1::ext_image_copy_capture_frame_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_image_copy_capture_cursor_session_v1", true) => ext_image_copy_capture_v1::ext_image_copy_capture_cursor_session_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("ext_image_copy_capture_cursor_session_v1", false) => ext_image_copy_capture_v1::ext_image_copy_capture_cursor_session_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_fractional_scale_manager_v1", true) => fractional_scale_v1::wp_fractional_scale_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_fractional_scale_manager_v1", false) => fractional_scale_v1::wp_fractional_scale_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_fractional_scale_v1", true) => fractional_scale_v1::wp_fractional_scale_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),

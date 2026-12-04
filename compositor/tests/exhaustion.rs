@@ -961,3 +961,24 @@ fn a_timeline_takes_no_descriptor() {
     assert_eq!(compositor.with(|state| state.timelines_held()), 16);
     assert_eq!(open_descriptors(), before, "each timeline took a descriptor");
 }
+
+#[test]
+fn thread_sockets_stop_before_the_shells_descriptor_reserve() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let compositor = Compositor::start();
+    let mut lever = compositor.lever_wayland();
+    let mut shell = compositor.shell();
+    shell.roundtrip().unwrap();
+
+    leave_apps_room_for(&compositor, 1);
+    let first = lever
+        .create_thread_socket("t-res-1")
+        .expect("one thread socket fits before the reserve");
+    let second = lever.create_thread_socket("t-res-2");
+    assert!(
+        matches!(second, Err(Ok(ref reason)) if reason.contains("descriptors")),
+        "thread socket past the reserve must fail cleanly, got {second:?}"
+    );
+    shell.roundtrip().unwrap();
+    lever.destroy_thread_socket(&first).unwrap();
+}

@@ -3,7 +3,7 @@
 
 //! The `wp_primary_selection_unstable_v1` protocol.
 
-#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding)]
+#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception)]
 
 use crate::codec::{ArgInfo, ArgKind, ArgReader, ArgWriter, DecodeError, DynamicNewId, Encode, Fixed, InterfaceInfo, MessageInfo, NewId, ObjectId};
 use std::os::fd::OwnedFd;

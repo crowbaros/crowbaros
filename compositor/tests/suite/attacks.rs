@@ -147,22 +147,24 @@ fn a_program_that_is_neither_the_shell_nor_the_person_finds_no_wayland_socket() 
     let public: Vec<_> = std::fs::read_dir(runtime_dir()).unwrap().collect();
     assert!(public.is_empty(), "something was made in XDG_RUNTIME_DIR: {public:?}");
 
-    // The compositor made exactly its four sockets.
+    // The compositor made its five sockets and the empty threads directory.
     let mut made: Vec<String> = std::fs::read_dir(&compositor.dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     made.sort();
-    assert_eq!(made, ["agent", "apps", "control", "shell"]);
+    assert_eq!(made, ["agent", "agent-wl", "apps", "control", "shell", "threads"]);
 
     // None is a way in.
     let control = compositor.dir.join("control");
     let agent = compositor.dir.join("agent");
+    let agent_wl = compositor.agent_wayland_socket();
     for socket in [
         &compositor.parts.shell.socket,
         &compositor.parts.apps.socket,
         &control,
         &agent,
+        &agent_wl,
     ] {
         assert!(
             connect(socket).is_err(),
@@ -226,4 +228,79 @@ fn closed_at_once(mut stream: std::os::unix::net::UnixStream) -> bool {
         .unwrap();
     let mut byte = [0u8; 1];
     matches!(stream.read(&mut byte), Ok(0))
+}
+
+/// Neither the person's apps nor the shell may bind the capture globals,
+/// `ext_foreign_toplevel_list_v1`, or `crowbar_agent_manager_v1` — even by
+/// guessing their real global names. And a thread socket client cannot bind
+/// layer shell or `crowbar_agent_manager_v1`.
+#[test]
+fn apps_and_shell_cannot_bind_capture_or_agent_globals_even_by_guessing() {
+    let compositor = Compositor::start();
+    let lever_probe = connect(&compositor.agent_wayland_socket()).unwrap();
+    let manager_global = lever_probe
+        .globals
+        .iter()
+        .find(|g| g.interface == "crowbar_agent_manager_v1")
+        .expect("Lever socket offers crowbar_agent_manager_v1")
+        .clone();
+    drop(lever_probe);
+
+    let mut lever = compositor.lever_wayland();
+    let thread_sock = lever.create_thread_socket("t-attack").expect("thread socket");
+
+    let thread_probe = connect(&thread_sock.path).unwrap();
+    let shell_probe = compositor.shell();
+
+    let agent_only = [
+        "ext_foreign_toplevel_list_v1",
+        "ext_image_copy_capture_manager_v1",
+        "ext_output_image_capture_source_manager_v1",
+        "ext_foreign_toplevel_image_capture_source_manager_v1",
+    ];
+    for iface in agent_only {
+        let global = thread_probe
+            .globals
+            .iter()
+            .find(|g| g.interface == iface)
+            .unwrap_or_else(|| panic!("thread socket missing {iface}"));
+        assert_eq!(
+            compositor.app().guess(global.name, iface, 1).unwrap(),
+            Guess::Refused,
+            "an app bound {iface} by guessing its real name"
+        );
+        assert_eq!(
+            compositor.shell().guess(global.name, iface, 1).unwrap(),
+            Guess::Refused,
+            "the shell bound {iface} by guessing its real name"
+        );
+    }
+
+    for (who, client) in [
+        ("app", compositor.app()),
+        ("shell", compositor.shell()),
+        ("thread", connect(&thread_sock.path).unwrap()),
+    ] {
+        assert_eq!(
+            client
+                .guess(manager_global.name, "crowbar_agent_manager_v1", 1)
+                .unwrap(),
+            Guess::Refused,
+            "{who} bound crowbar_agent_manager_v1 by guessing its real name"
+        );
+    }
+
+    let layer_global = shell_probe
+        .globals
+        .iter()
+        .find(|g| g.interface == "zwlr_layer_shell_v1")
+        .expect("shell is offered layer shell");
+    assert_eq!(
+        connect(&thread_sock.path)
+            .unwrap()
+            .guess(layer_global.name, "zwlr_layer_shell_v1", 1)
+            .unwrap(),
+        Guess::Refused,
+        "a thread client bound layer shell by guessing its real name"
+    );
 }

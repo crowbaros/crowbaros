@@ -293,10 +293,11 @@ impl State {
         })
     }
 
-    /// Offscreen scene for capturing a display, excluding the Agent's surface
-    /// (drawer or popped-out window), the floating mark overlay, any ask cards,
-    /// and any active capture outline overlays.
-    pub(crate) fn display_capture_scene(&self, number: u64) -> Option<Scene> {
+    /// Offscreen scene for capturing a display at its native pixel resolution,
+    /// excluding the Agent's surface (drawer or popped-out window), the
+    /// floating mark overlay, any ask cards, active capture outlines, and the
+    /// Agent's pointer (ADR 0047).
+    pub(crate) fn display_capture_scene_native(&self, number: u64, paint_cursors: bool) -> Option<Scene> {
         if self.locked() {
             return None;
         }
@@ -362,27 +363,29 @@ impl State {
                 );
             }
         }
-        let scene = Scene {
+        let mut scene = Scene {
             size: output.logical_size(),
             background: self.theme_colors[2],
             elements,
         };
+        if paint_cursors {
+            let (px, py) = (self.pointer.0.round() as i32, self.pointer.1.round() as i32);
+            let local = to_output((px, py));
+            let cursor_rect = Rect::new(local.0, local.1, 24, 24);
+            if cursor_rect.overlaps(&output_bounds) {
+                scene.elements.push(Element::Cursor {
+                    shape: 1,
+                    rect: cursor_rect,
+                });
+            }
+        }
         let pixel_scene = self.in_pixels(number, scene);
-        downscale_capture_scene(pixel_scene, crate::shares::MAX_IMAGE_EDGE)
+        (pixel_scene.size.0 > 0 && pixel_scene.size.1 > 0).then_some(pixel_scene)
     }
 
-    /// Offscreen scene for capturing a single non-Agent window (its surface tree
-    /// and mapped popups), optionally cropped to a window-local logical
-    /// rectangle `(x, y, width, height)` BEFORE applying the
-    /// [`MAX_IMAGE_EDGE`](crate::shares::MAX_IMAGE_EDGE) resolution limit so
-    /// zoomed regions of large or HiDPI windows keep their native resolution
-    /// while still bounding the rendered target before allocation.
-    /// Returns the bounded pixel scene and its `scale_120`.
-    pub(crate) fn window_capture_scene_cropped(
-        &self,
-        surface: SurfaceId,
-        crop: Option<(i32, i32, i32, i32)>,
-    ) -> Option<(Scene, u32)> {
+    /// Native pixel dimensions of a capturable non-Agent window, bounded to
+    /// [`MAX_CAPTURE_EDGE`] so an oversized geometry cannot exhaust memory.
+    pub(crate) fn window_capture_pixel_size(&self, surface: SurfaceId) -> Option<(i32, i32)> {
         if self.locked() || self.is_agent_window(surface) {
             return None;
         }
@@ -391,25 +394,31 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return None;
         }
-        let (origin, src_w, src_h) = match crop {
-            Some((cx, cy, cw, ch)) => {
-                if cx < 0
-                    || cy < 0
-                    || cw <= 0
-                    || ch <= 0
-                    || i64::from(cx) + i64::from(cw) > i64::from(rect.width)
-                    || i64::from(cy) + i64::from(ch) > i64::from(rect.height)
-                {
-                    return None;
-                }
-                (
-                    (rect.x.saturating_add(cx), rect.y.saturating_add(cy)),
-                    i64::from(cw),
-                    i64::from(ch),
-                )
-            }
-            None => ((rect.x, rect.y), i64::from(rect.width), i64::from(rect.height)),
-        };
+        let scale_120 = self
+            .output_of_window(surface)
+            .and_then(|number| self.outputs.iter().find(|o| o.number == number))
+            .map_or(crate::output::SCALE_ONE, |o| o.scale_120);
+        let pix_w = ((i64::from(rect.width) * i64::from(scale_120) + 60) / 120).max(1) as u64;
+        let pix_h = ((i64::from(rect.height) * i64::from(scale_120) + 60) / 120).max(1) as u64;
+        let (dst_w, dst_h) = scaled_dimensions_u64(pix_w, pix_h, MAX_CAPTURE_EDGE);
+        Some((dst_w as i32, dst_h as i32))
+    }
+
+    /// Offscreen scene for capturing a single non-Agent window (its surface
+    /// tree and mapped popups) at its native pixel resolution (ADR 0047).
+    /// Returns the pixel scene and its `scale_120`.
+    pub(crate) fn window_capture_scene_native(&self, surface: SurfaceId) -> Option<(Scene, u32)> {
+        if self.locked() || self.is_agent_window(surface) {
+            return None;
+        }
+        let window = self.windows.iter().find(|w| w.surface == surface)?;
+        let rect = self.window_rect(window);
+        if rect.width <= 0 || rect.height <= 0 {
+            return None;
+        }
+        let origin = (rect.x, rect.y);
+        let src_w = i64::from(rect.width);
+        let src_h = i64::from(rect.height);
         let to_window = |(x, y): (i32, i32)| (x.saturating_sub(origin.0), y.saturating_sub(origin.1));
         let mut elements = Vec::new();
         self.push_tree(window.surface, to_window(self.window_origin(window)), &mut elements, 0);
@@ -431,13 +440,9 @@ impl State {
             .output_of_window(surface)
             .and_then(|number| self.outputs.iter().find(|o| o.number == number))
             .map_or(crate::output::SCALE_ONE, |o| o.scale_120);
-        // Compute scaled pixel size of the (possibly cropped) region in i64 and
-        // clamp to MAX_IMAGE_EDGE BEFORE allocating any render target or scaling
-        // element rects. When no downscale is needed, use exact scale_120 / 120
-        // so small fractional-scale crops keep 1:1 native physical pixels.
         let pix_w = ((src_w * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let pix_h = ((src_h * i64::from(scale_120) + 60) / 120).max(1) as u64;
-        let (dst_w, dst_h) = scaled_dimensions_u64(pix_w, pix_h, u64::from(crate::shares::MAX_IMAGE_EDGE));
+        let (dst_w, dst_h) = scaled_dimensions_u64(pix_w, pix_h, MAX_CAPTURE_EDGE);
         let downscaled = u64::from(dst_w) != pix_w || u64::from(dst_h) != pix_h;
         let (map_src_w, map_src_h, map_dst_w, map_dst_h) = if downscaled {
             (src_w, src_h, i64::from(dst_w), i64::from(dst_h))
@@ -738,6 +743,9 @@ fn push_capture_outline(bounds: Rect, accent: u32, elements: &mut Vec<Element>) 
     }
 }
 
+/// Defensive upper bound on a single capture buffer's longest edge in pixels.
+const MAX_CAPTURE_EDGE: u64 = 8192;
+
 /// Proportional dimensions bounded to `max_edge` on the longest edge using
 /// overflow-safe `u64` arithmetic.
 pub(crate) fn scaled_dimensions_u64(w: u64, h: u64, max_edge: u64) -> (u32, u32) {
@@ -765,29 +773,6 @@ fn rescale_rect_i64(rect: Rect, src_w: i64, src_h: i64, dst_w: i64, dst_h: i64) 
     let right = map(i64::from(rect.x) + i64::from(rect.width), src_w, dst_w);
     let bottom = map(i64::from(rect.y) + i64::from(rect.height), src_h, dst_h);
     Rect::new(left, top, right.saturating_sub(left), bottom.saturating_sub(top))
-}
-
-fn downscale_capture_scene(mut scene: Scene, max_edge: u32) -> Option<Scene> {
-    if scene.size.0 <= 0 || scene.size.1 <= 0 {
-        return None;
-    }
-    let src_w = scene.size.0 as u64;
-    let src_h = scene.size.1 as u64;
-    let (dst_w, dst_h) = scaled_dimensions_u64(src_w, src_h, u64::from(max_edge));
-    if (dst_w as i32, dst_h as i32) != scene.size {
-        for element in &mut scene.elements {
-            match element {
-                Element::Surface { rect, .. }
-                | Element::Solid { rect, .. }
-                | Element::Cursor { rect, .. }
-                | Element::AgentPointer { rect, .. } => {
-                    *rect = rescale_rect_i64(*rect, src_w as i64, src_h as i64, i64::from(dst_w), i64::from(dst_h));
-                }
-            }
-        }
-        scene.size = (dst_w as i32, dst_h as i32);
-    }
-    Some(scene)
 }
 
 /// A rectangle in logical units, in the pixels of an output at a scale in

@@ -19,7 +19,7 @@ use crate::common::{
 
 const OVERLAY: u32 = 3;
 
-fn agent_connect(compositor: &Compositor) -> Control {
+pub(super) fn agent_connect(compositor: &Compositor) -> Control {
     Control::at(&compositor.dir.join("agent"))
 }
 
@@ -544,7 +544,7 @@ fn set_primary_source(client: &mut crowbar_probe::Client, mime_type: &str) -> u3
     source.0
 }
 
-fn ask_reply(control: &mut Control, request: &str) -> String {
+pub(super) fn ask_reply(control: &mut Control, request: &str) -> String {
     control.send(request);
     loop {
         let msg = control.message();
@@ -967,45 +967,6 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
     assert!(cleared_all, "allowances did not end when Agent disconnected");
 }
 
-pub(super) fn decode_base64_for_test(input: &str) -> Vec<u8> {
-    fn val(b: u8) -> u8 {
-        match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => panic!("invalid base64 byte {b}"),
-        }
-    }
-    let bytes = input.as_bytes();
-    assert_eq!(bytes.len() % 4, 0);
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.as_chunks::<4>().0 {
-        let a = val(chunk[0]);
-        let b = val(chunk[1]);
-        out.push((a << 2) | (b >> 4));
-        if chunk[2] != b'=' {
-            let c = val(chunk[2]);
-            out.push((b << 4) | (c >> 2));
-            if chunk[3] != b'=' {
-                let d = val(chunk[3]);
-                out.push((c << 6) | d);
-            }
-        }
-    }
-    out
-}
-
-pub(super) fn decode_png_rgba(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-    let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
-    let mut reader = decoder.read_info().expect("valid PNG header");
-    let mut buf = vec![0u8; reader.output_buffer_size().expect("buffer size")];
-    let info = reader.next_frame(&mut buf).expect("valid PNG frame");
-    buf.truncate(info.buffer_size());
-    (info.width, info.height, buf)
-}
-
 pub(super) fn extract_json_str<'a>(json: &'a str, key: &str) -> &'a str {
     let needle = format!(r#""{key}":""#);
     json.split(&needle)
@@ -1053,13 +1014,17 @@ fn open_shell_layer(
 }
 
 #[test]
-fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_downscale() {
+fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deliver_native_frames() {
+    use crate::common::capture::{CaptureFailure, ThreadWayland};
     use crowbar_compositor::{FRAME_FOCUSED, InputSource};
     const KEY_ENTER: u32 = 28;
 
     let compositor = Compositor::start();
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
+    let mut lever = compositor.lever_wayland();
+    let t1_sock = lever.create_thread_socket("t-1").expect("create t-1 socket");
+    let mut t1 = ThreadWayland::connect(&t1_sock.path).expect("connect t-1");
 
     // Open two distinct colored app windows (red Editor and green Terminal).
     let (red_app, _red_win) =
@@ -1094,19 +1059,28 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
     let (red_id, green_id) = (&ids[0], &ids[1]);
     let disp_name = extract_json_str(&snap, "name").to_string();
 
-    // Unshared captures are refused with not_shared.
-    let unshared_win = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{red_id}"}}"#));
-    assert!(unshared_win.contains(r#""code":"not_shared""#), "{unshared_win}");
-    let unshared_disp = agent.ask(&format!(
+    // Removed JSON capture ops are rejected on the Harness JSON socket.
+    let removed_win = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{red_id}"}}"#));
+    assert!(
+        removed_win.contains(r#""reply":"error""#) && removed_win.contains("no op"),
+        "{removed_win}"
+    );
+    let removed_disp = agent.ask(&format!(
         r#"{{"op":"capture_display","thread":"t-1","name":"{disp_name}"}}"#
     ));
-    assert!(unshared_disp.contains(r#""code":"not_shared""#), "{unshared_disp}");
+    assert!(
+        removed_disp.contains(r#""reply":"error""#) && removed_disp.contains("no op"),
+        "{removed_disp}"
+    );
 
-    // Nonexistent window / display returns not_found (even before asking to share).
-    let missing_win = agent.ask(r#"{"op":"capture_window","thread":"t-1","id":"0xdeadbeef"}"#);
-    assert!(missing_win.contains(r#""code":"not_found""#), "{missing_win}");
-    let missing_disp = agent.ask(r#"{"op":"capture_display","thread":"t-1","name":"NOPE-9"}"#);
-    assert!(missing_disp.contains(r#""code":"not_found""#), "{missing_disp}");
+    // Unshared captures are refused on the thread's Wayland socket: unshared windows are omitted
+    // from ext_foreign_toplevel_list_v1 and unshared displays stop the session immediately.
+    assert!(t1.visible_window_ids().unwrap().is_empty());
+    assert!(matches!(t1.capture_window(red_id), Err(CaptureFailure::NotListed)));
+    assert!(matches!(
+        t1.capture_display(&disp_name),
+        Err(CaptureFailure::SessionStopped)
+    ));
 
     let human_key = || {
         compositor.with(|state| {
@@ -1127,31 +1101,26 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
         r#"{"reply":"ok"}"#
     );
 
-    // Capturing green_id (different window!) is still refused.
-    let wrong_win = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-1","id":"{green_id}"}}"#
-    ));
-    assert!(wrong_win.contains(r#""code":"not_shared""#), "{wrong_win}");
+    // Only red_id appears in t-1's toplevel list; green_id is still hidden.
+    assert_eq!(t1.visible_window_ids().unwrap(), vec![red_id.clone()]);
+    let red_info = t1.toplevel_by_id(red_id).expect("red_id handle");
+    assert_eq!(red_info.app_id.as_deref(), Some("com.crowbaros.Editor"));
+    assert_eq!(red_info.title.as_deref(), Some("notes.md"));
+    assert!(matches!(t1.capture_window(green_id), Err(CaptureFailure::NotListed)));
 
-    // Capturing red_id succeeds with valid red PNG pixels, metadata, and activates the capture outline.
-    let cap_win = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{red_id}"}}"#));
-    assert!(cap_win.contains(r#""reply":"capture""#), "{cap_win}");
-    assert!(cap_win.contains(r#""kind":"window""#), "{cap_win}");
-    assert!(cap_win.contains(r#""app_id":"com.crowbaros.Editor""#), "{cap_win}");
-    assert!(cap_win.contains(r#""title":"notes.md""#), "{cap_win}");
-    let b64 = extract_json_str(&cap_win, "data_base64");
-    let png_bytes = decode_base64_for_test(b64);
-    let (w, h, rgba) = decode_png_rgba(&png_bytes);
-    assert!(w > 0 && h > 0 && w <= 1920 && h <= 1920, "unexpected size {w}x{h}");
-    // Center pixel of the red window must be red (0xff, 0x20, 0x20, 0xff).
-    let center = ((h / 2) * w + (w / 2)) as usize * 4;
-    assert_eq!(&rgba[center..center + 4], &[0xff, 0x20, 0x20, 0xff]);
+    // Capturing red_id succeeds with valid red pixels and activates the capture outline.
+    let cap_win = t1.capture_window(red_id).expect("capture shared red_id");
+    assert!(cap_win.width > 0 && cap_win.height > 0);
+    assert_eq!(
+        cap_win.pixel_rgba(cap_win.width / 2, cap_win.height / 2),
+        [0xff, 0x20, 0x20, 0xff]
+    );
     assert!(
         compositor.with(|state| state.has_active_capture_outline()),
-        "capture_window must activate the transient capture outline"
+        "window capture must activate the transient capture outline"
     );
 
-    // Confirm shell receives a share_take event for capture_window.
+    // Confirm shell receives a share_take event for window capture.
     let mut saw_take = false;
     for _ in 0..10 {
         let ev = shell_control.message();
@@ -1160,7 +1129,7 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
             break;
         }
     }
-    assert!(saw_take, "shell must receive share_take event for capture_window");
+    assert!(saw_take, "shell must receive share_take event for window capture");
 
     // Grant a one-shot display Share and capture the primary display.
     human_key();
@@ -1171,18 +1140,16 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
         ),
         r#"{"reply":"ok"}"#
     );
-    let cap_disp = agent.ask(&format!(
-        r#"{{"op":"capture_display","thread":"t-1","name":"{disp_name}"}}"#
-    ));
-    assert!(cap_disp.contains(r#""reply":"capture""#), "{cap_disp}");
-    assert!(cap_disp.contains(r#""kind":"display""#), "{cap_disp}");
-    assert!(cap_disp.contains(&format!(r#""name":"{disp_name}""#)), "{cap_disp}");
-    let disp_png = decode_base64_for_test(extract_json_str(&cap_disp, "data_base64"));
-    let (dw, dh, drgba) = decode_png_rgba(&disp_png);
-    assert_eq!((dw, dh), (OUTPUT_SIZE.0 as u32, OUTPUT_SIZE.1 as u32));
+    let cap_disp = t1.capture_display(&disp_name).expect("capture shared display");
+    assert_eq!(
+        (cap_disp.width, cap_disp.height),
+        (OUTPUT_SIZE.0 as u32, OUTPUT_SIZE.1 as u32)
+    );
     // Display capture must exclude popped-out Agent window (0xaa,0x00,0xff), mark overlay (0xff,0xff,0x00),
-    // ask card (0x00,0x00,0xff), and active cyan capture outline (edge pixels).
-    let has_pixel = |target: [u8; 4]| drgba.as_chunks::<4>().0.contains(&target);
+    // ask card (0x00,0x00,0xff), and active cyan capture outline.
+    let has_pixel = |target: [u8; 4]| {
+        (0..cap_disp.height).any(|y| (0..cap_disp.width).any(|x| cap_disp.pixel_rgba(x, y) == target))
+    };
     assert!(
         !has_pixel([0xaa, 0x00, 0xff, 0xff]),
         "display capture must exclude popped-out Agent window"
@@ -1196,7 +1163,7 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
         "display capture must exclude ask cards"
     );
     // Corner pixel of the live rendered frame HAS the accent capture outline (FRAME_FOCUSED),
-    // while the captured display PNG does NOT include the capture outline.
+    // while the captured display frame does NOT include the capture outline.
     let live_corner = compositor.with(|state| {
         let out = state.outputs()[0].number;
         state.render_output(out).unwrap().pixel(0, 0)
@@ -1207,30 +1174,30 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
         "live display frame must show the accent capture outline at (0,0)"
     );
     assert_ne!(
-        &drgba[0..4],
-        &[0x49, 0xd7, 0xe8, 0xff],
+        cap_disp.pixel_rgba(0, 0),
+        [0x49, 0xd7, 0xe8, 0xff],
         "display capture itself must not include the capture outline"
     );
 
     // One-shot display share was consumed by that single take.
-    let second_disp = agent.ask(&format!(
-        r#"{{"op":"capture_display","thread":"t-1","name":"{disp_name}"}}"#
+    assert!(matches!(
+        t1.capture_display(&disp_name),
+        Err(CaptureFailure::SessionStopped)
     ));
-    assert!(second_disp.contains(r#""code":"not_shared""#), "{second_disp}");
 
     // Locking ALWAYS refuses captures, even with active Allowance and YOLO mode enabled.
     compositor.with(|state| state.set_yolo_mode(true));
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
-    let locked_win = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{red_id}"}}"#));
-    assert!(locked_win.contains(r#""code":"locked""#), "{locked_win}");
-    let locked_disp = agent.ask(&format!(
-        r#"{{"op":"capture_display","thread":"t-1","name":"{disp_name}"}}"#
+    assert!(t1.visible_window_ids().unwrap().is_empty());
+    assert!(matches!(t1.capture_window(red_id), Err(CaptureFailure::NotListed)));
+    assert!(matches!(
+        t1.capture_display(&disp_name),
+        Err(CaptureFailure::SessionStopped)
     ));
-    assert!(locked_disp.contains(r#""code":"locked""#), "{locked_disp}");
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
     compositor.with(|state| state.set_yolo_mode(false));
 
-    // Closing the pinned window auto-revokes its allowance and subsequent capture returns not_found.
+    // Closing the pinned window auto-revokes its allowance and removes it from the toplevel list.
     drop(red_app);
     let mut revoked = false;
     for _ in 0..40 {
@@ -1242,10 +1209,9 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(revoked, "closing pinned window must auto-revoke its Window Allowance");
-    let closed_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{red_id}"}}"#));
-    assert!(closed_cap.contains(r#""code":"not_found""#), "{closed_cap}");
+    assert!(matches!(t1.capture_window(red_id), Err(CaptureFailure::NotListed)));
 
-    // Oversized display (>1920px) is proportionally downscaled to at most 1920px on the longest edge.
+    // Oversized display (>1920px) is delivered at native 2560x1440 resolution (Lever scales to <=1920px).
     compositor.with(|state| {
         state.add_output("BIG-1", (2560, 1440), 60_000);
     });
@@ -1257,11 +1223,12 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
         ),
         r#"{"reply":"ok"}"#
     );
-    let big_cap = agent.ask(r#"{"op":"capture_display","thread":"t-1","name":"BIG-1"}"#);
-    assert!(big_cap.contains(r#""reply":"capture""#), "{big_cap}");
-    let big_png = decode_base64_for_test(extract_json_str(&big_cap, "data_base64"));
-    let (bw, bh, _) = decode_png_rgba(&big_png);
-    assert_eq!((bw, bh), (1920, 1080), "2560x1440 display must downscale to 1920x1080");
+    let big_cap = t1.capture_display("BIG-1").expect("capture BIG-1 at native resolution");
+    assert_eq!(
+        (big_cap.width, big_cap.height),
+        (2560, 1440),
+        "2560x1440 display must capture at native 2560x1440 resolution"
+    );
 
     // Atomic batch grant_shares grants both clipboard + window on one real human press and consumes the token.
     human_key();
@@ -1282,10 +1249,13 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
         replay.starts_with(r#"{"reply":"error","#),
         "batch grant must consume human input token: {replay}"
     );
-    let green_cap = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-batch","id":"{green_id}"}}"#
-    ));
-    assert!(green_cap.contains(r#""reply":"capture""#), "{green_cap}");
+    let batch_sock = lever.create_thread_socket("t-batch").expect("t-batch socket");
+    let mut t_batch = ThreadWayland::connect(&batch_sock.path).expect("connect t-batch");
+    let green_cap = t_batch.capture_window(green_id).expect("capture green_id on t-batch");
+    assert_eq!(
+        green_cap.pixel_rgba(green_cap.width / 2, green_cap.height / 2),
+        [0x20, 0xff, 0x20, 0xff]
+    );
 
     // Wait for the ~1.5s capture outline timer to expire cleanly.
     let deadline = std::time::Instant::now() + Duration::from_millis(2200);
@@ -1305,6 +1275,7 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_down
 
 #[test]
 fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_bounded_geometry() {
+    use crate::common::capture::{CaptureFailure, ThreadWayland};
     use crowbar_compositor::{CAPTURE_OUTLINE_INNER, FRAME_FOCUSED, InputSource};
     use fulcrum_wire::protocol::{
         viewporter::{wp_viewport, wp_viewporter},
@@ -1316,6 +1287,7 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
     let compositor = Compositor::start();
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
+    let mut lever = compositor.lever_wayland();
 
     // Open a window and a fullscreen-sized Agent drawer overlay right over it.
     let (mut app, win) = open_colored_window(
@@ -1325,20 +1297,19 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         (300, 200),
         0xffff_3030,
     );
-    // Also open a popped-out Agent window and confirm capturing it by ID returns not_found.
+    // Also open a popped-out Agent window and confirm it never appears in a thread's toplevel list.
     let mut agent_win_shell = compositor.shell();
     let popped_agent = agent_win_shell
         .open_toplevel("Agent", AGENT_APP_ID, (220, 160), 0xffaa_00ff)
         .unwrap();
     agent_win_shell.roundtrip().unwrap();
     let popped_agent_id = format!("0x{:x}", popped_agent.surface);
-    let cap_agent_win = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-1","id":"{popped_agent_id}"}}"#
+    let t1_sock = lever.create_thread_socket("t-1").unwrap();
+    let mut t1 = ThreadWayland::connect(&t1_sock.path).unwrap();
+    assert!(matches!(
+        t1.capture_window(&popped_agent_id),
+        Err(CaptureFailure::NotListed)
     ));
-    assert!(
-        cap_agent_win.contains(r#""code":"not_found""#),
-        "popped-out Agent window must return not_found: {cap_agent_win}"
-    );
 
     // Full-screen overlay drawer covers the entire output (including the window behind it).
     let mut drawer_shell = compositor.shell();
@@ -1372,8 +1343,7 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         });
     };
 
-    // Token-bound one-shot grant: competing untokened or wrong-token capture cannot steal it,
-    // and revoking one token leaves another in-flight token on the same (thread, target) intact.
+    // Token-bound one-shot grants: revoking tok-2 leaves tok-1 intact, and one capture consumes tok-1.
     human_key();
     assert_eq!(
         ask_reply(
@@ -1401,34 +1371,18 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         ),
         r#"{"reply":"ok"}"#
     );
-    let revoked_tok = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}","token":"tok-2"}}"#
-    ));
-    assert!(
-        revoked_tok.contains(r#""code":"not_shared""#),
-        "revoked token must no longer authorize: {revoked_tok}"
+    let tok_sock = lever.create_thread_socket("t-tok").unwrap();
+    let mut t_tok = ThreadWayland::connect(&tok_sock.path).unwrap();
+    let matched = t_tok
+        .capture_window(&win_id)
+        .expect("remaining tok-1 once grant must authorize one capture");
+    assert_eq!(
+        matched.pixel_rgba(matched.width / 2, matched.height / 2),
+        [0xff, 0x30, 0x30, 0xff]
     );
-    let stolen_none = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}"}}"#
-    ));
-    assert!(
-        stolen_none.contains(r#""code":"not_shared""#),
-        "untokened call must not steal token-bound once grant: {stolen_none}"
-    );
-    let stolen_wrong = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}","token":"tok-wrong"}}"#
-    ));
-    assert!(
-        stolen_wrong.contains(r#""code":"not_shared""#),
-        "wrong token must not steal token-bound once grant: {stolen_wrong}"
-    );
-    let matched = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-tok","id":"{win_id}","token":"tok-1"}}"#
-    ));
-    assert!(
-        matched.contains(r#""reply":"capture""#),
-        "matching token must succeed: {matched}"
-    );
+    // Consuming tok-1 leaves no remaining grant for t-tok.
+    assert!(matches!(t_tok.capture_window(&win_id), Err(CaptureFailure::NotListed)));
+
     // Live frame MUST show the capture outline ABOVE the overlay drawer!
     let live = compositor.with(|state| {
         let out = state.outputs()[0].number;
@@ -1444,7 +1398,7 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
     );
 
     // Capturing a shared window on another (hidden) workspace continues to work (#532),
-    // while an unshared thread is still refused with not_shared and locking still refuses.
+    // while an unshared thread is still refused.
     human_key();
     assert_eq!(
         ask_reply(
@@ -1459,25 +1413,25 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
         r#"{"reply":"ok"}"#
     );
-    let hidden_ws = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
-    assert!(
-        hidden_ws.contains(r#""reply":"capture""#) && hidden_ws.contains(r#""kind":"window""#),
-        "capturing a shared window on another workspace must succeed: {hidden_ws}"
-    );
-    let hidden_unshared = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-unshared","id":"{win_id}"}}"#
+    let ws_sock = lever.create_thread_socket("t-ws").unwrap();
+    let mut t_ws = ThreadWayland::connect(&ws_sock.path).unwrap();
+    let hidden_ws = t_ws
+        .capture_window(&win_id)
+        .expect("capturing a shared window on another workspace must succeed");
+    assert!(hidden_ws.width > 0 && hidden_ws.height > 0);
+    let unshared_sock = lever.create_thread_socket("t-unshared").unwrap();
+    let mut t_unshared = ThreadWayland::connect(&unshared_sock.path).unwrap();
+    assert!(matches!(
+        t_unshared.capture_window(&win_id),
+        Err(CaptureFailure::NotListed)
     ));
-    assert!(
-        hidden_unshared.contains(r#""code":"not_shared""#),
-        "capturing an unshared window on another workspace must return not_shared: {hidden_unshared}"
-    );
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
         r#"{"reply":"ok"}"#
     );
 
     // Oversized client window geometry + oversized wp_viewport destination (20000x10000)
-    // is bounded to 1920x960 BEFORE rendering without allocating a 20000x10000 intermediate image.
+    // is bounded to MAX_CAPTURE_EDGE (8192x4096) BEFORE rendering without allocating 20000x10000.
     let viewporter = app.bind(wp_viewporter::NAME, 1).unwrap();
     let viewport = app.new_id(wp_viewport::NAME);
     app.request(
@@ -1508,20 +1462,17 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
     .unwrap();
     app.request(win.surface, wl_surface::Request::Commit).unwrap();
     app.roundtrip().unwrap();
-    let huge_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
-    assert!(
-        huge_cap.contains(r#""reply":"capture""#),
-        "oversized window geometry + viewport capture must succeed cleanly: {huge_cap}"
-    );
-    let huge_png = decode_base64_for_test(extract_json_str(&huge_cap, "data_base64"));
-    let (hw, hh, _) = decode_png_rgba(&huge_png);
+    let huge_session = t_ws
+        .open_window_session(&win_id)
+        .expect("oversized window geometry session must report bounded dimensions");
     assert_eq!(
-        (hw, hh),
-        (1920, 960),
-        "oversized 20000x10000 window geometry + viewport must bound to 1920x960 before rendering"
+        (huge_session.width, huge_session.height),
+        (8192, 4096),
+        "oversized 20000x10000 window geometry + viewport must bound to 8192x4096 before rendering"
     );
+    t_ws.close_session(&huge_session).unwrap();
 
-    // Fractional output scale (1.5x = 180) scales window capture cleanly and reports scale=180.
+    // Fractional output scale (1.5x = 180) scales window capture cleanly to 450x300.
     app.request(
         viewport.0,
         wp_viewport::Request::SetDestination {
@@ -1546,12 +1497,11 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
         let out = state.outputs()[0].number;
         state.set_output_scale(out, 180).unwrap();
     });
-    let scaled_cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-ws","id":"{win_id}"}}"#));
-    assert!(scaled_cap.contains(r#""scale":180"#), "{scaled_cap}");
-    let scaled_png = decode_base64_for_test(extract_json_str(&scaled_cap, "data_base64"));
-    let (sw, sh, _) = decode_png_rgba(&scaled_png);
+    let scaled_cap = t_ws
+        .capture_window(&win_id)
+        .expect("300x200 window at 1.5x scale must capture");
     assert_eq!(
-        (sw, sh),
+        (scaled_cap.width, scaled_cap.height),
         (450, 300),
         "300x200 window at 1.5x scale must capture at 450x300"
     );
@@ -1603,7 +1553,8 @@ fn capture_outline_above_overlay_hidden_workspace_refusal_token_scoping_and_boun
 }
 
 #[test]
-fn cropped_window_capture_preserves_native_resolution_on_oversized_and_scaled_windows() {
+fn native_window_capture_preserves_full_resolution_on_oversized_and_scaled_windows() {
+    use crate::common::capture::ThreadWayland;
     use crowbar_compositor::InputSource;
     use fulcrum_wire::protocol::{
         viewporter::{wp_viewport, wp_viewporter},
@@ -1614,10 +1565,11 @@ fn cropped_window_capture_preserves_native_resolution_on_oversized_and_scaled_wi
     let compositor = Compositor::start();
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
+    let mut lever = compositor.lever_wayland();
 
     let mut app = compositor.app();
-    // 3840x1200 logical window (red background), wider than MAX_IMAGE_EDGE (1920),
-    // via wp_viewport so we don't allocate a huge SHM buffer in the test.
+    // 3840x1200 logical window (red background), wider than 1920,
+    // via wp_viewport so we don't allocate a huge SHM buffer for the app.
     let win = app.open_toplevel("WideZoom", "editor", (120, 60), 0xffcc_2211).unwrap();
     let viewporter = app.bind(wp_viewporter::NAME, 1).unwrap();
     let viewport = app.new_id(wp_viewport::NAME);
@@ -1699,74 +1651,26 @@ fn cropped_window_capture_preserves_native_resolution_on_oversized_and_scaled_wi
         r#"{"reply":"ok"}"#
     );
 
-    // 1. Full capture of 3840x1200 window downscales to MAX_IMAGE_EDGE (1920x600).
-    let full = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}"}}"#
-    ));
-    assert!(full.contains(r#""reply":"capture""#), "{full}");
-    assert!(full.contains(r#""logical_width":3840"#), "{full}");
-    assert!(full.contains(r#""logical_height":1200"#), "{full}");
-    let full_png = decode_base64_for_test(extract_json_str(&full, "data_base64"));
-    let (fw, fh, _) = decode_png_rgba(&full_png);
-    assert_eq!((fw, fh), (1920, 600));
+    let zoom_sock = lever.create_thread_socket("t-zoom").unwrap();
+    let mut t_zoom = ThreadWayland::connect(&zoom_sock.path).unwrap();
 
-    // 2. Cropping a 200x150 region at (2400, 300) preserves native 200x150 pixels
-    //    (NOT 100x75 from the downscaled full image) and samples the green subsurface.
-    let zoomed = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}","crop_x":2400,"crop_y":300,"crop_w":200,"crop_h":150}}"#
-    ));
-    assert!(zoomed.contains(r#""reply":"capture""#), "{zoomed}");
-    let zoomed_png = decode_base64_for_test(extract_json_str(&zoomed, "data_base64"));
-    let (zw, zh, zrgba) = decode_png_rgba(&zoomed_png);
-    assert_eq!(
-        (zw, zh),
-        (200, 150),
-        "crop must happen before MAX_IMAGE_EDGE downscaling so zoomed regions stay native resolution"
-    );
-    let mid = ((75 * zw + 100) * 4) as usize;
-    assert_eq!(&zrgba[mid..mid + 4], &[0x11, 0xaa, 0x33, 0xff]);
+    // 1. Full capture of 3840x1200 window delivers native 3840x1200 pixels so Lever can crop
+    //    zoomed regions without losing resolution before its 1920px downscale.
+    let full = t_zoom.capture_window(&win_id).expect("native 3840x1200 capture");
+    assert_eq!((full.width, full.height), (3840, 1200));
+    assert_eq!(full.pixel_rgba(2350, 250), [0xcc, 0x22, 0x11, 0xff]);
+    assert_eq!(full.pixel_rgba(2500, 375), [0x11, 0xaa, 0x33, 0xff]);
 
-    // 3. A crop straddling the boundary (2350, 250, 100x100) has red in the top-left
-    //    and green in the bottom-right, proving crop coordinates align accurately.
-    let edge = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}","crop_x":2350,"crop_y":250,"crop_w":100,"crop_h":100}}"#
-    ));
-    let edge_png = decode_base64_for_test(extract_json_str(&edge, "data_base64"));
-    let (ew, eh, ergba) = decode_png_rgba(&edge_png);
-    assert_eq!((ew, eh), (100, 100));
-    let tl = ((10 * ew + 10) * 4) as usize;
-    let br = ((80 * ew + 80) * 4) as usize;
-    assert_eq!(&ergba[tl..tl + 4], &[0xcc, 0x22, 0x11, 0xff]);
-    assert_eq!(&ergba[br..br + 4], &[0x11, 0xaa, 0x33, 0xff]);
-
-    // 4. At 1.5x fractional output scale (scale_120 = 180), an odd-sized crop (201x151)
-    //    captures at native 302x227 physical pixels and stays aligned on the subsurface.
+    // 2. At 1.5x fractional output scale (scale_120 = 180), native capture is 5760x1800 and
+    //    the subsurface at logical (2400, 300) aligns at physical (3600, 450).
     compositor.with(|state| {
         let out = state.outputs()[0].number;
         state.set_output_scale(out, 180).unwrap();
     });
-    let hi_zoom = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}","crop_x":2400,"crop_y":300,"crop_w":201,"crop_h":151}}"#
-    ));
-    assert!(hi_zoom.contains(r#""scale":180"#), "{hi_zoom}");
-    let hi_png = decode_base64_for_test(extract_json_str(&hi_zoom, "data_base64"));
-    let (hw, hh, hrgba) = decode_png_rgba(&hi_png);
-    assert_eq!((hw, hh), (302, 227));
-    let hmid = ((110 * hw + 150) * 4) as usize;
-    assert_eq!(&hrgba[hmid..hmid + 4], &[0x11, 0xaa, 0x33, 0xff]);
-
-    // 5. A crop whose native pixel size exceeds MAX_IMAGE_EDGE (3000x1200 @ 1.5x = 4500x1800)
-    //    is still bounded to 1920x768 before rendering.
-    let big_crop = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}","crop_x":0,"crop_y":0,"crop_w":3000,"crop_h":1200}}"#
-    ));
-    let big_png = decode_base64_for_test(extract_json_str(&big_crop, "data_base64"));
-    let (bw, bh, _) = decode_png_rgba(&big_png);
-    assert_eq!((bw, bh), (1920, 768));
-
-    // 6. Out-of-bounds crop is rejected cleanly before scene building.
-    let oob = agent.ask(&format!(
-        r#"{{"op":"capture_window","thread":"t-zoom","id":"{win_id}","crop_x":3700,"crop_y":0,"crop_w":200,"crop_h":100}}"#
-    ));
-    assert!(oob.contains(r#""code":"invalid_request""#), "{oob}");
+    let scaled = t_zoom
+        .capture_window(&win_id)
+        .expect("native 5760x1800 capture at 1.5x scale");
+    assert_eq!((scaled.width, scaled.height), (5760, 1800));
+    assert_eq!(scaled.pixel_rgba(3500, 400), [0xcc, 0x22, 0x11, 0xff]);
+    assert_eq!(scaled.pixel_rgba(3750, 560), [0x11, 0xaa, 0x33, 0xff]);
 }

@@ -6,6 +6,7 @@
 //! a test.
 #![allow(dead_code)]
 
+pub mod capture;
 pub mod control;
 
 use std::{
@@ -113,6 +114,7 @@ impl Compositor {
         let listen_on = parts.clone();
         let control_socket = dir.join("control");
         let agent_socket = dir.join("agent");
+        let agent_wayland_socket = dir.join("agent-wl");
         let thread = std::thread::spawn(move || {
             // The tests provoke refusals on purpose; their warnings are noise.
             crowbar_compositor::log::set_level(crowbar_compositor::log::Level::Error);
@@ -122,6 +124,9 @@ impl Compositor {
             state.listen(&listen_on).unwrap();
             state.listen_for_control(&control_socket, listen_on.shell.uid).unwrap();
             state.listen_for_agent(&agent_socket, listen_on.apps.uid).unwrap();
+            state
+                .listen_for_agent_wayland(&agent_wayland_socket, listen_on.apps.uid)
+                .unwrap();
             ready_tx.send(state.remote()).unwrap();
             state.run().unwrap();
         });
@@ -161,6 +166,17 @@ impl Compositor {
     /// An app: a client of the apps' socket.
     pub fn app(&self) -> Client {
         self.try_app().expect("the compositor refused an app")
+    }
+
+    /// Path of Lever's Wayland manager socket.
+    pub fn agent_wayland_socket(&self) -> PathBuf {
+        self.dir.join("agent-wl")
+    }
+
+    /// Connects Lever's Wayland manager client to `--agent-wayland-socket`.
+    pub fn lever_wayland(&self) -> capture::LeverWayland {
+        capture::LeverWayland::connect(&self.agent_wayland_socket())
+            .expect("the compositor refused Lever's Wayland manager client")
     }
 
     /// How many clients the compositor holds.

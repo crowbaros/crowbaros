@@ -35,6 +35,12 @@ required:
   --agent-socket PATH    Where the Harness connects, from the person's
                          user ID (--apps-uid). Without it there is none.
 
+  --agent-wayland-socket PATH
+                         Where Lever's own Wayland manager connection connects,
+                         from the person's user ID (--apps-uid), to create and
+                         end per-thread Wayland sockets (ADR 0047). Without it
+                         there is none.
+
   --lock-after SECONDS   Locks the session after this long without input,
                          unless a shown surface inhibits idle. Without it,
                          only the shell and Super+L lock it.
@@ -79,6 +85,7 @@ struct Args {
     backend: BackendKind,
     shell_control: Option<PathBuf>,
     agent: Option<PathBuf>,
+    agent_wayland: Option<PathBuf>,
     layout: Option<PathBuf>,
     lock_after: Option<std::time::Duration>,
     unlock: Option<TrustedPart>,
@@ -91,6 +98,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut backend = BackendKind::Tty;
     let mut shell_control = None;
     let mut agent = None;
+    let mut agent_wayland = None;
     let mut layout = None;
     let mut lock_after = None;
     let (mut unlock_socket, mut unlock_uid) = (None, None);
@@ -107,6 +115,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--apps-uid" => apps_uid = Some(uid(value()?)?),
             "--shell-control-socket" => shell_control = Some(PathBuf::from(value()?)),
             "--agent-socket" => agent = Some(PathBuf::from(value()?)),
+            "--agent-wayland-socket" => agent_wayland = Some(PathBuf::from(value()?)),
             "--layout" => layout = Some(PathBuf::from(value()?)),
             "--unlock-socket" => unlock_socket = Some(PathBuf::from(value()?)),
             "--unlock-uid" => unlock_uid = Some(uid(value()?)?),
@@ -151,6 +160,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         backend,
         shell_control,
         agent,
+        agent_wayland,
         layout,
         lock_after,
         unlock,
@@ -198,6 +208,9 @@ fn main() {
         }
         if let Some(socket) = &args.agent {
             state.listen_for_agent(socket, args.parts.apps.uid)?;
+        }
+        if let Some(socket) = &args.agent_wayland {
+            state.listen_for_agent_wayland(socket, args.parts.apps.uid)?;
         }
         if let Some(authority) = &args.unlock {
             state.listen_for_unlock_authority(&authority.socket, authority.uid)?;
@@ -288,11 +301,22 @@ mod tests {
     #[test]
     fn the_harness_socket_is_read_from_the_command_line() {
         assert_eq!(parse(&PARTS).unwrap().agent, None);
+        assert_eq!(parse(&PARTS).unwrap().agent_wayland, None);
         let mut args = PARTS.to_vec();
-        args.extend(["--agent-socket", "/run/crowbar-trusted/agent/compositor"]);
+        args.extend([
+            "--agent-socket",
+            "/run/crowbar-trusted/agent/compositor",
+            "--agent-wayland-socket",
+            "/run/crowbar-trusted/agent/wayland",
+        ]);
+        let parsed = parse(&args).unwrap();
         assert_eq!(
-            parse(&args).unwrap().agent,
+            parsed.agent,
             Some(PathBuf::from("/run/crowbar-trusted/agent/compositor"))
+        );
+        assert_eq!(
+            parsed.agent_wayland,
+            Some(PathBuf::from("/run/crowbar-trusted/agent/wayland"))
         );
     }
 
