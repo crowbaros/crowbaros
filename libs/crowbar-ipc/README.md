@@ -1,7 +1,7 @@
 # crowbar-ipc
 
 Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base/notify`,
-`lever`, `lever/client`, `apps/shell`, and `apps/studio-settings`):
+`lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`, and `apps/studio-settings`):
 
 - **`cgroup`**: Lever's per-thread Linux control group (cgroup v2) path
   contract and `/proc/<pid>/cgroup` parser ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md),
@@ -15,11 +15,15 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   cgroup interface files or `.probe-<pid>`. Exposes `thread_cgroup_dir`,
   `thread_cgroup_path`, `cgroup_path_from_dir`, `thread_id_from_proc_cgroup`,
   `thread_id_from_proc_cgroup_bytes_under`, `thread_id_from_cgroup_path`,
-  `thread_id_for_pid`, and `*_under` variants for custom test subtrees:
-  processes in `/crowbar-lever/threads/<thread_id>` (including nested
-  subgroups) map to `Some(thread_id)`, while Lever's own `lever` leaf,
+  `thread_id_for_pid`, `CgroupCaller`, `caller_from_proc_cgroup`,
+  `caller_for_pid_under`, `caller_for_peer_under` (using `SO_PEERPIDFD` when
+  supported to rule out PID reuse), and `*_under` variants for custom test
+  subtrees: processes in `/crowbar-lever/threads/<thread_id>` (including nested
+  subgroups) map to `CgroupCaller::Thread(thread_id)` / `Some(thread_id)`,
+  Lever's own `lever` leaf maps to `CgroupCaller::Lever` / `None`, and
   non-thread processes, dead (` (deleted)`) cgroups, non-UTF-8 v2 cgroup names,
-  cgroup v1 lines, and malformed or out-of-subtree paths map to `None`.
+  cgroup v1 lines, and malformed or out-of-subtree paths map to
+  `CgroupCaller::Other` / `None`.
   Because `/proc/<pid>/cgroup` reports paths relative to the reader's cgroup
   namespace, the contract assumes the reader runs in the initial cgroup
   namespace (as Base's root helper does under runit), so a thread cannot spoof
@@ -35,11 +39,16 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
   `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
   `clean_text`, which both ends use to bound and clean what an app sent.
-- **`peer`**: Safe `SO_PEERCRED` peer-UID lookup (`peer_uid`).
+- **`peer`**: Safe `SO_PEERCRED` (`peer_cred`, `peer_uid`) and `SO_PEERPIDFD`
+  (`peer_pidfd`) peer identity lookups.
 - **`protocol`**: Strongly typed `serde` contract for Lever's surface, person,
   and tool sockets (`ClientRequest`, `Reply`, `Event`, `ServerMessage`,
   `DesktopContext`, `TurnWire`, `ActWire`, `RequestWire`, `SubagentWire`,
   `Offer`, `StatusInfo`, and shared formatting/mode helpers).
+- **`root_helper`**: Strongly typed version-1 framed wire contract for Base's
+  root helper (`/run/crowbar-root-helper/socket`, ADR 0054): `RootRequest`
+  (`status`, `act`, `batch`), `RootAct` (`action`, `command`), `CallerIdentity`,
+  `RootErrorCode`, and `RootReply` (`status`, `ok`, `error`).
 
 ## Test
 
