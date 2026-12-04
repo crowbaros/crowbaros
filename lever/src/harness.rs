@@ -61,6 +61,9 @@ pub struct HarnessLaunchOptions {
     /// Optional cgroup v2 directory (`threads/<thread_id>`) into which the
     /// spawned harness process should be placed before `exec`.
     pub cgroup_dir: Option<PathBuf>,
+    /// Per-thread Fulcrum Wayland socket path exposed to the harness process
+    /// (and everything it starts) as `WAYLAND_DISPLAY`.
+    pub wayland_display: Option<PathBuf>,
 }
 
 /// Error returned when spawning a harness fails, separating cgroup placement

@@ -1481,17 +1481,133 @@ fn build_service_with_fulcrum(
         Some(fake_config()),
         Box::new(handle.factory()),
         None,
-        Some(fulcrum_socket),
+        Some(fulcrum_socket.clone()),
         tool_sock,
         DEFAULT_IDLE_TIMEOUT,
         DEFAULT_STOP_TIMEOUT,
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
+    let wl_sock = fulcrum_socket.with_file_name("fulcrum-wl");
+    if wl_sock.exists() {
+        svc.set_fulcrum_wayland_socket(wl_sock);
+    }
     let runtime_dir = dir.0.join("runtime");
     std::fs::create_dir_all(&runtime_dir).expect("create test runtime dir");
     svc.set_capture_runtime_dir_for_test(runtime_dir);
     (svc, handle, log, db_path)
+}
+
+/// Waits for Lever's off-loop `CaptureWorker` wake pipe and drains completed
+/// captures through `Service::on_capture_ready`.
+fn wait_capture(svc: &mut Service, log: &mut Log) -> crowbar_lever::service::Effects {
+    let fd = svc
+        .capture_worker_fd()
+        .expect("capture worker fd must be active for Wayland captures");
+    let mut pfd = [libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    let ready = crowbar_lever::sys::poll(&mut pfd, 5000).expect("poll capture worker fd");
+    assert!(
+        ready > 0 && pfd[0].revents & libc::POLLIN != 0,
+        "timed out waiting for off-loop capture worker"
+    );
+    svc.on_capture_ready(log)
+}
+
+/// Sends a request to `svc`; when it triggers an off-loop capture (returns
+/// `reply: None` and no inline `share-request` broadcast), waits on the worker
+/// wake pipe and returns `peer_id`'s completed reply + broadcasts.
+fn request_with_capture(
+    svc: &mut Service,
+    peer_id: u64,
+    is_person: bool,
+    is_tool: bool,
+    value: &serde_json::Value,
+    log: &mut Log,
+) -> (
+    Option<serde_json::Value>,
+    Vec<crowbar_lever::service::Broadcast>,
+    Vec<crowbar_lever::service::PeerReply>,
+) {
+    let out = svc.handle_request(peer_id, is_person, is_tool, value, log);
+    let paused_for_card = out.broadcasts.iter().any(|b| b.message["event"] == "share-request");
+    if out.reply.is_some() || paused_for_card {
+        return (out.reply, out.broadcasts, svc.take_peer_replies());
+    }
+    let eff = wait_capture(svc, log);
+    let mut broadcasts = out.broadcasts;
+    broadcasts.extend(eff.broadcasts);
+    let mut my_reply = None;
+    let mut other_replies = Vec::new();
+    for r in eff.replies {
+        if r.peer_id == peer_id && my_reply.is_none() {
+            my_reply = Some(r.message);
+        } else {
+            other_replies.push(r);
+        }
+    }
+    (my_reply, broadcasts, other_replies)
+}
+
+fn decode_base64_for_test(input: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
+            other => panic!("unexpected base64 byte {other}"),
+        };
+        buf = (buf << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1u32 << bits) - 1;
+        }
+    }
+    out
+}
+
+fn decode_png_dims(b64: &str) -> (u32, u32) {
+    assert!(b64.starts_with("iVBORw0KGgo"), "expected PNG base64 header");
+    let raw = decode_base64_for_test(b64);
+    assert!(raw.starts_with(b"\x89PNG\r\n\x1a\n"), "expected PNG magic");
+    let decoder = png::Decoder::new(std::io::Cursor::new(raw));
+    let reader = decoder.read_info().expect("valid PNG");
+    (reader.info().width, reader.info().height)
+}
+
+/// Builds two `width x height` BGRA buffers that are identical across all rows
+/// except the last pixel, filled with deterministic high-entropy pixels so
+/// their PNG encodings share a `>= 4096`-byte base64 prefix yet differ at the
+/// tail.
+fn make_shared_prefix_bgra_pair(width: u32, height: u32) -> (Vec<u8>, Vec<u8>) {
+    let mut a = vec![0u8; (width * height * 4) as usize];
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    for px in a.as_chunks_mut::<4>().0 {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        px[0] = (state >> 24) as u8;
+        px[1] = (state >> 32) as u8;
+        px[2] = (state >> 40) as u8;
+        px[3] = 255;
+    }
+    let mut b = a.clone();
+    let len = b.len();
+    b[len - 4] ^= 0xff;
+    b[len - 3] ^= 0x55;
+    b[len - 2] ^= 0xaa;
+    (a, b)
 }
 
 fn enriched_snapshot_a() -> serde_json::Value {
@@ -2911,6 +3027,9 @@ struct ShareFulcrumState {
     selection: serde_json::Value,
     window_captures: std::collections::HashMap<String, serde_json::Value>,
     display_captures: std::collections::HashMap<String, serde_json::Value>,
+    /// Optional explicit BGRA8888 raw pixel buffers for Wayland capture frames.
+    window_pixels: std::collections::HashMap<String, Vec<u8>>,
+    display_pixels: std::collections::HashMap<String, Vec<u8>>,
     locked: bool,
     /// Map of thread_id -> ("once" | "allowance") for clipboard/selection access.
     grants: std::collections::HashMap<String, String>,
@@ -2930,14 +3049,417 @@ struct ShareFulcrumState {
 
 struct FakeShareFulcrum {
     sock: PathBuf,
+    wl_sock: PathBuf,
     state: std::sync::Arc<std::sync::Mutex<ShareFulcrumState>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    wl_thread: Option<std::thread::JoinHandle<()>>,
+}
+
+fn fake_wl_send(conn: &mut fulcrum_wire::Connection, object: u32, msg: impl fulcrum_wire::Encode) {
+    let mut writer = fulcrum_wire::ArgWriter::default();
+    let opcode = msg.opcode();
+    msg.encode(&mut writer);
+    let (bytes, fds) = writer.finish(object, opcode).unwrap();
+    if conn.queue(bytes, fds).is_err() {
+        return;
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while let Ok(false) = conn.flush() {
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn fake_wl_next(
+    conn: &mut fulcrum_wire::Connection,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Option<fulcrum_wire::Incoming> {
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Ok(Some(msg)) = conn.next_message() {
+            return Some(msg);
+        }
+        match conn.fill() {
+            Ok(0) => std::thread::sleep(Duration::from_millis(2)),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn deterministic_bgra_pixels(w: u32, h: u32, seed: &str) -> Vec<u8> {
+    let mut hval: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in seed.as_bytes() {
+        hval ^= u64::from(*b);
+        hval = hval.wrapping_mul(0x0100_0000_01b3);
+    }
+    let b = (hval & 0xff) as u8;
+    let g = ((hval >> 8) & 0xff) as u8;
+    let r = ((hval >> 16) & 0xff) as u8;
+    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+    for px in out.as_chunks_mut::<4>().0 {
+        px[0] = b;
+        px[1] = g;
+        px[2] = r;
+        px[3] = 0xff;
+    }
+    if out.len() >= 8 {
+        out[4] = ((hval >> 24) & 0xff) as u8;
+        out[5] = ((hval >> 32) & 0xff) as u8;
+        out[6] = ((hval >> 40) & 0xff) as u8;
+    }
+    out
+}
+
+fn serve_fake_share_thread_client(
+    stream: std::os::unix::net::UnixStream,
+    thread_id: &str,
+    state: std::sync::Arc<std::sync::Mutex<ShareFulcrumState>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use fulcrum_wire::protocol::{
+        ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
+        ext_image_capture_source_v1::{
+            ext_foreign_toplevel_image_capture_source_manager_v1, ext_output_image_capture_source_manager_v1,
+        },
+        ext_image_copy_capture_v1::{
+            ext_image_copy_capture_frame_v1, ext_image_copy_capture_manager_v1, ext_image_copy_capture_session_v1,
+        },
+        wayland::{wl_callback, wl_display, wl_output, wl_registry, wl_shm, wl_shm_pool},
+    };
+    use fulcrum_wire::{ArgReader, Connection, NewId};
+    use std::collections::HashMap;
+    use std::os::fd::OwnedFd;
+
+    let Ok(mut conn) = Connection::new(stream) else {
+        return;
+    };
+    let mut registry_id = 0u32;
+    let mut shm_id = 0u32;
+    let mut toplevel_src_mgr = 0u32;
+    let mut output_src_mgr = 0u32;
+    let mut cap_mgr = 0u32;
+    let mut output_globals: HashMap<u32, String> = HashMap::new(); // global_name -> display name
+    let mut output_objs: HashMap<u32, String> = HashMap::new(); // obj_id -> display name
+    let mut toplevel_handles: HashMap<u32, String> = HashMap::new(); // handle_id -> window id
+    let mut sources: HashMap<u32, (String, String)> = HashMap::new(); // source_id -> (kind, target)
+    let mut sessions: HashMap<u32, (String, String, u32, u32)> = HashMap::new(); // session_id -> (kind, target, w, h)
+    let mut frames: HashMap<u32, (u32, Option<u32>)> = HashMap::new(); // frame_id -> (session_id, buffer_id)
+    let mut pools: HashMap<u32, OwnedFd> = HashMap::new();
+    let mut buffers: HashMap<u32, u32> = HashMap::new();
+    let mut next_server_id = 0xff00_0001u32;
+
+    while let Some(msg) = fake_wl_next(&mut conn, &stop) {
+        let mut reader = ArgReader::new(&msg.body, conn.fds());
+        let obj = msg.header.object;
+        if obj == 1 {
+            if let Ok(req) = wl_display::Request::decode(msg.header.opcode, &mut reader) {
+                match req {
+                    wl_display::Request::GetRegistry { registry } => {
+                        registry_id = registry.0;
+                        for (name, iface) in [
+                            (1u32, wl_shm::NAME),
+                            (2, ext_foreign_toplevel_list_v1::NAME),
+                            (3, ext_output_image_capture_source_manager_v1::NAME),
+                            (4, ext_foreign_toplevel_image_capture_source_manager_v1::NAME),
+                            (5, ext_image_copy_capture_manager_v1::NAME),
+                        ] {
+                            fake_wl_send(
+                                &mut conn,
+                                registry_id,
+                                wl_registry::Event::Global {
+                                    name,
+                                    interface: iface.into(),
+                                    version: 1,
+                                },
+                            );
+                        }
+                        let mut next_g = 10u32;
+                        let disp_names: Vec<String> = {
+                            let g = state.lock().unwrap();
+                            let mut names: Vec<String> = g.display_captures.keys().cloned().collect();
+                            if let Some(arr) = g.snapshot["displays"].as_array() {
+                                for d in arr {
+                                    if let Some(n) = d["name"].as_str()
+                                        && !names.iter().any(|x| x == n)
+                                    {
+                                        names.push(n.to_string());
+                                    }
+                                }
+                            }
+                            names
+                        };
+                        for dname in disp_names {
+                            output_globals.insert(next_g, dname);
+                            fake_wl_send(
+                                &mut conn,
+                                registry_id,
+                                wl_registry::Event::Global {
+                                    name: next_g,
+                                    interface: wl_output::NAME.into(),
+                                    version: 4,
+                                },
+                            );
+                            next_g += 1;
+                        }
+                    }
+                    wl_display::Request::Sync { callback } => {
+                        fake_wl_send(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 0 });
+                    }
+                }
+            }
+        } else if obj == registry_id {
+            if let Ok(wl_registry::Request::Bind { name, id }) =
+                wl_registry::Request::decode(msg.header.opcode, &mut reader)
+            {
+                match id.interface.as_str() {
+                    wl_shm::NAME => shm_id = id.id,
+                    wl_output::NAME => {
+                        if let Some(dname) = output_globals.get(&name).cloned() {
+                            output_objs.insert(id.id, dname.clone());
+                            fake_wl_send(&mut conn, id.id, wl_output::Event::Name { name: dname });
+                            fake_wl_send(&mut conn, id.id, wl_output::Event::Done);
+                        }
+                    }
+                    ext_foreign_toplevel_list_v1::NAME => {
+                        let list_id = id.id;
+                        let listed: Vec<(String, String, String)> = {
+                            let g = state.lock().unwrap();
+                            if g.locked {
+                                Vec::new()
+                            } else {
+                                g.window_captures
+                                    .iter()
+                                    .filter(|(wid, _)| {
+                                        g.use_grants.contains_key(&(thread_id.to_string(), (*wid).clone()))
+                                            || g.visual_grants.contains_key(&(
+                                                thread_id.to_string(),
+                                                "window".to_string(),
+                                                (*wid).clone(),
+                                            ))
+                                    })
+                                    .map(|(wid, val)| {
+                                        (
+                                            wid.clone(),
+                                            val["title"].as_str().unwrap_or("").to_string(),
+                                            val["app_id"].as_str().unwrap_or("").to_string(),
+                                        )
+                                    })
+                                    .collect()
+                            }
+                        };
+                        for (wid, title, app_id) in listed {
+                            let hid = next_server_id;
+                            next_server_id += 1;
+                            toplevel_handles.insert(hid, wid.clone());
+                            fake_wl_send(
+                                &mut conn,
+                                list_id,
+                                ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel: NewId(hid) },
+                            );
+                            fake_wl_send(
+                                &mut conn,
+                                hid,
+                                ext_foreign_toplevel_handle_v1::Event::Identifier { identifier: wid },
+                            );
+                            fake_wl_send(&mut conn, hid, ext_foreign_toplevel_handle_v1::Event::Title { title });
+                            fake_wl_send(&mut conn, hid, ext_foreign_toplevel_handle_v1::Event::AppId { app_id });
+                            fake_wl_send(&mut conn, hid, ext_foreign_toplevel_handle_v1::Event::Done);
+                        }
+                    }
+                    ext_output_image_capture_source_manager_v1::NAME => output_src_mgr = id.id,
+                    ext_foreign_toplevel_image_capture_source_manager_v1::NAME => toplevel_src_mgr = id.id,
+                    ext_image_copy_capture_manager_v1::NAME => cap_mgr = id.id,
+                    _ => {}
+                }
+            }
+        } else if obj == shm_id {
+            if let Ok(wl_shm::Request::CreatePool { id, fd, .. }) =
+                wl_shm::Request::decode(msg.header.opcode, &mut reader)
+            {
+                pools.insert(id.0, fd);
+            }
+        } else if pools.contains_key(&obj) {
+            if let Ok(wl_shm_pool::Request::CreateBuffer { id, .. }) =
+                wl_shm_pool::Request::decode(msg.header.opcode, &mut reader)
+            {
+                buffers.insert(id.0, obj);
+            }
+        } else if obj == toplevel_src_mgr {
+            if let Ok(ext_foreign_toplevel_image_capture_source_manager_v1::Request::CreateSource {
+                source,
+                toplevel_handle,
+            }) =
+                ext_foreign_toplevel_image_capture_source_manager_v1::Request::decode(msg.header.opcode, &mut reader)
+                && let Some(wid) = toplevel_handles.get(&toplevel_handle.0).cloned()
+            {
+                sources.insert(source.0, ("window".to_string(), wid));
+            }
+        } else if obj == output_src_mgr {
+            if let Ok(ext_output_image_capture_source_manager_v1::Request::CreateSource { source, output }) =
+                ext_output_image_capture_source_manager_v1::Request::decode(msg.header.opcode, &mut reader)
+                && let Some(dname) = output_objs.get(&output.0).cloned()
+            {
+                sources.insert(source.0, ("display".to_string(), dname));
+            }
+        } else if obj == cap_mgr {
+            if let Ok(ext_image_copy_capture_manager_v1::Request::CreateSession { session, source, .. }) =
+                ext_image_copy_capture_manager_v1::Request::decode(msg.header.opcode, &mut reader)
+            {
+                let Some((kind, target)) = sources.get(&source.0).cloned() else {
+                    fake_wl_send(&mut conn, session.0, ext_image_copy_capture_session_v1::Event::Stopped);
+                    continue;
+                };
+                let dims = {
+                    let g = state.lock().unwrap();
+                    let allowed = !g.locked
+                        && ((kind == "window" && g.use_grants.contains_key(&(thread_id.to_string(), target.clone())))
+                            || g.visual_grants
+                                .contains_key(&(thread_id.to_string(), kind.clone(), target.clone())));
+                    if !allowed {
+                        None
+                    } else {
+                        let meta = if kind == "window" {
+                            g.window_captures.get(&target)
+                        } else {
+                            g.display_captures.get(&target)
+                        };
+                        meta.map(|v| {
+                            (
+                                v["width"].as_u64().unwrap_or(64) as u32,
+                                v["height"].as_u64().unwrap_or(48) as u32,
+                            )
+                        })
+                    }
+                };
+                if let Some((w, h)) = dims {
+                    sessions.insert(session.0, (kind, target, w, h));
+                    fake_wl_send(
+                        &mut conn,
+                        session.0,
+                        ext_image_copy_capture_session_v1::Event::BufferSize { width: w, height: h },
+                    );
+                    fake_wl_send(
+                        &mut conn,
+                        session.0,
+                        ext_image_copy_capture_session_v1::Event::ShmFormat {
+                            format: wl_shm::format::ARGB8888,
+                        },
+                    );
+                    fake_wl_send(&mut conn, session.0, ext_image_copy_capture_session_v1::Event::Done);
+                } else {
+                    fake_wl_send(&mut conn, session.0, ext_image_copy_capture_session_v1::Event::Stopped);
+                }
+            }
+        } else if sessions.contains_key(&obj) {
+            if let Ok(ext_image_copy_capture_session_v1::Request::CreateFrame { frame }) =
+                ext_image_copy_capture_session_v1::Request::decode(msg.header.opcode, &mut reader)
+            {
+                frames.insert(frame.0, (obj, None));
+            }
+        } else if let Some((sess_id, attached)) = frames.get_mut(&obj) {
+            let sess_id = *sess_id;
+            if let Ok(req) = ext_image_copy_capture_frame_v1::Request::decode(msg.header.opcode, &mut reader) {
+                match req {
+                    ext_image_copy_capture_frame_v1::Request::AttachBuffer { buffer } => {
+                        *attached = Some(buffer.0);
+                    }
+                    ext_image_copy_capture_frame_v1::Request::Capture => {
+                        let Some(buf_id) = *attached else {
+                            fake_wl_send(
+                                &mut conn,
+                                obj,
+                                ext_image_copy_capture_frame_v1::Event::Failed { reason: 1 },
+                            );
+                            continue;
+                        };
+                        let Some((kind, target, w, h)) = sessions.get(&sess_id).cloned() else {
+                            fake_wl_send(
+                                &mut conn,
+                                obj,
+                                ext_image_copy_capture_frame_v1::Event::Failed { reason: 3 },
+                            );
+                            continue;
+                        };
+                        let pixels = {
+                            let mut g = state.lock().unwrap();
+                            let op_name = if kind == "window" {
+                                "capture_window"
+                            } else {
+                                "capture_display"
+                            };
+                            g.read_calls
+                                .push((op_name.to_string(), format!("{thread_id}:{target}")));
+                            if g.locked {
+                                None
+                            } else {
+                                let has_use = kind == "window"
+                                    && g.use_grants.contains_key(&(thread_id.to_string(), target.clone()));
+                                let key = (thread_id.to_string(), kind.clone(), target.clone());
+                                let granted = if has_use {
+                                    true
+                                } else if let Some(scope) = g.visual_grants.get(&key).cloned() {
+                                    if scope == "once" {
+                                        g.visual_grants.remove(&key);
+                                    }
+                                    true
+                                } else {
+                                    false
+                                };
+                                if !granted {
+                                    None
+                                } else if kind == "window" {
+                                    if let Some(raw) = g.window_pixels.get(&target) {
+                                        Some(raw.clone())
+                                    } else {
+                                        let seed = g
+                                            .window_captures
+                                            .get(&target)
+                                            .and_then(|v| v["data_base64"].as_str())
+                                            .unwrap_or(&target);
+                                        Some(deterministic_bgra_pixels(w, h, seed))
+                                    }
+                                } else if let Some(raw) = g.display_pixels.get(&target) {
+                                    Some(raw.clone())
+                                } else {
+                                    let seed = g
+                                        .display_captures
+                                        .get(&target)
+                                        .and_then(|v| v["data_base64"].as_str())
+                                        .unwrap_or(&target);
+                                    Some(deterministic_bgra_pixels(w, h, seed))
+                                }
+                            }
+                        };
+                        if let Some(pixels) = pixels {
+                            let pool = buffers[&buf_id];
+                            let fd = &pools[&pool];
+                            let _ = rustix::io::pwrite(fd, &pixels, 0);
+                            fake_wl_send(&mut conn, obj, ext_image_copy_capture_frame_v1::Event::Ready);
+                        } else {
+                            fake_wl_send(
+                                &mut conn,
+                                obj,
+                                ext_image_copy_capture_frame_v1::Event::Failed { reason: 3 },
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 impl FakeShareFulcrum {
     fn start(dir: &std::path::Path) -> Self {
         use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
+        use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_manager_v1, crowbar_thread_socket_v1};
+        use fulcrum_wire::protocol::wayland::{wl_callback, wl_display, wl_registry};
+        use fulcrum_wire::{ArgReader, Connection};
         use std::os::unix::net::UnixListener;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
@@ -2946,6 +3468,14 @@ impl FakeShareFulcrum {
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock).expect("bind fake share fulcrum socket");
         listener.set_nonblocking(true).expect("nonblocking");
+
+        let wl_sock = dir.join("fulcrum-wl");
+        let _ = std::fs::remove_file(&wl_sock);
+        let wl_listener = UnixListener::bind(&wl_sock).expect("bind fake share fulcrum wayland socket");
+        wl_listener.set_nonblocking(true).expect("nonblocking");
+        let threads_dir = dir.join("threads");
+        std::fs::create_dir_all(&threads_dir).expect("create fake threads dir");
+
         let state = Arc::new(Mutex::new(ShareFulcrumState {
             snapshot: enriched_snapshot_a(),
             clipboard: json!({
@@ -2966,6 +3496,8 @@ impl FakeShareFulcrum {
             }),
             window_captures: std::collections::HashMap::new(),
             display_captures: std::collections::HashMap::new(),
+            window_pixels: std::collections::HashMap::new(),
+            display_pixels: std::collections::HashMap::new(),
             locked: false,
             grants: std::collections::HashMap::new(),
             visual_grants: std::collections::HashMap::new(),
@@ -3032,74 +3564,16 @@ impl FakeShareFulcrum {
                                         let tid = req["thread"].as_str().unwrap_or("").to_string();
                                         let id = req["id"].as_str().unwrap_or("").to_string();
                                         g.input_requests.push(req.clone());
-                                        if g.locked {
+                                        if req.get("capture").is_some() {
+                                            json!({ "reply": "error", "code": "invalid_request", "message": "input ops no longer take capture" })
+                                        } else if g.locked {
                                             json!({ "reply": "error", "code": "locked", "message": "the desktop is locked" })
                                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                                             json!({ "reply": "error", "code": code, "message": msg })
                                         } else if g.use_grants.contains_key(&(tid.clone(), id.clone())) {
-                                            let mut resp = json!({ "reply": "input_done", "drawn": true });
-                                            if req["capture"].as_bool() == Some(true)
-                                                && let Some(mut cap) = g.window_captures.get(&id).cloned()
-                                            {
-                                                if let Some(obj) = cap.as_object_mut() {
-                                                    obj.remove("reply");
-                                                }
-                                                resp["capture"] = cap;
-                                            }
-                                            resp
+                                            json!({ "reply": "input_done", "drawn": true })
                                         } else {
                                             json!({ "reply": "error", "code": "not_shared", "message": "window is not shared for use with this thread" })
-                                        }
-                                    }
-                                    "capture_window" | "capture_display" => {
-                                        let tid = req["thread"].as_str().unwrap_or("").to_string();
-                                        let kind = if op == "capture_window" { "window" } else { "display" };
-                                        let target = if op == "capture_window" {
-                                            req["id"].as_str().unwrap_or("").to_string()
-                                        } else {
-                                            req["name"].as_str().unwrap_or("").to_string()
-                                        };
-                                        g.read_calls.push((op.to_string(), format!("{tid}:{target}")));
-                                        if g.locked {
-                                            json!({ "reply": "error", "code": "locked", "message": "the desktop is locked" })
-                                        } else {
-                                            let payload = if op == "capture_window" {
-                                                g.window_captures.get(&target).cloned()
-                                            } else {
-                                                g.display_captures.get(&target).cloned()
-                                            };
-                                            match payload {
-                                                None => json!({
-                                                    "reply": "error",
-                                                    "code": "not_found",
-                                                    "message": format!("no such {kind}")
-                                                }),
-                                                Some(payload) => {
-                                                    let key = (tid.clone(), kind.to_string(), target.clone());
-                                                    let has_use = op == "capture_window"
-                                                        && g.use_grants.contains_key(&(tid.clone(), target.clone()));
-                                                    if has_use {
-                                                        if req.get("crop_x").is_some() {
-                                                            g.input_requests.push(req.clone());
-                                                        }
-                                                        payload
-                                                    } else if let Some(scope) = g.visual_grants.get(&key).cloned() {
-                                                        if scope == "once" {
-                                                            g.visual_grants.remove(&key);
-                                                        }
-                                                        if req.get("crop_x").is_some() {
-                                                            g.input_requests.push(req.clone());
-                                                        }
-                                                        payload
-                                                    } else {
-                                                        json!({
-                                                            "reply": "error",
-                                                            "code": "not_shared",
-                                                            "message": format!("{kind} is not shared with this thread")
-                                                        })
-                                                    }
-                                                }
-                                            }
                                         }
                                     }
                                     "read_clipboard" | "read_selection" => {
@@ -3163,11 +3637,131 @@ impl FakeShareFulcrum {
                 }
             }
         });
+
+        let st_wl = Arc::clone(&state);
+        let stop_wl = Arc::clone(&stop);
+        let wl_thread = std::thread::spawn(move || {
+            let mut next_sock = 0u32;
+            let mut active_listeners: std::collections::HashMap<
+                u32,
+                (PathBuf, Arc<AtomicBool>, std::thread::JoinHandle<()>),
+            > = std::collections::HashMap::new();
+            while !stop_wl.load(Ordering::Relaxed) {
+                match wl_listener.accept() {
+                    Ok((stream, _)) => {
+                        let Ok(mut conn) = Connection::new(stream) else {
+                            continue;
+                        };
+                        let mut registry_id = 0u32;
+                        let mut manager_id = 0u32;
+                        while let Some(msg) = fake_wl_next(&mut conn, &stop_wl) {
+                            let mut reader = ArgReader::new(&msg.body, conn.fds());
+                            let obj = msg.header.object;
+                            if obj == 1 {
+                                if let Ok(req) = wl_display::Request::decode(msg.header.opcode, &mut reader) {
+                                    match req {
+                                        wl_display::Request::GetRegistry { registry } => {
+                                            registry_id = registry.0;
+                                            fake_wl_send(
+                                                &mut conn,
+                                                registry_id,
+                                                wl_registry::Event::Global {
+                                                    name: 1,
+                                                    interface: crowbar_agent_manager_v1::NAME.into(),
+                                                    version: 1,
+                                                },
+                                            );
+                                        }
+                                        wl_display::Request::Sync { callback } => {
+                                            fake_wl_send(
+                                                &mut conn,
+                                                callback.0,
+                                                wl_callback::Event::Done { callback_data: 0 },
+                                            );
+                                        }
+                                    }
+                                }
+                            } else if obj == registry_id {
+                                if let Ok(wl_registry::Request::Bind { id, .. }) =
+                                    wl_registry::Request::decode(msg.header.opcode, &mut reader)
+                                {
+                                    manager_id = id.id;
+                                }
+                            } else if obj == manager_id {
+                                if let Ok(crowbar_agent_manager_v1::Request::CreateThreadSocket { id, thread_id }) =
+                                    crowbar_agent_manager_v1::Request::decode(msg.header.opcode, &mut reader)
+                                {
+                                    next_sock += 1;
+                                    let sp = threads_dir.join(format!("t-{next_sock}"));
+                                    let _ = std::fs::remove_file(&sp);
+                                    let tl = UnixListener::bind(&sp).expect("bind fake thread socket");
+                                    tl.set_nonblocking(true).expect("nonblocking");
+                                    let sock_stop = Arc::new(AtomicBool::new(false));
+                                    let sock_stop_bg = Arc::clone(&sock_stop);
+                                    let global_stop = Arc::clone(&stop_wl);
+                                    let st_child = Arc::clone(&st_wl);
+                                    let tid = thread_id.clone();
+                                    let jh = std::thread::spawn(move || {
+                                        let mut workers = Vec::new();
+                                        while !sock_stop_bg.load(Ordering::Relaxed)
+                                            && !global_stop.load(Ordering::Relaxed)
+                                        {
+                                            match tl.accept() {
+                                                Ok((s, _)) => {
+                                                    let st_c = Arc::clone(&st_child);
+                                                    let tid_c = tid.clone();
+                                                    let stp = Arc::clone(&sock_stop_bg);
+                                                    workers.push(std::thread::spawn(move || {
+                                                        serve_fake_share_thread_client(s, &tid_c, st_c, stp);
+                                                    }));
+                                                }
+                                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                                    std::thread::sleep(Duration::from_millis(2));
+                                                }
+                                                Err(_) => break,
+                                            }
+                                        }
+                                        for w in workers {
+                                            let _ = w.join();
+                                        }
+                                    });
+                                    let path_str = sp.to_string_lossy().into_owned();
+                                    active_listeners.insert(id.0, (sp, sock_stop, jh));
+                                    fake_wl_send(
+                                        &mut conn,
+                                        id.0,
+                                        crowbar_thread_socket_v1::Event::Ready { path: path_str },
+                                    );
+                                }
+                            } else if let Some((sp, s_stop, jh)) = active_listeners.remove(&obj) {
+                                s_stop.store(true, Ordering::Relaxed);
+                                let _ = std::os::unix::net::UnixStream::connect(&sp);
+                                let _ = jh.join();
+                                let _ = std::fs::remove_file(&sp);
+                            }
+                        }
+                        for (_, (sp, s_stop, jh)) in active_listeners.drain() {
+                            s_stop.store(true, Ordering::Relaxed);
+                            let _ = std::os::unix::net::UnixStream::connect(&sp);
+                            let _ = jh.join();
+                            let _ = std::fs::remove_file(&sp);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
         Self {
             sock,
+            wl_sock,
             state,
             stop,
             thread: Some(thread),
+            wl_thread: Some(wl_thread),
         }
     }
 
@@ -3207,19 +3801,72 @@ impl FakeShareFulcrum {
     }
 
     fn set_window_capture(&self, id: &str, reply: serde_json::Value) {
-        self.state.lock().unwrap().window_captures.insert(id.to_string(), reply);
+        let mut g = self.state.lock().unwrap();
+        if let Some(windows) = g.snapshot["windows"].as_array_mut()
+            && let Some(win) = windows.iter_mut().find(|w| w["id"].as_str() == Some(id))
+        {
+            if let Some(t) = reply["title"].as_str() {
+                win["title"] = json!(t);
+            }
+            if let Some(a) = reply["app_id"].as_str() {
+                win["app_id"] = json!(a);
+            }
+            let lw = reply["logical_width"].as_u64().or_else(|| reply["width"].as_u64());
+            let lh = reply["logical_height"].as_u64().or_else(|| reply["height"].as_u64());
+            if let (Some(w), Some(h)) = (lw, lh) {
+                win["rect"]["width"] = json!(w);
+                win["rect"]["height"] = json!(h);
+            }
+        }
+        if let Some(scale) = reply["scale"].as_u64()
+            && let Some(displays) = g.snapshot["displays"].as_array_mut()
+            && let Some(first) = displays.first_mut()
+        {
+            first["scale"] = json!(scale);
+        }
+        g.window_captures.insert(id.to_string(), reply);
+    }
+
+    fn set_window_capture_pixels(&self, id: &str, pixels: Vec<u8>) {
+        self.state.lock().unwrap().window_pixels.insert(id.to_string(), pixels);
     }
 
     fn set_display_capture(&self, name: &str, reply: serde_json::Value) {
+        let mut g = self.state.lock().unwrap();
+        let w = reply["width"].as_i64().unwrap_or(1920);
+        let h = reply["height"].as_i64().unwrap_or(1080);
+        let scale = reply["scale"].as_i64().unwrap_or(120);
+        if let Some(displays) = g.snapshot["displays"].as_array_mut() {
+            if let Some(d) = displays.iter_mut().find(|d| d["name"].as_str() == Some(name)) {
+                d["width"] = json!(w);
+                d["height"] = json!(h);
+                d["scale"] = json!(scale);
+            } else {
+                displays.push(json!({
+                    "name": name,
+                    "width": w,
+                    "height": h,
+                    "x": 0,
+                    "y": 0,
+                    "scale": scale
+                }));
+            }
+        }
+        g.display_captures.insert(name.to_string(), reply);
+    }
+
+    fn set_display_capture_pixels(&self, name: &str, pixels: Vec<u8>) {
         self.state
             .lock()
             .unwrap()
-            .display_captures
-            .insert(name.to_string(), reply);
+            .display_pixels
+            .insert(name.to_string(), pixels);
     }
 
     fn set_locked(&self, locked: bool) {
-        self.state.lock().unwrap().locked = locked;
+        let mut g = self.state.lock().unwrap();
+        g.locked = locked;
+        g.snapshot["locked"] = json!(locked);
     }
 
     fn set_snapshot(&self, snapshot: serde_json::Value) {
@@ -3247,10 +3894,15 @@ impl Drop for FakeShareFulcrum {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = std::os::unix::net::UnixStream::connect(&self.sock);
+        let _ = std::os::unix::net::UnixStream::connect(&self.wl_sock);
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
+        if let Some(handle) = self.wl_thread.take() {
+            let _ = handle.join();
+        }
         let _ = std::fs::remove_file(&self.sock);
+        let _ = std::fs::remove_file(&self.wl_sock);
     }
 }
 
@@ -4753,7 +5405,8 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
     // Thread start with pinned window share (pending key) + clipboard share in one send.
     fulcrum.grant("pending:new-1", "once");
     fulcrum.grant_visual("pending:new-1", "window", "0x1", "allowance");
-    let send1 = svc.handle_request(
+    let (send1_reply, _, _) = request_with_capture(
+        &mut svc,
         1,
         false,
         false,
@@ -4767,7 +5420,7 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
         }),
         &mut log,
     );
-    let tid = send1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    let tid = send1_reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-vis-1", "ask-first");
 
     let (ctx1, imgs1) = handle
@@ -4785,7 +5438,7 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
         .expect("turn 1 prompt");
     assert_eq!(imgs1.len(), 1);
     assert_eq!(imgs1[0].mime_type, "image/png");
-    assert_eq!(imgs1[0].data_base64, window_b64);
+    assert_eq!(decode_png_dims(&imgs1[0].data_base64), (1280, 800));
     let ctx1_str = ctx1.unwrap_or_default();
     assert!(ctx1_str.contains("<shared-window>"), "{ctx1_str}");
     assert!(ctx1_str.contains("notes.md"), "{ctx1_str}");
@@ -4795,7 +5448,8 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
 
     // Mid-thread display share delivered as native image block too.
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
-    let _ = svc.handle_request(
+    let (send2_reply, _, _) = request_with_capture(
+        &mut svc,
         1,
         false,
         false,
@@ -4807,6 +5461,7 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
         }),
         &mut log,
     );
+    assert_eq!(send2_reply.unwrap()["reply"], "sent");
     let (ctx2, imgs2) = handle
         .take_calls()
         .into_iter()
@@ -4821,7 +5476,7 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
         })
         .expect("turn 2 prompt");
     assert_eq!(imgs2.len(), 1);
-    assert_eq!(imgs2[0].data_base64, display_b64);
+    assert_eq!(decode_png_dims(&imgs2[0].data_base64), (1920, 1080));
     assert!(ctx2.as_deref().unwrap_or("").contains("Virtual-1"));
     assert!(ctx2.as_deref().unwrap_or("").contains("scale 1.5x"));
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
@@ -4839,7 +5494,7 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
     assert_eq!(win_audit["height"], 800);
     assert_eq!(win_audit["scale"], 120);
     assert_eq!(win_audit["mime"], "image/png");
-    assert_eq!(win_audit["bytes"], 68);
+    assert!(win_audit["bytes"].as_u64().unwrap_or(0) > 0);
 
     let db_bytes = std::fs::read(&db_path).unwrap();
     assert!(
@@ -4877,7 +5532,8 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
     let (mut svc2, handle2, mut log2, db_path2) = build_service_with_fulcrum(&dir2, caps_no_img, fulcrum2.sock.clone());
 
     fulcrum2.grant_visual("pending:fb-1", "window", "0x1", "once");
-    let send_fb = svc2.handle_request(
+    let (send_fb_reply, _, _) = request_with_capture(
+        &mut svc2,
         1,
         false,
         false,
@@ -4888,7 +5544,7 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
         }),
         &mut log2,
     );
-    let tid2 = send_fb.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    let tid2 = send_fb_reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "ses-fb-1", "ask-first");
 
     let (fb_ctx, fb_imgs) = handle2
@@ -4988,7 +5644,8 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
     // 1. Unshared `capture_window` pauses and broadcasts an inline `share-request` card with target & label.
-    let paused = svc.handle_request(
+    let (paused_reply, paused_broadcasts, _) = request_with_capture(
+        &mut svc,
         70,
         false,
         true,
@@ -5001,9 +5658,8 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
         }),
         &mut log,
     );
-    assert!(paused.reply.is_none(), "unshared capture_window must pause");
-    let share_req = paused
-        .broadcasts
+    assert!(paused_reply.is_none(), "unshared capture_window must pause");
+    let share_req = paused_broadcasts
         .iter()
         .find(|b| b.message["event"] == "share-request")
         .expect("share-request broadcast");
@@ -5017,7 +5673,8 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
 
     // Person grants in Fulcrum and answers the inline card ("allowance"); paused MCP call completes with image block!
     fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
-    let ans = svc.handle_request(
+    let (ans_reply, _, mut other_replies) = request_with_capture(
+        &mut svc,
         1,
         false,
         false,
@@ -5029,10 +5686,9 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
         }),
         &mut log,
     );
-    assert_eq!(ans.reply.unwrap()["reply"], "ok");
-    let peer_effects = svc.on_wake(&mut log);
-    let mcp_reply = peer_effects
-        .replies
+    assert_eq!(ans_reply.unwrap()["reply"], "ok");
+    other_replies.extend(svc.on_wake(&mut log).replies);
+    let mcp_reply = other_replies
         .iter()
         .find(|r| r.peer_id == 70)
         .expect("paused MCP peer 70 reply");
@@ -5040,7 +5696,8 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     assert!(mcp_reply.message["text"].as_str().unwrap().contains("notes.md"));
     assert!(mcp_reply.message["text"].as_str().unwrap().contains("1280x800"));
     assert_eq!(mcp_reply.message["image"]["mime_type"], "image/png");
-    assert_eq!(mcp_reply.message["image"]["data"], window_b64);
+    let actual_window_b64 = mcp_reply.message["image"]["data"].as_str().unwrap().to_string();
+    assert_eq!(decode_png_dims(&actual_window_b64), (1280, 800));
 
     // 2. Harness reports `crowbar_capture_window` act (even attempting to echo base64 in raw detail);
     //    Lever replaces detail with lightweight ShareAudit JSON so base64 never touches SQLite.
@@ -5051,12 +5708,13 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
         kind: Some("other".into()),
         title: Some("crowbar_capture_window".into()),
         state: Some("done".into()),
-        detail: Some(format!("leaked {window_b64}")),
+        detail: Some(format!("leaked {actual_window_b64}")),
     });
     svc.on_harness_readable(&mut log);
 
     // 3. `capture_display` for a nonexistent display returns immediate error without pausing.
-    let missing = svc.handle_request(
+    let (missing_reply, missing_broadcasts, _) = request_with_capture(
+        &mut svc,
         71,
         false,
         true,
@@ -5069,12 +5727,13 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
         }),
         &mut log,
     );
-    assert_eq!(missing.reply.unwrap()["ok"], false);
-    assert!(missing.broadcasts.is_empty(), "not_found must not show a share card");
+    assert_eq!(missing_reply.unwrap()["ok"], false);
+    assert!(missing_broadcasts.is_empty(), "not_found must not show a share card");
 
     // 4. Shared `capture_display` succeeds immediately and returns MCP image + metadata text.
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
-    let disp_out = svc.handle_request(
+    let (disp_out, _, _) = request_with_capture(
+        &mut svc,
         72,
         false,
         true,
@@ -5087,10 +5746,11 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
         }),
         &mut log,
     );
-    let disp_reply = disp_out.reply.unwrap();
+    let disp_reply = disp_out.unwrap();
     assert_eq!(disp_reply["ok"], true);
     assert!(disp_reply["text"].as_str().unwrap().contains("Virtual-1"));
-    assert_eq!(disp_reply["image"]["data"], display_b64);
+    let actual_display_b64 = disp_reply["image"]["data"].as_str().unwrap().to_string();
+    assert_eq!(decode_png_dims(&actual_display_b64), (1920, 1080));
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "cap-call-2".into(),
@@ -5098,13 +5758,14 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
         kind: Some("other".into()),
         title: Some("crowbar_capture_display".into()),
         state: Some("done".into()),
-        detail: Some(format!("leaked {display_b64}")),
+        detail: Some(format!("leaked {actual_display_b64}")),
     });
     svc.on_harness_readable(&mut log);
 
     // 5. Locked desktop refuses `capture_window` immediately even with active allowance.
     fulcrum.set_locked(true);
-    let locked_out = svc.handle_request(
+    let (locked_reply, _, _) = request_with_capture(
+        &mut svc,
         73,
         false,
         true,
@@ -5117,9 +5778,9 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
         }),
         &mut log,
     );
-    assert_eq!(locked_out.reply.as_ref().unwrap()["ok"], false);
+    assert_eq!(locked_reply.as_ref().unwrap()["ok"], false);
     assert!(
-        locked_out.reply.as_ref().unwrap()["text"]
+        locked_reply.as_ref().unwrap()["text"]
             .as_str()
             .unwrap()
             .contains("locked")
@@ -5185,7 +5846,8 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     let (mut svc, handle, mut log, db_path) = build_service_with_fulcrum(&dir, caps, fulcrum.sock.clone());
 
     fulcrum.grant_visual("pending:echo-1", "window", "0x1", "allowance");
-    let send = svc.handle_request(
+    let (send_reply, _, _) = request_with_capture(
+        &mut svc,
         1,
         false,
         false,
@@ -5196,8 +5858,16 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         }),
         &mut log,
     );
-    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    let tid = send_reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-echo-1", "ask-first");
+    let attached_b64 = handle
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { images, .. } => images.into_iter().next().map(|i| i.data_base64),
+            _ => None,
+        })
+        .expect("turn-attached image");
 
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
     // Now perform an MCP capture with a distinct payload and consume its recognized audit.
@@ -5218,7 +5888,8 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         }),
     );
     fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
-    let cap_out = svc.handle_request(
+    let (cap_out, _, _) = request_with_capture(
+        &mut svc,
         70,
         false,
         true,
@@ -5231,7 +5902,9 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         }),
         &mut log,
     );
-    assert_eq!(cap_out.reply.unwrap()["ok"], true);
+    let cap_reply = cap_out.unwrap();
+    assert_eq!(cap_reply["ok"], true);
+    let window_b64 = cap_reply["image"]["data"].as_str().unwrap().to_string();
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "cap-consumed".into(),
@@ -5297,7 +5970,8 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
 
     // Also verify an unrecognized-title act echoing ONLY the raw PNG matches
     // and consumes the exact pending ShareAudit instead of skipping it!
-    let disp_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let disp_b64_seed =
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     fulcrum.set_display_capture(
         "Virtual-1",
         json!({
@@ -5309,11 +5983,12 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
             "scale": 120,
             "mime": "image/png",
             "bytes": 70,
-            "data_base64": disp_b64
+            "data_base64": disp_b64_seed
         }),
     );
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
-    let disp_cap = svc.handle_request(
+    let (disp_cap, _, _) = request_with_capture(
+        &mut svc,
         74,
         false,
         true,
@@ -5326,7 +6001,9 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         }),
         &mut log,
     );
-    assert_eq!(disp_cap.reply.unwrap()["ok"], true);
+    let disp_reply = disp_cap.unwrap();
+    assert_eq!(disp_reply["ok"], true);
+    let disp_b64 = disp_reply["image"]["data"].as_str().unwrap().to_string();
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "custom-raw-img-act".into(),
@@ -5334,7 +6011,7 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         kind: Some("other".into()),
         title: Some("opaque_tool_title".into()),
         state: Some("done".into()),
-        detail: Some(disp_b64.to_string()),
+        detail: Some(disp_b64),
     });
     svc.on_harness_readable(&mut log);
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
@@ -5374,7 +6051,7 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
             "scale": 120,
             "mime": "image/png",
             "bytes": 68,
-            "data_base64": window_b64
+            "data_base64": "seed-2"
         }),
     );
     let mut caps_no_img = full_capabilities();
@@ -5382,7 +6059,8 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     let (mut svc2, handle2, mut log2, _db2) = build_service_with_fulcrum(&dir2, caps_no_img, fulcrum2.sock.clone());
 
     fulcrum2.grant_visual("pending:arch-1", "window", "0x1", "once");
-    let send_arch = svc2.handle_request(
+    let (send_arch_reply, _, _) = request_with_capture(
+        &mut svc2,
         1,
         false,
         false,
@@ -5393,7 +6071,7 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         }),
         &mut log2,
     );
-    let tid2 = send_arch.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    let tid2 = send_arch_reply.unwrap()["thread"].as_str().unwrap().to_string();
 
     // Archive BEFORE harness initialization / session setup completes: Lever ends
     // the thread's harness immediately and clears buffered share images so no
@@ -5448,7 +6126,11 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         }),
         &mut log2,
     );
-    assert!(steer_out.reply.is_none(), "steer waits for harness reply");
+    assert!(
+        steer_out.reply.is_none(),
+        "steer waits for off-loop capture + harness reply"
+    );
+    let _ = wait_capture(&mut svc2, &mut log2);
     let steer_id = handle2
         .take_calls()
         .into_iter()
@@ -5479,11 +6161,9 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
 fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_redactor_tails() {
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
-    // Two distinct PNG base64 payloads sharing an identical 4200-byte prefix
-    // (exceeding the 4096-byte prefix window) and differing only near the end.
-    let shared_prefix = format!("iVBORw0KGgo{}", "A".repeat(4200));
-    let png_window = format!("{shared_prefix}WINDOWTAIL==");
-    let png_display = format!("{shared_prefix}DISPLAYTAIL=");
+    // Two distinct real PNG payloads sharing an identical >=4096-byte base64
+    // prefix (same 256x256 noisy rows, differing only in the last pixel).
+    let (px_window, px_display) = make_shared_prefix_bgra_pair(256, 256);
     fulcrum.set_window_capture(
         "0x1",
         json!({
@@ -5492,28 +6172,30 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
             "id": "0x1",
             "app_id": "com.crowbaros.Editor",
             "title": "notes.md",
-            "width": 640,
-            "height": 480,
+            "width": 256,
+            "height": 256,
             "scale": 120,
             "mime": "image/png",
-            "bytes": 3200,
-            "data_base64": png_window
+            "bytes": 0,
+            "data_base64": "seed-w"
         }),
     );
+    fulcrum.set_window_capture_pixels("0x1", px_window);
     fulcrum.set_display_capture(
         "Virtual-1",
         json!({
             "reply": "capture",
             "kind": "display",
             "name": "Virtual-1",
-            "width": 1280,
-            "height": 720,
+            "width": 256,
+            "height": 256,
             "scale": 120,
             "mime": "image/png",
-            "bytes": 3200,
-            "data_base64": png_display
+            "bytes": 0,
+            "data_base64": "seed-d"
         }),
     );
+    fulcrum.set_display_capture_pixels("Virtual-1", px_display);
     let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
     let tid = svc
@@ -5535,7 +6217,8 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "allowance");
 
     // Capture window FIRST, then display SECOND so FIFO order is [window, display].
-    let win_cap = svc.handle_request(
+    let (win_cap, _, _) = request_with_capture(
+        &mut svc,
         80,
         false,
         true,
@@ -5548,8 +6231,12 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
         }),
         &mut log,
     );
-    assert_eq!(win_cap.reply.unwrap()["ok"], true);
-    let disp_cap = svc.handle_request(
+    let win_reply = win_cap.unwrap();
+    assert_eq!(win_reply["ok"], true);
+    let png_window = win_reply["image"]["data"].as_str().unwrap().to_string();
+
+    let (disp_cap, _, _) = request_with_capture(
+        &mut svc,
         81,
         false,
         true,
@@ -5562,11 +6249,22 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
         }),
         &mut log,
     );
-    assert_eq!(disp_cap.reply.unwrap()["ok"], true);
+    let disp_reply = disp_cap.unwrap();
+    assert_eq!(disp_reply["ok"], true);
+    let png_display = disp_reply["image"]["data"].as_str().unwrap().to_string();
+    let common_prefix_len = png_window
+        .bytes()
+        .zip(png_display.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    assert!(
+        common_prefix_len >= 4096 && png_window != png_display,
+        "expected two distinct PNGs sharing >=4096-byte prefix, got common_prefix_len={common_prefix_len}"
+    );
 
     // 1. Ambiguous truncated prefix shared by BOTH captures must redact without
     //    misattributing either audit (both audits stay intact for exact matches).
-    let truncated_shared = &shared_prefix[..200];
+    let truncated_shared = &png_window[..200];
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-ambig".into(),
@@ -5698,9 +6396,7 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
 fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_retention() {
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
-    let shared_prefix = format!("iVBORw0KGgo{}", "B".repeat(4200));
-    let png_w1 = format!("{shared_prefix}WIN1TAIL====");
-    let png_w2 = format!("{shared_prefix}WIN2TAIL====");
+    let (px_w1, px_w2) = make_shared_prefix_bgra_pair(256, 256);
     fulcrum.set_window_capture(
         "0x1",
         json!({
@@ -5709,14 +6405,15 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
             "id": "0x1",
             "app_id": "com.crowbaros.Editor",
             "title": "one.md",
-            "width": 640,
-            "height": 480,
+            "width": 256,
+            "height": 256,
             "scale": 120,
             "mime": "image/png",
-            "bytes": 3200,
-            "data_base64": png_w1
+            "bytes": 0,
+            "data_base64": "seed-w1"
         }),
     );
+    fulcrum.set_window_capture_pixels("0x1", px_w1);
     fulcrum.set_window_capture(
         "0x2",
         json!({
@@ -5725,19 +6422,21 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
             "id": "0x2",
             "app_id": "com.crowbaros.Terminal",
             "title": "two.sh",
-            "width": 640,
-            "height": 480,
+            "width": 256,
+            "height": 256,
             "scale": 120,
             "mime": "image/png",
-            "bytes": 3200,
-            "data_base64": png_w2
+            "bytes": 0,
+            "data_base64": "seed-w2"
         }),
     );
+    fulcrum.set_window_capture_pixels("0x2", px_w2);
     let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
     // Start thread with a pending allowance alias that has NOT been bound yet.
     fulcrum.grant_visual("pending:r4-alias", "window", "0x1", "allowance");
-    let send = svc.handle_request(
+    let (send_reply, _, _) = request_with_capture(
+        &mut svc,
         1,
         false,
         false,
@@ -5748,14 +6447,15 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
         }),
         &mut log,
     );
-    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    let tid = send_reply.unwrap()["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-r4", "ask-first");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
     // Grant a separate one-shot window capture directly on `tid` while `pending:r4-alias`
     // is still unbound: succeeding on `tid` must NOT drop `pending:r4-alias`!
     fulcrum.grant_visual(&tid, "window", "0x2", "once");
-    let cap_w1 = svc.handle_request(
+    let (cap_w1, _, _) = request_with_capture(
+        &mut svc,
         90,
         false,
         true,
@@ -5768,8 +6468,12 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
         }),
         &mut log,
     );
-    assert_eq!(cap_w1.reply.unwrap()["ok"], true);
-    let cap_w2 = svc.handle_request(
+    let cap_w1_reply = cap_w1.unwrap();
+    assert_eq!(cap_w1_reply["ok"], true);
+    let png_w1 = cap_w1_reply["image"]["data"].as_str().unwrap().to_string();
+
+    let (cap_w2, _, _) = request_with_capture(
+        &mut svc,
         91,
         false,
         true,
@@ -5782,12 +6486,19 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
         }),
         &mut log,
     );
-    assert_eq!(cap_w2.reply.unwrap()["ok"], true);
+    let cap_w2_reply = cap_w2.unwrap();
+    assert_eq!(cap_w2_reply["ok"], true);
+    let png_w2 = cap_w2_reply["image"]["data"].as_str().unwrap().to_string();
+    let common_prefix_len = png_w1.bytes().zip(png_w2.bytes()).take_while(|(a, b)| a == b).count();
+    assert!(
+        common_prefix_len >= 4096 && png_w1 != png_w2,
+        "expected distinct PNGs sharing >=4096-byte prefix, got common_prefix_len={common_prefix_len}"
+    );
 
     // 1. Recognized `crowbar_capture_window` act with an ambiguous truncated prefix
     //    shared by BOTH pending `0x1` and `0x2` window captures MUST NOT fall back
     //    to FIFO and steal `0x1`'s audit.
-    let truncated_shared = &shared_prefix[..200];
+    let truncated_shared = &png_w1[..200];
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
         harness_call_id: "call-recog-ambig".into(),
@@ -5846,7 +6557,8 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
     //    opaque title must NOT cancel each other out as ambiguous — the oldest
     //    matching audit is recorded.
     for id in [92, 93] {
-        let out = svc.handle_request(
+        let (out, _, _) = request_with_capture(
+            &mut svc,
             id,
             false,
             true,
@@ -5859,7 +6571,7 @@ fn in_process_same_kind_ambiguous_recognized_act_identical_captures_and_alias_re
             }),
             &mut log,
         );
-        assert_eq!(out.reply.unwrap()["ok"], true);
+        assert_eq!(out.unwrap()["ok"], true);
     }
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
@@ -5923,7 +6635,8 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
 
     // Start a thread with a turn-scoped `use_window` share attached at send time.
     fulcrum.grant_use("pending:use-1", "0x1", "once");
-    let send = svc.handle_request(
+    let (send_reply, _, _) = request_with_capture(
+        &mut svc,
         1,
         false,
         false,
@@ -5934,13 +6647,14 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         }),
         &mut log,
     );
-    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    let tid = send_reply.unwrap()["thread"].as_str().unwrap().to_string();
     fulcrum.grant_use(&tid, "0x1", "once");
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-use-1", "ask-first");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
     // 1. Capture window 0x1 via the unified `capture` tool (authorized by the live use share).
-    let cap = svc.handle_request(
+    let (cap, _, _) = request_with_capture(
+        &mut svc,
         80,
         false,
         true,
@@ -5953,8 +6667,12 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         }),
         &mut log,
     );
-    let cap_reply = cap.reply.expect("capture reply");
+    let cap_reply = cap.expect("capture reply");
     assert_eq!(cap_reply["ok"], true, "{cap_reply}");
+    assert_eq!(
+        decode_png_dims(cap_reply["image"]["data"].as_str().unwrap()),
+        (1200, 900)
+    );
 
     // 2. Click at (600, 450) in 1200x900 capture pixels -> maps to (400, 300) logical.
     let click = svc.handle_request(
@@ -6001,7 +6719,8 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
             json!({ "id": "0x1", "x": 300, "y": 150, "width": 300, "height": 300 }),
         ),
     ] {
-        let out = svc.handle_request(
+        let (reply_opt, _, _) = request_with_capture(
+            &mut svc,
             peer_id,
             false,
             true,
@@ -6014,18 +6733,26 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
             }),
             &mut log,
         );
-        let reply = out.reply.unwrap_or_else(|| panic!("tool {tool} missing reply"));
+        let reply = reply_opt.unwrap_or_else(|| panic!("tool {tool} missing reply"));
         assert_eq!(reply["ok"], true, "tool {tool} failed: {reply}");
-        if tool == "wait" || tool == "zoom" {
+        if tool == "wait" {
             assert_eq!(
                 reply["image"]["mime_type"], "image/png",
                 "tool {tool} should return a PNG image block: {reply}"
             );
+            assert_eq!(decode_png_dims(reply["image"]["data"].as_str().unwrap()), (1200, 900));
+        } else if tool == "zoom" {
+            assert_eq!(
+                reply["image"]["mime_type"], "image/png",
+                "tool {tool} should return a PNG image block: {reply}"
+            );
+            assert_eq!(decode_png_dims(reply["image"]["data"].as_str().unwrap()), (300, 300));
         }
     }
 
-    // Verify mapped logical coordinates sent to Fulcrum.
+    // Verify mapped logical coordinates sent to Fulcrum (and zero JSON capture ops).
     let reqs = fulcrum.input_requests();
+    assert_eq!(reqs.len(), 7, "zoom must capture on Wayland, not JSON: {reqs:?}");
     assert_eq!(reqs[0]["op"], "input_click");
     assert_eq!(reqs[0]["x"], 400);
     assert_eq!(reqs[0]["y"], 300);
@@ -6055,13 +6782,11 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
 
     assert_eq!(reqs[6]["op"], "input_wait");
     assert_eq!(reqs[6]["wait_ms"], 50);
-    assert_eq!(reqs[6]["capture"], true);
-
-    assert_eq!(reqs[7]["op"], "capture_window");
-    assert_eq!(reqs[7]["crop_x"], 200);
-    assert_eq!(reqs[7]["crop_y"], 100);
-    assert_eq!(reqs[7]["crop_w"], 200);
-    assert_eq!(reqs[7]["crop_h"], 200);
+    assert!(
+        reqs[6].get("capture").is_none(),
+        "input_wait must not send capture on JSON socket: {:?}",
+        reqs[6]
+    );
 
     // 4. Refusal codes become clear, actionable tool errors.
     for (peer_id, code, expected_substr) in [
@@ -6275,7 +7000,8 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         }),
     );
     fulcrum.grant_visual(&tid, "window", "0x2", "allowance");
-    let cap2 = svc.handle_request(
+    let (cap2, _, _) = request_with_capture(
+        &mut svc,
         200,
         false,
         true,
@@ -6288,7 +7014,7 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
         }),
         &mut log,
     );
-    assert_eq!(cap2.reply.unwrap()["ok"], true);
+    assert_eq!(cap2.unwrap()["ok"], true);
 
     let paused = svc.handle_request(
         96,
@@ -6806,7 +7532,8 @@ fn agent_clipboard_read_falls_back_to_the_pending_alias_its_input_used() {
     // A new thread's use share is still bound under its pending alias, so the
     // Agent's own clipboard and selection live under that alias in Fulcrum.
     fulcrum.grant_use("pending:clip-1", "0x1", "once");
-    let send = svc.handle_request(
+    let (send_reply, _, _) = request_with_capture(
+        &mut svc,
         1,
         false,
         false,
@@ -6817,7 +7544,7 @@ fn agent_clipboard_read_falls_back_to_the_pending_alias_its_input_used() {
         }),
         &mut log,
     );
-    let reply = send.reply.unwrap();
+    let reply = send_reply.unwrap();
     let tid = reply["thread"]
         .as_str()
         .unwrap_or_else(|| panic!("{reply}"))
@@ -7349,22 +8076,21 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
     fulcrum.grant_use(&tid, "0x1", "allowance");
 
     // Capture on workspace 1 first so coordinate mapping learns the window's scale.
-    let cap1 = svc
-        .handle_request(
-            10,
-            false,
-            true,
-            &json!({
-                "op": "mcp-call",
-                "auth": auth,
-                "session": session_tok,
-                "tool": "capture_window",
-                "arguments": { "id": "0x1" }
-            }),
-            &mut log,
-        )
-        .reply
-        .unwrap();
+    let (cap1_opt, _, _) = request_with_capture(
+        &mut svc,
+        10,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    let cap1 = cap1_opt.unwrap();
     assert_eq!(cap1["ok"], true, "{cap1}");
 
     // Person switches to workspace 2 while window 0x1 stays on workspace 1.
@@ -7425,22 +8151,21 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
         (14, "type", json!({ "id": "0x1", "text": "cargo test" })),
         (15, "wait", json!({ "id": "0x1", "wait_ms": 50, "capture": true })),
     ] {
-        let reply = svc
-            .handle_request(
-                peer_id,
-                false,
-                true,
-                &json!({
-                    "op": "mcp-call",
-                    "auth": auth,
-                    "session": session_tok,
-                    "tool": tool,
-                    "arguments": args
-                }),
-                &mut log,
-            )
-            .reply
-            .unwrap();
+        let (reply_opt, _, _) = request_with_capture(
+            &mut svc,
+            peer_id,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": tool,
+                "arguments": args
+            }),
+            &mut log,
+        );
+        let reply = reply_opt.unwrap();
         assert_eq!(
             reply["ok"], true,
             "tool {tool} must succeed across workspace switch: {reply}"
@@ -7453,8 +8178,8 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
         .filter(|(op, target)| op == "capture_window" && target == &format!("{tid}:0x1"))
         .count();
     assert_eq!(
-        cap_reads, 2,
-        "Fulcrum must have received both pre-switch and off-workspace capture_window calls: {reads:?}"
+        cap_reads, 3,
+        "Fulcrum must have received pre-switch, off-workspace capture_window, and post-wait Wayland captures: {reads:?}"
     );
     let input_reqs = fulcrum.input_requests();
     assert!(
@@ -7472,8 +8197,8 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
     assert!(
         input_reqs
             .iter()
-            .any(|r| r["op"] == "input_wait" && r["id"] == "0x1" && r["wait_ms"] == 50 && r["capture"] == true),
-        "Fulcrum must have received off-workspace input_wait: {input_reqs:?}"
+            .any(|r| r["op"] == "input_wait" && r["id"] == "0x1" && r["wait_ms"] == 50 && r.get("capture").is_none()),
+        "Fulcrum must have received off-workspace input_wait (without JSON capture): {input_reqs:?}"
     );
 
     // Locking the desktop still refuses both capture and input on the hidden shared window.
@@ -7483,28 +8208,109 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
         (17, "click", json!({ "id": "0x1", "x": 300, "y": 150 })),
         (18, "type", json!({ "id": "0x1", "text": "blocked" })),
     ] {
-        let reply = svc
-            .handle_request(
-                peer_id,
-                false,
-                true,
-                &json!({
-                    "op": "mcp-call",
-                    "auth": auth,
-                    "session": session_tok,
-                    "tool": tool,
-                    "arguments": args
-                }),
-                &mut log,
-            )
-            .reply
-            .unwrap();
+        let (reply_opt, _, _) = request_with_capture(
+            &mut svc,
+            peer_id,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": tool,
+                "arguments": args
+            }),
+            &mut log,
+        );
+        let reply = reply_opt.unwrap();
         assert_eq!(reply["ok"], false, "locked must refuse {tool}: {reply}");
         assert!(
             reply["text"].as_str().unwrap_or("").to_lowercase().contains("locked"),
             "locked refusal for {tool} must mention locked: {reply}"
         );
     }
+}
+
+#[test]
+fn two_threads_get_two_distinct_wayland_display_sockets_and_cleanup_on_archive() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let t1 = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({ "op": "send", "text": "thread one" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let t2 = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({ "op": "send", "text": "thread two" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &t1, "ses-wl-1", "ask-first");
+    drive_init_and_session(&mut svc, &handle, &mut log, &t2, "ses-wl-2", "ask-first");
+
+    let displays = handle.wayland_displays();
+    let sock1 = displays
+        .iter()
+        .find_map(|(tid, p)| {
+            if tid.as_deref() == Some(t1.as_str()) {
+                p.clone()
+            } else {
+                None
+            }
+        })
+        .expect("thread 1 harness must receive WAYLAND_DISPLAY");
+    let sock2 = displays
+        .iter()
+        .find_map(|(tid, p)| {
+            if tid.as_deref() == Some(t2.as_str()) {
+                p.clone()
+            } else {
+                None
+            }
+        })
+        .expect("thread 2 harness must receive WAYLAND_DISPLAY");
+    assert_ne!(
+        sock1, sock2,
+        "two threads at work must receive two distinct Wayland sockets"
+    );
+    assert!(sock1.exists(), "thread 1 Wayland socket must exist on disk: {sock1:?}");
+    assert!(sock2.exists(), "thread 2 Wayland socket must exist on disk: {sock2:?}");
+
+    // Archiving thread 1 destroys thread 1's socket while leaving thread 2's socket intact.
+    let arch = svc.handle_request(1, false, false, &json!({ "op": "archive", "thread": t1 }), &mut log);
+    assert_eq!(arch.reply.unwrap()["reply"], "archived");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while sock1.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        !sock1.exists(),
+        "archiving thread 1 must remove its Wayland socket: {sock1:?}"
+    );
+    assert!(
+        sock2.exists(),
+        "archiving thread 1 must leave thread 2's Wayland socket alive: {sock2:?}"
+    );
+
+    svc.shutdown(&mut log).unwrap();
 }
 
 fn foot_multi_window_snapshot() -> serde_json::Value {

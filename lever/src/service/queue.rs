@@ -35,12 +35,14 @@ impl Service {
         &mut self,
         peer_id: u64,
         is_person: bool,
+        value: &Value,
         thread_id: &str,
         turn: u64,
         session_id: &str,
         meta: &ThreadMeta,
         text: &str,
         shares: &[SendShare],
+        pre_attached: Option<AttachedSharePayload>,
         wanted: Wanted<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -49,18 +51,45 @@ impl Service {
         if !self.thread_harness(thread_id).is_some_and(|h| h.can_steer(session_id))
             || self.turns.has_waiting_subagent_request(thread_id)
         {
-            return self.queue_message(peer_id, is_person, thread_id, meta, text, shares, wanted, log);
+            return self.queue_message(
+                peer_id,
+                is_person,
+                value,
+                thread_id,
+                meta,
+                text,
+                shares,
+                pre_attached,
+                wanted,
+                log,
+            );
         }
         // The turn runs in the mode, Model, and effort it began with.
         if wanted.changes(meta) {
             return error_outcome("working", STEER_CHANGES_MESSAGE);
         }
-        let mut attached = if !is_person && !shares.is_empty() {
+        let mut attached = if let Some(pre) = pre_attached {
+            pre
+        } else if !is_person && !shares.is_empty() {
             if let Err(outcome) = self.validate_send_shares(shares, false) {
                 return outcome;
             }
-            match self.fetch_attached_shares(thread_id, shares, log) {
-                Ok(attached) => attached,
+            match self.prepare_attached_shares(thread_id, shares, log) {
+                Ok(super::shares::PreparedAttachedShares::Ready(attached)) => attached,
+                Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
+                    pre_attached,
+                    visual_shares,
+                }) => {
+                    return self.start_send_visual_captures(
+                        peer_id,
+                        is_person,
+                        value.clone(),
+                        false,
+                        thread_id.to_string(),
+                        pre_attached,
+                        visual_shares,
+                    );
+                }
                 Err(outcome) => return outcome,
             }
         } else {
@@ -184,10 +213,12 @@ impl Service {
         &mut self,
         peer_id: u64,
         is_person: bool,
+        value: &Value,
         thread_id: &str,
         meta: &ThreadMeta,
         text: &str,
         shares: &[SendShare],
+        pre_attached: Option<AttachedSharePayload>,
         wanted: Wanted<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -196,7 +227,9 @@ impl Service {
         if wanted.changes(meta) {
             return error_outcome("working", STEER_CHANGES_MESSAGE);
         }
-        let attached = if !is_person && !shares.is_empty() {
+        let attached = if let Some(pre) = pre_attached {
+            Some(pre)
+        } else if !is_person && !shares.is_empty() {
             if let Err(outcome) = self.validate_send_shares(shares, false) {
                 return outcome;
             }
@@ -209,8 +242,22 @@ impl Service {
                     "Wait for the current turn to finish before sharing use for the next turn, or allow use for this thread.",
                 );
             }
-            match self.fetch_attached_shares(thread_id, shares, log) {
-                Ok(attached) => Some(attached),
+            match self.prepare_attached_shares(thread_id, shares, log) {
+                Ok(super::shares::PreparedAttachedShares::Ready(attached)) => Some(attached),
+                Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
+                    pre_attached,
+                    visual_shares,
+                }) => {
+                    return self.start_send_visual_captures(
+                        peer_id,
+                        is_person,
+                        value.clone(),
+                        false,
+                        thread_id.to_string(),
+                        pre_attached,
+                        visual_shares,
+                    );
+                }
                 Err(outcome) => return outcome,
             }
         } else {
