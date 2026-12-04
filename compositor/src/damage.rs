@@ -87,7 +87,11 @@ impl DamageTracker {
 fn commits_of(state: &State, element: &Element) -> u64 {
     match element {
         Element::Surface { surface, .. } => state.surfaces.get(surface).map_or(0, |surface| surface.commits),
-        Element::Solid { .. } | Element::Cursor { .. } | Element::AgentPointer { .. } => 0,
+        Element::Solid { .. }
+        | Element::Cursor { .. }
+        | Element::AgentPointer { .. }
+        | Element::Scrim { .. }
+        | Element::Ask { .. } => 0,
     }
 }
 
@@ -96,7 +100,9 @@ fn rect_of(element: &Element) -> Rect {
         Element::Surface { rect, .. }
         | Element::Solid { rect, .. }
         | Element::Cursor { rect, .. }
-        | Element::AgentPointer { rect, .. } => *rect,
+        | Element::AgentPointer { rect, .. }
+        | Element::Scrim { rect, .. }
+        | Element::Ask { rect, .. } => *rect,
     }
 }
 

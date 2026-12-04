@@ -87,14 +87,22 @@ impl State {
             let bounds = Rect::new(0, 0, scene.size.0, scene.size.1);
             elements.retain(|element| match element {
                 Element::Surface { rect, .. } => intersects(rect, &bounds),
-                Element::Solid { .. } | Element::Cursor { .. } | Element::AgentPointer { .. } => true,
+                Element::Solid { .. }
+                | Element::Cursor { .. }
+                | Element::AgentPointer { .. }
+                | Element::Scrim { .. }
+                | Element::Ask { .. } => true,
             });
-            // Only the compositor's own cursor may cover a frame.
+            // Only the compositor's own cursor may cover a frame or ask card.
             let covered: Vec<Rect> = elements
                 .iter()
                 .filter_map(|element| match element {
                     Element::Surface { rect, .. } => Some(*rect),
-                    Element::Solid { .. } | Element::Cursor { .. } | Element::AgentPointer { .. } => None,
+                    Element::Solid { .. }
+                    | Element::Cursor { .. }
+                    | Element::AgentPointer { .. }
+                    | Element::Scrim { .. }
+                    | Element::Ask { .. } => None,
                 })
                 .collect();
             elements.extend(
@@ -102,8 +110,13 @@ impl State {
                     .elements
                     .iter()
                     .filter(|element| match element {
-                        Element::Solid { rect, .. } => covered.iter().any(|cursor| intersects(cursor, rect)),
-                        Element::Surface { .. } | Element::Cursor { .. } | Element::AgentPointer { .. } => false,
+                        Element::Solid { rect, .. } | Element::Ask { rect, .. } => {
+                            covered.iter().any(|cursor| intersects(cursor, rect))
+                        }
+                        Element::Surface { .. }
+                        | Element::Cursor { .. }
+                        | Element::AgentPointer { .. }
+                        | Element::Scrim { .. } => false,
                     })
                     .copied(),
             );
@@ -155,7 +168,9 @@ impl State {
             Element::Surface { rect, .. }
             | Element::Solid { rect, .. }
             | Element::Cursor { rect, .. }
-            | Element::AgentPointer { rect, .. } => intersects(rect, &bounds),
+            | Element::AgentPointer { rect, .. }
+            | Element::Scrim { rect, .. }
+            | Element::Ask { rect, .. } => intersects(rect, &bounds),
         });
         elements
     }

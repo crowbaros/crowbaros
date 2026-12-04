@@ -33,6 +33,10 @@ pub struct Renderer {
     /// Cached GPU texture for the compositor-drawn Agent's pointer, keyed by
     /// its accent colour.
     agent_pointer: Option<(u32, Texture)>,
+    /// Cached 1x1 premultiplied scrim texture for trusted ask overlays.
+    ask_scrim: Option<(u32, Texture)>,
+    /// Cached GPU texture for the currently rendered trusted ask card.
+    ask_card: Option<(u64, Texture)>,
 }
 
 impl Renderer {
@@ -42,6 +46,8 @@ impl Renderer {
             textures: HashMap::new(),
             cursors: HashMap::new(),
             agent_pointer: None,
+            ask_scrim: None,
+            ask_card: None,
         }
     }
 
@@ -95,6 +101,38 @@ impl Renderer {
                 }
                 Err(error) => crate::log::warning!("could not upload the Agent's pointer: {error}"),
             }
+        }
+        let mut has_ask = false;
+        for element in &scene.elements {
+            match element {
+                Element::Scrim { colour, .. } => {
+                    if self.ask_scrim.as_ref().is_some_and(|(cached, _)| cached == colour) {
+                        continue;
+                    }
+                    match self.gles.upload(1, 1, &[*colour]) {
+                        Ok(texture) => self.ask_scrim = Some((*colour, texture)),
+                        Err(error) => crate::log::warning!("could not upload ask scrim: {error}"),
+                    }
+                }
+                Element::Ask { serial, .. } => {
+                    has_ask = true;
+                    if self.ask_card.as_ref().is_some_and(|(cached, _)| cached == serial) {
+                        continue;
+                    }
+                    if let Some((img_serial, img)) = state.ask_rendered_image()
+                        && img_serial == *serial
+                    {
+                        match self.gles.upload(img.width, img.height, &img.pixels) {
+                            Ok(texture) => self.ask_card = Some((img_serial, texture)),
+                            Err(error) => crate::log::warning!("could not upload ask card: {error}"),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !has_ask {
+            self.ask_card = None;
         }
         for element in &scene.elements {
             let Element::Surface { surface: id, .. } = element else {
@@ -195,6 +233,40 @@ impl Renderer {
                             .agent_pointer
                             .as_ref()
                             .filter(|(cached, _)| cached == accent && rect.overlaps(clip))
+                        else {
+                            continue;
+                        };
+                        frame.draw(
+                            texture,
+                            (0.0, 0.0, texture.width as f32, texture.height as f32),
+                            (rect.x, rect.y, rect.width, rect.height),
+                            clip_box,
+                            false,
+                            1.0,
+                        );
+                    }
+                    Element::Scrim { rect, colour } => {
+                        let Some((_, texture)) = self
+                            .ask_scrim
+                            .as_ref()
+                            .filter(|(cached, _)| cached == colour && rect.overlaps(clip))
+                        else {
+                            continue;
+                        };
+                        frame.draw(
+                            texture,
+                            (0.0, 0.0, 1.0, 1.0),
+                            (rect.x, rect.y, rect.width, rect.height),
+                            clip_box,
+                            false,
+                            1.0,
+                        );
+                    }
+                    Element::Ask { rect, serial } => {
+                        let Some((_, texture)) = self
+                            .ask_card
+                            .as_ref()
+                            .filter(|(cached, _)| cached == serial && rect.overlaps(clip))
                         else {
                             continue;
                         };

@@ -45,6 +45,10 @@ pub enum Token {
     Clipboard,
     /// A per-thread Wayland socket listener (ADR 0047), by thread socket ID.
     ThreadListener(u64),
+    /// The root helper's ask socket listener (ADR 0054).
+    RootHelperListener,
+    /// A connected root helper ask stream (ADR 0054).
+    RootHelper(u64),
 }
 
 impl Token {
@@ -60,6 +64,8 @@ impl Token {
             Token::AuthorityListener => (10, 0),
             Token::Clipboard => (12, 0),
             Token::ThreadListener(id) => (14, id),
+            Token::RootHelperListener => (15, 0),
+            Token::RootHelper(id) => (16, id),
         };
         debug_assert!(value < 1 << 56);
         (kind << 56) | value
@@ -78,6 +84,8 @@ impl Token {
             10 => Token::AuthorityListener,
             12 => Token::Clipboard,
             14 => Token::ThreadListener(value),
+            15 => Token::RootHelperListener,
+            16 => Token::RootHelper(value),
             _ => return None,
         })
     }
@@ -122,6 +130,10 @@ pub enum TimerKey {
     CapturePace(u64),
     /// Earliest active human step-in hold deadline expired (notifies `crowbar_agent_ops_v1` watchers).
     HumanHoldCheck,
+    /// An active ask has been shown unchanged and uncovered for 500 ms (ADR 0054).
+    AskDwell(u64),
+    /// Periodic repaint tick while an active ask's 500 ms wait fills its progress bar.
+    AskProgress(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

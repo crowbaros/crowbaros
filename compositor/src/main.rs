@@ -47,6 +47,11 @@ required:
                          unlocks the session: the shell's word is not
                          enough. Without it, the shell's request unlocks.
 
+  --root-helper-socket PATH
+  --root-helper-uid UID  Where Base's root helper connects for system asks
+                         (ADR 0054), from --root-helper-uid alone (0 in Base).
+                         Without it there is no root helper ask socket.
+
   --start-locked         Starts with the session locked. It needs the unlock
                          authority.
 
@@ -85,6 +90,7 @@ struct Args {
     layout: Option<PathBuf>,
     lock_after: Option<std::time::Duration>,
     unlock: Option<TrustedPart>,
+    root_helper: Option<TrustedPart>,
     start_locked: bool,
     ctrl_alt_del: Option<PathBuf>,
 }
@@ -97,6 +103,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut layout = None;
     let mut lock_after = None;
     let (mut unlock_socket, mut unlock_uid) = (None, None);
+    let (mut root_helper_socket, mut root_helper_uid) = (None, None);
     let mut start_locked = false;
     let mut ctrl_alt_del = None;
     let mut rest = args;
@@ -113,6 +120,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--layout" => layout = Some(PathBuf::from(value()?)),
             "--unlock-socket" => unlock_socket = Some(PathBuf::from(value()?)),
             "--unlock-uid" => unlock_uid = Some(uid(value()?)?),
+            "--root-helper-socket" => root_helper_socket = Some(PathBuf::from(value()?)),
+            "--root-helper-uid" => root_helper_uid = Some(uid(value()?)?),
             "--start-locked" => start_locked = true,
             "--ctrl-alt-del-socket" => ctrl_alt_del = Some(PathBuf::from(value()?)),
             "--lock-after" => {
@@ -143,6 +152,15 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         (None, None) => None,
         _ => return Err(format!("--unlock-socket and --unlock-uid come together\n\n{USAGE}")),
     };
+    let root_helper = match (root_helper_socket, root_helper_uid) {
+        (Some(socket), Some(uid)) => Some(TrustedPart { socket, uid }),
+        (None, None) => None,
+        _ => {
+            return Err(format!(
+                "--root-helper-socket and --root-helper-uid come together\n\n{USAGE}"
+            ));
+        }
+    };
     if start_locked && unlock.is_none() {
         return Err(format!("--start-locked needs the unlock authority\n\n{USAGE}"));
     }
@@ -157,6 +175,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         layout,
         lock_after,
         unlock,
+        root_helper,
         start_locked,
         ctrl_alt_del,
     })
@@ -204,6 +223,9 @@ fn main() {
         }
         if let Some(authority) = &args.unlock {
             state.listen_for_unlock_authority(&authority.socket, authority.uid)?;
+        }
+        if let Some(root_helper) = &args.root_helper {
+            state.listen_for_root_helper(&root_helper.socket, root_helper.uid)?;
         }
         log::write(Level::Info, format_args!("compositor is up backend={name}"));
         state.run()
@@ -312,6 +334,20 @@ mod tests {
             parse(&args).unwrap().ctrl_alt_del,
             Some(PathBuf::from("/run/crowbar-ctrl-alt-del/socket"))
         );
+    }
+
+    #[test]
+    fn root_helper_socket_and_uid_come_together() {
+        let with = |extra: &[&'static str]| {
+            let mut args = PARTS.to_vec();
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        assert!(with(&["--root-helper-socket", "/run/rh"]).is_err());
+        assert!(with(&["--root-helper-uid", "0"]).is_err());
+        let args = with(&["--root-helper-socket", "/run/rh", "--root-helper-uid", "0"]).unwrap();
+        let rh = args.root_helper.unwrap();
+        assert_eq!((rh.socket, rh.uid), (PathBuf::from("/run/rh"), 0));
     }
 
     /// The nested backend makes the compositor a client of another display.

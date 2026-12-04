@@ -16,6 +16,7 @@
 pub mod agent;
 mod agent_input;
 mod agent_ops;
+pub mod ask;
 pub mod backend;
 mod capture;
 mod client;
@@ -61,6 +62,7 @@ pub mod shares;
 mod shm;
 mod state;
 mod surface;
+pub mod text;
 mod thread_sockets;
 mod viewporter;
 mod windows;
@@ -70,6 +72,7 @@ mod xdg;
 mod xdg_foreign;
 
 pub use agent_input::HUMAN_HOLD_DURATION;
+pub use ask::{ASK_DWELL, AskTestState};
 pub use output::{OUTPUT_VERSION, Output};
 pub use scene::{CAPTURE_OUTLINE_INNER, FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 pub use seat::{REPEAT, SEAT_VERSION};

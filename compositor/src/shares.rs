@@ -44,6 +44,8 @@ pub enum InputSource {
     Human,
     /// Synthetic input injected by an Agent pointer or keyboard.
     Agent,
+    /// Virtual / synthesized input from a non-physical input source.
+    Virtual,
 }
 
 /// Target unlocked by a Share or Allowance.

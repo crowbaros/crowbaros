@@ -64,6 +64,10 @@ pub enum Element {
     /// The compositor-drawn Agent's pointer sprite, tinted with `accent`
     /// (ADR 0046).
     AgentPointer { rect: Rect, accent: u32 },
+    /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
+    Scrim { rect: Rect, colour: u32 },
+    /// Fulcrum's self-rendered, unthemed system ask card (ADR 0054).
+    Ask { rect: Rect, serial: u64 },
 }
 
 #[doc(hidden)]
@@ -252,6 +256,19 @@ impl State {
                 crate::shares::CaptureOutlineTarget::Display(_) => {}
             }
         }
+        // Trusted system ask overlay: drawn last above every window, layer,
+        // popup, and outline (below only the person's cursor), and omitted
+        // from all capture scenes (ADR 0054).
+        if let Some((scrim_rect, card_rect, serial)) = self.ask_scene_elements(number) {
+            elements.push(Element::Scrim {
+                rect: scrim_rect,
+                colour: crate::ask::ASK_SCRIM,
+            });
+            elements.push(Element::Ask {
+                rect: card_rect,
+                serial,
+            });
+        }
         Some(Scene {
             size: output_logical,
             background: self.theme_colors[2],
@@ -301,7 +318,11 @@ impl State {
                 .surfaces
                 .get(surface)
                 .is_some_and(|s| matches!(s.current.content, Some(crate::surface::Content::Gpu(_)))),
-            Element::Solid { .. } | Element::Cursor { .. } | Element::AgentPointer { .. } => false,
+            Element::Solid { .. }
+            | Element::Cursor { .. }
+            | Element::AgentPointer { .. }
+            | Element::Scrim { .. }
+            | Element::Ask { .. } => false,
         })
     }
 
@@ -460,7 +481,9 @@ impl State {
                 Element::Surface { rect: r, .. }
                 | Element::Solid { rect: r, .. }
                 | Element::Cursor { rect: r, .. }
-                | Element::AgentPointer { rect: r, .. } => {
+                | Element::AgentPointer { rect: r, .. }
+                | Element::Scrim { rect: r, .. }
+                | Element::Ask { rect: r, .. } => {
                     *r = rescale_rect_i64(*r, map_src_w, map_src_h, map_dst_w, map_dst_h);
                 }
             }
@@ -470,7 +493,9 @@ impl State {
                 Element::Surface { rect, .. }
                 | Element::Solid { rect, .. }
                 | Element::Cursor { rect, .. }
-                | Element::AgentPointer { rect, .. } => rect,
+                | Element::AgentPointer { rect, .. }
+                | Element::Scrim { rect, .. }
+                | Element::Ask { rect, .. } => rect,
             };
             rect.overlaps(&bounds)
         });
@@ -495,7 +520,9 @@ impl State {
                     Element::Surface { rect, .. }
                     | Element::Solid { rect, .. }
                     | Element::Cursor { rect, .. }
-                    | Element::AgentPointer { rect, .. } => {
+                    | Element::AgentPointer { rect, .. }
+                    | Element::Scrim { rect, .. }
+                    | Element::Ask { rect, .. } => {
                         *rect = scale_rect(*rect, output.scale_120);
                     }
                 }
@@ -652,6 +679,12 @@ impl State {
                 Element::AgentPointer { rect, accent } => {
                     let sprite = agent_pointer_image(*accent);
                     image.draw_scaled(&sprite, *rect);
+                }
+                Element::Scrim { rect, colour } => image.fill(*rect, *colour),
+                Element::Ask { rect, .. } => {
+                    if let Some((_, card)) = self.ask_rendered_image() {
+                        image.draw_scaled(card, *rect);
+                    }
                 }
             }
         }

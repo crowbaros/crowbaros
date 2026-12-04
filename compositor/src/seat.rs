@@ -532,10 +532,70 @@ impl State {
             self.seat.withheld.retain(|held| *held != key);
             return;
         }
-        // The confirm chord, Ctrl+Alt+Enter, is kept for the vision's
-        // Milestone 3 to decide on: it does nothing yet. Its Enter goes to
-        // no client; Ctrl and Alt do, so a client may guess it was pressed.
+        // When a trusted ask is active and unlocked, it owns all keyboard
+        // input: only real human input counts (ADR 0054). Nothing from the
+        // Agent's pointer, virtual input, or any client may answer or scroll
+        // an ask, and no key leaks to apps underneath.
         let held = |keys: &[u32; 2]| self.seat.keys.iter().any(|held| keys.contains(held));
+        if self.ask_active_unlocked() {
+            if source != InputSource::Human {
+                return;
+            }
+            if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
+                if !self.seat.withheld.contains(&key) {
+                    self.seat.withheld.push(key);
+                }
+                self.ask_try_confirm();
+                return;
+            }
+            let super_held = held(&SUPER);
+            if pressed && super_held && key == KEY_L {
+                if !self.seat.withheld.contains(&key) {
+                    self.seat.withheld.push(key);
+                }
+                self.lock("key");
+                return;
+            }
+            if pressed && super_held && key == KEY_ESC {
+                if !self.seat.withheld.contains(&key) {
+                    self.seat.withheld.push(key);
+                }
+                self.trigger_global_stop_from_key();
+                return;
+            }
+            if pressed && key == KEY_ESC && !super_held {
+                if !self.seat.withheld.contains(&key) {
+                    self.seat.withheld.push(key);
+                }
+                self.ask_refuse();
+                return;
+            }
+            if pressed && !super_held && !held(&CTRL) && !held(&ALT) && self.ask_handle_scroll_key(key) {
+                if !self.seat.withheld.contains(&key) {
+                    self.seat.withheld.push(key);
+                }
+                return;
+            }
+            if MODIFIERS.contains(&key) {
+                if pressed {
+                    if !self.seat.keys.contains(&key) {
+                        self.seat.keys.push(key);
+                    }
+                } else {
+                    self.seat.keys.retain(|held| *held != key);
+                }
+                if let Some(keyboard) = self.seat.keyboard.as_mut() {
+                    keyboard.update(key + 8, pressed);
+                }
+                return;
+            }
+            if pressed && !self.seat.withheld.contains(&key) {
+                self.seat.withheld.push(key);
+            }
+            return;
+        }
+        // The confirm chord, Ctrl+Alt+Enter, is kept by the compositor and
+        // never reaches any client. With no ask showing, it does nothing.
         if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
             if !self.seat.withheld.contains(&key) {
                 self.seat.withheld.push(key);
@@ -778,6 +838,13 @@ impl State {
         self.input_seen();
         let (x, y) = self.clamp_to_outputs(x, y);
         self.pointer = (x, y);
+        if self.ask_active_unlocked() {
+            self.leave_pointer_focus();
+            self.reset_cursor();
+            self.ask_pointer_motion();
+            self.queue_redraw_all();
+            return;
+        }
         if self.grab.is_some() {
             // The pointer drives the window, and no client hears it.
             self.grab_motion();
@@ -978,6 +1045,13 @@ impl State {
         if pressed {
             self.seat.super_alone = false;
         }
+        if self.ask_active_unlocked() {
+            if source != InputSource::Human {
+                return;
+            }
+            self.ask_pointer_button(button, pressed);
+            return;
+        }
         if self.data.drag.is_some() {
             // A drag leaves pointer focus empty, so the window the person
             // presses or drops on is the one under the pointer. A drop is the
@@ -1089,7 +1163,21 @@ impl State {
     /// A scroll: distances along each axis, in the units of
     /// `wl_pointer.axis`.
     pub fn pointer_axis(&mut self, horizontal: f64, vertical: f64, time: u32) {
-        self.input_seen();
+        self.pointer_axis_from(InputSource::Human, horizontal, vertical, time);
+    }
+
+    /// Like [`State::pointer_axis`], tagging whether the scroll came from a
+    /// real human input device or synthetic/virtual input.
+    pub fn pointer_axis_from(&mut self, source: InputSource, horizontal: f64, vertical: f64, time: u32) {
+        if source == InputSource::Human {
+            self.input_seen();
+        }
+        if self.ask_active_unlocked() {
+            if source == InputSource::Human {
+                self.ask_pointer_axis(vertical);
+            }
+            return;
+        }
         let Some((surface, origin)) = self.seat.pointer_focus else {
             return;
         };

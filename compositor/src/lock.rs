@@ -87,6 +87,7 @@ impl State {
         self.cancel_drag();
         self.seat.drag_press = None;
         self.lock.locked = true;
+        self.ask_on_lock();
         self.clear_clipboard_history();
         self.shares_on_lock();
         self.arm_idle_timer();
@@ -115,6 +116,7 @@ impl State {
         self.lock.locked = false;
         self.lock.locked_from.clear();
         self.agent_input_on_unlock();
+        self.ask_on_unlock();
         let before = self
             .seat
             .desktop_keyboard_focus
