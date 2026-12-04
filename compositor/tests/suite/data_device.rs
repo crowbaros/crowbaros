@@ -251,17 +251,17 @@ fn a_client_cannot_make_the_compositor_hold_mime_types_without_end() {
 }
 
 /// Two apps, each with a window and a data device: the copier's window at 48,48 and the paster's above it at 80,80.
-struct Pair {
+pub(crate) struct Pair {
     copier: Client,
     copier_manager: u32,
     copier_device: u32,
     copier_surface: u32,
-    paster: Client,
+    pub(crate) paster: Client,
     paster_device: u32,
     paster_surface: u32,
 }
 
-fn pair(compositor: &Compositor) -> Pair {
+pub(crate) fn pair(compositor: &Compositor) -> Pair {
     pair_for_target_version(compositor, 3)
 }
 
@@ -316,7 +316,7 @@ fn press_on(compositor: &Compositor, client: &mut Client, x: i32, y: i32) -> u32
         .expect("the pointer press reached the origin surface")
 }
 
-fn release_drag_button(compositor: &Compositor) {
+pub(crate) fn release_drag_button(compositor: &Compositor) {
     compositor.with(|state| state.pointer_button(BTN_LEFT, false, 0));
 }
 
@@ -335,7 +335,7 @@ fn drag_request(client: &mut Client, device: u32, source: u32, origin: u32, icon
 }
 
 impl Pair {
-    fn start_drag(&mut self, compositor: &Compositor, actions: u32, icon: Option<u32>) -> u32 {
+    pub(crate) fn start_drag(&mut self, compositor: &Compositor, actions: u32, icon: Option<u32>) -> u32 {
         let serial = press_on(compositor, &mut self.copier, 60, 60);
         let dragged = source(&mut self.copier, self.copier_manager, &[DRAG_MIME]);
         self.copier
@@ -355,7 +355,7 @@ impl Pair {
 
     /// Pressing on the origin raised it. Enter the strip of the target
     /// window which is still visible at the right.
-    fn drag_to_paster(&mut self, compositor: &Compositor) -> (u32, u32) {
+    pub(crate) fn drag_to_paster(&mut self, compositor: &Compositor) -> (u32, u32) {
         compositor.pointer(360, 100);
         self.paster.roundtrip().unwrap();
         let enter = self
@@ -390,7 +390,7 @@ fn offer_actions(client: &mut Client, offer: u32, actions: u32, preferred: u32) 
         .unwrap();
 }
 
-fn accept_drag(client: &mut Client, serial: u32, offer: u32) {
+pub(crate) fn accept_drag(client: &mut Client, serial: u32, offer: u32) {
     client
         .request(
             offer,

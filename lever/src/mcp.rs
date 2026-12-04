@@ -146,10 +146,16 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_CLIPBOARD,
-            "description": "Read the person's current clipboard (UTF-8 text up to 64 KiB, or a PNG image) when the clipboard is shared with this thread. If not yet shared, the person is asked inline in the Agent's surface. Always unavailable while the desktop is locked.",
+            "description": "Read a clipboard (UTF-8 text up to 64 KiB, or a PNG image). By default (source='person') reads the person's clipboard, which is isolated from the Agent's own clipboard and requires a Clipboard Share (asking inline if not yet shared). Pass source='agent' to read this thread's own isolated Agent clipboard (populated when the Agent copies with Ctrl+C, Ctrl+Shift+C, or an app's Copy button inside a shared window); source='agent' never reads the person's clipboard and needs no separate Clipboard Share. Always unavailable while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "enum": ["person", "agent"],
+                        "description": "Which clipboard to read: 'person' (default, the person's shared clipboard) or 'agent' (this thread's isolated Agent clipboard)."
+                    }
+                },
                 "additionalProperties": false
             },
             "annotations": {
@@ -161,10 +167,16 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_SELECTION,
-            "description": "Read the person's current primary selection (highlighted UTF-8 text up to 64 KiB) when the clipboard is shared with this thread. If not yet shared, the person is asked inline in the Agent's surface. Always unavailable while the desktop is locked.",
+            "description": "Read a primary selection (highlighted UTF-8 text up to 64 KiB). By default (source='person') reads the person's primary selection, which is isolated from the Agent's own selection and requires a Clipboard Share (asking inline if not yet shared). Pass source='agent' to read this thread's own isolated Agent primary selection (populated when the Agent highlights text via drag or double-click inside a shared window); source='agent' never reads the person's selection and needs no separate Clipboard Share. Always unavailable while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "enum": ["person", "agent"],
+                        "description": "Which primary selection to read: 'person' (default, the person's shared primary selection) or 'agent' (this thread's isolated Agent primary selection)."
+                    }
+                },
                 "additionalProperties": false
             },
             "annotations": {

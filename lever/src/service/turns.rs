@@ -1064,6 +1064,33 @@ impl Service {
         effects
     }
 
+    pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
+        let mut threads: Vec<String> = self
+            .turns
+            .working_turns
+            .keys()
+            .cloned()
+            .chain(self.turns.working_subagents.values().map(|s| s.thread_id.clone()))
+            .chain(self.turns.waiting.values().map(|w| w.thread_id.clone()))
+            .chain(self.turns.waiting_shares.values().map(|w| w.thread_id.clone()))
+            .chain(self.turns.drain_wanted.iter().cloned())
+            .chain(self.turns.queued_shares.values().map(|s| s.thread_id.clone()))
+            .chain(self.turns.pending_steers.iter().map(|s| s.thread_id.clone()))
+            .chain(self.discovery.pending_sends.iter().map(|s| s.thread_id.clone()))
+            .collect();
+        threads.sort();
+        threads.dedup();
+        let mut broadcasts = Vec::new();
+        for tid in &threads {
+            broadcasts.extend(self.stop_thread(tid, None, log));
+        }
+        RequestOutcome {
+            reply: Some(json!({ "reply": "ok", "stopped": threads })),
+            subscribe: None,
+            broadcasts,
+        }
+    }
+
     pub(super) fn handle_stop(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
         let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
             return error_outcome("invalid-request", "Expected a non-empty string thread field.");
@@ -1089,6 +1116,15 @@ impl Service {
             }
         }
 
+        let broadcasts = self.stop_thread(thread_id, requested_turn, log);
+        RequestOutcome {
+            reply: Some(json!({ "reply": "ok" })),
+            subscribe: None,
+            broadcasts,
+        }
+    }
+
+    fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         // Stop withdraws what the thread asks, whether or not a turn works:
         // a harness may ask after its turn ended. A Stop for one turn
         // withdraws only what that turn asks.
@@ -1152,20 +1188,12 @@ impl Service {
         }
 
         let Some(active) = self.turns.working_turns.get_mut(thread_id) else {
-            return RequestOutcome {
-                reply: Some(json!({ "reply": "ok" })),
-                subscribe: None,
-                broadcasts,
-            };
+            return broadcasts;
         };
         if let Some(t) = requested_turn
             && active.turn != t
         {
-            return RequestOutcome {
-                reply: Some(json!({ "reply": "ok" })),
-                subscribe: None,
-                broadcasts,
-            };
+            return broadcasts;
         }
 
         let ended = match &active.dispatch {
@@ -1232,12 +1260,7 @@ impl Service {
             }
         };
         broadcasts.extend(ended);
-
-        RequestOutcome {
-            reply: Some(json!({ "reply": "ok" })),
-            subscribe: None,
-            broadcasts,
-        }
+        broadcasts
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {

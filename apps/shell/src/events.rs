@@ -20,6 +20,8 @@ pub enum Event {
     ClipboardChanged,
     /// The person made the summon gesture.
     Summon(crate::compositor::Summon),
+    /// The person pressed the global stop key binding (`Super+Escape`) in Fulcrum.
+    StopAgent,
     /// A hardware volume, mute, or brightness key was pressed.
     MediaKey(MediaKey),
     /// Updated Quick Settings hardware status from the launcher service.
@@ -52,6 +54,9 @@ pub enum Event {
     ShareTake(crate::compositor::ShareTake),
     /// The brief take highlight on the bar mark finished.
     ShareTakeHighlightEnded(u64),
+    /// A send never reached Lever: a Stop came first, or Fulcrum would not
+    /// give the Agent's hands back.
+    SendNotSent(String),
     /// A Fulcrum share grant failed while answering a Share card or sending a message.
     ShareGrantFailed {
         thread: Option<String>,

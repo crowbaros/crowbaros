@@ -22,6 +22,7 @@ use fulcrum_wire::{
 
 use crate::{
     State,
+    agent_input::HumanInput,
     client::{ClientId, ObjectKind, ProtocolError},
     log,
     shares::InputSource,
@@ -45,7 +46,8 @@ const ENTER: [u32; 2] = [28, 96];
 /// Super, Shift, Ctrl, and Alt, each side: held as part of a chord, never
 /// its key.
 const MODIFIERS: [u32; 8] = [125, 126, 42, 54, 29, 97, 56, 100];
-/// The keys 1 and 9 of the top row.
+/// The keys 1 and 9 of the top row, and Escape.
+const KEY_ESC: u32 = 1;
 const KEY_1: u32 = 2;
 const KEY_9: u32 = 10;
 const KEY_W: u32 = 17;
@@ -459,6 +461,10 @@ impl State {
     pub fn handle_key_from(&mut self, source: InputSource, key: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
             self.input_seen();
+            // First, so no early return below can lose the person letting go.
+            if !pressed {
+                self.note_human_release(HumanInput::Key(key));
+            }
         }
         // Super tapped alone, with no other key or button between its press
         // and its release, asks the shell for its launcher.
@@ -526,6 +532,9 @@ impl State {
             return;
         };
         if source == InputSource::Human {
+            if pressed && !SUPER.contains(&key) {
+                self.note_human_window_press(focus, Some(HumanInput::Key(key)));
+            }
             self.ensure_human_keyboard_focus(focus);
         }
         self.note_seat_input(source, Some(focus), pressed, is_modifier);
@@ -599,6 +608,7 @@ impl State {
     /// | Super+V | Toggles the shell clipboard history |
     /// | Super+. | Toggles the shell character picker |
     /// | Super+Space | The summon gesture: tells the shell (see `agent.rs`) |
+    /// | Super+Escape | Stops all Agent input across every window and tells the shell (`stop_agent`) |
     ///
     /// Super tapped alone, pressed and let go with nothing else between,
     /// asks the shell for its launcher (see `handle_key`). Every other chord
@@ -606,6 +616,7 @@ impl State {
     fn compositor_key(&mut self, key: u32, shift: bool) {
         use crate::modes::Mode;
         match key {
+            KEY_ESC => return self.trigger_global_stop_from_key(),
             KEY_L => return self.lock("key"),
             KEY_SPACE => return self.summon(),
             KEY_W => return self.close_focused_window(),
@@ -644,6 +655,9 @@ impl State {
     pub(crate) fn end_pointer_focus(&mut self) {
         self.leave_pointer_focus();
         self.seat.buttons.clear();
+        // The person now moves or resizes the window rather than working in
+        // it, so the buttons held stop holding the Agent there.
+        self.forget_human_button_presses();
     }
 
     pub(crate) fn has_drag_press(&self, origin: SurfaceId, serial: u32) -> bool {
@@ -904,11 +918,24 @@ impl State {
     pub fn pointer_button_from(&mut self, source: InputSource, button: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
             self.input_seen();
+            // First, so neither a drag nor a move or resize can lose the
+            // person letting go.
+            if !pressed {
+                self.note_human_release(HumanInput::Button(button));
+            }
         }
         if pressed {
             self.seat.super_alone = false;
         }
         if self.data.drag.is_some() {
+            // A drag leaves pointer focus empty, so the window the person
+            // presses or drops on is the one under the pointer. A drop is the
+            // person's input there, so it holds as a press does.
+            if source == InputSource::Human
+                && let Some((surface, _)) = self.surface_under(self.pointer.0, self.pointer.1)
+            {
+                self.note_human_window_press(surface, None);
+            }
             if pressed {
                 if !self.seat.buttons.contains(&button) {
                     self.seat.buttons.push(button);
@@ -940,6 +967,12 @@ impl State {
                 .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel));
             if let Some(window) = window {
                 self.raise(window);
+                // The press that begins the move holds the Agent there, as a
+                // press that begins an app's own move does; the move after it
+                // does not.
+                if source == InputSource::Human && matches!(button, BTN_LEFT | BTN_RIGHT) {
+                    self.note_human_window_press(window, None);
+                }
                 match button {
                     BTN_LEFT => return self.start_move(window, button),
                     BTN_RIGHT => {
@@ -951,6 +984,16 @@ impl State {
             }
         }
         let first_press = pressed && self.seat.buttons.is_empty();
+        if source == InputSource::Human && pressed {
+            let target_surface = if first_press {
+                self.surface_under(self.pointer.0, self.pointer.1).map(|(s, _)| s)
+            } else {
+                self.seat.pointer_focus.map(|(s, _)| s)
+            };
+            if let Some(surface) = target_surface {
+                self.note_human_window_press(surface, Some(HumanInput::Button(button)));
+            }
+        }
         if pressed {
             if first_press {
                 self.focus_under_pointer();

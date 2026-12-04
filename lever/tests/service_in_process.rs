@@ -2923,6 +2923,8 @@ struct ShareFulcrumState {
     ended_turns: Vec<String>,
     read_calls: Vec<(String, String)>,
     input_requests: Vec<serde_json::Value>,
+    /// When set, only this Fulcrum thread key holds Agent clipboard and selection state.
+    agent_clipboard_thread: Option<String>,
 }
 
 struct FakeShareFulcrum {
@@ -2972,6 +2974,7 @@ impl FakeShareFulcrum {
             ended_turns: Vec::new(),
             read_calls: Vec::new(),
             input_requests: Vec::new(),
+            agent_clipboard_thread: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let st = Arc::clone(&state);
@@ -3100,9 +3103,25 @@ impl FakeShareFulcrum {
                                     }
                                     "read_clipboard" | "read_selection" => {
                                         let tid = req["thread"].as_str().unwrap_or("").to_string();
-                                        g.read_calls.push((op.to_string(), tid.clone()));
+                                        let source = req.get("source").and_then(|v| v.as_str()).unwrap_or("person");
+                                        g.read_calls.push((
+                                            if source == "agent" {
+                                                format!("{op}:agent")
+                                            } else {
+                                                op.to_string()
+                                            },
+                                            tid.clone(),
+                                        ));
                                         if g.locked {
                                             json!({ "reply": "error", "code": "locked", "message": "Desktop is locked." })
+                                        } else if source == "agent" {
+                                            let holds = g.agent_clipboard_thread.as_ref().is_none_or(|t| *t == tid);
+                                            match (op == "read_clipboard", holds) {
+                                                (true, true) => g.clipboard.clone(),
+                                                (false, true) => g.selection.clone(),
+                                                (true, false) => json!({ "reply": "clipboard", "empty": true }),
+                                                (false, false) => json!({ "reply": "selection", "empty": true }),
+                                            }
                                         } else if let Some(scope) = g.grants.get(&tid).cloned() {
                                             if scope == "once" {
                                                 g.grants.remove(&tid);
@@ -3208,6 +3227,10 @@ impl FakeShareFulcrum {
 
     fn set_selection(&self, reply: serde_json::Value) {
         self.state.lock().unwrap().selection = reply;
+    }
+
+    fn set_agent_clipboard_thread(&self, thread: &str) {
+        self.state.lock().unwrap().agent_clipboard_thread = Some(thread.to_string());
     }
 
     fn revoked_threads(&self) -> Vec<String> {
@@ -6486,4 +6509,364 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     }
 
     svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn in_process_stepped_in_and_stopped_tool_errors_and_stop_all_preserves_allowances() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "foot",
+            "title": "shell",
+            "width": 800,
+            "height": 600,
+            "logical_width": 800,
+            "logical_height": 600,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": png_base64
+        }),
+    );
+
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Start thread 1 with a use_window allowance on 0x1.
+    let send1 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "work in foot" }),
+        &mut log,
+    );
+    let tid1 = send1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    fulcrum.grant_use(&tid1, "0x1", "allowance");
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid1, "ses-stop-1", "ask-first");
+    let (auth, tok1) = mcp_credentials(&handle, &tid1);
+
+    // 1. When Fulcrum refuses with `stepped_in`, Lever surfaces a tool error telling
+    //    the Agent the person stepped in and to look again (and emits no share card).
+    fulcrum.force_next_input_error("stepped_in", "the person stepped in to this window");
+    let stepped = svc.handle_request(
+        90,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "type",
+            "arguments": { "id": "0x1", "text": "ls\n" }
+        }),
+        &mut log,
+    );
+    let stepped_reply = stepped.reply.expect("immediate error reply on stepped_in");
+    assert_eq!(stepped_reply["ok"], false);
+    let stepped_text = stepped_reply["text"].as_str().unwrap_or("").to_lowercase();
+    assert!(
+        stepped_text.contains("stepped in") && stepped_text.contains("look again"),
+        "stepped_in tool error must tell Agent person stepped in and to look again: {stepped_reply}"
+    );
+    assert!(
+        !stepped.broadcasts.iter().any(|b| b.message["event"] == "share-request"),
+        "stepped_in must not raise a share card"
+    );
+
+    // 2. When Fulcrum refuses with `stopped`, Lever surfaces a clear stopped tool error.
+    fulcrum.force_next_input_error("stopped", "the person stopped the Agent's hands");
+    let stopped_tool = svc.handle_request(
+        91,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "key",
+            "arguments": { "id": "0x1", "key": "Return" }
+        }),
+        &mut log,
+    );
+    let stopped_reply = stopped_tool.reply.expect("immediate error reply on stopped");
+    assert_eq!(stopped_reply["ok"], false);
+    let stopped_text = stopped_reply["text"].as_str().unwrap_or("").to_lowercase();
+    assert!(
+        stopped_text.contains("stopped"),
+        "stopped tool error must explain the person stopped the Agent's hands: {stopped_reply}"
+    );
+
+    // 3. Start a second concurrent working thread, then issue `stop-all`:
+    //    both threads' active sessions receive cancel_session, no allowance is revoked,
+    //    and once cancelled, the next message on tid1 continues using 0x1 without re-sharing.
+    let send2 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "second concurrent task" }),
+        &mut log,
+    );
+    let tid2 = send2.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid2, "ses-stop-2", "ask-first");
+
+    let stop_all = svc.handle_request(1, false, false, &json!({ "op": "stop-all" }), &mut log);
+    let stop_reply = stop_all.reply.expect("stop-all reply");
+    assert_eq!(stop_reply["reply"], "ok", "{stop_reply}");
+    let calls = handle.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == "ses-stop-1"))
+            && calls
+                .iter()
+                .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == "ses-stop-2")),
+        "stop-all must cancel every working thread's harness session, got {calls:?}"
+    );
+
+    // Finish both cancelled prompts.
+    handle.push_events([
+        HarnessEvent::PromptFinished {
+            thread_id: tid1.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Stopped,
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: tid2.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Stopped,
+        },
+    ]);
+    let _ = svc.on_harness_readable(&mut log);
+
+    assert!(
+        fulcrum.revoked_threads().is_empty(),
+        "stop-all must never revoke thread allowances: {:?}",
+        fulcrum.revoked_threads()
+    );
+
+    // Send the person's next message on tid1 without re-sharing: allowance stays intact and works.
+    let next_send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid1, "text": "carry on in foot" }),
+        &mut log,
+    );
+    assert_eq!(next_send.reply.unwrap()["reply"], "sent");
+    let (_, tok1_next) = mcp_credentials(&handle, &tid1);
+    let next_type = svc.handle_request(
+        92,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1_next,
+            "tool": "type",
+            "arguments": { "id": "0x1", "text": "pwd\n" }
+        }),
+        &mut log,
+    );
+    assert_eq!(
+        next_type.reply.unwrap()["ok"],
+        true,
+        "allowance must remain intact after stop-all so the next message carries on"
+    );
+
+    // Reading the Agent's own isolated clipboard and primary selection via source="agent"
+    // forwards source="agent" to Fulcrum without requiring a Clipboard Share card, while
+    // invalid sources are rejected and default (person) reads still pause for a Share card.
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "AGENT_FOOT_COPIED_OUTPUT",
+        "bytes": 24,
+        "truncated": false
+    }));
+    fulcrum.set_selection(json!({
+        "reply": "selection",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "AGENT_FOOT_SELECTED_OUTPUT",
+        "bytes": 26,
+        "truncated": false
+    }));
+    let agent_clip = svc.handle_request(
+        93,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1_next,
+            "tool": "read_clipboard",
+            "arguments": { "source": "agent" }
+        }),
+        &mut log,
+    );
+    let agent_clip_reply = agent_clip.reply.expect("source=agent clipboard must reply immediately");
+    assert_eq!(agent_clip_reply["ok"], true, "{agent_clip_reply}");
+    assert!(
+        agent_clip_reply["text"]
+            .as_str()
+            .unwrap()
+            .contains("AGENT_FOOT_COPIED_OUTPUT"),
+        "{agent_clip_reply}"
+    );
+    let agent_sel = svc.handle_request(
+        94,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1_next,
+            "tool": "read_selection",
+            "arguments": { "source": "agent" }
+        }),
+        &mut log,
+    );
+    let agent_sel_reply = agent_sel.reply.expect("source=agent selection must reply immediately");
+    assert_eq!(agent_sel_reply["ok"], true, "{agent_sel_reply}");
+    assert!(
+        agent_sel_reply["text"]
+            .as_str()
+            .unwrap()
+            .contains("AGENT_FOOT_SELECTED_OUTPUT"),
+        "{agent_sel_reply}"
+    );
+    let bad_src = svc.handle_request(
+        95,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1_next,
+            "tool": "read_clipboard",
+            "arguments": { "source": "invalid" }
+        }),
+        &mut log,
+    );
+    assert_eq!(bad_src.reply.unwrap()["ok"], false);
+    let person_clip_paused = svc.handle_request(
+        96,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1_next,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(
+        person_clip_paused.reply.is_none(),
+        "default (person) read_clipboard without Clipboard Share must still pause for Share card"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn agent_clipboard_read_falls_back_to_the_pending_alias_its_input_used() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "foot",
+            "title": "shell",
+            "width": 800,
+            "height": 600,
+            "logical_width": 800,
+            "logical_height": 600,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+        }),
+    );
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // A new thread's use share is still bound under its pending alias, so the
+    // Agent's own clipboard and selection live under that alias in Fulcrum.
+    fulcrum.grant_use("pending:clip-1", "0x1", "once");
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "copy the output in foot",
+            "shares": [{ "kind": "use_window", "scope": "once", "target": "0x1", "share_thread": "pending:clip-1" }]
+        }),
+        &mut log,
+    );
+    let reply = send.reply.unwrap();
+    let tid = reply["thread"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-clip-1", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    fulcrum.set_agent_clipboard_thread("pending:clip-1");
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "COPIED_UNDER_ALIAS",
+        "bytes": 18,
+        "truncated": false
+    }));
+    fulcrum.set_selection(json!({
+        "reply": "selection",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": "SELECTED_UNDER_ALIAS",
+        "bytes": 20,
+        "truncated": false
+    }));
+
+    for (id, tool, expected) in [
+        (70, "read_clipboard", "COPIED_UNDER_ALIAS"),
+        (71, "read_selection", "SELECTED_UNDER_ALIAS"),
+    ] {
+        let out = svc.handle_request(
+            id,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": tool,
+                "arguments": { "source": "agent" }
+            }),
+            &mut log,
+        );
+        let reply = out.reply.expect("source=agent read must reply immediately");
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(
+            reply["text"].as_str().unwrap_or("").contains(expected),
+            "{tool} with source=agent must fall back to the pending alias: {reply}"
+        );
+    }
+    let calls = fulcrum.state.lock().unwrap().read_calls.clone();
+    assert!(
+        calls.contains(&("read_clipboard:agent".to_string(), "pending:clip-1".to_string()))
+            && calls.contains(&("read_selection:agent".to_string(), "pending:clip-1".to_string())),
+        "{calls:?}"
+    );
 }

@@ -180,10 +180,26 @@ enum ReadPhase {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClipboardSource {
+    Person,
+    Agent,
+}
+
+fn parse_clipboard_source(val: Option<&Value>) -> Result<ClipboardSource, String> {
+    match val {
+        None | Some(Value::Null) => Ok(ClipboardSource::Person),
+        Some(Value::String(s)) if s == "person" => Ok(ClipboardSource::Person),
+        Some(Value::String(s)) if s == "agent" => Ok(ClipboardSource::Agent),
+        _ => Err("source must be \"person\" or \"agent\"".into()),
+    }
+}
+
 struct PendingShareRead {
     conn_id: u64,
     thread: String,
     target: ShareTarget,
+    source: ClipboardSource,
     deadline: Instant,
     phase: ReadPhase,
 }
@@ -780,7 +796,9 @@ impl State {
                             .allowances
                             .retain(|(t, k), _| !(t == &thread && matches_kind(k)));
                         self.cancel_pending_reads(
-                            |p| p.thread == thread && matches_kind(&p.target),
+                            // A read of the Agent's own clipboard needs no share, so
+                            // revoking the person's clipboard leaves it running.
+                            |p| p.thread == thread && p.source == ClipboardSource::Person && matches_kind(&p.target),
                             "not_shared",
                             "share was revoked",
                         );
@@ -793,7 +811,7 @@ impl State {
                         self.shares.once.retain(|(t, k, _), _| !(t == &thread && k == &target));
                         self.shares.allowances.remove(&(thread.clone(), target.clone()));
                         self.cancel_pending_reads(
-                            |p| p.thread == thread && p.target == target,
+                            |p| p.thread == thread && p.source == ClipboardSource::Person && p.target == target,
                             "not_shared",
                             "share was revoked",
                         );
@@ -861,6 +879,9 @@ impl State {
         }
         if active_uses != "[]" {
             out.push_str(&format!(r#","active_uses":{active_uses}"#));
+        }
+        if self.agent_input.global_stop {
+            out.push_str(r#","stopped":true"#);
         }
         out.push('}');
         out
@@ -1118,6 +1139,10 @@ impl State {
             Ok(token) => token,
             Err(err) => return Some(error_reply_with_code("invalid_request", &err)),
         };
+        let source = match parse_clipboard_source(request.get("source")) {
+            Ok(source) => source,
+            Err(err) => return Some(error_reply_with_code("invalid_request", &err)),
+        };
         let include_selection = match request.get("include_selection") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(b)) => *b,
@@ -1134,27 +1159,35 @@ impl State {
         if self.shares.pending_reads.len() >= MAX_PENDING_READS {
             return Some(error_reply_with_code("busy", "too many pending clipboard reads"));
         }
-        if !self
-            .shares
-            .is_authorized(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref())
+        if source == ClipboardSource::Person
+            && !self
+                .shares
+                .is_authorized(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref())
         {
             return Some(error_reply_with_code(
                 "not_shared",
                 "clipboard is not shared with this thread",
             ));
         }
+        let source_id = match source {
+            ClipboardSource::Person => self.data.selection,
+            ClipboardSource::Agent => self.agent_input.threads.get(&thread).and_then(|t| t.clipboard),
+        };
         let deadline = Instant::now() + SHARE_READ_TIMEOUT;
-        match self.start_clipboard_pipe(deadline) {
+        match self.start_clipboard_pipe(source_id, deadline) {
             Ok(Some((read_id, pipe))) => {
-                self.shares
-                    .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
-                self.emit_share_take(&thread, "clipboard", None);
+                if source == ClipboardSource::Person {
+                    self.shares
+                        .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
+                    self.emit_share_take(&thread, "clipboard", None);
+                }
                 self.shares.pending_reads.insert(
                     read_id,
                     PendingShareRead {
                         conn_id,
                         thread,
                         target: ShareTarget::Clipboard,
+                        source,
                         deadline,
                         phase: ReadPhase::Clipboard {
                             include_selection,
@@ -1166,10 +1199,12 @@ impl State {
             }
             Ok(None) => {
                 // Clipboard is empty or offers no supported MIME type.
-                self.shares
-                    .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
+                if source == ClipboardSource::Person {
+                    self.shares
+                        .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
+                }
                 if include_selection {
-                    self.start_selection_stage(conn_id, thread, deadline, Some(ClipboardPayload::Empty))
+                    self.start_selection_stage(conn_id, thread, source, deadline, Some(ClipboardPayload::Empty))
                 } else {
                     Some(format_clipboard_reply(&ClipboardPayload::Empty, None))
                 }
@@ -1190,33 +1225,45 @@ impl State {
             Ok(token) => token,
             Err(err) => return Some(error_reply_with_code("invalid_request", &err)),
         };
+        let source = match parse_clipboard_source(request.get("source")) {
+            Ok(source) => source,
+            Err(err) => return Some(error_reply_with_code("invalid_request", &err)),
+        };
         if self.locked() {
             return Some(error_reply_with_code("locked", "the desktop is locked"));
         }
         if self.shares.pending_reads.len() >= MAX_PENDING_READS {
             return Some(error_reply_with_code("busy", "too many pending selection reads"));
         }
-        if !self
-            .shares
-            .is_authorized(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref())
+        if source == ClipboardSource::Person
+            && !self
+                .shares
+                .is_authorized(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref())
         {
             return Some(error_reply_with_code(
                 "not_shared",
                 "primary selection is not shared with this thread",
             ));
         }
+        let primary_id = match source {
+            ClipboardSource::Person => self.primary.selection,
+            ClipboardSource::Agent => self.agent_input.threads.get(&thread).and_then(|t| t.primary),
+        };
         let deadline = Instant::now() + SHARE_READ_TIMEOUT;
-        match self.start_primary_selection_pipe(deadline) {
+        match self.start_primary_selection_pipe(primary_id, deadline) {
             Ok(Some((read_id, pipe))) => {
-                self.shares
-                    .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
-                self.emit_share_take(&thread, "selection", None);
+                if source == ClipboardSource::Person {
+                    self.shares
+                        .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
+                    self.emit_share_take(&thread, "selection", None);
+                }
                 self.shares.pending_reads.insert(
                     read_id,
                     PendingShareRead {
                         conn_id,
                         thread,
                         target: ShareTarget::Clipboard,
+                        source,
                         deadline,
                         phase: ReadPhase::Selection { clipboard: None, pipe },
                     },
@@ -1224,8 +1271,10 @@ impl State {
                 None
             }
             Ok(None) => {
-                self.shares
-                    .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
+                if source == ClipboardSource::Person {
+                    self.shares
+                        .authorize(conn_id, &thread, &ShareTarget::Clipboard, token.as_deref());
+                }
                 Some(format_selection_reply(&SelectionPayload::Empty))
             }
             Err(err) => Some(error_reply_with_code("read_failed", &err)),
@@ -1236,6 +1285,7 @@ impl State {
         &mut self,
         conn_id: u64,
         thread: String,
+        source: ClipboardSource,
         deadline: Instant,
         clipboard: Option<ClipboardPayload>,
     ) -> Option<String> {
@@ -1248,15 +1298,22 @@ impl State {
                 )),
             };
         }
-        match self.start_primary_selection_pipe(deadline) {
+        let primary_id = match source {
+            ClipboardSource::Person => self.primary.selection,
+            ClipboardSource::Agent => self.agent_input.threads.get(&thread).and_then(|t| t.primary),
+        };
+        match self.start_primary_selection_pipe(primary_id, deadline) {
             Ok(Some((read_id, pipe))) => {
-                self.emit_share_take(&thread, "selection", None);
+                if source == ClipboardSource::Person {
+                    self.emit_share_take(&thread, "selection", None);
+                }
                 self.shares.pending_reads.insert(
                     read_id,
                     PendingShareRead {
                         conn_id,
                         thread,
                         target: ShareTarget::Clipboard,
+                        source,
                         deadline,
                         phase: ReadPhase::Selection { clipboard, pipe },
                     },
@@ -1275,8 +1332,12 @@ impl State {
         }
     }
 
-    fn start_clipboard_pipe(&mut self, deadline: Instant) -> Result<Option<(u64, PipeRead)>, String> {
-        let Some(source) = self.data.selection.and_then(|id| self.data.sources.get(&id)) else {
+    fn start_clipboard_pipe(
+        &mut self,
+        source_id: Option<crate::data_device::SourceId>,
+        deadline: Instant,
+    ) -> Result<Option<(u64, PipeRead)>, String> {
+        let Some(source) = source_id.and_then(|id| self.data.sources.get(&id)) else {
             return Ok(None);
         };
         let (mime, is_image) = if let Some(text_mime) = TEXT_MIMES
@@ -1321,8 +1382,12 @@ impl State {
         )))
     }
 
-    fn start_primary_selection_pipe(&mut self, deadline: Instant) -> Result<Option<(u64, PipeRead)>, String> {
-        let Some(source) = self.primary.selection.and_then(|id| self.primary.sources.get(&id)) else {
+    fn start_primary_selection_pipe(
+        &mut self,
+        primary_id: Option<crate::primary_selection::PrimarySourceId>,
+        deadline: Instant,
+    ) -> Result<Option<(u64, PipeRead)>, String> {
+        let Some(source) = primary_id.and_then(|id| self.primary.sources.get(&id)) else {
             return Ok(None);
         };
         let Some(mime) = TEXT_MIMES
@@ -1419,6 +1484,7 @@ impl State {
         };
         let conn_id = pending.conn_id;
         let thread = pending.thread;
+        let source = pending.source;
         let deadline = pending.deadline;
         match (pending.phase, finished) {
             (
@@ -1455,7 +1521,7 @@ impl State {
                 };
                 match payload {
                     Ok(clip) if include_selection => {
-                        if let Some(reply) = self.start_selection_stage(conn_id, thread, deadline, Some(clip)) {
+                        if let Some(reply) = self.start_selection_stage(conn_id, thread, source, deadline, Some(clip)) {
                             self.finish_agent_async_reply(conn_id, &reply);
                         }
                     }

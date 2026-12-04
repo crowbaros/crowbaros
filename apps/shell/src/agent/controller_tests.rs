@@ -2795,6 +2795,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             turn_only: false,
         }],
         active_uses: Vec::new(),
+        stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Looking);
 
@@ -2817,6 +2818,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             thread: "t-use".into(),
             window: "0x2".into(),
         }],
+        stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Using);
     assert_eq!(Mark::Using.label(), "using");
@@ -2877,6 +2879,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             turn_only: false,
         }],
         active_uses: Vec::new(),
+        stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Working);
     let _ = ctrl.handle_event(AgentEvent::Activity {
@@ -2891,6 +2894,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
         active_uses: Vec::new(),
+        stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Done);
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -2901,12 +2905,14 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             thread: "t-yolo".into(),
             window: "0x2".into(),
         }],
+        stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Using);
     assert!(!ctrl.state().any_allowance_active());
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
         active_uses: Vec::new(),
+        stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Idle);
 
@@ -2923,10 +2929,341 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             thread: "t-use".into(),
             window: "0x2".into(),
         }],
+        stopped: false,
     });
     assert_eq!(ctrl.state().mark, Mark::Using);
     let disc_effects = ctrl.handle_event(AgentEvent::Disconnected);
     assert_eq!(ctrl.state().mark, Mark::Idle);
     assert!(disc_effects.contains(&AgentEffect::SyncMarkOverlay));
     assert!(disc_effects.contains(&AgentEffect::NotifyMarkOverlay));
+}
+
+#[test]
+fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_and_resumes_on_next_send() {
+    use crate::agent::types::ResumedThread;
+    use crate::compositor::{ActiveWindowUse, ShareAllowance};
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-1".into(),
+        title: "Work in terminal".into(),
+        working: true,
+        cwd: "/home/crowbar".into(),
+        turns: vec![Turn {
+            turn: 1,
+            message: "open terminal".into(),
+            context: None,
+            shares: Vec::new(),
+            acts: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            share_requests: Vec::new(),
+            subagents: Vec::new(),
+            mode: Some("ask-first".into()),
+            answer: String::new(),
+            state: TurnState::Working,
+            started: None,
+            ended: None,
+            from_harness: false,
+            steered: Vec::new(),
+            queued: Vec::new(),
+        }],
+        model: None,
+        effort: None,
+        mode: None,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-1".into(),
+            kind: "use_window".into(),
+            target: Some("0x2".into()),
+            turn_only: false,
+        }],
+        active_uses: vec![ActiveWindowUse {
+            thread: "t-1".into(),
+            window: "0x2".into(),
+        }],
+        stopped: false,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Activity {
+        working: vec!["t-1".into()],
+        waiting: Vec::new(),
+    });
+    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert!(!ctrl.state().hands_stopped);
+
+    // 1. Clicking the Stop control on the mark emits StopAgentHands
+    //    while keeping active allowances intact.
+    let mark_stop_effects = ctrl.handle_intent(AgentIntent::StopAllFromMark);
+    assert!(
+        mark_stop_effects.contains(&AgentEffect::StopAgentHands),
+        "mark stop control must emit StopAgentHands: {mark_stop_effects:?}"
+    );
+    assert!(
+        !mark_stop_effects
+            .iter()
+            .any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
+        "mark stop control must preserve active shares and allowances: {mark_stop_effects:?}"
+    );
+    assert!(ctrl.state().hands_stopped);
+    assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
+
+    // A `shares_changed` Fulcrum sent before it saw the stop still says
+    // `stopped: false`. It must not clear the stop, or the next message would
+    // skip the resume and race ahead of Lever's stop-all.
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-1".into(),
+            kind: "use_window".into(),
+            target: Some("0x2".into()),
+            turn_only: false,
+        }],
+        active_uses: Vec::new(),
+        stopped: false,
+    });
+    assert!(
+        ctrl.state().hands_stopped,
+        "a stale stopped:false before Fulcrum confirms the stop must not clear it"
+    );
+
+    // Fulcrum confirms global stop and cleared active_uses while keeping allowances.
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-1".into(),
+            kind: "use_window".into(),
+            target: Some("0x2".into()),
+            turn_only: false,
+        }],
+        active_uses: Vec::new(),
+        stopped: true,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Stopped {
+        thread: "t-1".into(),
+        turn: 1,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Activity {
+        working: Vec::new(),
+        waiting: Vec::new(),
+    });
+    assert!(ctrl.state().hands_stopped);
+    assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
+
+    // 2. Sending the person's next message emits ResumeAndSend so Fulcrum clears global_stop
+    //    before Lever dispatches the turn, carrying on with the preserved allowance.
+    //    `hands_stopped` remains true until Fulcrum confirms `stopped: false` via SharesState,
+    //    so a transient resume_agent failure is retried automatically on the next message.
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("continue in terminal".into()));
+    let send_effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        send_effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::ResumeAndSend {
+                grants,
+                command: AgentCommand::Send { text, .. }
+            } if grants.is_empty() && text == "continue in terminal"
+        )),
+        "next message after global stop must emit ResumeAndSend: {send_effects:?}"
+    );
+    assert!(ctrl.state().hands_stopped);
+    let _ = ctrl.handle_intent(AgentIntent::SharesState {
+        allowances: vec![ShareAllowance {
+            thread: "t-1".into(),
+            kind: "use_window".into(),
+            target: Some("0x2".into()),
+            turn_only: false,
+        }],
+        active_uses: Vec::new(),
+        stopped: false,
+    });
+    assert!(!ctrl.state().hands_stopped);
+
+    // 3. Pressing Super+Escape (StopAllFromCompositor) emits the same StopAgentHands, which
+    //    tells Fulcrum to stop again on the share worker: a resume for an earlier message
+    //    still queued there would otherwise clear the stop the key just made.
+    let key_stop_effects = ctrl.handle_intent(AgentIntent::StopAllFromCompositor);
+    assert!(
+        key_stop_effects.contains(&AgentEffect::StopAgentHands),
+        "Super+Escape must emit StopAgentHands: {key_stop_effects:?}"
+    );
+    assert!(ctrl.state().hands_stopped);
+    assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
+}
+
+#[test]
+fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grants() {
+    use super::controller::{ShareScope, VisualShareTarget};
+    use crate::compositor::{Client, Snapshot, Workspace};
+
+    let editor = Client {
+        address: "0x2".into(),
+        class: "com.crowbaros.Editor".into(),
+        title: "notes.md".into(),
+        workspace: Workspace { id: 1 },
+        attention: false,
+        fullscreen: false,
+        output: "Virtual-1".into(),
+    };
+    let editor_again = editor.clone();
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor.clone()],
+            active: editor,
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Once,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("click in editor".into()));
+    let send_effects = ctrl.handle_intent(AgentIntent::Enter);
+    let pending_key = send_effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SendWithShare { grants, .. } => Some(grants[0].thread.clone()),
+            _ => None,
+        })
+        .expect("a new thread with a once use share sends through the share worker");
+    assert!(ctrl.state().sending);
+
+    // A Stop reached the share worker first, so the send never went to Lever.
+    let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
+    });
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare { thread, kind: None, .. } if *thread == pending_key
+        )),
+        "the unsent new thread's pending grants must be revoked: {effects:?}"
+    );
+    assert!(
+        !ctrl.state().sending,
+        "the composer must stop waiting for a send that never left"
+    );
+    assert!(ctrl.state().error.as_deref().is_some_and(|e| e.contains("stopped")));
+    assert!(ctrl.state().can_send(), "the person can send the message again");
+    let retry = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        retry.iter().any(|e| matches!(
+            e,
+            AgentEffect::ResumeAndSend { grants, .. }
+                if grants.iter().any(|g| g.kind == "use_window"
+                    && g.scope == "once"
+                    && g.target.as_deref() == Some("0x2")
+                    && g.thread != pending_key)
+        )),
+        "sending again must carry the use share picked for the unsent message: {retry:?}"
+    );
+
+    // On a thread that already exists, the unsent message's one-shot use grant
+    // is revoked by its token, so it cannot outlive the send it was made for.
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-1".into(),
+        title: "Edit notes".into(),
+        working: false,
+        cwd: "/home/crowbar".into(),
+        turns: Vec::new(),
+        model: None,
+        effort: None,
+        mode: None,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            workspace: 1,
+            clients: vec![editor_again.clone()],
+            active: editor_again,
+            connected: true,
+            locked: false,
+        },
+        displays: vec!["Virtual-1".into()],
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Once,
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("type in editor".into()));
+    let send_effects = ctrl.handle_intent(AgentIntent::Enter);
+    let token = send_effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SendWithShare { grants, .. } if grants[0].thread == "t-1" => grants[0].token.clone(),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("an existing thread's once use share is granted by token: {send_effects:?}"));
+    let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        message: "Could not give the Agent its hands back: timed out".into(),
+    });
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::RevokeShare { thread, token: Some(t), .. } if thread == "t-1" && *t == token
+        )),
+        "the unsent one-shot grant must be revoked by its token: {effects:?}"
+    );
+    assert!(!ctrl.state().sending);
+
+    // Fulcrum kept the hands, so the next message must ask for them back first.
+    assert!(ctrl.state().hands_stopped);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("type in editor again".into()));
+    let retry = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        retry.iter().any(|e| matches!(
+            e,
+            AgentEffect::ResumeAndSend { grants, .. }
+                if grants.iter().any(|g| g.thread == "t-1"
+                    && g.kind == "use_window"
+                    && g.target.as_deref() == Some("0x2")
+                    && g.token.as_ref().is_some_and(|t| *t != token))
+        )),
+        "after a failed resume the next message must resume first and carry its use share: {retry:?}"
+    );
+
+    // A newly turned on Allowance attaches to the next message; held back by a
+    // Stop, that message attaches it again when it is sent again.
+    let _ = ctrl.handle_intent(AgentIntent::SendNotSent {
+        message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Allowance,
+    }));
+    let carries_allowance = |effects: &[AgentEffect]| {
+        effects.iter().any(|e| match e {
+            AgentEffect::ResumeAndSend {
+                command: AgentCommand::Send { shares, .. },
+                ..
+            } => shares
+                .iter()
+                .any(|s| s.kind == "use_window" && s.scope == "allowance" && s.target.as_deref() == Some("0x2")),
+            _ => false,
+        })
+    };
+    let first = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        carries_allowance(&first),
+        "the new Allowance attaches to the next message: {first:?}"
+    );
+    let _ = ctrl.handle_intent(AgentIntent::SendNotSent {
+        message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
+    });
+    let again = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        carries_allowance(&again),
+        "a message held back by a Stop attaches its new Allowance when sent again: {again:?}"
+    );
 }

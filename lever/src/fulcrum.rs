@@ -393,6 +393,10 @@ pub enum FulcrumError {
     NotVisible(String),
     /// Another thread currently has its hands in the target window.
     InUse(String),
+    /// The person pressed a key or clicked in the target window (or another window of its app process).
+    SteppedIn(String),
+    /// The person stopped the Agent's hands across every window.
+    Stopped(String),
     /// Invalid input arguments (out-of-bounds coordinates, unknown key, unmappable character).
     InvalidRequest(String),
     /// Fulcrum is unavailable, timed out, or returned another error.
@@ -664,6 +668,7 @@ impl FulcrumClient {
         thread: &str,
         include_selection: bool,
         token: Option<&str>,
+        source: Option<&str>,
         timeout: Duration,
     ) -> Result<ClipboardRead, FulcrumError> {
         let mut req = json!({ "op": "read_clipboard", "thread": thread });
@@ -673,6 +678,9 @@ impl FulcrumClient {
         if let Some(tok) = token.filter(|s| !s.is_empty()) {
             req["token"] = json!(tok);
         }
+        if let Some(src) = source.filter(|s| !s.is_empty() && *s != "person") {
+            req["source"] = json!(src);
+        }
         let reply = self.exchange(&req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_clipboard_reply(&reply)
     }
@@ -681,11 +689,15 @@ impl FulcrumClient {
         &mut self,
         thread: &str,
         token: Option<&str>,
+        source: Option<&str>,
         timeout: Duration,
     ) -> Result<SelectionPayload, FulcrumError> {
         let mut req = json!({ "op": "read_selection", "thread": thread });
         if let Some(tok) = token.filter(|s| !s.is_empty()) {
             req["token"] = json!(tok);
+        }
+        if let Some(src) = source.filter(|s| !s.is_empty() && *s != "person") {
+            req["source"] = json!(src);
         }
         let reply = self.exchange(&req, timeout, false).map_err(FulcrumError::Unavailable)?;
         parse_selection_reply(&reply)
@@ -796,6 +808,8 @@ fn parse_fulcrum_error(reply: &Value) -> Option<FulcrumError> {
         "not_found" => FulcrumError::NotFound(msg.to_string()),
         "not_visible" => FulcrumError::NotVisible(msg.to_string()),
         "in_use" => FulcrumError::InUse(msg.to_string()),
+        "stepped_in" => FulcrumError::SteppedIn(msg.to_string()),
+        "stopped" => FulcrumError::Stopped(msg.to_string()),
         "invalid_request" => FulcrumError::InvalidRequest(msg.to_string()),
         _ => FulcrumError::Unavailable(msg.to_string()),
     })
@@ -1805,7 +1819,7 @@ mod tests {
         assert!(client.fetch_snapshot(Duration::from_millis(40)).is_none());
         // Next request drains the late snapshot reply and succeeds on the SAME socket!
         let clip = client
-            .read_clipboard("t-1", false, None, Duration::from_secs(2))
+            .read_clipboard("t-1", false, None, None, Duration::from_secs(2))
             .expect("clipboard read should succeed on the same connection");
         assert_eq!(
             clip.clipboard,

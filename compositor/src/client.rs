@@ -107,6 +107,8 @@ pub(crate) struct Client {
     pub id: ClientId,
     pub conn: Connection,
     pub identity: Identity,
+    /// Peer process ID reported by `SO_PEERCRED` on connect, when known.
+    pub pid: Option<u32>,
     pub objects: HashMap<u32, Object>,
     /// The client broke the protocol, or its connection failed. It is
     /// disconnected once what is queued for it has been sent.
@@ -143,6 +145,7 @@ impl Client {
             id,
             conn: Connection::new(stream)?,
             identity,
+            pid: None,
             objects,
             doomed: false,
             watching_writes: false,

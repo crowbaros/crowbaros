@@ -140,6 +140,7 @@ impl Service {
             "unqueue" => self.handle_unqueue(value, log),
             "resume" => self.handle_resume(peer_id, value, log),
             "stop" => self.handle_stop(value, log),
+            "stop-all" => self.handle_stop_all(log),
             "models" => self.handle_models(peer_id, value, log),
             "set-free-models" => self.handle_set_free_models(value, log),
             "set-model" => self.handle_set_model(peer_id, value, log),

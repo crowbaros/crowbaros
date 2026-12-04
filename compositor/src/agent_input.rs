@@ -89,6 +89,25 @@ const TEXT_PACE_CHAR_MS: u64 = 25;
 const TEXT_PACE_MAX_TOTAL_MS: u64 = 10_000;
 /// Minimum per-character pacing interval when scaling down very long bursts.
 const TEXT_PACE_MIN_CHAR_MS: u64 = 5;
+/// How long Agent input stays held in a window (and its app process) after the
+/// person's last key or pointer button there (ADR 0046).
+pub const HUMAN_HOLD_DURATION: Duration = Duration::from_secs(2);
+
+/// Identifies an app process for the "person wins" human-input hold (ADR 0046).
+/// External processes group by kernel PID so multiple Wayland connections from
+/// one process share a hold; in-process test clients group by `ClientId`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ProcessKey {
+    Pid(u32),
+    Client(ClientId),
+}
+
+/// A key or pointer button the person pressed, by its evdev code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum HumanInput {
+    Key(u32),
+    Button(u32),
+}
 
 /// Who currently owns a client's wire `wl_keyboard` or `wl_pointer` focus.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,10 +200,10 @@ pub(crate) struct PendingInputWait {
     pub(crate) thread: String,
     pub(crate) surface: SurfaceId,
     pub(crate) want_capture: bool,
+    pub(crate) abort_on_step_in: bool,
     pub(crate) timer: TimerId,
 }
 
-#[derive(Default)]
 pub(crate) struct AgentInput {
     pub(crate) threads: HashMap<String, AgentThread>,
     /// Which thread currently has its hands in a given window toplevel.
@@ -195,6 +214,16 @@ pub(crate) struct AgentInput {
     pub(crate) client_pointer_focus: HashMap<ClientId, (SurfaceId, FocusHolder)>,
     /// Which side's clipboard/primary selection was last offered to each client.
     pub(crate) client_selection_holder: HashMap<ClientId, FocusHolder>,
+    /// Per-process quiet deadlines while the person stepped in with a key or click.
+    pub(crate) human_holds: HashMap<ProcessKey, Instant>,
+    /// The app process each key or button the person holds down went to, so
+    /// its release starts the quiet period there however long it was held.
+    human_presses: HashMap<HumanInput, ProcessKey>,
+    /// Quiet period duration for human-input holds (defaults to [`HUMAN_HOLD_DURATION`]).
+    pub(crate) human_hold_duration: Duration,
+    /// Global stop latch set by `Super+Escape` or the shell mark's stop control.
+    /// Refuses Agent input across every thread and window while keeping shares intact.
+    pub(crate) global_stop: bool,
     /// Recent Wayland serials issued for Agent input events -> thread ID.
     agent_serials: VecDeque<(u32, String)>,
     /// Recent Wayland serials issued for real human input events.
@@ -203,6 +232,28 @@ pub(crate) struct AgentInput {
     pub(crate) pending_waits: HashMap<u64, PendingInputWait>,
     next_pace: u64,
     pub(crate) pending_paced: HashMap<u64, PendingPacedOp>,
+}
+
+impl Default for AgentInput {
+    fn default() -> Self {
+        Self {
+            threads: HashMap::new(),
+            window_owner: HashMap::new(),
+            client_keyboard_focus: HashMap::new(),
+            client_pointer_focus: HashMap::new(),
+            client_selection_holder: HashMap::new(),
+            human_holds: HashMap::new(),
+            human_presses: HashMap::new(),
+            human_hold_duration: HUMAN_HOLD_DURATION,
+            global_stop: false,
+            agent_serials: VecDeque::new(),
+            human_serials: VecDeque::new(),
+            next_wait: 0,
+            pending_waits: HashMap::new(),
+            next_pace: 0,
+            pending_paced: HashMap::new(),
+        }
+    }
 }
 
 impl AgentInput {
@@ -748,11 +799,205 @@ impl State {
         self.agent_input.client_pointer_focus.retain(|_, (s, _)| *s != surface);
     }
 
+    /// Overrides the human-input hold quiet period (for tests).
+    pub fn set_human_hold_duration(&mut self, duration: Duration) {
+        self.agent_input.human_hold_duration = duration;
+    }
+
+    /// Gives every client with a window titled `title` the peer process ID
+    /// `pid` (for tests: in-process test clients all share the test's own
+    /// PID, which Fulcrum groups by connection instead).
+    pub fn set_peer_pid_of_window(&mut self, title: &str, pid: u32) {
+        let clients: Vec<ClientId> = self
+            .windows
+            .iter()
+            .filter(|w| self.xdg.get(&w.surface).is_some_and(|xdg| xdg.toplevel.title == title))
+            .filter_map(|w| self.surfaces.get(&w.surface).map(|s| s.client))
+            .collect();
+        for id in clients {
+            if let Some(client) = self.clients.get_mut(&id) {
+                client.pid = Some(pid);
+            }
+        }
+    }
+
+    pub(crate) fn process_key_for_client(&self, client_id: ClientId) -> ProcessKey {
+        match self.clients.get(&client_id).and_then(|c| c.pid) {
+            Some(pid) if pid > 0 && pid != std::process::id() => ProcessKey::Pid(pid),
+            _ => ProcessKey::Client(client_id),
+        }
+    }
+
+    /// Returns the process key for `surface` if it belongs to a non-Agent app window.
+    pub(crate) fn app_surface_process_key(&self, surface: SurfaceId) -> Option<ProcessKey> {
+        let root = self.root_of(surface);
+        let toplevel = self.toplevel_of(root).unwrap_or(root);
+        if !self
+            .windows
+            .iter()
+            .any(|w| w.surface == toplevel && !self.is_agent_window(w.surface))
+        {
+            return None;
+        }
+        let client_id = self.surfaces.get(&toplevel).map(|s| s.client)?;
+        Some(self.process_key_for_client(client_id))
+    }
+
+    /// Returns whether the person currently holds `pkey` via an active key/button
+    /// or an unexpired quiet period.
+    pub(crate) fn is_process_held_by_human(&mut self, pkey: ProcessKey) -> bool {
+        let now = Instant::now();
+        // A key or button the person still holds down in this process, by
+        // where its press went, not where focus is now.
+        if self.agent_input.human_presses.values().any(|held| *held == pkey) {
+            let deadline = now + self.agent_input.human_hold_duration;
+            self.agent_input.human_holds.insert(pkey, deadline);
+            return true;
+        }
+        if let Some(&until) = self.agent_input.human_holds.get(&pkey) {
+            if until > now {
+                return true;
+            }
+            self.agent_input.human_holds.remove(&pkey);
+        }
+        false
+    }
+
+    /// Records the person pressing a key or pointer button in an app window:
+    /// stops any in-flight Agent paced input or wait on that app process
+    /// immediately, releases Agent ownership there while keeping shares intact,
+    /// and holds further Agent input until the quiet period elapses (ADR 0046).
+    /// `input` is `None` for a drop at the end of the person's drag, which
+    /// holds as a press does.
+    pub(crate) fn note_human_window_press(&mut self, surface: SurfaceId, input: Option<HumanInput>) {
+        let deadline = Instant::now() + self.agent_input.human_hold_duration;
+        let Some(pkey) = self.app_surface_process_key(surface) else {
+            if let Some(input) = input {
+                self.agent_input.human_presses.remove(&input);
+            }
+            return;
+        };
+        if let Some(input) = input {
+            self.agent_input.human_presses.insert(input, pkey);
+        }
+        self.agent_input.human_holds.insert(pkey, deadline);
+
+        let paced_ids: Vec<u64> = self
+            .agent_input
+            .pending_paced
+            .iter()
+            .filter(|(_, p)| self.app_surface_process_key(p.target.surface) == Some(pkey))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in paced_ids {
+            if let Some(pending) = self.agent_input.pending_paced.remove(&id) {
+                self.abort_paced_op(pending, Some(("stepped_in", "the person stepped in to this window")));
+            }
+        }
+        let wait_ids: Vec<u64> = self
+            .agent_input
+            .pending_waits
+            .iter()
+            .filter(|(_, p)| p.abort_on_step_in && self.app_surface_process_key(p.surface) == Some(pkey))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in wait_ids {
+            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
+                self.event_loop.cancel_timer(pending.timer);
+                let reply = error_reply_with_code("stepped_in", "the person stepped in to this window");
+                self.finish_agent_async_reply(pending.conn_id, &reply);
+            }
+        }
+        let owned: Vec<SurfaceId> = self
+            .agent_input
+            .window_owner
+            .keys()
+            .copied()
+            .filter(|&s| self.app_surface_process_key(s) == Some(pkey))
+            .collect();
+        for win in owned {
+            self.release_window_ownership(win);
+        }
+    }
+
+    /// Records the person letting go of a key or button: the quiet period
+    /// starts again in the process the matching press went to, however long
+    /// it was held, wherever focus is now. A release whose press went
+    /// elsewhere (such as the Escape that put the Agent's drawer away) holds
+    /// nothing.
+    pub(crate) fn note_human_release(&mut self, input: HumanInput) {
+        if let Some(pkey) = self.agent_input.human_presses.remove(&input) {
+            let deadline = Instant::now() + self.agent_input.human_hold_duration;
+            self.agent_input.human_holds.insert(pkey, deadline);
+        }
+    }
+
+    /// Forgets which processes the person's held buttons went to, when a move
+    /// or resize takes them over.
+    pub(crate) fn forget_human_button_presses(&mut self) {
+        self.agent_input
+            .human_presses
+            .retain(|input, _| !matches!(input, HumanInput::Button(_)));
+    }
+
+    /// Holds all Agent input across every thread and window immediately while
+    /// preserving active shares and allowances (ADR 0046).
+    pub(crate) fn stop_all_agent_input(&mut self) {
+        self.agent_input.global_stop = true;
+        self.cancel_pending_paced_ops(|_| true, "stopped", "the person stopped the Agent's hands");
+        let drag_threads: Vec<String> = self
+            .agent_input
+            .threads
+            .iter()
+            .filter(|(_, st)| st.active_drag.is_some())
+            .map(|(t, _)| t.clone())
+            .collect();
+        for thread in drag_threads {
+            self.cancel_agent_drag(&thread);
+        }
+        for st in self.agent_input.threads.values_mut() {
+            st.drag_press = None;
+        }
+        let owned: Vec<SurfaceId> = self.agent_input.window_owner.keys().copied().collect();
+        for surface in owned {
+            self.release_window_ownership(surface);
+        }
+        self.cancel_pending_input_waits(|_| true, "stopped", "the person stopped the Agent's hands");
+        self.queue_redraw_all();
+    }
+
+    /// Triggered by the `Super+Escape` compositor key binding: stops all Agent
+    /// input in Fulcrum immediately and notifies the shell to interrupt active
+    /// turns in Lever.
+    pub(crate) fn trigger_global_stop_from_key(&mut self) {
+        self.stop_all_agent_input();
+        self.control_event("stop_agent");
+    }
+
+    /// Clears the global stop latch on a shell-trusted request (e.g. when the
+    /// person sends their next message from the Agent's surface).
+    pub(crate) fn resume_agent_input(&mut self) -> Result<(), String> {
+        if self.locked() {
+            return Err("cannot resume Agent input while locked".into());
+        }
+        self.agent_input.global_stop = false;
+        Ok(())
+    }
+
     /// Cleans up Agent focus tracking when a client disconnects.
     pub(crate) fn agent_input_client_disconnected(&mut self, client_id: ClientId) {
         self.agent_input.client_keyboard_focus.remove(&client_id);
         self.agent_input.client_pointer_focus.remove(&client_id);
         self.agent_input.client_selection_holder.remove(&client_id);
+        let live_pkeys: std::collections::HashSet<ProcessKey> = self
+            .clients
+            .keys()
+            .copied()
+            .filter(|&cid| cid != client_id)
+            .map(|cid| self.process_key_for_client(cid))
+            .collect();
+        self.agent_input.human_holds.retain(|pk, _| live_pkeys.contains(pk));
+        self.agent_input.human_presses.retain(|_, pk| live_pkeys.contains(pk));
     }
 
     /// Releases window ownership and cancels waits when a window closes.
@@ -1178,6 +1423,8 @@ impl State {
         }
         self.agent_input.window_owner.clear();
         self.agent_input.agent_serials.clear();
+        // The person's Stop outlives Lever's connection: only their next
+        // message, through the shell's `resume_agent`, gives the hands back.
     }
 
     fn release_window_ownership(&mut self, surface: SurfaceId) {
@@ -1275,6 +1522,7 @@ impl State {
         thread: &str,
         id_val: Option<&Value>,
         points: &[(i32, i32)],
+        check_human_hold: bool,
     ) -> Result<AuthorizedWindow, (&'static str, String)> {
         let id_str = match id_val {
             Some(Value::String(s)) if !s.is_empty() => s.as_str(),
@@ -1285,6 +1533,9 @@ impl State {
         };
         if self.locked() {
             return Err(("locked", "the desktop is locked".into()));
+        }
+        if self.agent_input.global_stop {
+            return Err(("stopped", "the person stopped the Agent's hands".into()));
         }
         let Some(window_idx) = self
             .windows
@@ -1310,6 +1561,13 @@ impl State {
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is not shared for use with this thread".into()));
         }
+        let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client) else {
+            return Err(("not_found", "window client is gone".into()));
+        };
+        let pkey = self.process_key_for_client(client_id);
+        if check_human_hold && self.is_process_held_by_human(pkey) {
+            return Err(("stepped_in", "the person stepped in to this window".into()));
+        }
         if let Some(owner) = self.agent_input.window_owner.get(&surface).cloned()
             && owner != thread
         {
@@ -1326,9 +1584,6 @@ impl State {
         for &pt in points {
             self.validate_authorized_point(surface, rect, &auth, pt)?;
         }
-        let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client) else {
-            return Err(("not_found", "window client is gone".into()));
-        };
         Ok(AuthorizedWindow {
             surface,
             client_id,
@@ -1776,9 +2031,10 @@ impl State {
         surface: SurfaceId,
         want_capture: bool,
         wait_ms: u64,
+        abort_on_step_in: bool,
     ) -> Option<String> {
         if wait_ms == 0 {
-            return Some(self.build_input_done_reply(conn_id, thread, surface, false, want_capture));
+            return Some(self.build_input_done_reply(conn_id, thread, surface, false, want_capture, abort_on_step_in));
         }
         self.agent_input.next_wait += 1;
         let wait_id = self.agent_input.next_wait;
@@ -1793,6 +2049,7 @@ impl State {
                 thread: thread.to_string(),
                 surface,
                 want_capture,
+                abort_on_step_in,
                 timer,
             },
         );
@@ -1806,9 +2063,19 @@ impl State {
         surface: SurfaceId,
         drawn: bool,
         want_capture: bool,
+        check_human_hold: bool,
     ) -> String {
         if self.locked() {
             return error_reply_with_code("locked", "the desktop is locked");
+        }
+        if self.agent_input.global_stop {
+            return error_reply_with_code("stopped", "the person stopped the Agent's hands");
+        }
+        if check_human_hold
+            && let Some(pkey) = self.app_surface_process_key(surface)
+            && self.is_process_held_by_human(pkey)
+        {
+            return error_reply_with_code("stepped_in", "the person stepped in to this window");
         }
         if !self.is_window_visibly_on_screen(surface) {
             return error_reply_with_code("not_visible", "window is not visible on the current workspace");
@@ -1853,6 +2120,7 @@ impl State {
                     pending.surface,
                     true,
                     pending.want_capture,
+                    pending.abort_on_step_in,
                 );
                 self.finish_agent_async_reply(pending.conn_id, &reply);
             }
@@ -1870,6 +2138,7 @@ impl State {
             pending.surface,
             false,
             pending.want_capture,
+            pending.abort_on_step_in,
         );
         self.finish_agent_async_reply(pending.conn_id, &reply);
     }
@@ -2063,6 +2332,9 @@ impl State {
         if self.locked() {
             return Err(("locked", "the desktop is locked"));
         }
+        if self.agent_input.global_stop {
+            return Err(("stopped", "the person stopped the Agent's hands"));
+        }
         let Some(window) = self
             .windows
             .iter()
@@ -2087,12 +2359,16 @@ impl State {
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is no longer shared for use with this thread"));
         }
-        if self.agent_input.window_owner.get(&paced.surface).map(String::as_str) != Some(paced.thread.as_str()) {
-            return Err(("in_use", "another thread is currently using this window"));
-        }
         let Some(client_id) = self.surfaces.get(&paced.surface).map(|s| s.client) else {
             return Err(("not_found", "window client is gone"));
         };
+        let pkey = self.process_key_for_client(client_id);
+        if self.is_process_held_by_human(pkey) {
+            return Err(("stepped_in", "the person stepped in to this window"));
+        }
+        if self.agent_input.window_owner.get(&paced.surface).map(String::as_str) != Some(paced.thread.as_str()) {
+            return Err(("in_use", "another thread is currently using this window"));
+        }
         Ok((
             AuthorizedWindow {
                 surface: paced.surface,
@@ -2110,6 +2386,7 @@ impl State {
             paced.surface,
             paced.want_capture,
             paced.wait_ms,
+            true,
         ) {
             self.finish_agent_async_reply(paced.conn_id, &reply);
         }
@@ -2433,7 +2710,7 @@ impl State {
             Ok(parsed) => parsed,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)]) {
+        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)], true) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
@@ -2450,7 +2727,7 @@ impl State {
                 self.send_agent_pointer_button(&thread, target.client_id, button, true);
                 self.send_agent_pointer_button(&thread, target.client_id, button, false);
             }
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms);
+            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true);
         }
         let paced = PacedTarget {
             conn_id,
@@ -2477,7 +2754,7 @@ impl State {
                 );
                 return None;
             }
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms);
+            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true);
         }
         let _ = self.send_agent_pointer_move(&thread, &target, start);
         self.schedule_paced_op(
@@ -2517,10 +2794,11 @@ impl State {
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
         // Validate both endpoints before claiming window ownership or delivering any event.
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(fx, fy), (tx, ty)]) {
-            Ok(t) => t,
-            Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
-        };
+        let target =
+            match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(fx, fy), (tx, ty)], true) {
+                Ok(t) => t,
+                Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
+            };
         if self.objects_of(target.client_id, false).is_empty() {
             return Some(error_reply_with_code(
                 "unavailable",
@@ -2600,7 +2878,7 @@ impl State {
             Ok(parsed) => parsed,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)]) {
+        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)], true) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
@@ -2614,14 +2892,14 @@ impl State {
         if !self.should_pace_window(target.surface) {
             let _ = self.send_agent_pointer_move(&thread, &target, (x, y));
             self.send_agent_pointer_scroll(target.client_id, dx, dy);
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms);
+            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true);
         }
         let start = self.glide_start_for(&thread, target.surface, target.rect, (x, y));
         let points = glide_points(start, (x, y), GLIDE_SPEED_PX_PER_SEC, GLIDE_MIN_MS, GLIDE_MAX_MS, 0);
         if points.len() <= 1 {
             let _ = self.send_agent_pointer_move(&thread, &target, (x, y));
             self.send_agent_pointer_scroll(target.client_id, dx, dy);
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms);
+            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true);
         }
         let _ = self.send_agent_pointer_move(&thread, &target, start);
         self.schedule_paced_op(
@@ -2660,7 +2938,7 @@ impl State {
             Ok(parsed) => parsed,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[]) {
+        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[], true) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
@@ -2686,7 +2964,7 @@ impl State {
         for &m in modifiers.iter().rev() {
             self.send_agent_evdev_key(&thread, target.client_id, m, false);
         }
-        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms)
+        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true)
     }
 
     pub(crate) fn agent_input_text(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
@@ -2711,7 +2989,7 @@ impl State {
             Ok(parsed) => parsed,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[]) {
+        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[], true) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
@@ -2767,7 +3045,7 @@ impl State {
             for stroke in strokes {
                 self.send_agent_stroke(&thread, target.client_id, stroke);
             }
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms);
+            return self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, true);
         }
         for &stroke in &strokes[..initial_len] {
             self.send_agent_stroke(&thread, target.client_id, stroke);
@@ -2800,13 +3078,14 @@ impl State {
             Ok(parsed) => parsed,
             Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
         };
-        // Read-only wait does not claim exclusive window_owner (while still
-        // checking authorization, lock, visibility, and another thread's active use).
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[]) {
+        // Read-only wait does not claim exclusive window_owner and does not block
+        // on human step-in (so the Agent can wait and look again), while still
+        // checking authorization, lock, global stop, visibility, and another thread's use.
+        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[], false) {
             Ok(t) => t,
             Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
         };
-        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms)
+        self.finish_or_wait_input(conn_id, &thread, target.surface, want_capture, wait_ms, false)
     }
 
     /// Parses a key or chord specification like `"Return"`, `"Ctrl+c"`,

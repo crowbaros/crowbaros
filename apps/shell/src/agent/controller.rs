@@ -242,6 +242,11 @@ pub enum AgentIntent {
     SelectProvider(String),
     Dismiss,
     StopTurn,
+    /// Person clicked the stop control on the Agent mark (bar or fullscreen overlay).
+    StopAllFromMark,
+    /// Fulcrum reported the global stop key binding (`Super+Escape`), which already
+    /// halted Fulcrum's Agent input; Lever still needs `stop-all`.
+    StopAllFromCompositor,
     AnswerRequest {
         request: String,
         answer: String,
@@ -265,10 +270,11 @@ pub enum AgentIntent {
     /// Fulcrum reported the current set of live thread Allowances.
     #[cfg(any(test, feature = "gallery"))]
     SharesChanged(Vec<ShareAllowance>),
-    /// Fulcrum reported both live thread Allowances and active window uses atomically.
+    /// Fulcrum reported live thread Allowances, active window uses, and global stop state atomically.
     SharesState {
         allowances: Vec<ShareAllowance>,
         active_uses: Vec<ActiveWindowUse>,
+        stopped: bool,
     },
     /// Live `share_take` highlight turned on or off for the bar mark.
     ShareTakeHighlight(bool),
@@ -285,6 +291,11 @@ pub enum AgentIntent {
         request: Option<String>,
         kind: Option<String>,
         target: Option<String>,
+        message: String,
+    },
+    /// A send the share worker held back from Lever, because the person
+    /// stopped the Agent's hands or Fulcrum would not give them back.
+    SendNotSent {
         message: String,
     },
 }
@@ -317,6 +328,17 @@ pub enum AgentEffect {
         grants: Vec<ShareGrant>,
         command: AgentCommand,
     },
+    /// Clears Fulcrum's global stop hold FIRST (plus any staged `grants`) and then
+    /// dispatches `command` to Lever on the serialized share worker so the person's
+    /// next message carries on without re-sharing.
+    ResumeAndSend {
+        grants: Vec<ShareGrant>,
+        command: AgentCommand,
+    },
+    /// Stops all Agent input in Fulcrum and
+    /// interrupts every active turn in Lever (`stop-all`) on the serialized share
+    /// worker without revoking active shares or allowances.
+    StopAgentHands,
     /// Optionally grants a Share in Fulcrum FIRST and then answers Lever's paused Share card.
     AnswerShareWithGrant {
         grant: Option<ShareGrant>,
@@ -499,6 +521,16 @@ struct PendingNewThreadShares {
     grants: Vec<(String, Option<String>, bool)>,
 }
 
+/// One existing thread's attach-on-next-send flags, kept while its send waits
+/// for Lever.
+#[derive(Debug)]
+struct UnsentAttach {
+    thread: String,
+    clipboard: bool,
+    visual: Option<VisualShareTarget>,
+    use_target: Option<VisualShareTarget>,
+}
+
 /// Deep in-process MVU controller owning all Agent domain and drawer UI state.
 #[derive(Debug)]
 pub struct AgentController {
@@ -573,12 +605,20 @@ pub struct AgentController {
     use_attach_on_next_send: HashMap<String, VisualShareTarget>,
     /// Monotonic counter for new-thread `pending:<hex>` share keys.
     pending_share_seq: u64,
+    /// The person stopped the Agent's hands and Fulcrum has not yet reported
+    /// `stopped: true`, so an earlier `stopped: false` still in flight must
+    /// not clear the stop.
+    stop_unconfirmed: bool,
     /// New-thread pending shares waiting for Lever's `Sent { thread }`.
     pending_new_thread_shares: Option<PendingNewThreadShares>,
     /// Existing-thread one-shot grants (paired with their single-use token)
     /// awaiting Lever's `Sent` reply so a rejected send revokes only those
     /// exact unused tokens in Fulcrum.
     pending_once_sends: Vec<(AllowanceKey, Option<String>)>,
+    /// An existing thread's attach-on-next-send flags as they stood when the
+    /// send awaiting Lever's `Sent` began, so a send that never reached Lever
+    /// can attach its Allowances again.
+    unsent_attach: Option<UnsentAttach>,
     /// Active and provisional Allowance holders per `(thread, kind, target)`.
     allowance_holders: HashMap<AllowanceKey, HashSet<AllowanceHolder>>,
     /// Keys where a failed Share card deferred revoking its Allowance because
@@ -646,8 +686,10 @@ impl AgentController {
             visual_attach_on_next_send: HashMap::new(),
             use_attach_on_next_send: HashMap::new(),
             pending_share_seq: 0,
+            stop_unconfirmed: false,
             pending_new_thread_shares: None,
             pending_once_sends: Vec::new(),
+            unsent_attach: None,
             allowance_holders: HashMap::new(),
             orphaned_allowances: HashSet::new(),
             pending_share_answers: HashMap::new(),
@@ -1126,6 +1168,7 @@ impl AgentController {
 
         if is_disconnected {
             self.submitted = None;
+            self.unsent_attach = None;
             self.pending_clipboard_allowance.clear();
             self.pending_visual_allowance.clear();
             self.pending_use_allowance.clear();
@@ -1166,33 +1209,13 @@ impl AgentController {
                     self.release_failed_share_card(&key, req_id, is_allowance, should_cleanup, &mut effects);
                 }
             } else {
-                if let Some(pending) = self.pending_new_thread_shares.take() {
-                    effects.push(AgentEffect::RevokeShare {
-                        thread: pending.pending_key,
-                        kind: None,
-                        target: None,
-                        token: None,
-                    });
-                }
-                for (key, token) in std::mem::take(&mut self.pending_once_sends) {
-                    if token.is_some()
-                        || (!self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
-                            && !self.is_composer_allowance_pending(&key)
-                            && !self.has_allowance_holder(&key))
-                    {
-                        effects.push(AgentEffect::RevokeShare {
-                            thread: key.thread,
-                            kind: Some(key.kind),
-                            target: key.target,
-                            token,
-                        });
-                    }
-                }
+                self.revoke_unsent_shares(&mut effects);
             }
         }
 
         if is_sent {
             self.pending_once_sends.clear();
+            self.unsent_attach = None;
             if let Some(pending) = self.pending_new_thread_shares.take()
                 && let Some(thread) = self.state.thread.clone()
             {
@@ -1459,6 +1482,12 @@ impl AgentController {
             AgentIntent::StopTurn => {
                 self.stop_turn(&mut effects);
             }
+            // Fulcrum already stopped for its key, but a resume still queued
+            // on the share worker could clear that stop, so both paths tell
+            // Fulcrum again, in order behind it.
+            AgentIntent::StopAllFromMark | AgentIntent::StopAllFromCompositor => {
+                self.stop_all_hands(&mut effects);
+            }
             AgentIntent::AnswerRequest { request, answer } => {
                 self.answer_request(request, answer, &mut effects);
             }
@@ -1474,13 +1503,15 @@ impl AgentController {
             #[cfg(any(test, feature = "gallery"))]
             AgentIntent::SharesChanged(allowances) => {
                 let active_uses = self.state.active_uses.clone();
-                self.apply_shares_state(allowances, active_uses, &mut effects);
+                let stopped = self.state.hands_stopped;
+                self.apply_shares_state(allowances, active_uses, stopped, &mut effects);
             }
             AgentIntent::SharesState {
                 allowances,
                 active_uses,
+                stopped,
             } => {
-                self.apply_shares_state(allowances, active_uses, &mut effects);
+                self.apply_shares_state(allowances, active_uses, stopped, &mut effects);
             }
             AgentIntent::ShareTakeHighlight(highlight) => {
                 if self.state.set_take_highlight(highlight) {
@@ -1618,6 +1649,22 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::SendNotSent { message } => {
+                // Held back by a Stop, or Fulcrum kept the hands: either way
+                // they stay stopped, so the next message resumes them first.
+                self.state.hands_stopped = true;
+                self.submitted = None;
+                // The message stays in the composer with the shares picked
+                // for it, so sending it again carries them; the grants made
+                // for this attempt go.
+                self.restore_unsent_picks();
+                self.revoke_unsent_shares(&mut effects);
+                self.state.share_grant_failed(None, message);
+                if self.drawer_up {
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
             AgentIntent::ModelPickerSignIn => {
                 self.set_composer_text("", &mut effects);
                 if !self.apply_action(ThreadAction::SignIn, &mut effects) {
@@ -1674,6 +1721,7 @@ impl AgentController {
         &mut self,
         allowances: Vec<ShareAllowance>,
         active_uses: Vec<ActiveWindowUse>,
+        stopped: bool,
         effects: &mut Vec<AgentEffect>,
     ) {
         // Only clear pending allowances that Fulcrum has actually confirmed
@@ -1771,7 +1819,11 @@ impl AgentController {
             !holders.is_empty()
         });
         let prev_mark = self.state.mark;
-        let changed = self.state.set_shares_state(allowances, active_uses) || confirmed_pending;
+        if stopped {
+            self.stop_unconfirmed = false;
+        }
+        let stopped = stopped || self.stop_unconfirmed;
+        let changed = self.state.set_shares_state(allowances, active_uses, stopped) || confirmed_pending;
         let mark_changed = self.state.mark != prev_mark;
         if mark_changed {
             effects.push(AgentEffect::LogMarkChange {
@@ -3159,6 +3211,7 @@ impl AgentController {
         let mut shares = Vec::new();
         let mut grants_before_send: Vec<ShareGrant> = Vec::new();
         let mut route_via_share_worker = false;
+        self.unsent_attach = None;
         match thread.as_deref() {
             None => {
                 let clip_mode = self.new_thread_clipboard;
@@ -3259,6 +3312,12 @@ impl AgentController {
                 }
             }
             Some(tid) => {
+                self.unsent_attach = Some(UnsentAttach {
+                    thread: tid.to_string(),
+                    clipboard: self.clipboard_attach_on_next_send.contains(tid),
+                    visual: self.visual_attach_on_next_send.get(tid).cloned(),
+                    use_target: self.use_attach_on_next_send.get(tid).cloned(),
+                });
                 if self.pending_once_clipboard.remove(tid) {
                     self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
                     let token = Some(format!(
@@ -3392,7 +3451,17 @@ impl AgentController {
             effort,
             shares,
         };
-        if route_via_share_worker {
+        if self.state.hands_stopped {
+            // Leave `hands_stopped` set until Fulcrum confirms `stopped: false`
+            // via `shares_changed`, so a transient `resume_agent` failure is
+            // retried automatically on the next message. The resume is queued
+            // behind the stop, so Fulcrum's next `stopped: false` is its answer.
+            self.stop_unconfirmed = false;
+            effects.push(AgentEffect::ResumeAndSend {
+                grants: grants_before_send,
+                command: cmd,
+            });
+        } else if route_via_share_worker {
             effects.push(AgentEffect::SendWithShare {
                 grants: grants_before_send,
                 command: cmd,
@@ -3586,6 +3655,104 @@ impl AgentController {
                 turn: self.state.current_turn(),
             }));
         }
+    }
+
+    /// Revokes the grants staged for a send Lever never took: a new thread's
+    /// pending shares and the one-shot grants of an existing thread's send.
+    fn revoke_unsent_shares(&mut self, effects: &mut Vec<AgentEffect>) {
+        self.unsent_attach = None;
+        if let Some(pending) = self.pending_new_thread_shares.take() {
+            effects.push(AgentEffect::RevokeShare {
+                thread: pending.pending_key,
+                kind: None,
+                target: None,
+                token: None,
+            });
+        }
+        for (key, token) in std::mem::take(&mut self.pending_once_sends) {
+            if token.is_some()
+                || (!self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
+                    && !self.is_composer_allowance_pending(&key)
+                    && !self.has_allowance_holder(&key))
+            {
+                effects.push(AgentEffect::RevokeShare {
+                    thread: key.thread,
+                    kind: Some(key.kind),
+                    target: key.target,
+                    token,
+                });
+            }
+        }
+    }
+
+    /// Picks the composer again for a send that never reached Lever: a new
+    /// thread's share modes and an existing thread's one-shot picks.
+    fn restore_unsent_picks(&mut self) {
+        fn target_of(kind: &str, target: Option<&String>) -> Option<VisualShareTarget> {
+            let target = target?.clone();
+            match kind {
+                "window" | "use_window" => Some(VisualShareTarget::Window(target)),
+                "display" | "use_display" => Some(VisualShareTarget::Display(target)),
+                _ => None,
+            }
+        }
+        if let Some(pending) = &self.pending_new_thread_shares {
+            for (kind, target, is_allowance) in &pending.grants {
+                if kind == "clipboard" {
+                    self.new_thread_clipboard = if *is_allowance {
+                        ClipboardShareMode::Allowance
+                    } else {
+                        ClipboardShareMode::Once
+                    };
+                    continue;
+                }
+                let Some(target) = target_of(kind, target.as_ref()) else {
+                    continue;
+                };
+                let mode = if *is_allowance {
+                    VisualShareMode::Allowance(target)
+                } else {
+                    VisualShareMode::Once(target)
+                };
+                if kind.starts_with("use_") {
+                    self.new_thread_use = mode;
+                } else {
+                    self.new_thread_visual = mode;
+                }
+            }
+        }
+        for (key, _) in &self.pending_once_sends {
+            if key.kind == "clipboard" {
+                self.pending_once_clipboard.insert(key.thread.clone());
+            } else if let Some(target) = target_of(&key.kind, key.target.as_ref()) {
+                if key.kind.starts_with("use_") {
+                    self.pending_once_use.insert(key.thread.clone(), target);
+                } else {
+                    self.pending_once_visual.insert(key.thread.clone(), target);
+                }
+            }
+        }
+        if let Some(attach) = self.unsent_attach.take() {
+            if attach.clipboard {
+                self.clipboard_attach_on_next_send.insert(attach.thread.clone());
+            }
+            if let Some(target) = attach.visual {
+                self.visual_attach_on_next_send.insert(attach.thread.clone(), target);
+            }
+            if let Some(target) = attach.use_target {
+                self.use_attach_on_next_send.insert(attach.thread, target);
+            }
+        }
+    }
+
+    fn stop_all_hands(&mut self, effects: &mut Vec<AgentEffect>) {
+        self.state.hands_stopped = true;
+        self.stop_unconfirmed = true;
+        effects.push(AgentEffect::StopAgentHands);
+        effects.push(AgentEffect::SyncAgentView);
+        effects.push(AgentEffect::SyncMarkOverlay);
+        effects.push(AgentEffect::NotifyMarkOverlay);
+        effects.push(AgentEffect::RefreshWindows);
     }
 }
 

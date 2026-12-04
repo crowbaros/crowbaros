@@ -93,6 +93,8 @@ pub struct SharesSnapshot {
     pub allowances: Vec<ShareAllowance>,
     #[serde(default)]
     pub active_uses: Vec<ActiveWindowUse>,
+    #[serde(default)]
+    pub stopped: bool,
 }
 
 fn parse_shares_message(message: &serde_json::Value) -> Result<SharesSnapshot, serde_json::Error> {
@@ -113,9 +115,14 @@ fn parse_shares_message(message: &serde_json::Value) -> Result<SharesSnapshot, s
         Some(val) if !val.is_null() => serde_json::from_value(val.clone())?,
         _ => Vec::new(),
     };
+    let stopped = message
+        .get("stopped")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     Ok(SharesSnapshot {
         allowances: shares,
         active_uses,
+        stopped,
     })
 }
 
@@ -245,6 +252,12 @@ pub trait Adapter: Send + Sync {
     fn list_shares(&self) -> Result<SharesSnapshot> {
         Ok(SharesSnapshot::default())
     }
+    fn stop_agent(&self) -> Result<()> {
+        Ok(())
+    }
+    fn resume_agent(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// One event the compositor sent, passed on to the interface.
@@ -285,6 +298,7 @@ pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
             Ok(summon) => Some(Event::Summon(summon)),
             Err(e) => unread("summon", &e),
         },
+        "stop_agent" => Some(Event::StopAgent),
         "snapshot" => match snapshot_from(message.clone()) {
             Ok(snapshot) => Some(Event::Snapshot(snapshot)),
             Err(e) => unread("snapshot", &e),
@@ -842,6 +856,14 @@ impl Adapter for Compositor {
         Ok(parse_shares_message(&reply)?)
     }
 
+    fn stop_agent(&self) -> Result<()> {
+        self.request(serde_json::json!({ "op": "stop_agent" })).map(drop)
+    }
+
+    fn resume_agent(&self) -> Result<()> {
+        self.request(serde_json::json!({ "op": "resume_agent" })).map(drop)
+    }
+
     fn pump(&self) {
         let Ok(mut guard) = self.channel.lock() else {
             return;
@@ -1069,6 +1091,16 @@ impl CompositorClient {
 
     pub fn list_shares(&self) -> Result<SharesSnapshot> {
         self.adapter()?.list_shares()
+    }
+
+    /// Holds all Agent input across every window in Fulcrum while preserving active shares.
+    pub fn stop_agent(&self) -> Result<()> {
+        self.adapter()?.stop_agent()
+    }
+
+    /// Clears Fulcrum's global stop hold when the person sends their next message.
+    pub fn resume_agent(&self) -> Result<()> {
+        self.adapter()?.resume_agent()
     }
 
     /// The compositor's control channel is gone for good.
@@ -1862,7 +1894,8 @@ mod tests {
             ],
             "active_uses": [
                 { "thread": "t-1", "window": "0x2" }
-            ]
+            ],
+            "stopped": true
         });
         match shell_event(&msg) {
             Some(Event::SharesChanged(shares)) => {
@@ -1878,8 +1911,13 @@ mod tests {
                         window: "0x2".into(),
                     }]
                 );
+                assert!(shares.stopped);
             }
             other => panic!("expected Event::SharesChanged, got {other:?}"),
         }
+        assert!(matches!(
+            shell_event(&serde_json::json!({"event": "stop_agent"})),
+            Some(Event::StopAgent)
+        ));
     }
 }

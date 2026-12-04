@@ -945,8 +945,10 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         "Ctrl+A must not implicitly press Shift (42): {pressed:?}"
     );
 
-    // 4. Person moves pointer into TargetTerm and clicks (restoring person's clipboard offer),
-    //    then Agent sends Ctrl+v -> Agent MUST re-offer Agent's clipboard (None) before key!
+    // 4. Person moves pointer into TargetTerm and clicks (restoring person's clipboard offer
+    //    and briefly holding Agent input), then after the quiet period Agent sends Ctrl+v ->
+    //    Agent MUST re-offer Agent's clipboard (None) before key!
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(80)));
     let target_chunk = snap.split(&format!(r#""id":"{win_id}""#)).nth(1).unwrap();
     let rect_chunk = target_chunk.split(r#""rect":{"x":"#).nth(1).unwrap();
     let rx: i32 = rect_chunk.split(',').next().unwrap().parse().unwrap();
@@ -973,6 +975,15 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         "expected person's clipboard offer on human click, got {:?}",
         sel_human.args
     );
+
+    let held_paste = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-owner","id":"{win_id}","key":"Ctrl+v"}}"#
+    ));
+    assert!(
+        held_paste.contains(r#""code":"stepped_in""#),
+        "immediate Agent Ctrl+v right after human click must be held: {held_paste}"
+    );
+    std::thread::sleep(Duration::from_millis(100));
 
     let paste = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-owner","id":"{win_id}","key":"Ctrl+v"}}"#
@@ -2488,4 +2499,1020 @@ fn paced_drag_restores_grabbed_focus_and_fullscreen_use_keeps_focus_frame() {
         Some(crowbar_compositor::FRAME_FOCUSED),
         "fullscreen window in use must still draw the standing double-rail use outline inside the focus frame"
     );
+}
+
+#[test]
+fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_not() {
+    assert_eq!(crowbar_compositor::HUMAN_HOLD_DURATION, Duration::from_secs(2));
+
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(250)));
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    app.listen_to_pointer().unwrap();
+    let _main_win = app.open_toplevel("MainTerm", "foot", (360, 240), 0xff20_4080).unwrap();
+    let _sibling_win = app
+        .open_toplevel("SiblingTerm", "foot", (360, 240), 0xff30_5090)
+        .unwrap();
+
+    let mut other_app = compositor.app();
+    other_app.listen_to_keyboard().unwrap();
+    other_app.listen_to_pointer().unwrap();
+    let _other_win = other_app
+        .open_toplevel("OtherApp", "editor", (300, 200), 0xff40_6020)
+        .unwrap();
+
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    app.roundtrip().unwrap();
+    other_app.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let find_id = |title: &str| {
+        snap.split(r#""id":""#)
+            .skip(1)
+            .find_map(|part| {
+                let id = part.split('"').next()?;
+                part.contains(title).then(|| id.to_string())
+            })
+            .unwrap_or_else(|| panic!("missing window {title} in {snap}"))
+    };
+    let main_id = find_id("MainTerm");
+    let sibling_id = find_id("SiblingTerm");
+    let other_id = find_id("OtherApp");
+
+    // Grant use allowances on MainTerm (t-1) and OtherApp (t-2).
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{main_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-2","kind":"use_window","scope":"allowance","target":"{other_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // 1. Focusing MainTerm merely to watch (and hovering the pointer over it without clicking)
+    //    must NOT hold the Agent.
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"focus_window","id":"{main_id}"}}"#),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let (mx, my, _, _) = parse_window_rect(&snap, &main_id);
+    compositor.pointer(mx + 40, my + 40);
+    app.roundtrip().unwrap();
+    app.take_keys().unwrap();
+
+    let focus_ok = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"a"}}"#
+    ));
+    assert!(
+        focus_ok.contains(r#""reply":"input_done""#),
+        "focusing without keys/buttons must not hold Agent: {focus_ok}"
+    );
+
+    // Tapping Super alone on a focused window must NOT trigger a window hold.
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 125, true, 10);
+        state.handle_key_from(InputSource::Human, 125, false, 11);
+    });
+    let super_ok = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"b"}}"#
+    ));
+    assert!(
+        super_ok.contains(r#""reply":"input_done""#),
+        "tapping Super alone must not hold Agent: {super_ok}"
+    );
+
+    // An orphan key-up or button-up on a newly focused window (e.g. releasing Escape
+    // after dismissing the Agent drawer or launcher) must NOT start a window hold.
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 1, false, 12);
+        state.pointer_button_from(InputSource::Human, 272, false, 13);
+    });
+    let release_ok = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"c"}}"#
+    ));
+    assert!(
+        release_ok.contains(r#""reply":"input_done""#),
+        "orphan key/button release without press must not hold Agent: {release_ok}"
+    );
+
+    // 2. Pressing a key as the person in MainTerm while paced typing is in flight
+    //    stops it immediately with `stepped_in`, refuses subsequent ops (never queuing),
+    //    leaves unrelated OtherApp unaffected, and lets captures through so the Agent can look again.
+    app.take_keys().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_text","thread":"t-1","id":"{main_id}","text":"abcdefghijklmnopqrstuvwxyz"}}"#
+    ));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_any_key = false;
+    while !saw_any_key && Instant::now() < deadline {
+        app.roundtrip().unwrap();
+        saw_any_key = app
+            .take_keys()
+            .unwrap()
+            .iter()
+            .any(|k| matches!(k, KeyEvent::Key { pressed: true, .. }));
+        if !saw_any_key {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(saw_any_key, "expected paced typing to start delivering keys");
+
+    // Person presses 'x' (evdev 45) in MainTerm.
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 45, true, 20);
+        state.handle_key_from(InputSource::Human, 45, false, 21);
+    });
+    let aborted = agent.message();
+    assert!(
+        aborted.contains(r#""reply":"error""#) && aborted.contains(r#""code":"stepped_in""#),
+        "in-flight paced typing must abort immediately with stepped_in: {aborted}"
+    );
+
+    // Held input is refused immediately (never queued).
+    let held = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"c"}}"#
+    ));
+    assert!(
+        held.contains(r#""reply":"error""#) && held.contains(r#""code":"stepped_in""#),
+        "Agent input during quiet period must be refused with stepped_in: {held}"
+    );
+
+    // Waiting for the window to draw is looking, not input, so it is not held.
+    let waited = agent.ask(&format!(
+        r#"{{"op":"input_wait","thread":"t-1","id":"{main_id}","wait_ms":0}}"#
+    ));
+    assert!(
+        waited.contains(r#""reply":"input_done""#),
+        "input_wait must remain allowed during human hold: {waited}"
+    );
+
+    // Read-only capture still works during hold so the Agent can look again.
+    let cap = agent.ask(&format!(r#"{{"op":"capture_window","thread":"t-1","id":"{main_id}"}}"#));
+    assert!(
+        cap.contains(r#""reply":"capture""#),
+        "capture_window must remain allowed during human hold: {cap}"
+    );
+
+    // Unrelated app process (OtherApp) is NOT held.
+    let other_ok = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-2","id":"{other_id}","key":"d"}}"#
+    ));
+    assert!(
+        other_ok.contains(r#""reply":"input_done""#),
+        "human hold in MainTerm must not affect unrelated OtherApp: {other_ok}"
+    );
+
+    // Once the quiet period elapses, Agent input in MainTerm resumes cleanly.
+    std::thread::sleep(Duration::from_millis(300));
+    let resumed = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"e"}}"#
+    ));
+    assert!(
+        resumed.contains(r#""reply":"input_done""#),
+        "Agent input must resume after quiet period elapses: {resumed}"
+    );
+
+    // 3. Clicking a button as the person in SiblingTerm (another window of the same app process)
+    //    also holds Agent input in MainTerm.
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"focus_window","id":"{sibling_id}"}}"#),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let snap2 = agent.ask(r#"{"op":"snapshot"}"#);
+    let (sx, sy, _, _) = parse_window_rect(&snap2, &sibling_id);
+    compositor.pointer(sx + 50, sy + 50);
+    compositor.with(|state| {
+        state.pointer_button_from(InputSource::Human, 0x110, true, 30);
+        state.pointer_button_from(InputSource::Human, 0x110, false, 31);
+    });
+    let held_by_sibling = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"f"}}"#
+    ));
+    assert!(
+        held_by_sibling.contains(r#""reply":"error""#) && held_by_sibling.contains(r#""code":"stepped_in""#),
+        "human click in sibling window of same process must hold Agent input: {held_by_sibling}"
+    );
+
+    std::thread::sleep(Duration::from_millis(300));
+    let resumed_again = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"g"}}"#
+    ));
+    assert!(
+        resumed_again.contains(r#""reply":"input_done""#),
+        "Agent input must resume after sibling quiet period elapses: {resumed_again}"
+    );
+}
+
+#[test]
+fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_resume() {
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut app_a = compositor.app();
+    app_a.listen_to_keyboard().unwrap();
+    app_a.listen_to_pointer().unwrap();
+    let _win_a = app_a.open_toplevel("WindowA", "foot", (360, 240), 0xff22_4466).unwrap();
+
+    let mut app_b = compositor.app();
+    app_b.listen_to_keyboard().unwrap();
+    app_b.listen_to_pointer().unwrap();
+    let _win_b = app_b
+        .open_toplevel("WindowB", "editor", (360, 240), 0xff44_6622)
+        .unwrap();
+
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    app_a.roundtrip().unwrap();
+    app_b.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let find_id = |title: &str| {
+        snap.split(r#""id":""#)
+            .skip(1)
+            .find_map(|part| {
+                let id = part.split('"').next()?;
+                part.contains(title).then(|| id.to_string())
+            })
+            .unwrap_or_else(|| panic!("missing window {title} in {snap}"))
+    };
+    let win_a_id = find_id("WindowA");
+    let win_b_id = find_id("WindowB");
+
+    // Grant use allowances on WindowA (t-1) and WindowB (t-2).
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{win_a_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-2","kind":"use_window","scope":"allowance","target":"{win_b_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // 1. Start paced typing on WindowA, then press Super+Escape (KEY_LEFTMETA=125, KEY_ESC=1).
+    app_a.take_keys().unwrap();
+    agent.send(&format!(
+        r#"{{"op":"input_text","thread":"t-1","id":"{win_a_id}","text":"abcdefghijklmnopqrstuvwxyz"}}"#
+    ));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut started = false;
+    while !started && Instant::now() < deadline {
+        app_a.roundtrip().unwrap();
+        started = app_a
+            .take_keys()
+            .unwrap()
+            .iter()
+            .any(|k| matches!(k, KeyEvent::Key { pressed: true, .. }));
+        if !started {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(started, "expected paced typing on WindowA to begin");
+
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 125, true, 50);
+        state.handle_key_from(InputSource::Human, 1, true, 51);
+        state.handle_key_from(InputSource::Human, 1, false, 52);
+        state.handle_key_from(InputSource::Human, 125, false, 53);
+    });
+
+    let aborted = agent.message();
+    assert!(
+        aborted.contains(r#""reply":"error""#) && aborted.contains(r#""code":"stopped""#),
+        "Super+Escape must abort in-flight paced input with stopped: {aborted}"
+    );
+
+    // Shell control receives `stop_agent` event and `list_shares` keeps both allowances intact.
+    shell_control.send(r#"{"op":"list_shares"}"#);
+    let mut saw_stop_event = false;
+    let mut saw_stopped_shares = false;
+    let listed = loop {
+        let msg = shell_control.message();
+        if msg == r#"{"event":"stop_agent"}"# {
+            saw_stop_event = true;
+        }
+        if msg.contains(r#""event":"shares_changed""#) && msg.contains(r#""stopped":true"#) {
+            saw_stopped_shares = true;
+        }
+        if msg.starts_with(r#"{"reply":"#) {
+            break msg;
+        }
+    };
+    assert!(saw_stop_event, "Super+Escape must emit stop_agent event to shell");
+    assert!(
+        saw_stopped_shares,
+        "Super+Escape must broadcast shares_changed with stopped:true"
+    );
+    assert!(
+        listed.contains(&win_a_id) && listed.contains(&win_b_id) && listed.contains(r#""stopped":true"#),
+        "global stop must preserve active allowances and report stopped:true: {listed}"
+    );
+    assert!(
+        !listed.contains(r#""active_uses""#),
+        "global stop must release active window ownership: {listed}"
+    );
+
+    // Every thread across every window is refused while stopped.
+    let ref_a = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{win_a_id}","key":"a"}}"#
+    ));
+    let ref_b = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-2","id":"{win_b_id}","key":"b"}}"#
+    ));
+    assert!(ref_a.contains(r#""code":"stopped""#), "{ref_a}");
+    assert!(ref_b.contains(r#""code":"stopped""#), "{ref_b}");
+
+    // The Agent socket cannot clear a human global stop.
+    let agent_resume = agent.ask(r#"{"op":"resume_agent"}"#);
+    assert!(
+        agent_resume.contains(r#""reply":"error""#),
+        "Agent socket must never be able to clear global stop: {agent_resume}"
+    );
+
+    // Shell's `resume_agent` clears the stop so the next message carries on without re-sharing.
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let ok_a = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{win_a_id}","key":"a"}}"#
+    ));
+    let ok_b = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-2","id":"{win_b_id}","key":"b"}}"#
+    ));
+    assert!(ok_a.contains(r#""reply":"input_done""#), "{ok_a}");
+    assert!(ok_b.contains(r#""reply":"input_done""#), "{ok_b}");
+
+    // 2. Shell control `stop_agent` (mark stop button) halts all threads and preserves shares too.
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"stop_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let ref_a2 = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{win_a_id}","key":"c"}}"#
+    ));
+    let ref_b2 = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-2","id":"{win_b_id}","key":"d"}}"#
+    ));
+    assert!(ref_a2.contains(r#""code":"stopped""#), "{ref_a2}");
+    assert!(ref_b2.contains(r#""code":"stopped""#), "{ref_b2}");
+
+    let listed2 = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(
+        listed2.contains(&win_a_id) && listed2.contains(&win_b_id) && listed2.contains(r#""stopped":true"#),
+        "shell stop_agent must preserve allowances: {listed2}"
+    );
+
+    // Nothing gives the hands back while the desktop is locked.
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    let locked_resume = ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#);
+    assert!(
+        locked_resume.contains(r#""reply":"error""#),
+        "resume_agent must be refused while locked: {locked_resume}"
+    );
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+    assert!(
+        ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#).contains(r#""stopped":true"#),
+        "a refused resume must leave the stop in place"
+    );
+
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let ok_after = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-2","id":"{win_b_id}","key":"e"}}"#
+    ));
+    assert!(ok_after.contains(r#""reply":"input_done""#), "{ok_after}");
+
+    // 3. A stop outlives Lever's connection: a new Agent connection is still
+    //    refused until the shell resumes for the person's next message.
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"stop_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    drop(agent);
+    let mut agent = agent_connect(&compositor);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let listed = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+        if !listed.contains(&win_b_id) {
+            assert!(
+                listed.contains(r#""stopped":true"#),
+                "the stop must survive Lever's disconnect: {listed}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the old Agent connection's shares never cleared: {listed}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let after_reconnect = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-2","id":"{win_b_id}","key":"f"}}"#
+    ));
+    assert!(
+        after_reconnect.contains(r#""code":"stopped""#),
+        "a reconnected Agent must still be stopped: {after_reconnect}"
+    );
+}
+
+#[test]
+fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_persons() {
+    use fulcrum_wire::protocol::{
+        primary_selection_unstable_v1::{
+            zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1, zwp_primary_selection_source_v1,
+        },
+        wayland::{wl_data_device, wl_data_device_manager, wl_data_source, wl_seat},
+    };
+    use std::io::Write;
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut person_app = compositor.app();
+    person_app.listen_to_keyboard().unwrap();
+    let _person_win = person_app
+        .open_toplevel("PersonApp", "editor", (360, 240), 0xff20_4080)
+        .unwrap();
+    let p_seat = person_app.bind(wl_seat::NAME, 7).unwrap();
+    let p_ddm = person_app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let p_dd = person_app.new_id(wl_data_device::NAME);
+    person_app
+        .request(
+            p_ddm,
+            wl_data_device_manager::Request::GetDataDevice {
+                id: p_dd,
+                seat: ObjectId(p_seat),
+            },
+        )
+        .unwrap();
+    let p_src = person_app.new_id(wl_data_source::NAME);
+    person_app
+        .request(p_ddm, wl_data_device_manager::Request::CreateDataSource { id: p_src })
+        .unwrap();
+    person_app
+        .request(
+            p_src.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .unwrap();
+    person_app
+        .request(
+            p_dd.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(p_src.0)),
+                serial: 1,
+            },
+        )
+        .unwrap();
+    person_app.roundtrip().unwrap();
+
+    // Second app shared for use with thread t-1.
+    let mut shared_app = compositor.app();
+    shared_app.listen_to_keyboard().unwrap();
+    shared_app.listen_to_pointer().unwrap();
+    let _shared_win = shared_app
+        .open_toplevel("SharedTerm", "foot", (400, 260), 0xff30_5070)
+        .unwrap();
+    let s_seat = shared_app.bind(wl_seat::NAME, 7).unwrap();
+    let s_ddm = shared_app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let s_dd = shared_app.new_id(wl_data_device::NAME);
+    shared_app
+        .request(
+            s_ddm,
+            wl_data_device_manager::Request::GetDataDevice {
+                id: s_dd,
+                seat: ObjectId(s_seat),
+            },
+        )
+        .unwrap();
+    let s_pm = shared_app
+        .bind(zwp_primary_selection_device_manager_v1::NAME, 1)
+        .unwrap();
+    let s_pd = shared_app.new_id(zwp_primary_selection_device_v1::NAME);
+    shared_app
+        .request(
+            s_pm,
+            zwp_primary_selection_device_manager_v1::Request::GetDevice {
+                id: s_pd,
+                seat: ObjectId(s_seat),
+            },
+        )
+        .unwrap();
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    shared_app.roundtrip().unwrap();
+
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let shared_id = snap
+        .split(r#""id":""#)
+        .skip(1)
+        .find_map(|part| {
+            let id = part.split('"').next()?;
+            part.contains("SharedTerm").then(|| id.to_string())
+        })
+        .expect("SharedTerm window id");
+
+    // Grant ONLY use_window on SharedTerm to t-1 (NO Clipboard Share granted).
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{shared_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // Agent presses Ctrl+Shift+C in SharedTerm; capture the Agent keyboard serial.
+    let copy_key = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{shared_id}","key":"Ctrl+Shift+c"}}"#
+    ));
+    assert!(copy_key.contains(r#""reply":"input_done""#), "{copy_key}");
+    shared_app.roundtrip().unwrap();
+    let agent_serial = shared_app
+        .events
+        .iter()
+        .rev()
+        .find_map(|ev| match (ev.interface, ev.name, ev.args.as_slice()) {
+            ("wl_keyboard", "key", [fulcrum_wire::Arg::Uint(serial), _, _, _]) => Some(*serial),
+            _ => None,
+        })
+        .expect("Agent keyboard serial on SharedTerm");
+
+    // SharedTerm sets both its clipboard and primary selection using the Agent serial.
+    let a_src = shared_app.new_id(wl_data_source::NAME);
+    shared_app
+        .request(s_ddm, wl_data_device_manager::Request::CreateDataSource { id: a_src })
+        .unwrap();
+    shared_app
+        .request(
+            a_src.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .unwrap();
+    shared_app
+        .request(
+            s_dd.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(a_src.0)),
+                serial: agent_serial,
+            },
+        )
+        .unwrap();
+    let a_psrc = shared_app.new_id(zwp_primary_selection_source_v1::NAME);
+    shared_app
+        .request(
+            s_pm,
+            zwp_primary_selection_device_manager_v1::Request::CreateSource { id: a_psrc },
+        )
+        .unwrap();
+    shared_app
+        .request(
+            a_psrc.0,
+            zwp_primary_selection_source_v1::Request::Offer {
+                mime_type: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .unwrap();
+    shared_app
+        .request(
+            s_pd.0,
+            zwp_primary_selection_device_v1::Request::SetSelection {
+                source: Some(ObjectId(a_psrc.0)),
+                serial: agent_serial,
+            },
+        )
+        .unwrap();
+    shared_app.roundtrip().unwrap();
+
+    // 1. Default read_clipboard (person's clipboard) is STILL refused without Clipboard Share.
+    let person_refused = agent.ask(r#"{"op":"read_clipboard","thread":"t-1"}"#);
+    assert!(
+        person_refused.contains(r#""code":"not_shared""#),
+        "person clipboard must still require Clipboard Share: {person_refused}"
+    );
+
+    // 2. read_clipboard with source="agent" reads t-1's own isolated clipboard without Clipboard Share,
+    //    and the person revoking t-1's clipboard share while that read waits leaves it running.
+    agent.send(r#"{"op":"read_clipboard","thread":"t-1","source":"agent"}"#);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"revoke_share","thread":"t-1","kind":"clipboard"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let read_clip_handle = std::thread::spawn(move || {
+        // Wait for wl_data_source.send on shared_app and serve "AGENT_COPIED_TEXT".
+        shared_app
+            .wait_until(|c| c.events.iter().any(|e| e.object == a_src.0 && e.name == "send"))
+            .unwrap();
+        {
+            let ev = shared_app.take_event(a_src.0, "send").unwrap();
+            if let [_, fulcrum_wire::Arg::Fd(fd)] = ev.args.as_slice() {
+                let mut file = std::fs::File::from(fd.try_clone().unwrap());
+                file.write_all(b"AGENT_COPIED_TEXT").unwrap();
+            }
+        }
+        // Then wait for primary selection send and serve "AGENT_SELECTED_TEXT".
+        shared_app
+            .wait_until(|c| c.events.iter().any(|e| e.object == a_psrc.0 && e.name == "send"))
+            .unwrap();
+        {
+            let pev = shared_app.take_event(a_psrc.0, "send").unwrap();
+            if let [_, fulcrum_wire::Arg::Fd(fd)] = pev.args.as_slice() {
+                let mut file = std::fs::File::from(fd.try_clone().unwrap());
+                file.write_all(b"AGENT_SELECTED_TEXT").unwrap();
+            }
+        }
+        shared_app
+    });
+
+    let agent_clip = loop {
+        let msg = agent.message();
+        if msg.starts_with(r#"{"reply":"#) {
+            break msg;
+        }
+    };
+    assert!(
+        agent_clip.contains("AGENT_COPIED_TEXT"),
+        "source=agent must read t-1's isolated clipboard: {agent_clip}"
+    );
+    let agent_sel = agent.ask(r#"{"op":"read_selection","thread":"t-1","source":"agent"}"#);
+    assert!(
+        agent_sel.contains("AGENT_SELECTED_TEXT"),
+        "source=agent must read t-1's isolated primary selection: {agent_sel}"
+    );
+    let _shared_app = read_clip_handle.join().unwrap();
+
+    // 3. Another thread t-2 sees an empty Agent clipboard (strict per-thread isolation)
+    //    and never sees the person's clipboard.
+    let other_clip = agent.ask(r#"{"op":"read_clipboard","thread":"t-2","source":"agent"}"#);
+    assert!(
+        other_clip.contains(r#""empty":true"#),
+        "t-2 must not see t-1's or person's clipboard: {other_clip}"
+    );
+
+    // 4. Invalid source value is rejected cleanly, and lock still blocks source="agent".
+    let bad_source = agent.ask(r#"{"op":"read_clipboard","thread":"t-1","source":"bogus"}"#);
+    assert!(bad_source.contains(r#""code":"invalid_request""#), "{bad_source}");
+
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    let locked_clip = agent.ask(r#"{"op":"read_clipboard","thread":"t-1","source":"agent"}"#);
+    assert!(
+        locked_clip.contains(r#""code":"locked""#),
+        "locked desktop must refuse source=agent clipboard reads: {locked_clip}"
+    );
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+}
+
+#[test]
+fn a_release_holds_only_where_its_press_went_however_long_it_was_held() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(100)));
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    let _win = app.open_toplevel("Term", "foot", (360, 240), 0xff20_4080).unwrap();
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    app.roundtrip().unwrap();
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let id = first_window_id(&snap);
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        ask_reply(&mut shell_control, &format!(r#"{{"op":"focus_window","id":"{id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+
+    // The person types in the window, then nothing reaches it until the hold
+    // has expired, with no Agent op looking in between.
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 45, true, 10);
+        state.handle_key_from(InputSource::Human, 45, false, 11);
+    });
+    std::thread::sleep(Duration::from_millis(200));
+
+    // Releasing a key pressed elsewhere (Escape that closed the drawer) must
+    // not bring the expired hold back.
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 1, false, 12));
+    let reply = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"a"}}"#));
+    assert!(
+        reply.contains(r#""reply":"input_done""#),
+        "a release after the hold expired must not hold the Agent again: {reply}"
+    );
+
+    // A key held down since it was pressed in the Agent's drawer does not hold
+    // the window that has the keyboard now.
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 28, true, 13));
+    assert_eq!(
+        ask_reply(&mut shell_control, &format!(r#"{{"op":"focus_window","id":"{id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    let held_elsewhere = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"d"}}"#));
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 28, false, 14));
+    assert!(
+        held_elsewhere.contains(r#""reply":"input_done""#),
+        "a key pressed in the drawer must not hold the window focused after it: {held_elsewhere}"
+    );
+
+    // A key the person holds down longer than the quiet period, with no Agent
+    // op looking meanwhile, still holds the Agent for a quiet period after it
+    // is let go.
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 14, true, 20));
+    std::thread::sleep(Duration::from_millis(200));
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 14, false, 21));
+    let after_long_press = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"b"}}"#));
+    assert!(
+        after_long_press.contains(r#""code":"stepped_in""#),
+        "letting go of a long press must start the quiet period again: {after_long_press}"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let quiet = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"c"}}"#));
+    assert!(
+        quiet.contains(r#""reply":"input_done""#),
+        "input resumes once the quiet period after the release has passed: {quiet}"
+    );
+}
+
+#[test]
+fn a_drop_into_a_window_holds_the_agent_there() {
+    use crate::data_device::{accept_drag, pair, release_drag_button};
+    use fulcrum_wire::protocol::wayland::wl_data_device_manager::dnd_action;
+
+    let compositor = Compositor::start();
+    let mut pair = pair(&compositor);
+    pair.paster.listen_to_pointer().unwrap();
+    pair.paster.roundtrip().unwrap();
+
+    // The person drags from the copier's window and drops on the paster's.
+    pair.start_drag(&compositor, dnd_action::COPY, None);
+    let (serial, offer) = pair.drag_to_paster(&compositor);
+    accept_drag(&mut pair.paster, serial, offer);
+    release_drag_button(&compositor);
+    pair.paster.roundtrip().unwrap();
+
+    // The paster's window is then shared for use. The drop still holds it.
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let paster_id = snap
+        .split(r#""id":""#)
+        .skip(1)
+        .find_map(|part| {
+            part.contains("test.paster")
+                .then(|| part.split('"').next().unwrap().to_string())
+        })
+        .unwrap_or_else(|| panic!("missing the paster's window in {snap}"));
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{paster_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let reply = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{paster_id}","key":"a"}}"#
+    ));
+    assert!(
+        reply.contains(r#""reply":"error""#) && reply.contains(r#""code":"stepped_in""#),
+        "a drop into a window must hold the Agent there: {reply}"
+    );
+}
+
+#[test]
+fn two_connections_from_one_process_share_a_hold() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_secs(1)));
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    // Two connections from one app process, and one from another.
+    let mut first = compositor.app();
+    first.listen_to_keyboard().unwrap();
+    let _first_win = first.open_toplevel("ProcA-1", "foot", (300, 200), 0xff20_4080).unwrap();
+    let mut second = compositor.app();
+    second.listen_to_keyboard().unwrap();
+    let _second_win = second
+        .open_toplevel("ProcA-2", "foot", (300, 200), 0xff30_5090)
+        .unwrap();
+    let mut other = compositor.app();
+    other.listen_to_keyboard().unwrap();
+    let _other_win = other.open_toplevel("ProcB", "editor", (300, 200), 0xff40_6020).unwrap();
+    compositor.with(|state| {
+        state.set_peer_pid_of_window("ProcA-1", 424_242);
+        state.set_peer_pid_of_window("ProcA-2", 424_242);
+        state.set_peer_pid_of_window("ProcB", 434_343);
+    });
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let find_id = |title: &str| {
+        snap.split(r#""id":""#)
+            .skip(1)
+            .find_map(|part| {
+                part.contains(title)
+                    .then(|| part.split('"').next().unwrap().to_string())
+            })
+            .unwrap_or_else(|| panic!("missing window {title} in {snap}"))
+    };
+    let (first_id, second_id, other_id) = (find_id("ProcA-1"), find_id("ProcA-2"), find_id("ProcB"));
+    for (thread, id) in [("t-1", &second_id), ("t-2", &other_id)] {
+        human_press_on_agent(&compositor);
+        assert_eq!(
+            ask_reply(
+                &mut shell_control,
+                &format!(
+                    r#"{{"op":"grant_share","thread":"{thread}","kind":"use_window","scope":"allowance","target":"{id}"}}"#
+                ),
+            ),
+            r#"{"reply":"ok"}"#
+        );
+    }
+
+    // The person types in the first connection's window.
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"focus_window","id":"{first_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 45, true, 10);
+        state.handle_key_from(InputSource::Human, 45, false, 11);
+    });
+    let held = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{second_id}","key":"a"}}"#
+    ));
+    assert!(
+        held.contains(r#""code":"stepped_in""#),
+        "a key in one connection's window must hold the same process's other connection: {held}"
+    );
+    let free = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-2","id":"{other_id}","key":"b"}}"#
+    ));
+    assert!(
+        free.contains(r#""reply":"input_done""#),
+        "another process must not be held: {free}"
+    );
+
+    // The connection the person typed in goes away; the process still has
+    // the other one, so its hold stays.
+    drop(first);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while agent.ask(r#"{"op":"snapshot"}"#).contains("ProcA-1") {
+        assert!(Instant::now() < deadline, "the first connection's window never closed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let still_held = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{second_id}","key":"c"}}"#
+    ));
+    assert!(
+        still_held.contains(r#""code":"stepped_in""#),
+        "the hold must outlive one of the process's connections: {still_held}"
+    );
+}
+
+#[test]
+fn moving_a_window_holds_the_agent_only_for_the_press_that_began_it() {
+    use fulcrum_wire::protocol::{wayland::wl_seat, xdg_shell::xdg_toplevel};
+
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(150)));
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    app.listen_to_keyboard().unwrap();
+    let win = app.open_toplevel("Movable", "foot", (300, 200), 0xff20_4080).unwrap();
+    let seat = app.bind(wl_seat::NAME, 7).unwrap();
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    app.roundtrip().unwrap();
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let id = first_window_id(&snap);
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // The person presses on the window, and the app asks to be moved.
+    let (x, y, _, _) = parse_window_rect(&snap, &id);
+    compositor.pointer(x + 20, y + 20);
+    compositor.with(|state| state.pointer_button_from(InputSource::Human, 0x110, true, 1));
+    app.request(
+        win.toplevel,
+        xdg_toplevel::Request::Move {
+            seat: ObjectId(seat),
+            serial: 0,
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+
+    // Moving the window is not working in it: once the press's own quiet
+    // period has passed, the Agent may go on while the move goes on.
+    std::thread::sleep(Duration::from_millis(250));
+    let during_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"a"}}"#));
+    assert!(
+        during_move.contains(r#""reply":"input_done""#),
+        "a move must not hold the Agent for its whole length: {during_move}"
+    );
+
+    // Letting go ends the move and holds nothing, and leaves no stale press behind.
+    compositor.pointer(x + 60, y + 60);
+    compositor.with(|state| state.pointer_button_from(InputSource::Human, 0x110, false, 2));
+    let after_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"b"}}"#));
+    assert!(
+        after_move.contains(r#""reply":"input_done""#),
+        "letting go of a move must not hold the Agent: {after_move}"
+    );
+
+    // Super with the left button moves the window too. The press that begins
+    // that move holds the Agent there, as the app's own move did.
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let (x, y, _, _) = parse_window_rect(&snap, &id);
+    compositor.pointer(x + 20, y + 20);
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 125, true, 3);
+        state.pointer_button_from(InputSource::Human, 0x110, true, 4);
+    });
+    let super_press = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"c"}}"#));
+    assert!(
+        super_press.contains(r#""code":"stepped_in""#),
+        "the press that begins a Super move must hold the Agent: {super_press}"
+    );
+    std::thread::sleep(Duration::from_millis(250));
+    let during_super_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"d"}}"#));
+    assert!(
+        during_super_move.contains(r#""reply":"input_done""#),
+        "a Super move must not hold the Agent for its whole length: {during_super_move}"
+    );
+    compositor.with(|state| {
+        state.pointer_button_from(InputSource::Human, 0x110, false, 5);
+        state.handle_key_from(InputSource::Human, 125, false, 6);
+    });
 }

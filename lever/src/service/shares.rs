@@ -442,8 +442,13 @@ impl Service {
                 .flatten();
             match share.kind.as_str() {
                 "clipboard" => {
-                    let read = match client.read_clipboard(&fulcrum_key, true, once_token, fulcrum::SHARE_READ_TIMEOUT)
-                    {
+                    let read = match client.read_clipboard(
+                        &fulcrum_key,
+                        true,
+                        once_token,
+                        None,
+                        fulcrum::SHARE_READ_TIMEOUT,
+                    ) {
                         Ok(read) => read,
                         Err(FulcrumError::Locked) => {
                             return Err(error_outcome(
@@ -460,6 +465,8 @@ impl Service {
                         Err(FulcrumError::NotFound(msg))
                         | Err(FulcrumError::NotVisible(msg))
                         | Err(FulcrumError::InUse(msg))
+                        | Err(FulcrumError::SteppedIn(msg))
+                        | Err(FulcrumError::Stopped(msg))
                         | Err(FulcrumError::InvalidRequest(msg))
                         | Err(FulcrumError::Unavailable(msg)) => {
                             return Err(error_outcome(
@@ -590,6 +597,8 @@ impl Service {
                             ));
                         }
                         Err(FulcrumError::InUse(msg))
+                        | Err(FulcrumError::SteppedIn(msg))
+                        | Err(FulcrumError::Stopped(msg))
                         | Err(FulcrumError::InvalidRequest(msg))
                         | Err(FulcrumError::Unavailable(msg)) => {
                             return Err(error_outcome(
@@ -657,6 +666,8 @@ impl Service {
                                 ));
                             }
                             Err(FulcrumError::InUse(msg))
+                            | Err(FulcrumError::SteppedIn(msg))
+                            | Err(FulcrumError::Stopped(msg))
                             | Err(FulcrumError::InvalidRequest(msg))
                             | Err(FulcrumError::Unavailable(msg)) => {
                                 return Err(error_outcome(
@@ -810,24 +821,51 @@ impl Service {
         let now = unix_now();
         match tool {
             mcp::TOOL_READ_CLIPBOARD => {
-                let res = match client.read_clipboard(thread_id, false, token, fulcrum::SHARE_READ_TIMEOUT) {
+                let source = target.filter(|s| *s == "agent");
+                let res = match client.read_clipboard(thread_id, false, token, source, fulcrum::SHARE_READ_TIMEOUT) {
                     Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.read_clipboard(alias.as_deref().unwrap(), false, token, fulcrum::SHARE_READ_TIMEOUT)
-                    }
+                    Err(FulcrumError::NotShared) if alias.is_some() && source.is_none() => client.read_clipboard(
+                        alias.as_deref().unwrap(),
+                        false,
+                        token,
+                        None,
+                        fulcrum::SHARE_READ_TIMEOUT,
+                    ),
                     other => other,
                 }?;
-                Ok(format_mcp_clipboard(res.clipboard, now))
+                // Until the shell binds a new thread's pending share, the
+                // Agent's own clipboard lives under the alias its input used.
+                let res = match (&res.clipboard, source, alias.as_deref()) {
+                    (ClipboardPayload::Empty, Some(_), Some(alias)) => {
+                        client.read_clipboard(alias, false, token, source, fulcrum::SHARE_READ_TIMEOUT)?
+                    }
+                    _ => res,
+                };
+                let (text, image, mut audit) = format_mcp_clipboard(res.clipboard, now);
+                if source.is_some() {
+                    audit.target = Some("agent".to_string());
+                }
+                Ok((text, image, audit))
             }
             mcp::TOOL_READ_SELECTION => {
-                let res = match client.read_selection(thread_id, token, fulcrum::SHARE_READ_TIMEOUT) {
+                let source = target.filter(|s| *s == "agent");
+                let res = match client.read_selection(thread_id, token, source, fulcrum::SHARE_READ_TIMEOUT) {
                     Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() => {
-                        client.read_selection(alias.as_deref().unwrap(), token, fulcrum::SHARE_READ_TIMEOUT)
+                    Err(FulcrumError::NotShared) if alias.is_some() && source.is_none() => {
+                        client.read_selection(alias.as_deref().unwrap(), token, None, fulcrum::SHARE_READ_TIMEOUT)
                     }
                     other => other,
                 }?;
-                let (text, audit) = format_mcp_selection(res, now);
+                let res = match (&res, source, alias.as_deref()) {
+                    (SelectionPayload::Empty, Some(_), Some(alias)) => {
+                        client.read_selection(alias, token, source, fulcrum::SHARE_READ_TIMEOUT)?
+                    }
+                    _ => res,
+                };
+                let (text, mut audit) = format_mcp_selection(res, now);
+                if source.is_some() {
+                    audit.target = Some("agent".to_string());
+                }
                 Ok((text, None, audit))
             }
             mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE => {
@@ -936,6 +974,8 @@ impl Service {
             Err(FulcrumError::NotFound(msg))
             | Err(FulcrumError::NotVisible(msg))
             | Err(FulcrumError::InUse(msg))
+            | Err(FulcrumError::SteppedIn(msg))
+            | Err(FulcrumError::Stopped(msg))
             | Err(FulcrumError::InvalidRequest(msg)) => RequestOutcome {
                 reply: Some(mcp_result_json(false, msg, None)),
                 subscribe: None,
@@ -1624,6 +1664,8 @@ impl Service {
                 outcome
             }
             Err(FulcrumError::InUse(msg))
+            | Err(FulcrumError::SteppedIn(msg))
+            | Err(FulcrumError::Stopped(msg))
             | Err(FulcrumError::InvalidRequest(msg))
             | Err(FulcrumError::Unavailable(msg)) => {
                 let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
@@ -2099,6 +2141,12 @@ fn format_input_refusal(err: &FulcrumError, kind: &str, surface_attached: bool) 
         }
         FulcrumError::InUse(_) => {
             "Another thread is currently using that window. Wait until the other thread finishes before acting there.".to_string()
+        }
+        FulcrumError::SteppedIn(_) => {
+            "The person stepped in to this window; Agent input is held while they are working there. Some or all of this input may already have reached the window. Look again before going on.".to_string()
+        }
+        FulcrumError::Stopped(_) => {
+            "The person stopped the Agent's hands across every window. Do not send further input until the person's next message.".to_string()
         }
         FulcrumError::InvalidRequest(msg) => {
             let trimmed = msg.trim_end_matches('.');

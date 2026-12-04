@@ -460,15 +460,22 @@ impl Service {
                         .unwrap_or(1)
                 };
                 let target = match tool {
-                    mcp::TOOL_READ_CLIPBOARD | mcp::TOOL_READ_SELECTION => {
-                        match arguments {
-                            Value::Null => {}
-                            Value::Object(map) if map.is_empty() => {}
-                            Value::Object(_) => return mcp_error(&format!("{tool} takes no arguments.")),
-                            _ => return mcp_error(&format!("{tool} arguments must be a JSON object.")),
+                    mcp::TOOL_READ_CLIPBOARD | mcp::TOOL_READ_SELECTION => match arguments {
+                        Value::Null => None,
+                        Value::Object(map) if map.is_empty() => None,
+                        Value::Object(map) => {
+                            if map.keys().any(|k| k != "source") {
+                                return mcp_error(&format!("{tool} only accepts the optional 'source' argument."));
+                            }
+                            match map.get("source") {
+                                None | Some(Value::Null) => None,
+                                Some(Value::String(s)) if s == "person" => None,
+                                Some(Value::String(s)) if s == "agent" => Some("agent".to_string()),
+                                _ => return mcp_error(&format!("{tool} 'source' must be 'person' or 'agent'.")),
+                            }
                         }
-                        None
-                    }
+                        _ => return mcp_error(&format!("{tool} arguments must be a JSON object.")),
+                    },
                     mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE => {
                         let Some(map) = arguments.as_object() else {
                             return mcp_error(&format!("{tool} arguments must be a JSON object."));

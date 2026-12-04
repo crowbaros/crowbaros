@@ -28,7 +28,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `request`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `list`, `empty`, `first-run`, `commands`,
+Its scenes are `thread`, `request`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `empty`, `first-run`, `commands`,
 `models`, `picker`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, and `long`.
 
 GPUI 0.2.2 uses the existing verified layer-shell backport, a patch with
@@ -294,10 +294,22 @@ historical behavior evidence, not a current Fedora workflow.
   once the last working thread ends with the drawer put away, until the drawer
   is summoned or put away. It is shown in the bar and, whenever a fullscreen
   window covers the bar while the drawer is put away, in a floating overlay
-  surface (`crowbaros-mark`) at the top right. The drawer never comes up on
-  its own, not even for a request.
+  surface (`crowbaros-mark`) at the top right. Whenever the mark is `Using`,
+  `Working`, or `Waiting`, a compact **Stop** control sits beside the mark in
+  both the bar and the fullscreen overlay. Clicking **Stop** (or pressing
+  `Super+Escape`, which Fulcrum forwards as `stop_agent`) immediately stops the
+  Agent's hands across every window in Fulcrum (`stop_agent`) and interrupts
+  every active turn in Lever (`stop-all`) without revoking active Shares or
+  Allowances; sending the person's next message calls `resume_agent` in Fulcrum
+  before dispatching so the thread continues without re-sharing. If that
+  resume fails, or a Stop comes while a message still waits to be sent, the
+  message is not sent, it stays in the message box with the shares picked for
+  it, and the drawer says so.
+  The drawer never comes up on its own, not even for a request.
 - The shell's own `crowbar-shell`-only `control.sock` answers `agent` beside
   `snapshot`: whether the drawer is up and on which display, the mark, the
+  bounds of the mark's Stop control when shown (`mark_stop`, in display logical
+  pixels), the
   thread with its turns, requests, Model, effort, and mode, the starting
   mode, what the message box holds (`draft`), the list open above it
   (`list`: what it is a list of, its rows in order, and the row the keys are

@@ -714,6 +714,7 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
+    StopAll,
     Answer {
         thread: String,
         request: String,
