@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
 //! Desktop-file discovery and ranking. Execution belongs to GIO, never a shell.
 //!
-//! The system's entries are read here. The person's, in a home the shell's
-//! account cannot read, come from Base's launcher service with the icons
-//! entries name, already drawn into pixels (ADR 0040), and take the place of
-//! a system entry of the same ID.
+//! Desktop-entry parsing, discovery, and merging live in `crowbar-actions`
+//! (`crowbar_actions::apps`, ADR 0049) so the shell's launcher and `crowbar
+//! apps list|start` agree on every entry. The system's entries are read here;
+//! the person's, in a home the shell's account cannot read, come from Base's
+//! launcher service with the icons entries name, already drawn into pixels
+//! (ADR 0040), and take the place of a system entry of the same ID.
+use crowbar_actions::apps as actions_apps;
 use serde::Serialize;
-use std::os::unix::fs::PermissionsExt;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    env, fs,
-    path::{Path, PathBuf},
+    collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -27,6 +28,20 @@ pub struct AppEntry {
     pub keywords: String,
     /// What the entry's `Icon=` names, or nothing.
     pub icon_name: String,
+}
+
+impl From<actions_apps::DesktopEntry> for AppEntry {
+    fn from(entry: actions_apps::DesktopEntry) -> Self {
+        Self {
+            id: entry.id,
+            name: entry.name,
+            description: entry.description,
+            path: entry.path,
+            wm_class: entry.wm_class,
+            keywords: entry.keywords,
+            icon_name: entry.icon_name,
+        }
+    }
 }
 
 impl AppEntry {
@@ -51,172 +66,49 @@ impl AppEntry {
     }
 }
 
-fn unescape(s: &str) -> String {
-    let mut chars = s.chars();
-    let mut out = String::new();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('s') => out.push(' '),
-            Some('n') | Some('r') | Some('t') => out.push(' '),
-            Some('\\') => out.push('\\'),
-            Some(c) => {
-                out.push('\\');
-                out.push(c);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
-fn executable(value: &str) -> bool {
-    let valid = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if value.contains('/') {
-        return valid(Path::new(value));
-    }
-    env::split_paths(&env::var_os("PATH").unwrap_or_default()).any(|p| valid(&p.join(value)))
-}
-
+#[cfg(test)]
 fn parse(id: String, path: PathBuf, text: &str, locale: &str) -> Option<AppEntry> {
-    parse_with(id, path, text, locale, executable)
-}
-
-/// An entry, with `runs` saying whether its `TryExec` program is there.
-fn parse_with(id: String, path: PathBuf, text: &str, locale: &str, runs: impl Fn(&str) -> bool) -> Option<AppEntry> {
-    let mut main = false;
-    let mut fields = BTreeMap::new();
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            main = line == "[Desktop Entry]";
-            continue;
-        }
-        if main
-            && !line.starts_with('#')
-            && let Some((key, value)) = line.split_once('=')
-        {
-            fields.insert(key.trim(), value.trim());
-        }
-    }
-    let get = |key: &str| fields.get(key).copied().unwrap_or("");
-    if get("Type") != "Application" || get("Hidden") == "true" || get("NoDisplay") == "true" {
-        return None;
-    }
-    if !get("OnlyShowIn").is_empty() && !get("OnlyShowIn").split(';').any(|x| x == "Hyprland") {
-        return None;
-    }
-    if get("NotShowIn").split(';').any(|x| x == "Hyprland") {
-        return None;
-    }
-    if !get("TryExec").is_empty() && !runs(get("TryExec")) {
-        return None;
-    }
-    if get("Exec").is_empty() && get("DBusActivatable") != "true" {
-        return None;
-    }
-    let localized = |key: &str| {
-        let lang = locale.split('_').next().unwrap_or(locale);
-        [format!("{key}[{locale}]"), format!("{key}[{lang}]"), key.to_string()]
-            .iter()
-            .find_map(|key| fields.get(key.as_str()).map(|s| unescape(s)))
-            .unwrap_or_default()
-    };
-    let name = localized("Name");
-    if name.is_empty() {
-        return None;
-    }
-    Some(AppEntry {
-        id,
-        path,
-        name,
-        description: localized("Comment"),
-        wm_class: unescape(get("StartupWMClass")),
-        keywords: localized("Keywords"),
-        icon_name: get("Icon").to_string(),
-    })
-}
-
-fn files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
-    if depth > 8 || out.len() > 10000 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            files(root, &p, depth + 1, out);
-        } else if p.extension().is_some_and(|e| e == "desktop")
-            && let Ok(rel) = p.strip_prefix(root)
-        {
-            out.push((rel.to_string_lossy().replace('/', "-"), p));
-        }
-    }
+    actions_apps::parse_desktop_entry(id, path, text, locale).map(AppEntry::from)
 }
 
 fn locale() -> String {
-    let locale = env::var("LC_MESSAGES")
-        .or_else(|_| env::var("LANG"))
-        .unwrap_or_default();
-    locale.split('.').next().unwrap_or("en_US").to_string()
+    actions_apps::current_locale()
 }
 
 pub fn discover() -> Vec<AppEntry> {
-    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let data = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join(".local/share"));
-    let mut roots = vec![data];
-    roots.extend(
-        env::split_paths(&env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into()))
-            .filter(|p| p.is_absolute()),
-    );
-    let locale = locale();
-    let mut apps = Vec::new();
-    let mut seen = HashSet::new();
-    for root in roots {
-        let root = root.join("applications");
-        let mut entries = Vec::new();
-        files(&root, &root, 0, &mut entries);
-        entries.sort();
-        for (id, path) in entries {
-            // A user Hidden=true entry also masks the system entry with this ID.
-            if !seen.insert(id.clone()) {
-                continue;
-            }
-            if !fs::metadata(&path).is_ok_and(|m| m.len() <= 65536) {
-                continue;
-            }
-            if let Ok(text) = fs::read_to_string(&path)
-                && let Some(app) = parse(id, path, &text, &locale)
-            {
-                apps.push(app);
-            }
-        }
-    }
-    apps.sort_by_key(|a| a.name.to_lowercase());
-    apps
+    actions_apps::discover().into_iter().map(AppEntry::from).collect()
 }
 
 /// The person's entries, then the system's whose ID none of the person's
 /// has, by name. A person's entry the launcher service says is hidden still
 /// hides the system's of its ID.
 pub fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str) -> Vec<AppEntry> {
-    let ids: HashSet<&str> = person.iter().map(|e| e.id.as_str()).collect();
-    let mut apps: Vec<AppEntry> = person
+    let person_entries: Vec<actions_apps::PersonDesktopEntry> = person
         .iter()
-        .filter(|e| !e.hidden)
-        // The launcher service looked for its `TryExec` program, as the person.
-        .filter_map(|e| parse_with(e.id.clone(), e.path.clone(), &e.text, locale, |_| true))
-        .chain(system.into_iter().filter(|a| !ids.contains(a.id.as_str())))
+        .map(|e| actions_apps::PersonDesktopEntry {
+            id: e.id.clone(),
+            path: e.path.clone(),
+            text: e.text.clone(),
+            hidden: e.hidden,
+        })
         .collect();
-    apps.sort_by_key(|a| a.name.to_lowercase());
-    apps
+    let system_entries: Vec<actions_apps::DesktopEntry> = system
+        .into_iter()
+        .map(|a| actions_apps::DesktopEntry {
+            id: a.id,
+            name: a.name,
+            description: a.description,
+            path: a.path,
+            wm_class: a.wm_class,
+            keywords: a.keywords,
+            icon_name: a.icon_name,
+            mime_types: Vec::new(),
+        })
+        .collect();
+    actions_apps::merge_entries(&person_entries, system_entries, locale)
+        .into_iter()
+        .map(AppEntry::from)
+        .collect()
 }
 
 /// The launcher's entries and the icons they name, read away from the
@@ -346,6 +238,7 @@ pub fn ranked(apps: &[AppEntry], query: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     const BASE: &str = "[Desktop Entry]\nType=Application\nName=Studio Settings\nExec=studio\n";
     #[test]
     fn respects_visibility_and_sections() {
@@ -353,7 +246,7 @@ mod tests {
             "Hidden=true",
             "NoDisplay=true",
             "OnlyShowIn=GNOME;",
-            "NotShowIn=Hyprland;",
+            "NotShowIn=CrowbarOS;",
         ] {
             assert!(parse("a".into(), "a".into(), &format!("{BASE}{extra}\n"), "en_US").is_none());
         }
