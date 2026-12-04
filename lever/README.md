@@ -442,10 +442,17 @@ ACP today:
     (`PIDFD_GET_INFO` / `/proc/<pid>/stat` fallback, which also reads exit
     status after a child is reaped by its own parent) so Lever returns the
     exact `exit_code` or terminating `signal` (`signal_name`) and refuses PIDs
-    outside the calling thread's group. Because Lever runs unprivileged without
-    a global kernel process-event monitor, a short-lived child that both starts
-    and is reaped by its own parent between rescans during an already-parked
-    unfiltered wait is not observed.
+    outside the calling thread's group. A wait with no `pid` looks at the
+    thread's processes every 50 ms, which alone would miss a child that starts,
+    ends and is reaped by its own parent in between. So while such a wait is
+    parked, Lever also reads the kernel's process events (`NETLINK_CONNECTOR`,
+    `CN_IDX_PROC`): it follows each fork by the thread's harness and processes,
+    and returns the exit, with its status, of any process that came from them.
+    The events cover the whole machine, so Lever reads them only while such a
+    wait is parked. Linux 6.6 and later send them to an unprivileged Lever
+    outside a container; where the kernel does not, a wait with no `pid` still
+    misses such a child. When the child is gone before Lever reads its fork,
+    the event carries no `command`, and a `command` filter does not match it.
   All in-turn waits run asynchronously on Lever's `poll(2)` loop (event waits
   capped at 180 s, default 30 s, bounded to 64 buffered events per kind/thread
   and 8 active waits per thread), return `{ "matched": false, "timed_out": true, ... }`

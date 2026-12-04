@@ -1717,3 +1717,112 @@ fn window_wait_reports_baseline_incomplete_when_turn_priming_failed() {
 
     lever.kill_and_wait();
 }
+
+/// Whether the kernel sends this account its process events: Linux 6.6 and
+/// later do, outside a container.
+fn kernel_sends_process_events() -> bool {
+    let Ok(events) = crowbar_lever::sys::ProcEvents::open() else {
+        return false;
+    };
+    let Ok(mut child) = std::process::Command::new("true").spawn() else {
+        return false;
+    };
+    let pid = child.id();
+    let _ = child.wait();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let batch = events.read(4096);
+        if batch
+            .events
+            .iter()
+            .any(|ev| matches!(ev, crowbar_lever::sys::ProcEvent::Exit { pid: ended, .. } if *ended == pid))
+        {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+#[test]
+fn wait_returns_a_process_that_starts_and_ends_between_two_looks_at_the_thread() {
+    if !kernel_sends_process_events() {
+        eprintln!("skipped: the kernel does not send this account its process events");
+        return;
+    }
+    let dir = TempDir::new();
+    let go = dir.0.join("go.fifo");
+    let short_pid = dir.0.join("short.pid");
+    let go_c = std::ffi::CString::new(go.to_str().unwrap()).unwrap();
+    // SAFETY: `go_c` is a valid path.
+    assert_eq!(unsafe { libc::mkfifo(go_c.as_ptr(), 0o600) }, 0);
+
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                {
+                    "match": "short-lived",
+                    "steps": [
+                        {
+                            "kind": "spawn",
+                            "pid_file": dir.0.join("parent.pid").to_str().unwrap(),
+                            "detach": false,
+                            // The parent starts nothing until it is told to.
+                            // Then it runs a child that ends at once, waits
+                            // for it itself, and stays, so the child is never
+                            // Lever's to wait for.
+                            "command": format!(
+                                "read go < '{}'; sh -c 'echo $$ > \"$1\"; exit 7' sh '{}'; sleep 3",
+                                go.display(),
+                                short_pid.display()
+                            )
+                        },
+                        {
+                            "kind": "mcp_call",
+                            "id": "call-short",
+                            "tool": "wait",
+                            "arguments": {
+                                "on": "process_exited",
+                                "timeout_ms": 1500
+                            },
+                            "reply": "SHORT={mcp_result}"
+                        }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let mut lever = start_lever_with_fulcrum(&dir.0, &script, None);
+    let mut peer = handshake(&lever.person);
+
+    let (tid, turn) = send(&mut peer, None, "short-lived");
+    // Give the wait time to reach Lever, then tell the parent to go. The
+    // FIFO opens for writing once the parent has it open for reading.
+    std::thread::sleep(Duration::from_millis(700));
+    let mut fifo = None;
+    wait_until("the parent to read its FIFO", || {
+        use std::os::unix::fs::OpenOptionsExt;
+        fifo = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&go)
+            .ok();
+        fifo.is_some()
+    });
+    std::io::Write::write_all(&mut fifo.unwrap(), b"go\n").unwrap();
+
+    let events = turn_events(&mut peer, &tid, turn);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let text = text_of(&events);
+    let res: Value = serde_json::from_str(text.strip_prefix("SHORT=").expect(&text))
+        .unwrap_or_else(|e| panic!("bad json ({e}): {text}"));
+    let expected_pid: u64 = std::fs::read_to_string(&short_pid).unwrap().trim().parse().unwrap();
+    assert_eq!(res["matched"], true, "{res}");
+    assert_eq!(res["process"]["pid"], expected_pid, "{res}");
+    assert_eq!(res["process"]["exit_code"], 7, "{res}");
+
+    lever.kill_and_wait();
+}

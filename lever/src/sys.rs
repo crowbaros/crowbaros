@@ -911,6 +911,224 @@ impl PidFd {
     }
 }
 
+/// A fork, an exec or an exit the kernel reported, by process ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcEvent {
+    /// `parent` started the process `child`.
+    Fork { parent: u32, child: u32 },
+    /// The process `pid` began to run another program.
+    Exec { pid: u32 },
+    /// The first thread of the process `pid` ended, with `status`.
+    Exit { pid: u32, status: ProcessExitStatus },
+}
+
+/// What one read of [`ProcEvents`] took.
+#[derive(Debug, Default)]
+pub struct ProcEventBatch {
+    pub events: Vec<ProcEvent>,
+    /// The kernel dropped events because Lever read too slowly.
+    pub lost: bool,
+    /// Nothing more waited when the read ended.
+    pub drained: bool,
+}
+
+const CN_IDX_PROC: u32 = 1;
+const CN_VAL_PROC: u32 = 1;
+const PROC_CN_MCAST_LISTEN: u32 = 1;
+const PROC_CN_MCAST_IGNORE: u32 = 2;
+const PROC_EVENT_FORK: u32 = 0x1;
+const PROC_EVENT_EXEC: u32 = 0x2;
+const PROC_EVENT_EXIT: u32 = 0x8000_0000;
+/// `struct nlmsghdr`, then `struct cn_msg`, come before each `struct proc_event`.
+const NLMSG_HEADER_LEN: usize = 16;
+const CN_MSG_HEADER_LEN: usize = 20;
+/// `what`, `cpu` and `timestamp_ns` come before a `struct proc_event`'s data.
+const PROC_EVENT_DATA_OFFSET: usize = 16;
+
+/// The kernel's process-event connector (`NETLINK_CONNECTOR`, `CN_IDX_PROC`):
+/// every fork, exec and exit on the machine, each exit with its status, even
+/// for a process its own parent waits for at once. Linux 6.6 and later serve
+/// it to an unprivileged process in the first user and process ID namespaces.
+/// Where the kernel does not, opening fails or no event comes.
+pub struct ProcEvents {
+    fd: OwnedFd,
+}
+
+impl ProcEvents {
+    /// Opens the connector and asks the kernel to send events.
+    pub fn open() -> io::Result<Self> {
+        // SAFETY: `socket` returns a new descriptor or -1.
+        let raw = unsafe {
+            libc::socket(
+                libc::AF_NETLINK,
+                libc::SOCK_DGRAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                libc::NETLINK_CONNECTOR,
+            )
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a freshly opened valid descriptor owned by `Self`.
+        let events = Self {
+            fd: unsafe { OwnedFd::from_raw_fd(raw) },
+        };
+        // SAFETY: an all-zero `sockaddr_nl` is valid.
+        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+        addr.nl_groups = CN_IDX_PROC;
+        // SAFETY: `addr` is a valid `sockaddr_nl` of the length given.
+        let rc = unsafe {
+            libc::bind(
+                raw,
+                (&raw const addr).cast(),
+                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+            )
+        };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        events.send_op(PROC_CN_MCAST_LISTEN)?;
+        Ok(events)
+    }
+
+    pub fn raw_fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
+    }
+
+    /// Sends the kernel `op`: to listen, or to stop.
+    fn send_op(&self, op: u32) -> io::Result<()> {
+        let mut msg = Vec::with_capacity(NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN + 4);
+        // `struct nlmsghdr`: length, type, flags, sequence, sender.
+        msg.extend_from_slice(&((NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN + 4) as u32).to_ne_bytes());
+        msg.extend_from_slice(&(libc::NLMSG_DONE as u16).to_ne_bytes());
+        msg.extend_from_slice(&0u16.to_ne_bytes());
+        msg.extend_from_slice(&0u32.to_ne_bytes());
+        msg.extend_from_slice(&std::process::id().to_ne_bytes());
+        // `struct cn_msg`: id, sequence, ack, length of what follows, flags.
+        msg.extend_from_slice(&CN_IDX_PROC.to_ne_bytes());
+        msg.extend_from_slice(&CN_VAL_PROC.to_ne_bytes());
+        msg.extend_from_slice(&0u32.to_ne_bytes());
+        msg.extend_from_slice(&0u32.to_ne_bytes());
+        msg.extend_from_slice(&4u16.to_ne_bytes());
+        msg.extend_from_slice(&0u16.to_ne_bytes());
+        msg.extend_from_slice(&op.to_ne_bytes());
+        // SAFETY: `msg` is valid for its length.
+        let sent = unsafe { libc::send(self.fd.as_raw_fd(), msg.as_ptr().cast(), msg.len(), 0) };
+        if sent < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Reads the events that wait, without blocking, up to `max` messages.
+    pub fn read(&self, max: usize) -> ProcEventBatch {
+        let mut batch = ProcEventBatch::default();
+        let mut buf = [0u8; 4096];
+        for _ in 0..max {
+            // SAFETY: an all-zero `sockaddr_nl` is valid.
+            let mut from: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+            let mut from_len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+            // SAFETY: `buf` and `from` are valid for the lengths given.
+            let got = unsafe {
+                libc::recvfrom(
+                    self.fd.as_raw_fd(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    0,
+                    (&raw mut from).cast(),
+                    &mut from_len,
+                )
+            };
+            if got < 0 {
+                match io::Error::last_os_error().raw_os_error() {
+                    Some(libc::ENOBUFS) => {
+                        batch.lost = true;
+                        continue;
+                    }
+                    Some(libc::EINTR) => continue,
+                    _ => {
+                        batch.drained = true;
+                        return batch;
+                    }
+                }
+            }
+            // Only the kernel's own messages count: its port ID is 0.
+            if from.nl_pid != 0 {
+                continue;
+            }
+            parse_proc_events(&buf[..got as usize], &mut batch.events);
+        }
+        batch
+    }
+}
+
+impl Drop for ProcEvents {
+    fn drop(&mut self) {
+        // The kernel counts listeners and does not take one off when its
+        // socket closes, so say so.
+        let _ = self.send_op(PROC_CN_MCAST_IGNORE);
+    }
+}
+
+/// Reads each `struct proc_event` out of one datagram of netlink messages.
+fn parse_proc_events(mut datagram: &[u8], out: &mut Vec<ProcEvent>) {
+    let u32_at =
+        |bytes: &[u8], at: usize| -> Option<u32> { Some(u32::from_ne_bytes(bytes.get(at..at + 4)?.try_into().ok()?)) };
+    while let Some(len) = u32_at(datagram, 0) {
+        let len = len as usize;
+        if len < NLMSG_HEADER_LEN || len > datagram.len() {
+            return;
+        }
+        let event = datagram
+            .get(NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN..len)
+            .unwrap_or_default();
+        let data = |at: usize| u32_at(event, PROC_EVENT_DATA_OFFSET + at);
+        match u32_at(event, 0) {
+            // `fork`: parent_pid, parent_tgid, child_pid, child_tgid. A new
+            // thread has a child_pid of its own and its process's child_tgid.
+            Some(PROC_EVENT_FORK) => {
+                if let (Some(parent), Some(child_pid), Some(child)) = (data(4), data(8), data(12))
+                    && child_pid == child
+                {
+                    out.push(ProcEvent::Fork { parent, child });
+                }
+            }
+            // `exec`: process_pid, process_tgid.
+            Some(PROC_EVENT_EXEC) => {
+                if let Some(pid) = data(4) {
+                    out.push(ProcEvent::Exec { pid });
+                }
+            }
+            // `exit`: process_pid, process_tgid, exit_code, exit_signal.
+            Some(PROC_EVENT_EXIT) => {
+                if let (Some(thread), Some(pid), Some(code)) = (data(0), data(4), data(8))
+                    && thread == pid
+                {
+                    out.push(ProcEvent::Exit {
+                        pid,
+                        status: decode_wait_status(code as libc::c_int),
+                    });
+                }
+            }
+            _ => {}
+        }
+        // Messages are aligned to 4 bytes.
+        let Some(rest) = datagram.get((len + 3) & !3..) else {
+            return;
+        };
+        datagram = rest;
+    }
+}
+
+/// Whether the process `pid` still has a thread besides its first. A process
+/// whose first thread ended is not over while another runs.
+pub fn has_other_threads(pid: u32) -> bool {
+    // The 20th field of the stat, `num_threads`; the 3rd after `)` is index 0.
+    stat_fields(pid)
+        .and_then(|fields| fields.get(17)?.parse::<u32>().ok())
+        .is_some_and(|threads| threads > 1)
+}
+
 /// The fields of a process's `/proc` stat after its command name, or `None`
 /// when it is gone.
 fn stat_fields(pid: u32) -> Option<Vec<String>> {
@@ -1311,5 +1529,63 @@ mod tests {
         assert_eq!(kstatus.signal, Some(libc::SIGTERM));
         assert_eq!(signal_label(libc::SIGTERM), Some("SIGTERM"));
         let _ = killed.wait();
+    }
+
+    /// One netlink message holding a `struct proc_event` of kind `what`.
+    fn proc_event_message(what: u32, data: &[u32]) -> Vec<u8> {
+        let len = NLMSG_HEADER_LEN + CN_MSG_HEADER_LEN + PROC_EVENT_DATA_OFFSET + data.len() * 4;
+        let mut msg = Vec::new();
+        msg.extend_from_slice(&(len as u32).to_ne_bytes());
+        msg.extend_from_slice(&[0u8; NLMSG_HEADER_LEN - 4]);
+        msg.extend_from_slice(&[0u8; CN_MSG_HEADER_LEN]);
+        msg.extend_from_slice(&what.to_ne_bytes());
+        msg.extend_from_slice(&[0u8; PROC_EVENT_DATA_OFFSET - 4]);
+        for word in data {
+            msg.extend_from_slice(&word.to_ne_bytes());
+        }
+        msg
+    }
+
+    #[test]
+    fn process_events_are_read_for_processes_and_not_for_their_threads() {
+        let mut datagram = Vec::new();
+        // A process forks a process, and then starts a thread.
+        datagram.extend(proc_event_message(PROC_EVENT_FORK, &[100, 100, 200, 200]));
+        datagram.extend(proc_event_message(PROC_EVENT_FORK, &[200, 200, 201, 200]));
+        datagram.extend(proc_event_message(PROC_EVENT_EXEC, &[200, 200]));
+        // The thread ends, then the process with status 7, then one by SIGKILL.
+        datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[201, 200, 0, 17, 100, 100]));
+        datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[200, 200, 7 << 8, 17, 100, 100]));
+        datagram.extend(proc_event_message(PROC_EVENT_EXIT, &[300, 300, 9, 17, 100, 100]));
+        // A kind Lever does not read, and a message cut short.
+        datagram.extend(proc_event_message(0x200, &[200, 200]));
+        datagram.extend_from_slice(&proc_event_message(PROC_EVENT_EXIT, &[400, 400, 0, 17])[..40]);
+
+        let mut events = Vec::new();
+        parse_proc_events(&datagram, &mut events);
+        assert_eq!(
+            events,
+            vec![
+                ProcEvent::Fork {
+                    parent: 100,
+                    child: 200
+                },
+                ProcEvent::Exec { pid: 200 },
+                ProcEvent::Exit {
+                    pid: 200,
+                    status: ProcessExitStatus {
+                        exit_code: Some(7),
+                        signal: None
+                    }
+                },
+                ProcEvent::Exit {
+                    pid: 300,
+                    status: ProcessExitStatus {
+                        exit_code: None,
+                        signal: Some(libc::SIGKILL)
+                    }
+                },
+            ]
+        );
     }
 }
