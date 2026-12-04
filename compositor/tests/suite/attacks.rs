@@ -147,23 +147,21 @@ fn a_program_that_is_neither_the_shell_nor_the_person_finds_no_wayland_socket() 
     let public: Vec<_> = std::fs::read_dir(runtime_dir()).unwrap().collect();
     assert!(public.is_empty(), "something was made in XDG_RUNTIME_DIR: {public:?}");
 
-    // The compositor made its five sockets and the empty threads directory.
+    // The compositor made its four sockets and the empty threads directory.
     let mut made: Vec<String> = std::fs::read_dir(&compositor.dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     made.sort();
-    assert_eq!(made, ["agent", "agent-wl", "apps", "control", "shell", "threads"]);
+    assert_eq!(made, ["agent-wl", "apps", "control", "shell", "threads"]);
 
     // None is a way in.
     let control = compositor.dir.join("control");
-    let agent = compositor.dir.join("agent");
     let agent_wl = compositor.agent_wayland_socket();
     for socket in [
         &compositor.parts.shell.socket,
         &compositor.parts.apps.socket,
         &control,
-        &agent,
         &agent_wl,
     ] {
         assert!(
@@ -257,6 +255,8 @@ fn apps_and_shell_cannot_bind_capture_or_agent_globals_even_by_guessing() {
         "ext_image_copy_capture_manager_v1",
         "ext_output_image_capture_source_manager_v1",
         "ext_foreign_toplevel_image_capture_source_manager_v1",
+        "crowbar_agent_context_v1",
+        "crowbar_agent_ops_v1",
     ];
     for iface in agent_only {
         let global = thread_probe
@@ -275,6 +275,25 @@ fn apps_and_shell_cannot_bind_capture_or_agent_globals_even_by_guessing() {
             "the shell bound {iface} by guessing its real name"
         );
     }
+
+    let ops_global = thread_probe
+        .globals
+        .iter()
+        .find(|g| g.interface == "crowbar_agent_ops_v1")
+        .expect("thread socket offers crowbar_agent_ops_v1")
+        .clone();
+    drop(thread_probe);
+    drop(lever);
+    assert_eq!(
+        connect(&compositor.agent_wayland_socket())
+            .unwrap()
+            .guess(ops_global.name, "crowbar_agent_ops_v1", 1)
+            .unwrap(),
+        Guess::Refused,
+        "Lever's manager connection bound crowbar_agent_ops_v1 by guessing its real name"
+    );
+    let mut lever = compositor.lever_wayland();
+    let thread_sock = lever.create_thread_socket("t-attack-2").expect("thread socket 2");
 
     for (who, client) in [
         ("app", compositor.app()),

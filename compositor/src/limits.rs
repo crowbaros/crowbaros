@@ -91,6 +91,12 @@ pub const CLIENT_CAPTURE_SESSIONS: usize = 16;
 pub const CLIENT_CAPTURE_SOURCES: usize = 64;
 /// Active `ext_foreign_toplevel_list_v1` objects one client may hold at once.
 pub const CLIENT_TOPLEVEL_LISTS: usize = 16;
+/// Active `crowbar_agent_context_v1` objects one client may hold at once.
+pub const CLIENT_AGENT_CONTEXT_WATCHERS: usize = 16;
+/// Active `crowbar_agent_ops_v1` objects one client may hold at once.
+pub const CLIENT_AGENT_OPS_WATCHERS: usize = 16;
+/// Active `crowbar_agent_clipboard_read_v1` objects one client may hold at once.
+pub const CLIENT_AGENT_CLIPBOARD_READS: usize = 4;
 
 /// The descriptors this process may hold, as its soft limit says.
 pub fn descriptor_limit() -> usize {
@@ -188,7 +194,13 @@ impl State {
     /// Whether the compositor may make one more descriptor for a client, or
     /// keep one that is in a request's hands and so in no count.
     pub(crate) fn may_hold_descriptor(&self, client_id: ClientId) -> Result<(), OverBudget> {
-        if self.is_unprivileged(client_id) && self.descriptors_left() <= RESERVE {
+        self.may_hold_descriptors(client_id, 1)
+    }
+
+    /// Whether the compositor may create `count` additional descriptors for a
+    /// client without dipping into the shell's reserve.
+    pub(crate) fn may_hold_descriptors(&self, client_id: ClientId, count: usize) -> Result<(), OverBudget> {
+        if self.is_unprivileged(client_id) && self.descriptors_left() < RESERVE + count {
             return Err(OverBudget::Reserve);
         }
         Ok(())

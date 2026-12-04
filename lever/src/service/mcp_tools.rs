@@ -443,11 +443,7 @@ impl Service {
                     Value::Object(_) => return mcp_error("desktop_context takes no arguments."),
                     _ => return mcp_error("desktop_context arguments must be a JSON object."),
                 }
-                let Some(snapshot) = self
-                    .fulcrum
-                    .as_mut()
-                    .and_then(|client| client.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT))
-                else {
+                let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
                     return mcp_error("Desktop context is not available right now.");
                 };
                 let can_remember =

@@ -162,24 +162,31 @@ print(json.dumps(results))
     session.check("the person's socket refuses another account, even with its path exposed",
                   'wl_compositor' not in other and status not in (0, 126, 127)
                   and 'No such file' not in other and 'ermission denied' not in other, other.strip())
-    # Fulcrum's Harness socket: serves the person's account with a snapshot,
-    # and refuses root and the shell even with its path exposed.
+    # Fulcrum's Agent Wayland manager socket: serves the person's account with
+    # manager + context globals, and refuses root and the shell even with its
+    # path exposed.
     agent_dir = '/run/crowbar-trusted/agent'
-    agent_sock = f'{agent_dir}/compositor'
-    ask_agent = guest.ask_framed(agent_sock, '{"op":"snapshot"}')
+    agent_sock = f'{agent_dir}/wayland'
     person = session.person()[0]
-    agent_snap = session.run(f'chpst -u {person}:{person} {ask_agent}')
-    session.check("Fulcrum's Harness socket answers the person's account with a snapshot",
-                  '"reply":"snapshot"' in agent_snap, agent_snap.strip())
+    probe_agent = f'env -i WAYLAND_DISPLAY={agent_sock} timeout 5 /usr/local/bin/crowbar-probe globals 2>&1'
+    agent_globals = session.run(f'chpst -u {person}:{person} {probe_agent}')
+    session.check("Fulcrum's Agent Wayland socket answers the person's account with manager and context globals",
+                  'crowbar_agent_manager_v1' in agent_globals and 'crowbar_agent_context_v1' in agent_globals,
+                  agent_globals.strip())
     modes = json.loads(session.python(f'import os,json; print(json.dumps({{p:os.stat(p).st_mode & 0o7777 for p in ["{agent_dir}", "{agent_sock}"]}}))'))
     try:
         session.run(f'chmod o+x {agent_dir}; chmod o+rw {agent_sock}')
-        as_root = session.run(ask_agent)
-        as_shell = session.run(f'chpst -u crowbar-shell:crowbar-shell {ask_agent}')
+        as_root = session.run(f'{probe_agent}; echo exit=$?')
+        as_shell = session.run(f'chpst -u crowbar-shell:crowbar-shell {probe_agent}; echo exit=$?')
     finally:
         session.python('import os; modes=' + repr(modes) + '; [os.chmod(p,m) for p,m in modes.items()]')
-    session.check("Fulcrum's Harness socket refuses root and the shell, even with its path exposed",
-                  'snapshot' not in as_root and 'snapshot' not in as_shell)
+    root_status = int(as_root.rsplit('exit=', 1)[1])
+    shell_status = int(as_shell.rsplit('exit=', 1)[1])
+    session.check("Fulcrum's Agent Wayland socket refuses root and the shell, even with its path exposed",
+                  'crowbar_agent_manager_v1' not in as_root and 'crowbar_agent_manager_v1' not in as_shell
+                  and root_status not in (0, 126, 127) and shell_status not in (0, 126, 127)
+                  and 'No such file' not in as_root and 'ermission denied' not in as_root
+                  and 'No such file' not in as_shell and 'ermission denied' not in as_shell)
 
 
 def display_bridge(session):

@@ -41,12 +41,8 @@ pub enum Token {
     Held(u64),
     /// The unlock authority's listener (see `lock.rs`).
     AuthorityListener,
-    /// The Harness's listener (ADR 0035, see `control.rs`).
-    AgentListener,
     /// A bounded text selection read for the shell.
     Clipboard,
-    /// An asynchronous clipboard or primary selection read for the Agent socket.
-    AgentShareRead(u64),
     /// A per-thread Wayland socket listener (ADR 0047), by thread socket ID.
     ThreadListener(u64),
 }
@@ -62,9 +58,7 @@ impl Token {
             Token::Control(id) => (8, id),
             Token::Held(surface) => (9, surface),
             Token::AuthorityListener => (10, 0),
-            Token::AgentListener => (11, 0),
             Token::Clipboard => (12, 0),
-            Token::AgentShareRead(id) => (13, id),
             Token::ThreadListener(id) => (14, id),
         };
         debug_assert!(value < 1 << 56);
@@ -82,9 +76,7 @@ impl Token {
             8 => Token::Control(value),
             9 => Token::Held(value),
             10 => Token::AuthorityListener,
-            11 => Token::AgentListener,
             12 => Token::Clipboard,
-            13 => Token::AgentShareRead(value),
             14 => Token::ThreadListener(value),
             _ => return None,
         })
@@ -117,8 +109,6 @@ pub enum TimerKey {
     IdleLock,
     /// A clipboard source did not finish in time.
     Clipboard(u64),
-    /// An agent clipboard or primary selection read did not finish in time.
-    AgentShareRead(u64),
     /// A control connection's `lock` has waited long enough for the
     /// displays to show the session locked (see `lock.rs`).
     LockShown(u64),
@@ -130,6 +120,8 @@ pub enum TimerKey {
     AgentInputPace(u64),
     /// The next capture frame on a streaming `ext_image_copy_capture_session_v1` is due.
     CapturePace(u64),
+    /// Earliest active human step-in hold deadline expired (notifies `crowbar_agent_ops_v1` watchers).
+    HumanHoldCheck,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

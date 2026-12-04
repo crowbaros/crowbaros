@@ -34,7 +34,7 @@ use wire::{store_failed, subagent_event_json};
 use crate::actions::ActionCatalog;
 use crate::cgroup::CgroupManager;
 use crate::discovery::SessionDiscoverer;
-use crate::fulcrum::{self, FulcrumClient};
+use crate::fulcrum;
 use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError};
 use crate::log::{Event, Log};
 use crate::store::{Store, SubagentRecord};
@@ -43,7 +43,7 @@ use crate::wayland::FulcrumWaylandManager;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Default time an idle thread's harness process stays running after its last
@@ -135,7 +135,6 @@ pub(super) fn refresh_actions_catalog(
 pub struct Service {
     store: Store,
     harness_config: Option<HarnessConfig>,
-    fulcrum: Option<FulcrumClient>,
     fulcrum_wayland: Option<FulcrumWaylandManager>,
     fulcrum_wayland_gen: u64,
     captures: CaptureCoordinator,
@@ -183,24 +182,28 @@ impl Service {
         harness_config: Option<HarnessConfig>,
         harness_factory: Box<dyn HarnessFactory>,
         discoverer: Option<Box<dyn SessionDiscoverer>>,
-        fulcrum_socket: Option<PathBuf>,
+        fulcrum_wayland_socket: Option<PathBuf>,
         tool_socket: PathBuf,
         idle_timeout: Duration,
         stop_timeout: Duration,
         wake_quiet: Duration,
         discovery_debounce: Duration,
     ) -> Self {
-        let mut fulcrum = fulcrum_socket.map(FulcrumClient::new);
-        if let Some(client) = fulcrum.as_mut() {
-            client.try_connect(fulcrum::SNAPSHOT_TIMEOUT);
-        }
+        let mut captures = CaptureCoordinator::default();
+        let mut fulcrum_wayland_gen = 0;
+        let fulcrum_wayland = fulcrum_wayland_socket.map(|path| {
+            let mut mgr = FulcrumWaylandManager::new(path);
+            mgr.try_connect(fulcrum::SNAPSHOT_TIMEOUT);
+            fulcrum_wayland_gen = mgr.reconnect_generation();
+            let _ = captures.ensure_worker();
+            mgr
+        });
         Self {
             store,
             harness_config,
-            fulcrum,
-            fulcrum_wayland: None,
-            fulcrum_wayland_gen: 0,
-            captures: CaptureCoordinator::default(),
+            fulcrum_wayland,
+            fulcrum_wayland_gen,
+            captures,
             harnesses: BTreeMap::new(),
             harness_factory,
             next_harness_gen: 0,
@@ -232,15 +235,57 @@ impl Service {
         self.cgroups = cgroups;
     }
 
-    /// Configures Fulcrum's Wayland manager socket (`--fulcrum-wayland-socket`),
-    /// eagerly connecting Lever's single Wayland connection and starting the
-    /// off-loop capture worker thread.
-    pub fn set_fulcrum_wayland_socket(&mut self, path: PathBuf) {
-        let mut mgr = FulcrumWaylandManager::new(path);
-        mgr.try_connect(fulcrum::SNAPSHOT_TIMEOUT);
-        self.fulcrum_wayland_gen = mgr.reconnect_generation();
-        self.fulcrum_wayland = Some(mgr);
-        let _ = self.captures.ensure_worker();
+    /// Drains queued `crowbar_agent_context_v1` and `crowbar_thread_socket_v1`
+    /// events on Lever's persistent Fulcrum Wayland connection.
+    pub fn on_fulcrum_wayland_readable(&mut self) {
+        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
+            mgr.drain_events();
+        }
+        self.sync_fulcrum_wayland_generation();
+    }
+
+    pub(super) fn fetch_fulcrum_snapshot(&mut self) -> Option<fulcrum::DesktopContext> {
+        let snap = self
+            .fulcrum_wayland
+            .as_mut()
+            .and_then(|mgr| mgr.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT));
+        self.sync_fulcrum_wayland_generation();
+        snap
+    }
+
+    /// Runs `f` against `thread_id`'s Wayland socket (or an ephemeral socket
+    /// when `key != thread_id`, such as a `"pending:..."` alias).
+    pub(super) fn with_thread_wayland_socket<T>(
+        &mut self,
+        thread_id: &str,
+        key: &str,
+        f: impl FnOnce(&Path) -> Result<T, fulcrum::FulcrumError>,
+    ) -> Result<T, fulcrum::FulcrumError> {
+        let Some(mgr) = self.fulcrum_wayland.as_mut() else {
+            return Err(fulcrum::FulcrumError::Unavailable(
+                "Fulcrum is not configured.".to_string(),
+            ));
+        };
+        let (path, ephemeral_id) = if key == thread_id {
+            let p = mgr
+                .ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT)
+                .map_err(fulcrum::FulcrumError::Unavailable)?;
+            (p, None)
+        } else {
+            let (id, p) = mgr
+                .create_ephemeral_socket(key, fulcrum::SNAPSHOT_TIMEOUT)
+                .map_err(fulcrum::FulcrumError::Unavailable)?;
+            (p, Some(id))
+        };
+        self.sync_fulcrum_wayland_generation();
+        let res = f(&path);
+        if let Some(id) = ephemeral_id {
+            if let Some(mgr) = self.fulcrum_wayland.as_mut() {
+                mgr.destroy_ephemeral_socket(id);
+            }
+            self.sync_fulcrum_wayland_generation();
+        }
+        res
     }
 
     /// Marks running per-thread harnesses stale whenever Fulcrum's Wayland
@@ -298,10 +343,6 @@ impl Service {
                 stdin_fd: slot.harness.wants_write().then(|| slot.harness.stdin_fd()).flatten(),
             })
             .collect()
-    }
-
-    pub fn fulcrum_fd(&self) -> Option<RawFd> {
-        self.fulcrum.as_ref().and_then(FulcrumClient::raw_fd)
     }
 
     pub fn fulcrum_wayland_fd(&self) -> Option<RawFd> {
@@ -459,12 +500,9 @@ impl Service {
         Some(self.slot_idle_timeout(key).saturating_sub(since.elapsed()))
     }
 
-    /// Attempts to re-establish Lever's persistent Agent sockets to Fulcrum
-    /// when configured and currently disconnected.
+    /// Attempts to re-establish Lever's persistent Wayland manager connection
+    /// to Fulcrum when configured and currently disconnected.
     pub(super) fn maybe_reconnect_fulcrum(&mut self, force: bool) {
-        if let Some(client) = self.fulcrum.as_mut() {
-            client.reconnect_if_needed(FULCRUM_RECONNECT_TIMEOUT, FULCRUM_RECONNECT_INTERVAL, force);
-        }
         if let Some(mgr) = self.fulcrum_wayland.as_mut() {
             mgr.reconnect_if_needed(FULCRUM_RECONNECT_TIMEOUT, FULCRUM_RECONNECT_INTERVAL, force);
         }
@@ -472,15 +510,9 @@ impl Service {
     }
 
     fn next_fulcrum_reconnect(&self) -> Option<Duration> {
-        let json_wait = self
-            .fulcrum
+        self.fulcrum_wayland
             .as_ref()
-            .and_then(|c| c.next_reconnect_wait(FULCRUM_RECONNECT_INTERVAL));
-        let wl_wait = self
-            .fulcrum_wayland
-            .as_ref()
-            .and_then(|m| m.next_reconnect_wait(FULCRUM_RECONNECT_INTERVAL));
-        [json_wait, wl_wait].into_iter().flatten().min()
+            .and_then(|m| m.next_reconnect_wait(FULCRUM_RECONNECT_INTERVAL))
     }
 
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
@@ -845,10 +877,9 @@ impl Service {
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
         self.captures.shutdown();
         self.cleanup_all_captures();
-        // Dropping the persistent Fulcrum sockets immediately clears any
-        // memory-only Allowances and per-thread Wayland sockets held by Fulcrum
-        // for this Lever instance.
-        self.fulcrum = None;
+        // Dropping the persistent Fulcrum Wayland connection immediately clears
+        // any memory-only Allowances and per-thread Wayland sockets held by
+        // Fulcrum for this Lever instance.
         if let Some(mut mgr) = self.fulcrum_wayland.take() {
             mgr.shutdown();
         }

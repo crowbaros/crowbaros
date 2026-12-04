@@ -1,7 +1,7 @@
 //! The shell's control channel: how the shell learns which windows exist and
 //! on which workspace, asks the compositor to show a workspace or a window,
 //! and moves the keyboard to the Agent's surface and back (see `agent.rs`).
-//! The unlock authority's socket and the Harness's socket (`--agent-socket`) are served here too.
+//! The unlock authority's socket is served here too.
 //!
 //! Each is a path socket of its own, checked against one user ID as the
 //! shell's Wayland socket is (ADR 0032). Both speak the framing in
@@ -48,16 +48,14 @@ use crate::{
     workspaces::WORKSPACES,
 };
 
-/// The protocol version the control channel, the unlock authority's socket,
-/// and the Harness's socket speak. A peer states it in its first frame, and is closed if it states
+/// The protocol version the control channel and the unlock authority's socket
+/// speak. A peer states it in its first frame, and is closed if it states
 /// another.
 pub const VERSION: u32 = 1;
 /// The longest request, in bytes, not counting its length.
 pub const MAX_FRAME: usize = 4096;
 /// The most reply bytes that may wait for a connection that does not read.
 pub const MAX_PENDING: usize = 1024 * 1024;
-/// Larger pending reply budget for the Agent socket so base64 PNG replies fit.
-pub const AGENT_MAX_PENDING: usize = 16 * 1024 * 1024;
 /// How many control connections the shell may hold at once.
 pub const MAX_CONNECTIONS: usize = 4;
 
@@ -71,7 +69,6 @@ pub(crate) struct ControlListener {
 pub(crate) enum ChannelKind {
     Shell,
     Authority,
-    Agent,
 }
 
 impl ChannelKind {
@@ -79,7 +76,6 @@ impl ChannelKind {
         match self {
             ChannelKind::Shell => "shell control",
             ChannelKind::Authority => "unlock authority",
-            ChannelKind::Agent => "agent",
         }
     }
 }
@@ -118,8 +114,6 @@ pub(crate) struct Controls {
     listener: Option<ControlListener>,
     /// The unlock authority's listener, where one is named.
     authority: Option<ControlListener>,
-    /// The Harness's listener, where one is named (ADR 0035).
-    agent: Option<ControlListener>,
     connections: HashMap<u64, ControlConnection>,
     next: u64,
 }
@@ -156,22 +150,12 @@ impl State {
         Ok(())
     }
 
-    /// Listens for the Harness at `socket`, from the person's user ID `uid`
-    /// alone (ADR 0035). A new connection replaces the old one.
-    pub fn listen_for_agent(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
-        let listener = control_listener(socket)?;
-        self.event_loop.add(listener.as_fd(), Token::AgentListener, false)?;
-        self.controls.agent = Some(ControlListener { listener, uid });
-        Ok(())
-    }
-
     pub(crate) fn accept_control(&mut self, kind: ChannelKind) {
         let part = kind.label();
         loop {
             let listening = match kind {
                 ChannelKind::Shell => &self.controls.listener,
                 ChannelKind::Authority => &self.controls.authority,
-                ChannelKind::Agent => &self.controls.agent,
             };
             let Some(control) = listening else {
                 return;
@@ -195,17 +179,15 @@ impl State {
                     continue;
                 }
             }
-            if kind != ChannelKind::Agent {
-                let held = self
-                    .controls
-                    .connections
-                    .values()
-                    .filter(|connection| connection.kind == kind)
-                    .count();
-                if held >= MAX_CONNECTIONS {
-                    log::warning!("refused a {part} connection: it holds {MAX_CONNECTIONS}");
-                    continue;
-                }
+            let held = self
+                .controls
+                .connections
+                .values()
+                .filter(|connection| connection.kind == kind)
+                .count();
+            if held >= MAX_CONNECTIONS {
+                log::warning!("refused a {part} connection: it holds {MAX_CONNECTIONS}");
+                continue;
             }
             if stream.set_nonblocking(true).is_err() {
                 continue;
@@ -214,20 +196,6 @@ impl State {
             let id = self.controls.next;
             if self.event_loop.add(stream.as_fd(), Token::Control(id), false).is_err() {
                 continue;
-            }
-            if kind == ChannelKind::Agent {
-                // ADR 0035: a new Harness connection replaces the old one once
-                // the new stream is ready in the event loop.
-                let previous: Vec<u64> = self
-                    .controls
-                    .connections
-                    .iter()
-                    .filter(|(_, connection)| connection.kind == ChannelKind::Agent)
-                    .map(|(old_id, _)| *old_id)
-                    .collect();
-                for old in previous {
-                    self.close_control(old);
-                }
             }
             log::info!("{part} connected id={id}");
             self.controls.connections.insert(
@@ -247,30 +215,12 @@ impl State {
         }
     }
 
-    /// Returns the active, version-handshaken Harness/Agent connection ID, if
-    /// one is connected.
-    pub(crate) fn active_agent_conn_id(&self) -> Option<u64> {
-        self.controls
-            .connections
-            .iter()
-            .find(|(_, connection)| connection.kind == ChannelKind::Agent && connection.versioned)
-            .map(|(id, _)| *id)
-    }
-
     pub(crate) fn control_ready(&mut self, id: u64, readiness: Readiness) {
-        let pending_read = self.agent_has_pending_read(id) || self.agent_has_pending_input_wait(id);
         let mut close = readiness.hung_up && !readiness.readable;
         if let Some(connection) = self.controls.connections.get_mut(&id) {
             let mut buffer = [0u8; 4096];
             loop {
                 if connection.input.len() >= MAX_FRAME * 4 {
-                    if pending_read {
-                        log::warning!(
-                            "closed a control connection: unread input exceeded {} while a share read was pending",
-                            MAX_FRAME * 4
-                        );
-                        close = true;
-                    }
                     break;
                 }
                 match connection.stream.read(&mut buffer) {
@@ -300,14 +250,9 @@ impl State {
     }
 
     /// Processes buffered request frames for connection `id` in strict FIFO order.
-    /// Stops once an asynchronous Agent read is pending so later synchronous
-    /// requests never overtake the deferred reply. Returns `true` if the
-    /// connection should be closed.
+    /// Returns `true` if the connection should be closed.
     fn drain_control_input(&mut self, id: u64) -> bool {
         loop {
-            if self.agent_has_pending_read(id) || self.agent_has_pending_input_wait(id) {
-                return false;
-            }
             let message = {
                 let Some(connection) = self.controls.connections.get_mut(&id) else {
                     return false;
@@ -340,15 +285,12 @@ impl State {
             let kind = connection.kind;
             let reply = match std::str::from_utf8(&message) {
                 Ok(text) => match kind {
-                    ChannelKind::Shell => Some(self.control_request(id, text)),
-                    ChannelKind::Authority => Some(self.authority_request(id, text)),
-                    ChannelKind::Agent => self.agent_request(id, text),
+                    ChannelKind::Shell => self.control_request(id, text),
+                    ChannelKind::Authority => self.authority_request(id, text),
                 },
-                Err(_) => Some(error_reply("the request is not UTF-8")),
+                Err(_) => error_reply("the request is not UTF-8"),
             };
-            if let Some(reply) = reply {
-                self.send_control(id, &reply);
-            }
+            self.send_control(id, &reply);
         }
     }
 
@@ -375,163 +317,6 @@ impl State {
             _ => Err(format!("the unlock authority may lock and unlock, and not {op:?}")),
         };
         result.map_or_else(|message| error_reply(&message), |()| ok_reply())
-    }
-
-    /// A request on the Harness's connection (ADR 0035, ADR 0044). Returns
-    /// `None` when the reply waits on an asynchronous Wayland selection read.
-    fn agent_request(&mut self, id: u64, request: &str) -> Option<String> {
-        let parsed = match parse_object(request) {
-            Ok(parsed) => parsed,
-            Err(error) => return Some(error_reply(&format!("not a request: {error}"))),
-        };
-        let op = match parsed.get("op") {
-            Some(Value::String(op)) => op.clone(),
-            _ => return Some(error_reply("a request names its op")),
-        };
-        let only = |fields: &[&str]| -> Result<(), String> {
-            match parsed
-                .keys()
-                .find(|key| *key != "op" && !fields.contains(&key.as_str()))
-            {
-                Some(key) => Err(format!("{op} takes no field {key:?}")),
-                None => Ok(()),
-            }
-        };
-        match op.as_str() {
-            "snapshot" => Some(
-                only(&[])
-                    .map(|()| self.agent_snapshot_reply())
-                    .unwrap_or_else(|message| error_reply(&message)),
-            ),
-            "read_clipboard" => match only(&["thread", "include_selection", "token", "source"]) {
-                Ok(()) => self.agent_read_clipboard(id, &parsed),
-                Err(message) => Some(error_reply(&message)),
-            },
-            "read_selection" => match only(&["thread", "token", "source"]) {
-                Ok(()) => self.agent_read_selection(id, &parsed),
-                Err(message) => Some(error_reply(&message)),
-            },
-            "revoke_thread_shares" => Some(
-                only(&["thread"])
-                    .and_then(|()| self.agent_revoke_thread_shares(&parsed))
-                    .unwrap_or_else(|message| error_reply(&message)),
-            ),
-            "end_turn" => Some(
-                only(&["thread"])
-                    .and_then(|()| self.agent_end_turn(&parsed))
-                    .unwrap_or_else(|message| error_reply(&message)),
-            ),
-            "input_click" => match only(&["thread", "id", "x", "y", "button", "count", "wait_ms"]) {
-                Ok(()) => self.agent_input_click(id, &parsed),
-                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
-            },
-            "input_drag" => match only(&["thread", "id", "from_x", "from_y", "to_x", "to_y", "button", "wait_ms"]) {
-                Ok(()) => self.agent_input_drag(id, &parsed),
-                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
-            },
-            "input_scroll" => match only(&["thread", "id", "x", "y", "dx", "dy", "wait_ms"]) {
-                Ok(()) => self.agent_input_scroll(id, &parsed),
-                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
-            },
-            "input_key" => match only(&["thread", "id", "key", "wait_ms"]) {
-                Ok(()) => self.agent_input_key(id, &parsed),
-                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
-            },
-            "input_text" => match only(&["thread", "id", "text", "wait_ms"]) {
-                Ok(()) => self.agent_input_text(id, &parsed),
-                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
-            },
-            "input_wait" => match only(&["thread", "id", "wait_ms"]) {
-                Ok(()) => self.agent_input_wait(id, &parsed),
-                Err(message) => Some(error_reply_with_code("invalid_request", &message)),
-            },
-            _ => Some(error_reply(&format!("the Harness channel has no op {op:?}"))),
-        }
-    }
-
-    /// Sends and flushes a deferred reply to an Agent connection once an
-    /// asynchronous clipboard or primary selection read finishes, then resumes
-    /// any pipelined requests queued behind it.
-    pub(crate) fn finish_agent_async_reply(&mut self, id: u64, reply: &str) {
-        if !self.controls.connections.contains_key(&id) {
-            return;
-        }
-        self.send_control(id, reply);
-        if self.drain_control_input(id) || !self.flush_control(id) {
-            self.close_control(id);
-        }
-    }
-
-    /// The desktop context snapshot for the Harness: the workspace, the window
-    /// with the keyboard (or the one that had it before the Agent's surface
-    /// took it), the display holding the pointer, every window by workspace
-    /// (with display, layout mode, desktop rect, and attention), and the
-    /// displays. Never contents.
-    fn agent_snapshot_reply(&self) -> String {
-        let active = self
-            .window_for_desktop_context()
-            .map_or_else(|| "null".to_string(), |root| quote(&window_id(root)));
-        let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
-        let pointer_display = self
-            .outputs
-            .iter()
-            .find(|output| output.rect().contains(px, py))
-            .map_or_else(|| "null".to_string(), |output| quote(&output.name));
-        let windows: Vec<String> = self
-            .windows
-            .iter()
-            // The Agent's own surface is no part of what the person works on.
-            .filter(|window| !self.is_agent_window(window.surface))
-            .map(|window| {
-                let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
-                let display = self
-                    .output_of_window(window.surface)
-                    .and_then(|number| self.outputs.iter().find(|output| output.number == number))
-                    .map_or_else(|| "null".to_string(), |output| quote(&output.name));
-                let mode = match window.mode {
-                    crate::modes::Mode::Floating => "floating",
-                    crate::modes::Mode::Maximized => "maximized",
-                    crate::modes::Mode::Fullscreen => "fullscreen",
-                    crate::modes::Mode::Left | crate::modes::Mode::Right => "tiled",
-                };
-                let rect = self.window_rect(window);
-                format!(
-                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"display":{display},"mode":{},"rect":{{"x":{},"y":{},"width":{},"height":{}}},"attention":{}}}"#,
-                    quote(&window_id(window.surface)),
-                    quote(requests.map_or("", |requests| requests.app_id.as_str())),
-                    quote(requests.map_or("", |requests| requests.title.as_str())),
-                    window.workspace,
-                    quote(mode),
-                    rect.x,
-                    rect.y,
-                    rect.width,
-                    rect.height,
-                    window.attention
-                )
-            })
-            .collect();
-        let displays: Vec<String> = self
-            .outputs
-            .iter()
-            .map(|output| {
-                format!(
-                    r#"{{"name":{},"width":{},"height":{},"x":{},"y":{},"scale":{}}}"#,
-                    quote(&output.name),
-                    output.size.0,
-                    output.size.1,
-                    output.position.0,
-                    output.position.1,
-                    output.scale_120
-                )
-            })
-            .collect();
-        format!(
-            r#"{{"reply":"snapshot","workspace":{},"active":{active},"locked":{},"pointer_display":{pointer_display},"windows":[{}],"displays":[{}]}}"#,
-            self.workspace,
-            self.locked(),
-            windows.join(","),
-            displays.join(",")
-        )
     }
 
     /// Sends an event to every shell control connection that has stated the
@@ -725,12 +510,7 @@ impl State {
             }
         }
         let held = connection.held.as_ref().map_or(0, |(held, _)| held.len());
-        let max_pending = if connection.kind == ChannelKind::Agent {
-            AGENT_MAX_PENDING
-        } else {
-            MAX_PENDING
-        };
-        if connection.output.len() + held > max_pending {
+        if connection.output.len() + held > MAX_PENDING {
             log::warning!("closed a control connection that reads no replies");
             return false;
         }
@@ -753,9 +533,6 @@ impl State {
             self.event_loop.remove(connection.stream.as_fd());
             if let Some((_, timer)) = connection.held {
                 self.event_loop.cancel_timer(timer);
-            }
-            if connection.kind == ChannelKind::Agent {
-                self.shares_agent_disconnected(id);
             }
             log::info!("{} disconnected id={id}", connection.kind.label());
         }
@@ -1169,12 +946,4 @@ fn ok_reply() -> String {
 
 fn error_reply(message: &str) -> String {
     format!("{{\"reply\":\"error\",\"message\":{}}}", quote(message))
-}
-
-pub(crate) fn error_reply_with_code(code: &str, message: &str) -> String {
-    format!(
-        "{{\"reply\":\"error\",\"code\":{},\"message\":{}}}",
-        quote(code),
-        quote(message)
-    )
 }

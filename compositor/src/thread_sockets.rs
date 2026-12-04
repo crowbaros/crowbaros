@@ -160,6 +160,22 @@ impl State {
                 }
                 Ok(())
             }
+            crowbar_agent_manager_v1::Request::EndTurn { thread_id } => {
+                if let Err(reason) = validate_thread_id(&thread_id) {
+                    log::warning!("ignored end_turn for invalid thread_id {thread_id:?}: {reason}");
+                } else {
+                    self.end_turn_for_thread(&thread_id);
+                }
+                Ok(())
+            }
+            crowbar_agent_manager_v1::Request::RevokeThreadShares { thread_id } => {
+                if let Err(reason) = validate_thread_id(&thread_id) {
+                    log::warning!("ignored revoke_thread_shares for invalid thread_id {thread_id:?}: {reason}");
+                } else {
+                    self.revoke_thread_shares_for_thread(&thread_id);
+                }
+                Ok(())
+            }
             crowbar_agent_manager_v1::Request::Destroy => Ok(()),
         }
     }

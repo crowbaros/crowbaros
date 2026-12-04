@@ -93,6 +93,14 @@ pub(crate) enum ObjectKind {
     AgentManager,
     /// A per-thread Wayland socket handle on Lever's manager connection.
     ThreadSocket(Option<u64>),
+    /// Desktop context watcher (`crowbar_agent_context_v1`) on Lever's or a thread's socket.
+    AgentContext,
+    /// Per-thread Agent ops global (`crowbar_agent_ops_v1`) on a thread's socket.
+    AgentOps,
+    /// One in-flight or completed input/wait op (`crowbar_agent_op_v1`).
+    AgentOp,
+    /// One clipboard/selection descriptor read (`crowbar_agent_clipboard_read_v1`).
+    AgentClipboardRead,
     /// `ext_foreign_toplevel_list_v1` bound on a thread's socket.
     ForeignToplevelList(crate::capture::ToplevelListId),
     /// `ext_foreign_toplevel_handle_v1` emitted on a thread's socket.

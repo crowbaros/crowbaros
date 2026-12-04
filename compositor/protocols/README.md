@@ -21,7 +21,7 @@ in its `<copyright>` element. `fulcrum-codegen` turns them into
 | `ext-image-capture-source-v1.xml` | wayland-protocols 1.50, `staging/ext-image-capture-source/`. Offered only on a thread's Wayland socket (ADR 0047) |
 | `ext-image-copy-capture-v1.xml` | wayland-protocols 1.50, `staging/ext-image-copy-capture/`. Offered only on a thread's Wayland socket, gated by thread Shares and lock state (ADR 0047) |
 | `wlr-layer-shell-unstable-v1.xml` | [wlr-protocols](https://gitlab.freedesktop.org/wlroots/wlr-protocols) `1106a4a1c57562ddd438c547da4c0d6dc150d624`, `unstable/` |
-| `crowbar-agent-v1.xml` | CrowbarOS's own protocol (ADR 0047): Lever's manager interface for creating and ending per-thread Wayland sockets |
+| `crowbar-agent-v1.xml` | CrowbarOS's own protocol (ADR 0047): Lever's manager interface (`crowbar_agent_manager_v1`) for per-thread Wayland sockets and thread lifecycle, live desktop context (`crowbar_agent_context_v1`), and per-thread Agent input ops and descriptor-streamed clipboard reads (`crowbar_agent_ops_v1`) |
 
 Speaking a protocol is not offering it. CrowbarOS's ADR 0032 decides which
 client is offered which global, and a global with no row is offered to

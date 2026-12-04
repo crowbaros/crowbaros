@@ -8,7 +8,7 @@
 //! a compositor binding, the summon gesture, or the confirm chord.
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -20,20 +20,16 @@ use fulcrum_wire::{
 
 use crate::{
     State,
+    agent_ops::AgentOpReplyTarget,
     client::ClientId,
-    control::{error_reply_with_code, parse_window_id},
+    control::parse_window_id,
     data_device::SourceId,
     event_loop::{TimerId, TimerKey},
     geometry::Rect,
-    json::Value,
     primary_selection::PrimarySourceId,
-    shares::{UseAuthorization, parse_thread_id},
+    shares::UseAuthorization,
     surface::SurfaceId,
 };
-
-const BTN_LEFT: u32 = 0x110;
-const BTN_RIGHT: u32 = 0x111;
-const BTN_MIDDLE: u32 = 0x112;
 
 const KEY_LEFTCTRL: u32 = 29;
 const KEY_LEFTSHIFT: u32 = 42;
@@ -50,8 +46,6 @@ const XKB_MOD_LOCK_BIT: u32 = 1 << 1;
 const MAX_INPUT_TEXT_BYTES: usize = 2048;
 /// Maximum time an input op may wait for the target window to commit a frame.
 pub const MAX_WAIT_MS: u64 = 5000;
-/// Default wait when `"capture": true` is requested without an explicit `wait_ms`.
-const DEFAULT_CAPTURE_WAIT_MS: u64 = 300;
 /// Maximum number of recent Agent input serials kept for selection isolation.
 /// Large enough to cover an entire 2048-char `input_text` burst with Shift.
 const MAX_AGENT_SERIALS: usize = 16384;
@@ -122,6 +116,11 @@ pub(crate) struct AgentThread {
     pub(crate) pointer_window: Option<SurfaceId>,
     pub(crate) pointer_pos: Option<(i32, i32)>,
     pub(crate) drag_press: Option<(SurfaceId, u32)>,
+    /// Pointer buttons currently pressed by `pointer_button(pressed)` on a
+    /// window (`(toplevel_window, evdev_button)`), so cancellation paths
+    /// (`stop_all_agent_input`, `end_turn`, revocation, lock, step-in) always
+    /// synthesize the matching `wl_pointer.button(RELEASED)`.
+    pub(crate) held_buttons: Vec<(SurfaceId, u32)>,
     pub(crate) active_drag: Option<crate::drag::AgentDrag>,
     pub(crate) keyboard: Option<Keyboard>,
     pub(crate) clipboard: Option<SourceId>,
@@ -130,6 +129,7 @@ pub(crate) struct AgentThread {
 
 /// What a paced pointer glide performs once it reaches its destination.
 pub(crate) enum GlideFinish {
+    MoveOnly,
     Click {
         button: u32,
         count: u32,
@@ -179,7 +179,7 @@ pub(crate) enum PacedAction {
 /// Shared routing and completion metadata for an in-flight paced input op.
 #[derive(Clone)]
 pub(crate) struct PacedTarget {
-    pub(crate) conn_id: u64,
+    pub(crate) reply: AgentOpReplyTarget,
     pub(crate) thread: String,
     pub(crate) surface: SurfaceId,
     pub(crate) wait_ms: u64,
@@ -195,7 +195,7 @@ pub(crate) struct PendingPacedOp {
 /// An Agent input op waiting for the target window to commit a new frame (or
 /// time out) before returning done.
 pub(crate) struct PendingInputWait {
-    pub(crate) conn_id: u64,
+    pub(crate) reply: AgentOpReplyTarget,
     pub(crate) thread: String,
     pub(crate) surface: SurfaceId,
     pub(crate) abort_on_step_in: bool,
@@ -279,6 +279,29 @@ impl AgentInput {
 
     pub(crate) fn is_human_serial(&self, serial: u32) -> bool {
         self.human_serials.iter().rev().any(|&s| s == serial)
+    }
+
+    /// Prunes expired human holds and returns the set of process keys currently
+    /// held by real human input.
+    pub(crate) fn active_human_hold_keys(&mut self, now: Instant) -> std::collections::HashSet<ProcessKey> {
+        let mut active: std::collections::HashSet<ProcessKey> = self.human_presses.values().copied().collect();
+        self.human_holds
+            .retain(|pkey, until| active.contains(pkey) || *until > now);
+        active.extend(self.human_holds.keys().copied());
+        active
+    }
+
+    /// Earliest quiet-period expiry among processes that have no key or button
+    /// currently held down. Processes with an active press stay held until the
+    /// release arrives (which refreshes the deadline and reschedules the timer),
+    /// so excluding them avoids re-arming a past deadline in a busy loop.
+    pub(crate) fn next_human_hold_expiry(&self) -> Option<Instant> {
+        let pressed: std::collections::HashSet<ProcessKey> = self.human_presses.values().copied().collect();
+        self.human_holds
+            .iter()
+            .filter(|(pkey, _)| !pressed.contains(pkey))
+            .map(|(_, until)| *until)
+            .min()
     }
 
     /// Deterministic JSON array of windows currently owned by an Agent thread's
@@ -377,17 +400,6 @@ impl State {
         } else {
             self.activate_offscreen_window(surface);
         }
-    }
-
-    /// Whether an Agent connection has a pending paced input op or wait-for-draw
-    /// reply that must complete before subsequent requests are drained.
-    pub(crate) fn agent_has_pending_input_wait(&self, conn_id: u64) -> bool {
-        self.agent_input.pending_waits.values().any(|p| p.conn_id == conn_id)
-            || self
-                .agent_input
-                .pending_paced
-                .values()
-                .any(|p| p.target.conn_id == conn_id)
     }
 
     /// Whether `surface` should pace Agent input so the person can follow along.
@@ -928,8 +940,10 @@ impl State {
             if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
                 self.event_loop.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
-                let reply = error_reply_with_code("stepped_in", "the person stepped in to this window");
-                self.finish_agent_async_reply(pending.conn_id, &reply);
+                self.finish_agent_op(
+                    pending.reply,
+                    Err(("stepped_in", "the person stepped in to this window")),
+                );
             }
         }
         let owned: Vec<SurfaceId> = self
@@ -942,6 +956,8 @@ impl State {
         for win in owned {
             self.release_window_ownership(win);
         }
+        self.reconcile_agent_hold_events();
+        self.schedule_human_hold_timer();
     }
 
     /// Records the person letting go of a key or button: the quiet period
@@ -953,20 +969,27 @@ impl State {
         if let Some(pkey) = self.agent_input.human_presses.remove(&input) {
             let deadline = Instant::now() + self.agent_input.human_hold_duration;
             self.agent_input.human_holds.insert(pkey, deadline);
+            self.schedule_human_hold_timer();
         }
     }
 
     /// Forgets which processes the person's held buttons went to, when a move
-    /// or resize takes them over.
+    /// or resize takes them over, and reschedules the hold expiry timer so
+    /// `hold(window, 0)` still fires promptly on an idle desktop.
     pub(crate) fn forget_human_button_presses(&mut self) {
+        let before = self.agent_input.human_presses.len();
         self.agent_input
             .human_presses
             .retain(|input, _| !matches!(input, HumanInput::Button(_)));
+        if self.agent_input.human_presses.len() < before {
+            self.schedule_human_hold_timer();
+        }
     }
 
     /// Holds all Agent input across every thread and window immediately while
     /// preserving active shares and allowances (ADR 0046).
     pub(crate) fn stop_all_agent_input(&mut self) {
+        let was_stopped = self.agent_input.global_stop;
         self.agent_input.global_stop = true;
         self.cancel_pending_paced_ops(|_| true, "stopped", "the person stopped the Agent's hands");
         let drag_threads: Vec<String> = self
@@ -979,6 +1002,16 @@ impl State {
         for thread in drag_threads {
             self.cancel_agent_drag(&thread);
         }
+        let button_threads: Vec<String> = self
+            .agent_input
+            .threads
+            .iter()
+            .filter(|(_, st)| !st.held_buttons.is_empty())
+            .map(|(t, _)| t.clone())
+            .collect();
+        for thread in button_threads {
+            self.release_held_agent_buttons(&thread, None);
+        }
         for st in self.agent_input.threads.values_mut() {
             st.drag_press = None;
         }
@@ -989,6 +1022,9 @@ impl State {
         self.cancel_pending_input_waits(|_| true, "stopped", "the person stopped the Agent's hands");
         self.clear_all_offscreen_redraws();
         self.queue_redraw_all();
+        if !was_stopped {
+            self.notify_agent_stop(true);
+        }
     }
 
     /// Triggered by the `Super+Escape` compositor key binding: stops all Agent
@@ -1005,7 +1041,11 @@ impl State {
         if self.locked() {
             return Err("cannot resume Agent input while locked".into());
         }
+        let was_stopped = self.agent_input.global_stop;
         self.agent_input.global_stop = false;
+        if was_stopped {
+            self.notify_agent_stop(false);
+        }
         Ok(())
     }
 
@@ -1050,6 +1090,7 @@ impl State {
             if st.drag_press.is_some_and(|(orig, _)| orig == surface) {
                 st.drag_press = None;
             }
+            st.held_buttons.retain(|(win, _)| *win != surface);
         }
         if changed && was_shown {
             self.queue_redraw_all();
@@ -1069,7 +1110,7 @@ impl State {
                     return None;
                 }
                 matches!(
-                    self.authorize_window_use(p.target.conn_id, &p.target.thread, p.target.surface),
+                    self.authorize_window_use(&p.target.thread, p.target.surface),
                     UseAuthorization::Denied
                 )
                 .then_some(id)
@@ -1094,7 +1135,7 @@ impl State {
                     return None;
                 }
                 matches!(
-                    self.authorize_window_use(p.conn_id, &p.thread, p.surface),
+                    self.authorize_window_use(&p.thread, p.surface),
                     UseAuthorization::Denied
                 )
                 .then_some(id)
@@ -1104,8 +1145,7 @@ impl State {
             if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
                 self.event_loop.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
-                let reply = error_reply_with_code("not_shared", message);
-                self.finish_agent_async_reply(pending.conn_id, &reply);
+                self.finish_agent_op(pending.reply, Err(("not_shared", message)));
             }
         }
     }
@@ -1126,18 +1166,14 @@ impl State {
             self.cancel_unauthorized_paced(None, "window left the shared display or workspace");
         }
         if !self.agent_input.window_owner.is_empty() {
-            let conn_id = self.active_agent_conn_id();
+            let has_session = self.active_agent_session_id().is_some();
             let to_release: Vec<SurfaceId> = self
                 .agent_input
                 .window_owner
                 .iter()
                 .filter_map(|(&surface, thread)| {
-                    let still_ok = conn_id.is_some_and(|cid| {
-                        !matches!(
-                            self.authorize_window_use(cid, thread, surface),
-                            UseAuthorization::Denied
-                        )
-                    });
+                    let still_ok =
+                        has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied);
                     (!still_ok).then_some(surface)
                 })
                 .collect();
@@ -1152,20 +1188,16 @@ impl State {
 
     /// Releases windows on a removed display and cancels their paced ops/waits.
     pub(crate) fn agent_input_display_removed(&mut self) {
-        let Some(conn_id) = self.active_agent_conn_id() else {
+        if self.active_agent_session_id().is_none() {
             return;
-        };
+        }
         self.cancel_unauthorized_paced(None, "shared display was removed");
         let to_release: Vec<SurfaceId> = self
             .agent_input
             .window_owner
             .iter()
             .filter_map(|(&surface, thread)| {
-                matches!(
-                    self.authorize_window_use(conn_id, thread, surface),
-                    UseAuthorization::Denied
-                )
-                .then_some(surface)
+                matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied).then_some(surface)
             })
             .collect();
         for surface in to_release {
@@ -1177,18 +1209,14 @@ impl State {
     /// Releases unauthorized windows and cancels unauthorized paced ops/waits when YOLO mode turns off.
     pub(crate) fn agent_input_yolo_disabled(&mut self) {
         self.cancel_unauthorized_paced(None, "YOLO mode was disabled");
-        let conn_id = self.active_agent_conn_id();
+        let has_session = self.active_agent_session_id().is_some();
         let to_release: Vec<SurfaceId> = self
             .agent_input
             .window_owner
             .iter()
             .filter_map(|(&surface, thread)| {
-                let still_ok = conn_id.is_some_and(|cid| {
-                    !matches!(
-                        self.authorize_window_use(cid, thread, surface),
-                        UseAuthorization::Denied
-                    )
-                });
+                let still_ok =
+                    has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied);
                 (!still_ok).then_some(surface)
             })
             .collect();
@@ -1203,7 +1231,7 @@ impl State {
     /// ownership) after share revocation.
     pub(crate) fn agent_input_share_revoked(&mut self, thread: &str) {
         self.cancel_unauthorized_paced(Some(thread), "use share was revoked");
-        let conn_id = self.active_agent_conn_id();
+        let has_session = self.active_agent_session_id().is_some();
         let owned: Vec<SurfaceId> = self
             .agent_input
             .window_owner
@@ -1212,12 +1240,8 @@ impl State {
             .map(|(s, _)| *s)
             .collect();
         for surface in owned {
-            let still_ok = conn_id.is_some_and(|cid| {
-                !matches!(
-                    self.authorize_window_use(cid, thread, surface),
-                    UseAuthorization::Denied
-                )
-            });
+            let still_ok =
+                has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied);
             if !still_ok {
                 self.release_window_ownership(surface);
             }
@@ -1239,6 +1263,7 @@ impl State {
         for surface in owned {
             self.release_window_ownership(surface);
         }
+        self.release_held_agent_buttons(thread, None);
         let kb_clients: Vec<ClientId> = self
             .agent_input
             .client_keyboard_focus
@@ -1363,6 +1388,16 @@ impl State {
         for thread in drag_threads {
             self.cancel_agent_drag(&thread);
         }
+        let button_threads: Vec<String> = self
+            .agent_input
+            .threads
+            .iter()
+            .filter(|(_, st)| !st.held_buttons.is_empty())
+            .map(|(t, _)| t.clone())
+            .collect();
+        for thread in button_threads {
+            self.release_held_agent_buttons(&thread, None);
+        }
         for st in self.agent_input.threads.values_mut() {
             st.drag_press = None;
         }
@@ -1416,29 +1451,81 @@ impl State {
         }
     }
 
-    /// Tears down all Agent pointer/keyboard/clipboard state when Lever disconnects.
-    pub(crate) fn agent_input_disconnected(&mut self, conn_id: u64) {
-        let mut hidden_surfaces: Vec<SurfaceId> = self.agent_input.window_owner.keys().copied().collect();
+    /// Cancels one pending Wayland `crowbar_agent_op_v1` object when destroyed by its client.
+    pub(crate) fn cancel_wayland_op(&mut self, client_id: ClientId, object_id: u32) {
+        let wanted = AgentOpReplyTarget::Wayland { client_id, object_id };
         let paced_ids: Vec<u64> = self
             .agent_input
             .pending_paced
             .iter()
-            .filter(|(_, p)| p.target.conn_id == conn_id)
-            .map(|(id, _)| *id)
+            .filter(|(_, p)| p.target.reply == wanted)
+            .map(|(&id, _)| id)
             .collect();
         for id in paced_ids {
             if let Some(p) = self.agent_input.pending_paced.remove(&id) {
-                hidden_surfaces.push(p.target.surface);
+                let surface = p.target.surface;
                 self.abort_paced_op(p, None);
+                self.deactivate_offscreen_window_if_inactive(surface);
             }
         }
         let wait_ids: Vec<u64> = self
             .agent_input
             .pending_waits
             .iter()
-            .filter(|(_, p)| p.conn_id == conn_id)
-            .map(|(id, _)| *id)
+            .filter(|(_, p)| p.reply == wanted)
+            .map(|(&id, _)| id)
             .collect();
+        for id in wait_ids {
+            if let Some(p) = self.agent_input.pending_waits.remove(&id) {
+                self.event_loop.cancel_timer(p.timer);
+                self.deactivate_offscreen_window_if_inactive(p.surface);
+            }
+        }
+    }
+
+    /// Cancels all pending Wayland ops owned by `client_id` on client disconnect.
+    pub(crate) fn cancel_wayland_ops_for_client(&mut self, client_id: ClientId) {
+        let paced_ids: Vec<u64> = self
+            .agent_input
+            .pending_paced
+            .iter()
+            .filter(|(_, p)| matches!(p.target.reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if cid == client_id))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in paced_ids {
+            if let Some(p) = self.agent_input.pending_paced.remove(&id) {
+                let surface = p.target.surface;
+                self.abort_paced_op(p, None);
+                self.deactivate_offscreen_window_if_inactive(surface);
+            }
+        }
+        let wait_ids: Vec<u64> = self
+            .agent_input
+            .pending_waits
+            .iter()
+            .filter(|(_, p)| matches!(p.reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if cid == client_id))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in wait_ids {
+            if let Some(p) = self.agent_input.pending_waits.remove(&id) {
+                self.event_loop.cancel_timer(p.timer);
+                self.deactivate_offscreen_window_if_inactive(p.surface);
+            }
+        }
+    }
+
+    /// Tears down all Agent pointer/keyboard/clipboard state when Lever disconnects
+    /// from its Wayland manager socket (and no legacy JSON agent socket remains).
+    pub(crate) fn agent_input_all_disconnected(&mut self) {
+        let mut hidden_surfaces: Vec<SurfaceId> = self.agent_input.window_owner.keys().copied().collect();
+        let paced_ids: Vec<u64> = self.agent_input.pending_paced.keys().copied().collect();
+        for id in paced_ids {
+            if let Some(p) = self.agent_input.pending_paced.remove(&id) {
+                hidden_surfaces.push(p.target.surface);
+                self.abort_paced_op(p, None);
+            }
+        }
+        let wait_ids: Vec<u64> = self.agent_input.pending_waits.keys().copied().collect();
         for id in wait_ids {
             if let Some(p) = self.agent_input.pending_waits.remove(&id) {
                 self.event_loop.cancel_timer(p.timer);
@@ -1457,8 +1544,32 @@ impl State {
         for surface in hidden_surfaces {
             self.deactivate_offscreen_window_if_inactive(surface);
         }
-        // The person's Stop outlives Lever's connection: only their next
-        // message, through the shell's `resume_agent`, gives the hands back.
+    }
+
+    /// Releases any pointer buttons currently held down by `thread` (from
+    /// `pointer_button(pressed)`), optionally filtered to a single window, so
+    /// cancellation paths never leave a target app with a stuck button.
+    fn release_held_agent_buttons(&mut self, thread: &str, window_filter: Option<SurfaceId>) {
+        let buttons: Vec<(SurfaceId, u32)> = {
+            let Some(st) = self.agent_input.threads.get_mut(thread) else {
+                return;
+            };
+            let mut released = Vec::new();
+            st.held_buttons.retain(|&(win, btn)| {
+                if window_filter.is_none_or(|target| target == win) {
+                    released.push((win, btn));
+                    false
+                } else {
+                    true
+                }
+            });
+            released
+        };
+        for (win, button) in buttons {
+            if let Some(client_id) = self.surfaces.get(&win).map(|s| s.client) {
+                self.send_agent_pointer_button(thread, client_id, button, false);
+            }
+        }
     }
 
     fn release_window_ownership(&mut self, surface: SurfaceId) {
@@ -1473,6 +1584,7 @@ impl State {
         {
             self.cancel_agent_drag(&thread);
         }
+        self.release_held_agent_buttons(&thread, Some(surface));
         let clear_press = self
             .agent_input
             .threads
@@ -1529,12 +1641,11 @@ impl State {
         }
     }
 
-    /// Agent socket op `end_turn`: ends turn-scoped (`once`) use shares for
-    /// `thread` and releases window ownership held by `thread`.
-    pub(crate) fn agent_end_turn(&mut self, request: &BTreeMap<String, Value>) -> Result<String, String> {
-        let thread = parse_thread_id(request.get("thread"))?;
+    /// Ends turn-scoped (`once`) use shares for `thread` and releases window
+    /// ownership held by `thread`.
+    pub(crate) fn end_turn_for_thread(&mut self, thread: &str) {
         self.cancel_pending_paced_ops(|p| p.target.thread == thread, "not_shared", "turn ended");
-        self.shares.end_turn_use_shares(&thread);
+        self.shares.end_turn_use_shares(thread);
         let owned: Vec<SurfaceId> = self
             .agent_input
             .window_owner
@@ -1546,7 +1657,6 @@ impl State {
             self.release_window_ownership(surface);
         }
         self.cancel_pending_input_waits(|p| p.thread == thread, "not_shared", "turn ended");
-        Ok("{\"reply\":\"ok\"}".to_string())
     }
 
     /// Validates authorization, lock state, visibility, display-use rules,
@@ -1556,16 +1666,14 @@ impl State {
     /// never leaks window ownership.
     fn validate_authorized_window(
         &mut self,
-        conn_id: u64,
         thread: &str,
-        id_val: Option<&Value>,
+        id_str: &str,
         points: &[(i32, i32)],
         check_human_hold: bool,
     ) -> Result<AuthorizedWindow, (&'static str, String)> {
-        let id_str = match id_val {
-            Some(Value::String(s)) if !s.is_empty() => s.as_str(),
-            _ => return Err(("invalid_request", "id must be a non-empty window ID string".into())),
-        };
+        if id_str.is_empty() {
+            return Err(("invalid_request", "id must be a non-empty window ID string".into()));
+        }
         let Some(surface) = parse_window_id(id_str) else {
             return Err(("invalid_request", "invalid window ID".into()));
         };
@@ -1586,7 +1694,7 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area".into()));
         }
-        let auth = self.authorize_window_use(conn_id, thread, surface);
+        let auth = self.authorize_window_use(thread, surface);
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is not shared for use with this thread".into()));
         }
@@ -1600,10 +1708,8 @@ impl State {
         if let Some(owner) = self.agent_input.window_owner.get(&surface).cloned()
             && owner != thread
         {
-            let owner_still_authorized = !matches!(
-                self.authorize_window_use(conn_id, &owner, surface),
-                UseAuthorization::Denied
-            );
+            let owner_still_authorized =
+                !matches!(self.authorize_window_use(&owner, surface), UseAuthorization::Denied);
             if owner_still_authorized {
                 return Err(("in_use", "another thread is currently using this window".into()));
             }
@@ -2072,28 +2178,18 @@ impl State {
         }
     }
 
-    /// Parses and validates `capture` and `wait_ms` before any side effect or
-    /// ownership claim occurs.
-    fn parse_wait_ms(request: &BTreeMap<String, Value>, default_wait: u64) -> Result<u64, String> {
-        match request.get("wait_ms") {
-            None | Some(Value::Null) => Ok(default_wait),
-            Some(Value::Number(n)) if *n >= 0 && (*n as u64) <= MAX_WAIT_MS => Ok(*n as u64),
-            _ => Err(format!("wait_ms must be 0..={MAX_WAIT_MS}")),
-        }
-    }
-
     /// Finishes an input op: either returns immediately or defers the reply
     /// until `surface` commits a frame (or `wait_ms` expires).
     fn finish_or_wait_input(
         &mut self,
-        conn_id: u64,
+        reply: AgentOpReplyTarget,
         thread: &str,
         surface: SurfaceId,
         wait_ms: u64,
         abort_on_step_in: bool,
-    ) -> Option<String> {
+    ) -> Option<Result<bool, (&'static str, String)>> {
         if wait_ms == 0 {
-            return Some(self.build_input_done_reply(conn_id, thread, surface, false, abort_on_step_in));
+            return Some(self.build_input_done_result(thread, surface, false, abort_on_step_in));
         }
         self.agent_input.next_wait += 1;
         let wait_id = self.agent_input.next_wait;
@@ -2104,7 +2200,7 @@ impl State {
         self.agent_input.pending_waits.insert(
             wait_id,
             PendingInputWait {
-                conn_id,
+                reply,
                 thread: thread.to_string(),
                 surface,
                 abort_on_step_in,
@@ -2117,44 +2213,43 @@ impl State {
         None
     }
 
-    fn build_input_done_reply(
+    fn build_input_done_result(
         &mut self,
-        conn_id: u64,
         thread: &str,
         surface: SurfaceId,
         drawn: bool,
         check_human_hold: bool,
-    ) -> String {
+    ) -> Result<bool, (&'static str, String)> {
         if self.locked() {
-            return error_reply_with_code("locked", "the desktop is locked");
+            return Err(("locked", "the desktop is locked".into()));
         }
         if self.agent_input.global_stop {
-            return error_reply_with_code("stopped", "the person stopped the Agent's hands");
+            return Err(("stopped", "the person stopped the Agent's hands".into()));
         }
         if check_human_hold
             && let Some(pkey) = self.app_surface_process_key(surface)
             && self.is_process_held_by_human(pkey)
         {
-            return error_reply_with_code("stepped_in", "the person stepped in to this window");
+            return Err(("stepped_in", "the person stepped in to this window".into()));
         }
         let Some(window) = self
             .windows
             .iter()
             .find(|w| w.surface == surface && !self.is_agent_window(w.surface))
         else {
-            return error_reply_with_code("not_found", "window closed");
+            return Err(("not_found", "window closed".into()));
         };
         let rect = self.window_rect(window);
         if rect.width <= 0 || rect.height <= 0 {
-            return error_reply_with_code("not_visible", "window has no visible area");
+            return Err(("not_visible", "window has no visible area".into()));
         }
-        if matches!(
-            self.authorize_window_use(conn_id, thread, surface),
-            UseAuthorization::Denied
-        ) {
-            return error_reply_with_code("not_shared", "window is no longer shared for use with this thread");
+        if matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied) {
+            return Err((
+                "not_shared",
+                "window is no longer shared for use with this thread".into(),
+            ));
         }
-        format!(r#"{{"reply":"input_done","drawn":{drawn}}}"#)
+        Ok(drawn)
     }
 
     /// Called when any surface commits a buffer; wakes any Agent input op
@@ -2172,15 +2267,13 @@ impl State {
         for id in ready {
             if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
                 self.event_loop.cancel_timer(pending.timer);
-                let reply = self.build_input_done_reply(
-                    pending.conn_id,
-                    &pending.thread,
-                    pending.surface,
-                    true,
-                    pending.abort_on_step_in,
-                );
+                let result =
+                    self.build_input_done_result(&pending.thread, pending.surface, true, pending.abort_on_step_in);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
-                self.finish_agent_async_reply(pending.conn_id, &reply);
+                self.finish_agent_op(
+                    pending.reply,
+                    result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())),
+                );
             }
         }
     }
@@ -2190,15 +2283,12 @@ impl State {
         let Some(pending) = self.agent_input.pending_waits.remove(&wait_id) else {
             return;
         };
-        let reply = self.build_input_done_reply(
-            pending.conn_id,
-            &pending.thread,
-            pending.surface,
-            false,
-            pending.abort_on_step_in,
-        );
+        let result = self.build_input_done_result(&pending.thread, pending.surface, false, pending.abort_on_step_in);
         self.deactivate_offscreen_window_if_inactive(pending.surface);
-        self.finish_agent_async_reply(pending.conn_id, &reply);
+        self.finish_agent_op(
+            pending.reply,
+            result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())),
+        );
     }
 
     fn cancel_pending_input_waits(&mut self, pred: impl Fn(&PendingInputWait) -> bool, code: &str, message: &str) {
@@ -2213,8 +2303,7 @@ impl State {
             if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
                 self.event_loop.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
-                let reply = error_reply_with_code(code, message);
-                self.finish_agent_async_reply(pending.conn_id, &reply);
+                self.finish_agent_op(pending.reply, Err((code, message)));
             }
         }
     }
@@ -2321,8 +2410,7 @@ impl State {
             }
         }
         if let Some((code, message)) = reply {
-            let frame = error_reply_with_code(code, message);
-            self.finish_agent_async_reply(pending.target.conn_id, &frame);
+            self.finish_agent_op(pending.target.reply, Err((code, message)));
         }
     }
 
@@ -2405,7 +2493,7 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area"));
         }
-        let auth = self.authorize_window_use(paced.conn_id, &paced.thread, paced.surface);
+        let auth = self.authorize_window_use(&paced.thread, paced.surface);
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is no longer shared for use with this thread"));
         }
@@ -2430,9 +2518,8 @@ impl State {
     }
 
     fn finish_paced_op(&mut self, paced: &PacedTarget) {
-        if let Some(reply) = self.finish_or_wait_input(paced.conn_id, &paced.thread, paced.surface, paced.wait_ms, true)
-        {
-            self.finish_agent_async_reply(paced.conn_id, &reply);
+        if let Some(res) = self.finish_or_wait_input(paced.reply, &paced.thread, paced.surface, paced.wait_ms, true) {
+            self.finish_agent_op(paced.reply, res.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
         }
     }
 
@@ -2444,7 +2531,7 @@ impl State {
         from: (i32, i32),
         to: (i32, i32),
         pace: bool,
-    ) -> Option<String> {
+    ) -> Option<Result<bool, (&'static str, String)>> {
         let (grabbed_surface, grabbed_origin) = self.send_agent_pointer_move(&paced.thread, target, from);
         let grabbed_offset = (grabbed_origin.0 - target.rect.x, grabbed_origin.1 - target.rect.y);
         let press_serial = self.send_agent_pointer_button(&paced.thread, target.client_id, button, true);
@@ -2499,10 +2586,17 @@ impl State {
         pace: bool,
     ) {
         match finish {
+            GlideFinish::MoveOnly => {
+                if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, auth, dest) {
+                    self.finish_agent_op(paced.reply, Err((code, &msg)));
+                    return;
+                }
+                let _ = self.send_agent_pointer_move(&paced.thread, target, dest);
+                self.finish_paced_op(&paced);
+            }
             GlideFinish::Click { button, count } => {
                 if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, auth, dest) {
-                    let frame = error_reply_with_code(code, &msg);
-                    self.finish_agent_async_reply(paced.conn_id, &frame);
+                    self.finish_agent_op(paced.reply, Err((code, &msg)));
                     return;
                 }
                 let _ = self.send_agent_pointer_move(&paced.thread, target, dest);
@@ -2528,8 +2622,7 @@ impl State {
             }
             GlideFinish::Scroll { dx, dy } => {
                 if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, auth, dest) {
-                    let frame = error_reply_with_code(code, &msg);
-                    self.finish_agent_async_reply(paced.conn_id, &frame);
+                    self.finish_agent_op(paced.reply, Err((code, &msg)));
                     return;
                 }
                 let _ = self.send_agent_pointer_move(&paced.thread, target, dest);
@@ -2541,13 +2634,12 @@ impl State {
                     .validate_authorized_point(target.surface, target.rect, auth, from)
                     .and_then(|()| self.validate_authorized_point(target.surface, target.rect, auth, to))
                 {
-                    let frame = error_reply_with_code(code, &msg);
-                    self.finish_agent_async_reply(paced.conn_id, &frame);
+                    self.finish_agent_op(paced.reply, Err((code, &msg)));
                     return;
                 }
-                let conn_id = paced.conn_id;
-                if let Some(reply) = self.start_paced_drag_after_arrive(paced, target, button, from, to, pace) {
-                    self.finish_agent_async_reply(conn_id, &reply);
+                let reply = paced.reply;
+                if let Some(res) = self.start_paced_drag_after_arrive(paced, target, button, from, to, pace) {
+                    self.finish_agent_op(reply, res.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
                 }
             }
         }
@@ -2727,65 +2819,171 @@ impl State {
     }
 
     // -------------------------------------------------------------------------
-    // Agent socket ops
+    // Shared Agent input ops (called by Wayland `crowbar_agent_ops_v1`)
     // -------------------------------------------------------------------------
 
-    pub(crate) fn agent_input_click(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
-        let thread = match parse_thread_id(request.get("thread")) {
+    pub(crate) fn agent_input_pointer_move_op(
+        &mut self,
+        reply: AgentOpReplyTarget,
+        thread: &str,
+        window_id: &str,
+        x: i32,
+        y: i32,
+        wait_ms: u64,
+    ) -> Option<Result<bool, (&'static str, String)>> {
+        if wait_ms > MAX_WAIT_MS {
+            return Some(Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}"))));
+        }
+        let target = match self.validate_authorized_window(thread, window_id, &[(x, y)], true) {
             Ok(t) => t,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let (x, y) = match parse_point(request, "x", "y") {
-            Ok(pt) => pt,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let button = match request.get("button") {
-            None | Some(Value::Null) => BTN_LEFT,
-            other => match parse_button(other) {
-                Ok(b) => b,
-                Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-            },
-        };
-        let count = match request.get("count") {
-            None | Some(Value::Null) => 1u32,
-            Some(Value::Number(n)) if (1..=3).contains(n) => *n as u32,
-            _ => return Some(error_reply_with_code("invalid_request", "count must be 1, 2, or 3")),
-        };
-        let wait_ms = match Self::parse_wait_ms(request, 0) {
-            Ok(ms) => ms,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)], true) {
-            Ok(t) => t,
-            Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
+            Err(e) => return Some(Err(e)),
         };
         if self.objects_of(target.client_id, false).is_empty() {
-            return Some(error_reply_with_code(
+            return Some(Err((
                 "unavailable",
-                "target window client has not bound wl_pointer",
-            ));
+                "target window client has not bound wl_pointer".into(),
+            )));
         }
-        self.claim_window_owner(target.surface, &thread);
+        self.claim_window_owner(target.surface, thread);
         if !self.should_pace_window(target.surface) {
-            let _ = self.send_agent_pointer_move(&thread, &target, (x, y));
-            for _ in 0..count {
-                self.send_agent_pointer_button(&thread, target.client_id, button, true);
-                self.send_agent_pointer_button(&thread, target.client_id, button, false);
+            let _ = self.send_agent_pointer_move(thread, &target, (x, y));
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
+        }
+        let start = self.glide_start_for(thread, target.surface, target.rect, (x, y));
+        let points = glide_points(start, (x, y), GLIDE_SPEED_PX_PER_SEC, GLIDE_MIN_MS, GLIDE_MAX_MS, 0);
+        if points.len() <= 1 {
+            let _ = self.send_agent_pointer_move(thread, &target, (x, y));
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
+        }
+        let _ = self.send_agent_pointer_move(thread, &target, start);
+        self.schedule_paced_op(
+            PacedTarget {
+                reply,
+                thread: thread.to_string(),
+                surface: target.surface,
+                wait_ms,
+            },
+            PACE_TICK,
+            PacedAction::PointerGlide {
+                points,
+                index: 0,
+                finish: GlideFinish::MoveOnly,
+            },
+        );
+        None
+    }
+
+    pub(crate) fn agent_input_pointer_button_op(
+        &mut self,
+        reply: AgentOpReplyTarget,
+        thread: &str,
+        window_id: &str,
+        button: u32,
+        pressed: bool,
+        wait_ms: u64,
+    ) -> Option<Result<bool, (&'static str, String)>> {
+        if wait_ms > MAX_WAIT_MS {
+            return Some(Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}"))));
+        }
+        let target = match self.validate_authorized_window(thread, window_id, &[], true) {
+            Ok(t) => t,
+            Err(e) => return Some(Err(e)),
+        };
+        if self.objects_of(target.client_id, false).is_empty() {
+            return Some(Err((
+                "unavailable",
+                "target window client has not bound wl_pointer".into(),
+            )));
+        }
+        let existing_pos = self
+            .agent_input
+            .threads
+            .get(thread)
+            .filter(|st| st.pointer_window == Some(target.surface))
+            .and_then(|st| st.pointer_pos);
+        let pos = existing_pos.unwrap_or((target.rect.width / 2, target.rect.height / 2));
+        let auth = self.authorize_window_use(thread, target.surface);
+        if let Err(e) = self.validate_authorized_point(target.surface, target.rect, &auth, pos) {
+            return Some(Err(e));
+        }
+        self.claim_window_owner(target.surface, thread);
+        let (hit_surface, _) = self.send_agent_pointer_move(thread, &target, pos);
+        if pressed {
+            let serial = self.send_agent_pointer_button(thread, target.client_id, button, true);
+            if let Some(st) = self.agent_input.threads.get_mut(thread) {
+                st.drag_press = Some((hit_surface, serial));
+                if !st.held_buttons.contains(&(target.surface, button)) {
+                    st.held_buttons.push((target.surface, button));
+                }
             }
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true);
+        } else {
+            if let Some(st) = self.agent_input.threads.get_mut(thread) {
+                st.drag_press = None;
+                st.held_buttons
+                    .retain(|&(win, btn)| !(win == target.surface && btn == button));
+            }
+            let had_dnd = self
+                .agent_input
+                .threads
+                .get(thread)
+                .is_some_and(|st| st.active_drag.is_some());
+            if had_dnd {
+                self.drop_agent_drag(thread);
+            } else {
+                self.send_agent_pointer_button(thread, target.client_id, button, false);
+            }
+        }
+        self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn agent_input_click_op(
+        &mut self,
+        reply: AgentOpReplyTarget,
+        thread: &str,
+        window_id: &str,
+        (x, y): (i32, i32),
+        button: u32,
+        count: u32,
+        wait_ms: u64,
+    ) -> Option<Result<bool, (&'static str, String)>> {
+        if !(1..=3).contains(&count) {
+            return Some(Err(("invalid_request", "count must be 1, 2, or 3".into())));
+        }
+        if wait_ms > MAX_WAIT_MS {
+            return Some(Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}"))));
+        }
+        let target = match self.validate_authorized_window(thread, window_id, &[(x, y)], true) {
+            Ok(t) => t,
+            Err(e) => return Some(Err(e)),
+        };
+        if self.objects_of(target.client_id, false).is_empty() {
+            return Some(Err((
+                "unavailable",
+                "target window client has not bound wl_pointer".into(),
+            )));
+        }
+        self.claim_window_owner(target.surface, thread);
+        if !self.should_pace_window(target.surface) {
+            let _ = self.send_agent_pointer_move(thread, &target, (x, y));
+            for _ in 0..count {
+                self.send_agent_pointer_button(thread, target.client_id, button, true);
+                self.send_agent_pointer_button(thread, target.client_id, button, false);
+            }
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
         }
         let paced = PacedTarget {
-            conn_id,
-            thread: thread.clone(),
+            reply,
+            thread: thread.to_string(),
             surface: target.surface,
             wait_ms,
         };
-        let start = self.glide_start_for(&thread, target.surface, target.rect, (x, y));
+        let start = self.glide_start_for(thread, target.surface, target.rect, (x, y));
         let points = glide_points(start, (x, y), GLIDE_SPEED_PX_PER_SEC, GLIDE_MIN_MS, GLIDE_MAX_MS, 0);
         if points.len() <= 1 {
-            let _ = self.send_agent_pointer_move(&thread, &target, (x, y));
-            self.send_agent_pointer_button(&thread, target.client_id, button, true);
-            self.send_agent_pointer_button(&thread, target.client_id, button, false);
+            let _ = self.send_agent_pointer_move(thread, &target, (x, y));
+            self.send_agent_pointer_button(thread, target.client_id, button, true);
+            self.send_agent_pointer_button(thread, target.client_id, button, false);
             if count > 1 {
                 self.schedule_paced_op(
                     paced,
@@ -2798,9 +2996,9 @@ impl State {
                 );
                 return None;
             }
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
         }
-        let _ = self.send_agent_pointer_move(&thread, &target, start);
+        let _ = self.send_agent_pointer_move(thread, &target, start);
         self.schedule_paced_op(
             paced,
             PACE_TICK,
@@ -2813,46 +3011,35 @@ impl State {
         None
     }
 
-    pub(crate) fn agent_input_drag(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
-        let thread = match parse_thread_id(request.get("thread")) {
-            Ok(t) => t,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let (fx, fy) = match parse_point(request, "from_x", "from_y") {
-            Ok(pt) => pt,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let (tx, ty) = match parse_point(request, "to_x", "to_y") {
-            Ok(pt) => pt,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let button = match request.get("button") {
-            None | Some(Value::Null) => BTN_LEFT,
-            other => match parse_button(other) {
-                Ok(b) => b,
-                Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-            },
-        };
-        let wait_ms = match Self::parse_wait_ms(request, 0) {
-            Ok(ms) => ms,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        // Validate both endpoints before claiming window ownership or delivering any event.
-        let target =
-            match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(fx, fy), (tx, ty)], true) {
-                Ok(t) => t,
-                Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
-            };
-        if self.objects_of(target.client_id, false).is_empty() {
-            return Some(error_reply_with_code(
-                "unavailable",
-                "target window client has not bound wl_pointer",
-            ));
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn agent_input_drag_op(
+        &mut self,
+        reply: AgentOpReplyTarget,
+        thread: &str,
+        window_id: &str,
+        (fx, fy): (i32, i32),
+        (tx, ty): (i32, i32),
+        button: u32,
+        wait_ms: u64,
+    ) -> Option<Result<bool, (&'static str, String)>> {
+        if wait_ms > MAX_WAIT_MS {
+            return Some(Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}"))));
         }
-        self.claim_window_owner(target.surface, &thread);
+        // Validate both endpoints before claiming window ownership or delivering any event.
+        let target = match self.validate_authorized_window(thread, window_id, &[(fx, fy), (tx, ty)], true) {
+            Ok(t) => t,
+            Err(e) => return Some(Err(e)),
+        };
+        if self.objects_of(target.client_id, false).is_empty() {
+            return Some(Err((
+                "unavailable",
+                "target window client has not bound wl_pointer".into(),
+            )));
+        }
+        self.claim_window_owner(target.surface, thread);
         let paced = PacedTarget {
-            conn_id,
-            thread: thread.clone(),
+            reply,
+            thread: thread.to_string(),
             surface: target.surface,
             wait_ms,
         };
@@ -2860,12 +3047,12 @@ impl State {
         if !pace {
             return self.start_paced_drag_after_arrive(paced, &target, button, (fx, fy), (tx, ty), false);
         }
-        let start = self.glide_start_for(&thread, target.surface, target.rect, (fx, fy));
+        let start = self.glide_start_for(thread, target.surface, target.rect, (fx, fy));
         let lead_points = glide_points(start, (fx, fy), GLIDE_SPEED_PX_PER_SEC, GLIDE_MIN_MS, GLIDE_MAX_MS, 0);
         if lead_points.len() <= 1 {
             return self.start_paced_drag_after_arrive(paced, &target, button, (fx, fy), (tx, ty), true);
         }
-        let _ = self.send_agent_pointer_move(&thread, &target, start);
+        let _ = self.send_agent_pointer_move(thread, &target, start);
         self.schedule_paced_op(
             paced,
             PACE_TICK,
@@ -2882,73 +3069,57 @@ impl State {
         None
     }
 
-    pub(crate) fn agent_input_scroll(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
-        let thread = match parse_thread_id(request.get("thread")) {
-            Ok(t) => t,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let (x, y) = match parse_point(request, "x", "y") {
-            Ok(pt) => pt,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let dx = match request.get("dx") {
-            None | Some(Value::Null) => 0i32,
-            Some(Value::Number(n)) if (-100..=100).contains(n) => *n as i32,
-            _ => {
-                return Some(error_reply_with_code(
-                    "invalid_request",
-                    "dx must be an integer in -100..=100",
-                ));
-            }
-        };
-        let dy = match request.get("dy") {
-            None | Some(Value::Null) => 0i32,
-            Some(Value::Number(n)) if (-100..=100).contains(n) => *n as i32,
-            _ => {
-                return Some(error_reply_with_code(
-                    "invalid_request",
-                    "dy must be an integer in -100..=100",
-                ));
-            }
-        };
-        if dx == 0 && dy == 0 {
-            return Some(error_reply_with_code(
-                "invalid_request",
-                "scroll requires non-zero dx or dy",
-            ));
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn agent_input_scroll_op(
+        &mut self,
+        reply: AgentOpReplyTarget,
+        thread: &str,
+        window_id: &str,
+        (x, y): (i32, i32),
+        dx: i32,
+        dy: i32,
+        wait_ms: u64,
+    ) -> Option<Result<bool, (&'static str, String)>> {
+        if !(-100..=100).contains(&dx) {
+            return Some(Err(("invalid_request", "dx must be an integer in -100..=100".into())));
         }
-        let wait_ms = match Self::parse_wait_ms(request, 0) {
-            Ok(ms) => ms,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[(x, y)], true) {
+        if !(-100..=100).contains(&dy) {
+            return Some(Err(("invalid_request", "dy must be an integer in -100..=100".into())));
+        }
+        if dx == 0 && dy == 0 {
+            return Some(Err(("invalid_request", "scroll requires non-zero dx or dy".into())));
+        }
+        if wait_ms > MAX_WAIT_MS {
+            return Some(Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}"))));
+        }
+        let target = match self.validate_authorized_window(thread, window_id, &[(x, y)], true) {
             Ok(t) => t,
-            Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
+            Err(e) => return Some(Err(e)),
         };
         if self.objects_of(target.client_id, false).is_empty() {
-            return Some(error_reply_with_code(
+            return Some(Err((
                 "unavailable",
-                "target window client has not bound wl_pointer",
-            ));
+                "target window client has not bound wl_pointer".into(),
+            )));
         }
-        self.claim_window_owner(target.surface, &thread);
+        self.claim_window_owner(target.surface, thread);
         if !self.should_pace_window(target.surface) {
-            let _ = self.send_agent_pointer_move(&thread, &target, (x, y));
+            let _ = self.send_agent_pointer_move(thread, &target, (x, y));
             self.send_agent_pointer_scroll(target.client_id, dx, dy);
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
         }
-        let start = self.glide_start_for(&thread, target.surface, target.rect, (x, y));
+        let start = self.glide_start_for(thread, target.surface, target.rect, (x, y));
         let points = glide_points(start, (x, y), GLIDE_SPEED_PX_PER_SEC, GLIDE_MIN_MS, GLIDE_MAX_MS, 0);
         if points.len() <= 1 {
-            let _ = self.send_agent_pointer_move(&thread, &target, (x, y));
+            let _ = self.send_agent_pointer_move(thread, &target, (x, y));
             self.send_agent_pointer_scroll(target.client_id, dx, dy);
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
         }
-        let _ = self.send_agent_pointer_move(&thread, &target, start);
+        let _ = self.send_agent_pointer_move(thread, &target, start);
         self.schedule_paced_op(
             PacedTarget {
-                conn_id,
-                thread,
+                reply,
+                thread: thread.to_string(),
                 surface: target.surface,
                 wait_ms,
             },
@@ -2962,97 +3133,94 @@ impl State {
         None
     }
 
-    pub(crate) fn agent_input_key(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
-        let thread = match parse_thread_id(request.get("thread")) {
+    pub(crate) fn agent_input_key_op(
+        &mut self,
+        reply: AgentOpReplyTarget,
+        thread: &str,
+        window_id: &str,
+        key_spec: &str,
+        wait_ms: u64,
+    ) -> Option<Result<bool, (&'static str, String)>> {
+        if key_spec.trim().is_empty() || key_spec.len() > 128 {
+            return Some(Err((
+                "invalid_request",
+                "key must be a non-empty string (at most 128 bytes)".into(),
+            )));
+        }
+        if wait_ms > MAX_WAIT_MS {
+            return Some(Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}"))));
+        }
+        let target = match self.validate_authorized_window(thread, window_id, &[], true) {
             Ok(t) => t,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let key_spec = match request.get("key") {
-            Some(Value::String(s)) if !s.trim().is_empty() && s.len() <= 128 => s.clone(),
-            _ => {
-                return Some(error_reply_with_code(
-                    "invalid_request",
-                    "key must be a non-empty string (at most 128 bytes)",
-                ));
-            }
-        };
-        let wait_ms = match Self::parse_wait_ms(request, 0) {
-            Ok(ms) => ms,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[], true) {
-            Ok(t) => t,
-            Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
+            Err(e) => return Some(Err(e)),
         };
         if self.objects_of(target.client_id, true).is_empty() {
-            return Some(error_reply_with_code(
+            return Some(Err((
                 "unavailable",
-                "target window client has not bound wl_keyboard",
-            ));
+                "target window client has not bound wl_keyboard".into(),
+            )));
         }
-        let (modifiers, main_evdev) = match self.resolve_key_chord(&thread, &key_spec) {
+        let (modifiers, main_evdev) = match self.resolve_key_chord(thread, key_spec) {
             Ok(parsed) => parsed,
-            Err(err) => return Some(error_reply_with_code("invalid_request", &err)),
+            Err(err) => return Some(Err(("invalid_request", err))),
         };
-        self.claim_window_owner(target.surface, &thread);
-        self.ensure_agent_keyboard_focus(&thread, target.client_id, target.surface);
+        self.claim_window_owner(target.surface, thread);
+        self.ensure_agent_keyboard_focus(thread, target.client_id, target.surface);
         for &m in &modifiers {
-            self.send_agent_evdev_key(&thread, target.client_id, m, true);
+            self.send_agent_evdev_key(thread, target.client_id, m, true);
         }
         if let Some(evdev) = main_evdev {
-            self.send_agent_evdev_key(&thread, target.client_id, evdev, true);
-            self.send_agent_evdev_key(&thread, target.client_id, evdev, false);
+            self.send_agent_evdev_key(thread, target.client_id, evdev, true);
+            self.send_agent_evdev_key(thread, target.client_id, evdev, false);
         }
         for &m in modifiers.iter().rev() {
-            self.send_agent_evdev_key(&thread, target.client_id, m, false);
+            self.send_agent_evdev_key(thread, target.client_id, m, false);
         }
-        self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true)
+        self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true)
     }
 
-    pub(crate) fn agent_input_text(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
-        let thread = match parse_thread_id(request.get("thread")) {
+    pub(crate) fn agent_input_text_op(
+        &mut self,
+        reply: AgentOpReplyTarget,
+        thread: &str,
+        window_id: &str,
+        text: &str,
+        wait_ms: u64,
+    ) -> Option<Result<bool, (&'static str, String)>> {
+        if text.is_empty() {
+            return Some(Err(("invalid_request", "text must not be empty".into())));
+        }
+        if text.len() > MAX_INPUT_TEXT_BYTES {
+            return Some(Err((
+                "invalid_request",
+                format!("text exceeds {MAX_INPUT_TEXT_BYTES} bytes"),
+            )));
+        }
+        if wait_ms > MAX_WAIT_MS {
+            return Some(Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}"))));
+        }
+        let target = match self.validate_authorized_window(thread, window_id, &[], true) {
             Ok(t) => t,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let text = match request.get("text") {
-            Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_INPUT_TEXT_BYTES => s.clone(),
-            Some(Value::String(s)) if s.is_empty() => {
-                return Some(error_reply_with_code("invalid_request", "text must not be empty"));
-            }
-            Some(Value::String(_)) => {
-                return Some(error_reply_with_code(
-                    "invalid_request",
-                    &format!("text exceeds {MAX_INPUT_TEXT_BYTES} bytes"),
-                ));
-            }
-            _ => return Some(error_reply_with_code("invalid_request", "text must be a UTF-8 string")),
-        };
-        let wait_ms = match Self::parse_wait_ms(request, 0) {
-            Ok(ms) => ms,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[], true) {
-            Ok(t) => t,
-            Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
+            Err(e) => return Some(Err(e)),
         };
         let keyboard_count = self.objects_of(target.client_id, true).len();
         if keyboard_count == 0 {
-            return Some(error_reply_with_code(
+            return Some(Err((
                 "unavailable",
-                "target window client has not bound wl_keyboard",
-            ));
+                "target window client has not bound wl_keyboard".into(),
+            )));
         }
         let mut strokes: Vec<KeyStroke> = Vec::with_capacity(text.len());
         let caps_locked = {
-            let Some(kb) = self.ensure_agent_keyboard(&thread) else {
-                return Some(error_reply_with_code("unavailable", "no keymap available"));
+            let Some(kb) = self.ensure_agent_keyboard(thread) else {
+                return Some(Err(("unavailable", "no keymap available".into())));
             };
             for ch in text.chars() {
                 let Some(stroke) = kb.lookup_char(ch) else {
-                    return Some(error_reply_with_code(
+                    return Some(Err((
                         "invalid_request",
-                        &format!("character {ch:?} is not available in the active keyboard layout"),
-                    ));
+                        format!("character {ch:?} is not available in the active keyboard layout"),
+                    )));
                 };
                 strokes.push(stroke);
             }
@@ -3060,9 +3228,6 @@ impl State {
         };
         let pace = self.should_pace_window(target.surface);
         let (chunk_size, interval) = typing_pace_for(strokes.len());
-        // For full-speed (out-of-sight) bursts, verify the entire burst fits in
-        // Fulcrum's pending output buffer before sending; for paced typing,
-        // verify the initial chunk fits now and re-check on each tick.
         let initial_len = if pace {
             chunk_size.min(strokes.len())
         } else {
@@ -3070,32 +3235,30 @@ impl State {
         };
         let initial_batch = &strokes[..initial_len];
         if !self.check_client_key_budget(target.client_id, keyboard_count, initial_batch, caps_locked) {
-            return Some(error_reply_with_code(
+            return Some(Err((
                 "unavailable",
-                "target window client is busy and has not finished reading prior events",
-            ));
+                "target window client is busy and has not finished reading prior events".into(),
+            )));
         }
-        self.claim_window_owner(target.surface, &thread);
-        self.ensure_agent_keyboard_focus(&thread, target.client_id, target.surface);
+        self.claim_window_owner(target.surface, thread);
+        self.ensure_agent_keyboard_focus(thread, target.client_id, target.surface);
         if caps_locked {
-            // Clear Caps Lock on the thread's keyboard so plain UTF-8 typing
-            // arrives with the exact requested case.
-            self.send_agent_evdev_key(&thread, target.client_id, KEY_CAPSLOCK, true);
-            self.send_agent_evdev_key(&thread, target.client_id, KEY_CAPSLOCK, false);
+            self.send_agent_evdev_key(thread, target.client_id, KEY_CAPSLOCK, true);
+            self.send_agent_evdev_key(thread, target.client_id, KEY_CAPSLOCK, false);
         }
         if !pace || initial_len >= strokes.len() {
             for stroke in strokes {
-                self.send_agent_stroke(&thread, target.client_id, stroke);
+                self.send_agent_stroke(thread, target.client_id, stroke);
             }
-            return self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
         }
         for &stroke in &strokes[..initial_len] {
-            self.send_agent_stroke(&thread, target.client_id, stroke);
+            self.send_agent_stroke(thread, target.client_id, stroke);
         }
         self.schedule_paced_op(
             PacedTarget {
-                conn_id,
-                thread,
+                reply,
+                thread: thread.to_string(),
                 surface: target.surface,
                 wait_ms,
             },
@@ -3110,23 +3273,21 @@ impl State {
         None
     }
 
-    pub(crate) fn agent_input_wait(&mut self, conn_id: u64, request: &BTreeMap<String, Value>) -> Option<String> {
-        let thread = match parse_thread_id(request.get("thread")) {
+    pub(crate) fn agent_input_wait_op(
+        &mut self,
+        reply: AgentOpReplyTarget,
+        thread: &str,
+        window_id: &str,
+        wait_ms: u64,
+    ) -> Option<Result<bool, (&'static str, String)>> {
+        if wait_ms > MAX_WAIT_MS {
+            return Some(Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}"))));
+        }
+        let target = match self.validate_authorized_window(thread, window_id, &[], false) {
             Ok(t) => t,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
+            Err(e) => return Some(Err(e)),
         };
-        let wait_ms = match Self::parse_wait_ms(request, DEFAULT_CAPTURE_WAIT_MS) {
-            Ok(ms) => ms,
-            Err(e) => return Some(error_reply_with_code("invalid_request", &e)),
-        };
-        // Read-only wait does not claim exclusive window_owner and does not block
-        // on human step-in (so the Agent can wait and look again), while still
-        // checking authorization, lock, global stop, visibility, and another thread's use.
-        let target = match self.validate_authorized_window(conn_id, &thread, request.get("id"), &[], false) {
-            Ok(t) => t,
-            Err((code, msg)) => return Some(error_reply_with_code(code, &msg)),
-        };
-        self.finish_or_wait_input(conn_id, &thread, target.surface, wait_ms, false)
+        self.finish_or_wait_input(reply, thread, target.surface, wait_ms, false)
     }
 
     /// Parses a key or chord specification like `"Return"`, `"Ctrl+c"`,
@@ -3176,27 +3337,6 @@ impl State {
             modifiers.push(KEY_LEFTSHIFT);
         }
         Ok((modifiers, Some(stroke.evdev)))
-    }
-}
-
-fn parse_point(request: &BTreeMap<String, Value>, kx: &str, ky: &str) -> Result<(i32, i32), String> {
-    let x = match request.get(kx) {
-        Some(Value::Number(n)) => i32::try_from(*n).map_err(|_| format!("{kx} out of range"))?,
-        _ => return Err(format!("{kx} must be a whole number")),
-    };
-    let y = match request.get(ky) {
-        Some(Value::Number(n)) => i32::try_from(*n).map_err(|_| format!("{ky} out of range"))?,
-        _ => return Err(format!("{ky} must be a whole number")),
-    };
-    Ok((x, y))
-}
-
-fn parse_button(val: Option<&Value>) -> Result<u32, String> {
-    match val {
-        Some(Value::String(s)) if s == "left" => Ok(BTN_LEFT),
-        Some(Value::String(s)) if s == "right" => Ok(BTN_RIGHT),
-        Some(Value::String(s)) if s == "middle" => Ok(BTN_MIDDLE),
-        _ => Err("button must be \"left\", \"right\", or \"middle\"".into()),
     }
 }
 

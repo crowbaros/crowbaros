@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent_driver;
 pub mod apps;
 
 use std::{

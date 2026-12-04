@@ -33,7 +33,6 @@ exec openvt -c 2 -s -f -w -- chpst -u crowbar-compositor:crowbar-compositor:_sea
   --shell-socket /run/crowbar-trusted/compositor/wayland --shell-uid 1001 \
   --shell-control-socket /run/crowbar-trusted/compositor/control \
   --apps-socket /run/crowbar-apps/wayland-0 --apps-uid 1003 \
-  --agent-socket /run/crowbar-trusted/agent/compositor \
   --agent-wayland-socket /run/crowbar-trusted/agent/wayland \
   --unlock-socket /run/crowbar-trusted/unlock/compositor --unlock-uid 0 \
   --ctrl-alt-del-socket /run/crowbar-ctrl-alt-del/socket \

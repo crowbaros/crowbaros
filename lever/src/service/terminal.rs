@@ -218,10 +218,10 @@ impl Service {
     }
 
     fn resolve_foot_window(&mut self, window_id: &str) -> Result<DesktopWindow, String> {
-        let Some(client) = self.fulcrum.as_mut() else {
+        if self.fulcrum_wayland.is_none() {
             return Err("Terminal reading is not available right now: Fulcrum is not connected.".to_string());
-        };
-        let Some(snapshot) = client.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT) else {
+        }
+        let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
             return Err(
                 "Terminal reading is not available right now: could not query open windows from Fulcrum.".to_string(),
             );
@@ -244,23 +244,21 @@ impl Service {
 
     fn press_foot_pipe_chord(&mut self, thread_id: &str, window_id: &str, scope: &str) -> Result<(), FulcrumError> {
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
-        let Some(client) = self.fulcrum.as_mut() else {
-            return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
-        };
         let key = chord_for_scope(scope);
         let timeout = Duration::from_secs(4);
-        let build_req = |tid: &str| {
-            json!({
-                "op": "input_key",
-                "thread": tid,
-                "id": window_id,
-                "key": key,
-            })
+        let op = crate::agent_ops::ThreadInputOp::Key {
+            window_id,
+            key,
+            wait_ms: 0,
         };
-        match client.send_input_op(&build_req(thread_id), timeout) {
+        match self.with_thread_wayland_socket(thread_id, thread_id, |path| {
+            crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
+        }) {
             Ok(_) => Ok(()),
-            Err(FulcrumError::NotShared) if alias.is_some() => client
-                .send_input_op(&build_req(alias.as_deref().unwrap()), timeout)
+            Err(FulcrumError::NotShared) if alias.is_some() => self
+                .with_thread_wayland_socket(thread_id, alias.as_deref().unwrap(), |path| {
+                    crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
+                })
                 .map(|_| ()),
             Err(err) => Err(err),
         }
@@ -268,26 +266,20 @@ impl Service {
 
     /// Probes whether `thread_id` currently holds a `use_window` grant on
     /// `window_id` before queueing behind an in-flight read. Uses a zero-ms
-    /// `input_wait` op so no keystroke is sent; if the person has stepped in on
+    /// `wait` op so no keystroke is sent; if the person has stepped in on
     /// that window, Fulcrum returns `stepped-in` and the read fails cleanly.
     fn verify_foot_use_share(&mut self, thread_id: &str, window_id: &str) -> Result<(), FulcrumError> {
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
-        let Some(client) = self.fulcrum.as_mut() else {
-            return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
-        };
         let timeout = Duration::from_secs(4);
-        let build_req = |tid: &str| {
-            json!({
-                "op": "input_wait",
-                "thread": tid,
-                "id": window_id,
-                "wait_ms": 0,
-            })
-        };
-        match client.send_input_op(&build_req(thread_id), timeout) {
+        let op = crate::agent_ops::ThreadInputOp::Wait { window_id, wait_ms: 0 };
+        match self.with_thread_wayland_socket(thread_id, thread_id, |path| {
+            crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
+        }) {
             Ok(_) => Ok(()),
-            Err(FulcrumError::NotShared) if alias.is_some() => client
-                .send_input_op(&build_req(alias.as_deref().unwrap()), timeout)
+            Err(FulcrumError::NotShared) if alias.is_some() => self
+                .with_thread_wayland_socket(thread_id, alias.as_deref().unwrap(), |path| {
+                    crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
+                })
                 .map(|_| ()),
             Err(err) => Err(err),
         }

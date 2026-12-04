@@ -63,3 +63,18 @@ fn no_crate_from_the_smithay_organization_is_used() {
         .collect();
     assert!(found.is_empty(), "crates from the Smithay organization: {found:?}");
 }
+
+/// Fulcrum passes raw clipboard bytes to Lever over pipe descriptors and
+/// captures into client-provided SHM buffers, so it must never link a PNG
+/// decoder or encoder (ADR 0047, #540).
+const BANNED_IMAGE_CRATES: &[&str] = &["png", "fdeflate", "flate2", "image"];
+
+#[test]
+fn no_png_crate_is_linked_in_fulcrum() {
+    let packages = locked_packages();
+    let found: Vec<&String> = packages
+        .iter()
+        .filter(|name| BANNED_IMAGE_CRATES.contains(&name.as_str()))
+        .collect();
+    assert!(found.is_empty(), "Fulcrum must not link PNG/image crates: {found:?}");
+}

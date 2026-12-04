@@ -6,6 +6,7 @@
 //! a test.
 #![allow(dead_code)]
 
+pub mod agent_ops;
 pub mod capture;
 pub mod control;
 
@@ -113,7 +114,6 @@ impl Compositor {
         let (ready_tx, ready_rx) = mpsc::channel();
         let listen_on = parts.clone();
         let control_socket = dir.join("control");
-        let agent_socket = dir.join("agent");
         let agent_wayland_socket = dir.join("agent-wl");
         let thread = std::thread::spawn(move || {
             // The tests provoke refusals on purpose; their warnings are noise.
@@ -123,7 +123,6 @@ impl Compositor {
             state.offer_dmabuf(TEST_DEVICE);
             state.listen(&listen_on).unwrap();
             state.listen_for_control(&control_socket, listen_on.shell.uid).unwrap();
-            state.listen_for_agent(&agent_socket, listen_on.apps.uid).unwrap();
             state
                 .listen_for_agent_wayland(&agent_wayland_socket, listen_on.apps.uid)
                 .unwrap();

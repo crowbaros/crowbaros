@@ -14,7 +14,7 @@ pub mod crowbar_agent_manager_v1 {
     pub const NAME: &str = "crowbar_agent_manager_v1";
     pub const VERSION: u32 = 1;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_thread_socket", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_thread_socket_v1") }, ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_thread_socket", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_thread_socket_v1") }, ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "end_turn", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "revoke_thread_shares", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -22,6 +22,14 @@ pub mod crowbar_agent_manager_v1 {
         /// create a Wayland socket bound to one thread
         CreateThreadSocket {
             id: NewId,
+            thread_id: String,
+        },
+        /// end a thread's turn
+        EndTurn {
+            thread_id: String,
+        },
+        /// revoke all shares and input state for a thread
+        RevokeThreadShares {
             thread_id: String,
         },
         /// destroy the manager
@@ -32,7 +40,9 @@ pub mod crowbar_agent_manager_v1 {
         pub fn opcode(&self) -> u16 {
             match self {
                 Self::CreateThreadSocket { .. } => 0,
-                Self::Destroy => 1,
+                Self::EndTurn { .. } => 1,
+                Self::RevokeThreadShares { .. } => 2,
+                Self::Destroy => 3,
             }
         }
 
@@ -42,7 +52,13 @@ pub mod crowbar_agent_manager_v1 {
                     id: args.new_id()?,
                     thread_id: args.string()?,
                 },
-                1 => Self::Destroy,
+                1 => Self::EndTurn {
+                    thread_id: args.string()?,
+                },
+                2 => Self::RevokeThreadShares {
+                    thread_id: args.string()?,
+                },
+                3 => Self::Destroy,
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
             args.finish()?;
@@ -53,6 +69,12 @@ pub mod crowbar_agent_manager_v1 {
             match self {
                 Self::CreateThreadSocket { id, thread_id } => {
                     out.new_id(id);
+                    out.string(&thread_id);
+                }
+                Self::EndTurn { thread_id } => {
+                    out.string(&thread_id);
+                }
+                Self::RevokeThreadShares { thread_id } => {
                     out.string(&thread_id);
                 }
                 Self::Destroy => {}
@@ -209,6 +231,842 @@ pub mod crowbar_thread_socket_v1 {
         fn encode(self, out: &mut ArgWriter) {
             Event::encode(self, out)
         }
+    }
+
+}
+
+pub mod crowbar_agent_context_v1 {
+    use super::*;
+
+    pub const NAME: &str = "crowbar_agent_context_v1";
+    pub const VERSION: u32 = 1;
+
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "refresh", since: 1, destructor: false, args: &[] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "state", since: 1, destructor: false, args: &[ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "active_window", kind: ArgKind::String, nullable: true, interface: None }, ArgInfo { name: "locked", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "pointer_display", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "display", since: 1, destructor: false, args: &[ArgInfo { name: "name", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "scale", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "display_removed", since: 1, destructor: false, args: &[ArgInfo { name: "name", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "app_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "title", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "display", kind: ArgKind::String, nullable: true, interface: None }, ArgInfo { name: "mode", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "attention", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "window_closed", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "done", since: 1, destructor: false, args: &[] }, ] };
+
+    /// Every request of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Request {
+        /// flush pending context changes and emit done
+        Refresh,
+        /// destroy the desktop context watcher
+        Destroy,
+    }
+
+    impl Request {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Refresh => 0,
+                Self::Destroy => 1,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Refresh,
+                1 => Self::Destroy,
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            let _ = (self, out);
+        }
+    }
+
+    impl Encode for Request {
+        fn opcode(&self) -> u16 {
+            Request::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Request::encode(self, out)
+        }
+    }
+
+    /// Every event of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Event {
+        /// top-level desktop state
+        State {
+            workspace: u32,
+            active_window: Option<String>,
+            locked: u32,
+            pointer_display: Option<String>,
+        },
+        /// connected display geometry and scale
+        Display {
+            name: String,
+            width: i32,
+            height: i32,
+            x: i32,
+            y: i32,
+            scale: u32,
+        },
+        /// display disconnected
+        DisplayRemoved {
+            name: String,
+        },
+        /// mapped non-Agent window metadata
+        Window {
+            id: String,
+            app_id: String,
+            title: String,
+            workspace: u32,
+            display: Option<String>,
+            mode: u32,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            attention: u32,
+        },
+        /// mapped window closed or unmapped
+        WindowClosed {
+            id: String,
+        },
+        /// end of an atomic desktop context batch
+        Done,
+    }
+
+    impl Event {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::State { .. } => 0,
+                Self::Display { .. } => 1,
+                Self::DisplayRemoved { .. } => 2,
+                Self::Window { .. } => 3,
+                Self::WindowClosed { .. } => 4,
+                Self::Done => 5,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::State {
+                    workspace: args.uint()?,
+                    active_window: args.string_opt()?,
+                    locked: args.uint()?,
+                    pointer_display: args.string_opt()?,
+                },
+                1 => Self::Display {
+                    name: args.string()?,
+                    width: args.int()?,
+                    height: args.int()?,
+                    x: args.int()?,
+                    y: args.int()?,
+                    scale: args.uint()?,
+                },
+                2 => Self::DisplayRemoved {
+                    name: args.string()?,
+                },
+                3 => Self::Window {
+                    id: args.string()?,
+                    app_id: args.string()?,
+                    title: args.string()?,
+                    workspace: args.uint()?,
+                    display: args.string_opt()?,
+                    mode: args.uint()?,
+                    x: args.int()?,
+                    y: args.int()?,
+                    width: args.int()?,
+                    height: args.int()?,
+                    attention: args.uint()?,
+                },
+                4 => Self::WindowClosed {
+                    id: args.string()?,
+                },
+                5 => Self::Done,
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::State { workspace, active_window, locked, pointer_display } => {
+                    out.uint(workspace);
+                    out.string_opt(active_window.as_deref());
+                    out.uint(locked);
+                    out.string_opt(pointer_display.as_deref());
+                }
+                Self::Display { name, width, height, x, y, scale } => {
+                    out.string(&name);
+                    out.int(width);
+                    out.int(height);
+                    out.int(x);
+                    out.int(y);
+                    out.uint(scale);
+                }
+                Self::DisplayRemoved { name } => {
+                    out.string(&name);
+                }
+                Self::Window { id, app_id, title, workspace, display, mode, x, y, width, height, attention } => {
+                    out.string(&id);
+                    out.string(&app_id);
+                    out.string(&title);
+                    out.uint(workspace);
+                    out.string_opt(display.as_deref());
+                    out.uint(mode);
+                    out.int(x);
+                    out.int(y);
+                    out.int(width);
+                    out.int(height);
+                    out.uint(attention);
+                }
+                Self::WindowClosed { id } => {
+                    out.string(&id);
+                }
+                Self::Done => {}
+            }
+        }
+    }
+
+    impl Encode for Event {
+        fn opcode(&self) -> u16 {
+            Event::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Event::encode(self, out)
+        }
+    }
+
+    pub mod window_mode {
+        pub const FLOATING: u32 = 0;
+        pub const MAXIMIZED: u32 = 1;
+        pub const FULLSCREEN: u32 = 2;
+        pub const TILED: u32 = 3;
+    }
+
+}
+
+pub mod crowbar_agent_ops_v1 {
+    use super::*;
+
+    pub const NAME: &str = "crowbar_agent_ops_v1";
+    pub const VERSION: u32 = 1;
+
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "pointer_move", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "pointer_button", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "state", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "click", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "count", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "drag", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "from_x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "from_y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "to_x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "to_y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "scroll", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "dx", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "dy", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "key", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "key", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "text", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "text", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "wait", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "read_clipboard", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_clipboard_read_v1") }, ArgInfo { name: "kind", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "source", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "token", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "share_take", since: 1, destructor: false, args: &[ArgInfo { name: "kind", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "target", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "hold", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "active", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "stop", since: 1, destructor: false, args: &[ArgInfo { name: "active", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
+
+    /// Every request of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Request {
+        /// move the Agent's pointer inside a shared window
+        PointerMove {
+            id: NewId,
+            window_id: String,
+            x: i32,
+            y: i32,
+            wait_ms: u32,
+        },
+        /// press or release a pointer button in a shared window
+        PointerButton {
+            id: NewId,
+            window_id: String,
+            button: u32,
+            state: u32,
+            wait_ms: u32,
+        },
+        /// click at window-local logical coordinates
+        Click {
+            id: NewId,
+            window_id: String,
+            x: i32,
+            y: i32,
+            button: u32,
+            count: u32,
+            wait_ms: u32,
+        },
+        /// drag between two window-local logical points
+        Drag {
+            id: NewId,
+            window_id: String,
+            from_x: i32,
+            from_y: i32,
+            to_x: i32,
+            to_y: i32,
+            button: u32,
+            wait_ms: u32,
+        },
+        /// scroll at window-local logical coordinates
+        Scroll {
+            id: NewId,
+            window_id: String,
+            x: i32,
+            y: i32,
+            dx: i32,
+            dy: i32,
+            wait_ms: u32,
+        },
+        /// press a named key or key chord in a shared window
+        Key {
+            id: NewId,
+            window_id: String,
+            key: String,
+            wait_ms: u32,
+        },
+        /// type plain UTF-8 text into a shared window
+        Text {
+            id: NewId,
+            window_id: String,
+            text: String,
+            wait_ms: u32,
+        },
+        /// wait until a shared window commits a visual change
+        Wait {
+            id: NewId,
+            window_id: String,
+            wait_ms: u32,
+        },
+        /// read clipboard and/or primary selection as descriptors
+        ReadClipboard {
+            id: NewId,
+            kind: u32,
+            source: u32,
+            token: Option<String>,
+        },
+        /// destroy the ops object
+        Destroy,
+    }
+
+    impl Request {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::PointerMove { .. } => 0,
+                Self::PointerButton { .. } => 1,
+                Self::Click { .. } => 2,
+                Self::Drag { .. } => 3,
+                Self::Scroll { .. } => 4,
+                Self::Key { .. } => 5,
+                Self::Text { .. } => 6,
+                Self::Wait { .. } => 7,
+                Self::ReadClipboard { .. } => 8,
+                Self::Destroy => 9,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::PointerMove {
+                    id: args.new_id()?,
+                    window_id: args.string()?,
+                    x: args.int()?,
+                    y: args.int()?,
+                    wait_ms: args.uint()?,
+                },
+                1 => Self::PointerButton {
+                    id: args.new_id()?,
+                    window_id: args.string()?,
+                    button: args.uint()?,
+                    state: args.uint()?,
+                    wait_ms: args.uint()?,
+                },
+                2 => Self::Click {
+                    id: args.new_id()?,
+                    window_id: args.string()?,
+                    x: args.int()?,
+                    y: args.int()?,
+                    button: args.uint()?,
+                    count: args.uint()?,
+                    wait_ms: args.uint()?,
+                },
+                3 => Self::Drag {
+                    id: args.new_id()?,
+                    window_id: args.string()?,
+                    from_x: args.int()?,
+                    from_y: args.int()?,
+                    to_x: args.int()?,
+                    to_y: args.int()?,
+                    button: args.uint()?,
+                    wait_ms: args.uint()?,
+                },
+                4 => Self::Scroll {
+                    id: args.new_id()?,
+                    window_id: args.string()?,
+                    x: args.int()?,
+                    y: args.int()?,
+                    dx: args.int()?,
+                    dy: args.int()?,
+                    wait_ms: args.uint()?,
+                },
+                5 => Self::Key {
+                    id: args.new_id()?,
+                    window_id: args.string()?,
+                    key: args.string()?,
+                    wait_ms: args.uint()?,
+                },
+                6 => Self::Text {
+                    id: args.new_id()?,
+                    window_id: args.string()?,
+                    text: args.string()?,
+                    wait_ms: args.uint()?,
+                },
+                7 => Self::Wait {
+                    id: args.new_id()?,
+                    window_id: args.string()?,
+                    wait_ms: args.uint()?,
+                },
+                8 => Self::ReadClipboard {
+                    id: args.new_id()?,
+                    kind: args.uint()?,
+                    source: args.uint()?,
+                    token: args.string_opt()?,
+                },
+                9 => Self::Destroy,
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::PointerMove { id, window_id, x, y, wait_ms } => {
+                    out.new_id(id);
+                    out.string(&window_id);
+                    out.int(x);
+                    out.int(y);
+                    out.uint(wait_ms);
+                }
+                Self::PointerButton { id, window_id, button, state, wait_ms } => {
+                    out.new_id(id);
+                    out.string(&window_id);
+                    out.uint(button);
+                    out.uint(state);
+                    out.uint(wait_ms);
+                }
+                Self::Click { id, window_id, x, y, button, count, wait_ms } => {
+                    out.new_id(id);
+                    out.string(&window_id);
+                    out.int(x);
+                    out.int(y);
+                    out.uint(button);
+                    out.uint(count);
+                    out.uint(wait_ms);
+                }
+                Self::Drag { id, window_id, from_x, from_y, to_x, to_y, button, wait_ms } => {
+                    out.new_id(id);
+                    out.string(&window_id);
+                    out.int(from_x);
+                    out.int(from_y);
+                    out.int(to_x);
+                    out.int(to_y);
+                    out.uint(button);
+                    out.uint(wait_ms);
+                }
+                Self::Scroll { id, window_id, x, y, dx, dy, wait_ms } => {
+                    out.new_id(id);
+                    out.string(&window_id);
+                    out.int(x);
+                    out.int(y);
+                    out.int(dx);
+                    out.int(dy);
+                    out.uint(wait_ms);
+                }
+                Self::Key { id, window_id, key, wait_ms } => {
+                    out.new_id(id);
+                    out.string(&window_id);
+                    out.string(&key);
+                    out.uint(wait_ms);
+                }
+                Self::Text { id, window_id, text, wait_ms } => {
+                    out.new_id(id);
+                    out.string(&window_id);
+                    out.string(&text);
+                    out.uint(wait_ms);
+                }
+                Self::Wait { id, window_id, wait_ms } => {
+                    out.new_id(id);
+                    out.string(&window_id);
+                    out.uint(wait_ms);
+                }
+                Self::ReadClipboard { id, kind, source, token } => {
+                    out.new_id(id);
+                    out.uint(kind);
+                    out.uint(source);
+                    out.string_opt(token.as_deref());
+                }
+                Self::Destroy => {}
+            }
+        }
+    }
+
+    impl Encode for Request {
+        fn opcode(&self) -> u16 {
+            Request::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Request::encode(self, out)
+        }
+    }
+
+    /// Every event of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Event {
+        /// a share take occurred for this thread
+        ShareTake {
+            kind: String,
+            target: Option<String>,
+        },
+        /// human step-in hold state changed for a window
+        Hold {
+            window_id: String,
+            active: u32,
+        },
+        /// global Agent stop state changed
+        Stop {
+            active: u32,
+        },
+    }
+
+    impl Event {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::ShareTake { .. } => 0,
+                Self::Hold { .. } => 1,
+                Self::Stop { .. } => 2,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::ShareTake {
+                    kind: args.string()?,
+                    target: args.string_opt()?,
+                },
+                1 => Self::Hold {
+                    window_id: args.string()?,
+                    active: args.uint()?,
+                },
+                2 => Self::Stop {
+                    active: args.uint()?,
+                },
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::ShareTake { kind, target } => {
+                    out.string(&kind);
+                    out.string_opt(target.as_deref());
+                }
+                Self::Hold { window_id, active } => {
+                    out.string(&window_id);
+                    out.uint(active);
+                }
+                Self::Stop { active } => {
+                    out.uint(active);
+                }
+            }
+        }
+    }
+
+    impl Encode for Event {
+        fn opcode(&self) -> u16 {
+            Event::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Event::encode(self, out)
+        }
+    }
+
+    pub mod button {
+        pub const LEFT: u32 = 0;
+        pub const RIGHT: u32 = 1;
+        pub const MIDDLE: u32 = 2;
+    }
+
+    pub mod button_state {
+        pub const RELEASED: u32 = 0;
+        pub const PRESSED: u32 = 1;
+    }
+
+    pub mod clipboard_kind {
+        pub const CLIPBOARD: u32 = 0;
+        pub const PRIMARY_SELECTION: u32 = 1;
+        pub const CLIPBOARD_AND_SELECTION: u32 = 2;
+    }
+
+    pub mod clipboard_source {
+        pub const PERSON: u32 = 0;
+        pub const AGENT: u32 = 1;
+    }
+
+}
+
+pub mod crowbar_agent_op_v1 {
+    use super::*;
+
+    pub const NAME: &str = "crowbar_agent_op_v1";
+    pub const VERSION: u32 = 1;
+
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "done", since: 1, destructor: false, args: &[ArgInfo { name: "drawn", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
+
+    /// Every request of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Request {
+        /// destroy the op object and cancel it if still pending
+        Destroy,
+    }
+
+    impl Request {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Destroy => 0,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Destroy,
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            let _ = (self, out);
+        }
+    }
+
+    impl Encode for Request {
+        fn opcode(&self) -> u16 {
+            Request::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Request::encode(self, out)
+        }
+    }
+
+    /// Every event of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Event {
+        /// the op completed
+        Done {
+            drawn: u32,
+        },
+        /// the op was refused or aborted
+        Refused {
+            reason: u32,
+            message: String,
+        },
+    }
+
+    impl Event {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Done { .. } => 0,
+                Self::Refused { .. } => 1,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Done {
+                    drawn: args.uint()?,
+                },
+                1 => Self::Refused {
+                    reason: args.uint()?,
+                    message: args.string()?,
+                },
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::Done { drawn } => {
+                    out.uint(drawn);
+                }
+                Self::Refused { reason, message } => {
+                    out.uint(reason);
+                    out.string(&message);
+                }
+            }
+        }
+    }
+
+    impl Encode for Event {
+        fn opcode(&self) -> u16 {
+            Event::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Event::encode(self, out)
+        }
+    }
+
+    pub mod reason {
+        pub const NOT_SHARED: u32 = 0;
+        pub const STEPPED_IN: u32 = 1;
+        pub const IN_USE: u32 = 2;
+        pub const LOCKED: u32 = 3;
+        pub const STOPPED: u32 = 4;
+        pub const NOT_FOUND: u32 = 5;
+        pub const NOT_VISIBLE: u32 = 6;
+        pub const INVALID_REQUEST: u32 = 7;
+        pub const UNAVAILABLE: u32 = 8;
+        pub const BUSY: u32 = 9;
+    }
+
+}
+
+pub mod crowbar_agent_clipboard_read_v1 {
+    use super::*;
+
+    pub const NAME: &str = "crowbar_agent_clipboard_read_v1";
+    pub const VERSION: u32 = 1;
+
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "clipboard", since: 1, destructor: false, args: &[ArgInfo { name: "mime_type", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "fd", kind: ArgKind::Fd, nullable: false, interface: None }, ] }, MessageInfo { name: "clipboard_empty", since: 1, destructor: false, args: &[] }, MessageInfo { name: "selection", since: 1, destructor: false, args: &[ArgInfo { name: "mime_type", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "fd", kind: ArgKind::Fd, nullable: false, interface: None }, ] }, MessageInfo { name: "selection_empty", since: 1, destructor: false, args: &[] }, MessageInfo { name: "done", since: 1, destructor: false, args: &[] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
+
+    /// Every request of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Request {
+        /// destroy the clipboard read object
+        Destroy,
+    }
+
+    impl Request {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Destroy => 0,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Destroy,
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            let _ = (self, out);
+        }
+    }
+
+    impl Encode for Request {
+        fn opcode(&self) -> u16 {
+            Request::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Request::encode(self, out)
+        }
+    }
+
+    /// Every event of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Event {
+        /// clipboard data descriptor
+        Clipboard {
+            mime_type: String,
+            fd: OwnedFd,
+        },
+        /// clipboard is empty or offers no supported MIME type
+        ClipboardEmpty,
+        /// primary selection data descriptor
+        Selection {
+            mime_type: String,
+            fd: OwnedFd,
+        },
+        /// primary selection is empty or offers no supported MIME type
+        SelectionEmpty,
+        /// the clipboard read descriptor handoff is complete
+        Done,
+        /// the clipboard read was refused
+        Refused {
+            reason: u32,
+            message: String,
+        },
+    }
+
+    impl Event {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Clipboard { .. } => 0,
+                Self::ClipboardEmpty => 1,
+                Self::Selection { .. } => 2,
+                Self::SelectionEmpty => 3,
+                Self::Done => 4,
+                Self::Refused { .. } => 5,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Clipboard {
+                    mime_type: args.string()?,
+                    fd: args.fd()?,
+                },
+                1 => Self::ClipboardEmpty,
+                2 => Self::Selection {
+                    mime_type: args.string()?,
+                    fd: args.fd()?,
+                },
+                3 => Self::SelectionEmpty,
+                4 => Self::Done,
+                5 => Self::Refused {
+                    reason: args.uint()?,
+                    message: args.string()?,
+                },
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::Clipboard { mime_type, fd } => {
+                    out.string(&mime_type);
+                    out.fd(fd);
+                }
+                Self::ClipboardEmpty => {}
+                Self::Selection { mime_type, fd } => {
+                    out.string(&mime_type);
+                    out.fd(fd);
+                }
+                Self::SelectionEmpty => {}
+                Self::Done => {}
+                Self::Refused { reason, message } => {
+                    out.uint(reason);
+                    out.string(&message);
+                }
+            }
+        }
+    }
+
+    impl Encode for Event {
+        fn opcode(&self) -> u16 {
+            Event::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Event::encode(self, out)
+        }
+    }
+
+    pub mod reason {
+        pub const NOT_SHARED: u32 = 0;
+        pub const LOCKED: u32 = 1;
+        pub const INVALID_REQUEST: u32 = 2;
+        pub const BUSY: u32 = 3;
+        pub const READ_FAILED: u32 = 4;
     }
 
 }

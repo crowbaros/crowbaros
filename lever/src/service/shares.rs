@@ -447,7 +447,7 @@ impl Service {
         }
         let has_clipboard = shares.iter().any(|s| s.kind == "clipboard");
         let mut visual_shares = Vec::new();
-        if has_clipboard && self.fulcrum.is_none() {
+        if has_clipboard && self.fulcrum_wayland.is_none() {
             return Err(error_outcome(
                 "share-failed",
                 "Could not read the attached share: Fulcrum is not connected.",
@@ -470,14 +470,18 @@ impl Service {
                 .flatten();
             match share.kind.as_str() {
                 "clipboard" => {
-                    let client = self.fulcrum.as_mut().expect("checked above");
-                    let read = match client.read_clipboard(
-                        &fulcrum_key,
-                        true,
-                        once_token,
-                        None,
-                        fulcrum::SHARE_READ_TIMEOUT,
-                    ) {
+                    let read = match self
+                        .with_thread_wayland_socket(thread_id, &fulcrum_key, |path| {
+                            crate::agent_ops::read_clipboard_on_socket(
+                                path,
+                                true,
+                                once_token,
+                                None,
+                                fulcrum::SHARE_READ_TIMEOUT,
+                            )
+                        })
+                        .and_then(|read| self.ensure_unlocked_after_read().map(|()| read))
+                    {
                         Ok(read) => read,
                         Err(FulcrumError::Locked) => {
                             return Err(error_outcome(
@@ -711,6 +715,22 @@ impl Service {
         (Vec::new(), fallback_blocks)
     }
 
+    /// Confirms the desktop did not lock while clipboard or selection bytes
+    /// were streaming over pipe descriptors, failing closed and discarding any
+    /// drained bytes if the desktop locked or lock state cannot be verified.
+    fn ensure_unlocked_after_read(&mut self) -> Result<(), FulcrumError> {
+        if self.fulcrum_wayland.is_none() {
+            return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
+        }
+        match self.fetch_fulcrum_snapshot() {
+            Some(snap) if snap.locked => Err(FulcrumError::Locked),
+            Some(_) => Ok(()),
+            None => Err(FulcrumError::Unavailable(
+                "Could not verify desktop lock state with Fulcrum.".to_string(),
+            )),
+        }
+    }
+
     fn read_share_from_fulcrum(
         &mut self,
         thread_id: &str,
@@ -719,32 +739,48 @@ impl Service {
         token: Option<&str>,
     ) -> Result<(String, Option<McpImageBlock>, ShareAudit), FulcrumError> {
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
-        let Some(client) = self.fulcrum.as_mut() else {
+        if self.fulcrum_wayland.is_none() {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
-        };
+        }
         let now = unix_now();
         match tool {
             mcp::TOOL_READ_CLIPBOARD => {
                 let source = target.filter(|s| *s == "agent");
-                let res = match client.read_clipboard(thread_id, false, token, source, fulcrum::SHARE_READ_TIMEOUT) {
+                let res = match self.with_thread_wayland_socket(thread_id, thread_id, |path| {
+                    crate::agent_ops::read_clipboard_on_socket(path, false, token, source, fulcrum::SHARE_READ_TIMEOUT)
+                }) {
                     Ok(ok) => Ok(ok),
-                    Err(FulcrumError::NotShared) if alias.is_some() && source.is_none() => client.read_clipboard(
-                        alias.as_deref().unwrap(),
-                        false,
-                        token,
-                        None,
-                        fulcrum::SHARE_READ_TIMEOUT,
-                    ),
+                    Err(FulcrumError::NotShared) if alias.is_some() && source.is_none() => {
+                        let alias_key = alias.as_deref().unwrap();
+                        self.with_thread_wayland_socket(thread_id, alias_key, |path| {
+                            crate::agent_ops::read_clipboard_on_socket(
+                                path,
+                                false,
+                                token,
+                                None,
+                                fulcrum::SHARE_READ_TIMEOUT,
+                            )
+                        })
+                    }
                     other => other,
                 }?;
                 // Until the shell binds a new thread's pending share, the
                 // Agent's own clipboard lives under the alias its input used.
                 let res = match (&res.clipboard, source, alias.as_deref()) {
-                    (ClipboardPayload::Empty, Some(_), Some(alias)) => {
-                        client.read_clipboard(alias, false, token, source, fulcrum::SHARE_READ_TIMEOUT)?
+                    (ClipboardPayload::Empty, Some(_), Some(alias_key)) => {
+                        self.with_thread_wayland_socket(thread_id, alias_key, |path| {
+                            crate::agent_ops::read_clipboard_on_socket(
+                                path,
+                                false,
+                                token,
+                                source,
+                                fulcrum::SHARE_READ_TIMEOUT,
+                            )
+                        })?
                     }
                     _ => res,
                 };
+                self.ensure_unlocked_after_read()?;
                 let (text, image, mut audit) = format_mcp_clipboard(res.clipboard, now);
                 if source.is_some() {
                     audit.target = Some("agent".to_string());
@@ -753,19 +789,27 @@ impl Service {
             }
             mcp::TOOL_READ_SELECTION => {
                 let source = target.filter(|s| *s == "agent");
-                let res = match client.read_selection(thread_id, token, source, fulcrum::SHARE_READ_TIMEOUT) {
+                let res = match self.with_thread_wayland_socket(thread_id, thread_id, |path| {
+                    crate::agent_ops::read_selection_on_socket(path, token, source, fulcrum::SHARE_READ_TIMEOUT)
+                }) {
                     Ok(ok) => Ok(ok),
                     Err(FulcrumError::NotShared) if alias.is_some() && source.is_none() => {
-                        client.read_selection(alias.as_deref().unwrap(), token, None, fulcrum::SHARE_READ_TIMEOUT)
+                        let alias_key = alias.as_deref().unwrap();
+                        self.with_thread_wayland_socket(thread_id, alias_key, |path| {
+                            crate::agent_ops::read_selection_on_socket(path, token, None, fulcrum::SHARE_READ_TIMEOUT)
+                        })
                     }
                     other => other,
                 }?;
                 let res = match (&res, source, alias.as_deref()) {
-                    (SelectionPayload::Empty, Some(_), Some(alias)) => {
-                        client.read_selection(alias, token, source, fulcrum::SHARE_READ_TIMEOUT)?
+                    (SelectionPayload::Empty, Some(_), Some(alias_key)) => {
+                        self.with_thread_wayland_socket(thread_id, alias_key, |path| {
+                            crate::agent_ops::read_selection_on_socket(path, token, source, fulcrum::SHARE_READ_TIMEOUT)
+                        })?
                     }
                     _ => res,
                 };
+                self.ensure_unlocked_after_read()?;
                 let (text, mut audit) = format_mcp_selection(res, now);
                 if source.is_some() {
                     audit.target = Some("agent".to_string());
@@ -793,14 +837,11 @@ impl Service {
                     .and_then(|s| s.windows.iter().find(|w| normalize_window_id(&w.id) == norm_target))
                     .cloned();
                 let win = cached.or_else(|| {
-                    self.fulcrum
-                        .as_mut()
-                        .and_then(|client| client.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT))
-                        .and_then(|s| {
-                            s.windows
-                                .into_iter()
-                                .find(|w| normalize_window_id(&w.id) == norm_target)
-                        })
+                    self.fetch_fulcrum_snapshot().and_then(|s| {
+                        s.windows
+                            .into_iter()
+                            .find(|w| normalize_window_id(&w.id) == norm_target)
+                    })
                 });
                 if let Some(win) = win {
                     let app = short_app_label(&win.app_id);
@@ -952,10 +993,10 @@ impl Service {
         }
     }
 
-    /// Executes one Agent input op against Fulcrum's JSON socket, mapping
-    /// capture pixel coordinates to window-local logical coordinates. Any
-    /// requested post-wait capture is taken afterward on the thread's Wayland
-    /// socket off Lever's poll loop.
+    /// Executes one Agent input op over `crowbar_agent_ops_v1` on the thread's
+    /// Wayland socket, mapping capture pixel coordinates to window-local
+    /// logical coordinates. Any requested post-wait capture is taken afterward
+    /// on the thread's Wayland socket off Lever's poll loop.
     fn execute_input_op(&mut self, thread_id: &str, op: &PendingInputOp) -> Result<InputDonePayload, FulcrumError> {
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
         let coords = self.turns.last_window_capture(thread_id, op.window_id());
@@ -967,9 +1008,9 @@ impl Service {
                 "A terminal read is in progress; cannot send foot's terminal-pipe chord right now. Use read_terminal or retry in a moment.".to_string(),
             ));
         }
-        let Some(client) = self.fulcrum.as_mut() else {
+        if self.fulcrum_wayland.is_none() {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
-        };
+        }
 
         // Map pixel coordinates before talking to Fulcrum so out-of-bounds or
         // uncached coordinates are cleanly refused instead of silently clamped.
@@ -995,106 +1036,95 @@ impl Service {
             _ => None,
         };
 
-        let build_req = |tid: &str| -> (Value, Duration) {
-            let mut req = match op {
-                PendingInputOp::Click { id, button, count, .. } => {
-                    let (lx, ly) = mapped_point.unwrap();
-                    json!({
-                        "op": "input_click",
-                        "thread": tid,
-                        "id": id,
-                        "x": lx,
-                        "y": ly,
-                        "button": button,
-                        "count": count,
-                    })
-                }
-                PendingInputOp::Drag { id, button, .. } => {
-                    let ((lfx, lfy), (ltx, lty)) = mapped_drag.unwrap();
-                    json!({
-                        "op": "input_drag",
-                        "thread": tid,
-                        "id": id,
-                        "from_x": lfx,
-                        "from_y": lfy,
-                        "to_x": ltx,
-                        "to_y": lty,
-                        "button": button,
-                    })
-                }
-                PendingInputOp::Scroll { id, dx, dy, .. } => {
-                    let (lx, ly) = mapped_point.unwrap();
-                    json!({
-                        "op": "input_scroll",
-                        "thread": tid,
-                        "id": id,
-                        "x": lx,
-                        "y": ly,
-                        "dx": dx,
-                        "dy": dy,
-                    })
-                }
-                PendingInputOp::Type { id, text, .. } => {
-                    json!({
-                        "op": "input_text",
-                        "thread": tid,
-                        "id": id,
-                        "text": text,
-                    })
-                }
-                PendingInputOp::Key { id, key, .. } => {
-                    json!({
-                        "op": "input_key",
-                        "thread": tid,
-                        "id": id,
-                        "key": key,
-                    })
-                }
-                PendingInputOp::Wait { id, .. } => {
-                    json!({
-                        "op": "input_wait",
-                        "thread": tid,
-                        "id": id,
-                    })
-                }
-                PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. } => unreachable!(),
-            };
-            let (wait_ms, capture) = match op {
-                PendingInputOp::Click { wait_ms, capture, .. }
-                | PendingInputOp::Drag { wait_ms, capture, .. }
-                | PendingInputOp::Scroll { wait_ms, capture, .. }
-                | PendingInputOp::Type { wait_ms, capture, .. }
-                | PendingInputOp::Key { wait_ms, capture, .. }
-                | PendingInputOp::Wait { wait_ms, capture, .. } => (*wait_ms, *capture),
-                PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. } => (None, false),
-            };
-            let effective_wait_ms = match (wait_ms, capture) {
-                (Some(ms), _) => Some(ms),
-                (None, true) => Some(500),
-                (None, false) => None,
-            };
-            if let Some(ms) = effective_wait_ms {
-                req["wait_ms"] = json!(ms);
-            }
-            let pacing_budget_ms = match op {
-                PendingInputOp::Type { text, .. } => ((text.chars().count() as u64).saturating_mul(30)).min(12_000),
-                PendingInputOp::Drag { .. } => 1_200,
-                PendingInputOp::Click { .. } | PendingInputOp::Scroll { .. } => 800,
-                PendingInputOp::Key { .. }
-                | PendingInputOp::Wait { .. }
-                | PendingInputOp::Zoom { .. }
-                | PendingInputOp::ReadTerminal { .. } => 0,
-            };
-            let timeout = Duration::from_millis(effective_wait_ms.unwrap_or(500) + pacing_budget_ms + 4000);
-            (req, timeout)
+        let (wait_ms, capture) = match op {
+            PendingInputOp::Click { wait_ms, capture, .. }
+            | PendingInputOp::Drag { wait_ms, capture, .. }
+            | PendingInputOp::Scroll { wait_ms, capture, .. }
+            | PendingInputOp::Type { wait_ms, capture, .. }
+            | PendingInputOp::Key { wait_ms, capture, .. }
+            | PendingInputOp::Wait { wait_ms, capture, .. } => (*wait_ms, *capture),
+            PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. } => (None, false),
         };
+        let effective_wait_ms = match (wait_ms, capture) {
+            (Some(ms), _) => ms,
+            (None, true) => 500,
+            (None, false) => match op {
+                PendingInputOp::Wait { .. } => 300,
+                _ => 0,
+            },
+        };
+        let wait_ms_u32 = u32::try_from(effective_wait_ms).unwrap_or(u32::MAX);
+        let wire_op = match op {
+            PendingInputOp::Click { id, button, count, .. } => {
+                let (lx, ly) = mapped_point.unwrap();
+                crate::agent_ops::ThreadInputOp::Click {
+                    window_id: id,
+                    x: lx,
+                    y: ly,
+                    button,
+                    count: *count,
+                    wait_ms: wait_ms_u32,
+                }
+            }
+            PendingInputOp::Drag { id, button, .. } => {
+                let ((lfx, lfy), (ltx, lty)) = mapped_drag.unwrap();
+                crate::agent_ops::ThreadInputOp::Drag {
+                    window_id: id,
+                    from_x: lfx,
+                    from_y: lfy,
+                    to_x: ltx,
+                    to_y: lty,
+                    button,
+                    wait_ms: wait_ms_u32,
+                }
+            }
+            PendingInputOp::Scroll { id, dx, dy, .. } => {
+                let (lx, ly) = mapped_point.unwrap();
+                crate::agent_ops::ThreadInputOp::Scroll {
+                    window_id: id,
+                    x: lx,
+                    y: ly,
+                    dx: *dx,
+                    dy: *dy,
+                    wait_ms: wait_ms_u32,
+                }
+            }
+            PendingInputOp::Type { id, text, .. } => crate::agent_ops::ThreadInputOp::Text {
+                window_id: id,
+                text,
+                wait_ms: wait_ms_u32,
+            },
+            PendingInputOp::Key { id, key, .. } => crate::agent_ops::ThreadInputOp::Key {
+                window_id: id,
+                key,
+                wait_ms: wait_ms_u32,
+            },
+            PendingInputOp::Wait { id, .. } => crate::agent_ops::ThreadInputOp::Wait {
+                window_id: id,
+                wait_ms: wait_ms_u32,
+            },
+            PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. } => unreachable!(),
+        };
+        let pacing_budget_ms = match op {
+            PendingInputOp::Type { text, .. } => ((text.chars().count() as u64).saturating_mul(30)).min(12_000),
+            PendingInputOp::Drag { .. } => 1_200,
+            PendingInputOp::Click { .. } | PendingInputOp::Scroll { .. } => 800,
+            PendingInputOp::Key { .. }
+            | PendingInputOp::Wait { .. }
+            | PendingInputOp::Zoom { .. }
+            | PendingInputOp::ReadTerminal { .. } => 0,
+        };
+        let timeout = Duration::from_millis(effective_wait_ms.max(500) + pacing_budget_ms + 4000);
 
-        let (req, timeout) = build_req(thread_id);
-        match client.send_input_op(&req, timeout) {
+        match self.with_thread_wayland_socket(thread_id, thread_id, |path| {
+            crate::agent_ops::send_input_op_on_socket(path, &wire_op, timeout)
+        }) {
             Ok(ok) => Ok(ok),
             Err(FulcrumError::NotShared) if alias.is_some() => {
-                let (alias_req, alias_timeout) = build_req(alias.as_deref().unwrap());
-                client.send_input_op(&alias_req, alias_timeout)
+                let alias_key = alias.as_deref().unwrap();
+                self.with_thread_wayland_socket(thread_id, alias_key, |path| {
+                    crate::agent_ops::send_input_op_on_socket(path, &wire_op, timeout)
+                })
             }
             other => other,
         }
@@ -1717,16 +1747,17 @@ impl Service {
             return;
         }
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
-        if let Some(client) = self.fulcrum.as_mut() {
-            let mut ok = client.end_turn(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
+        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
+            let mut ok = mgr.end_turn(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
             if let Some(alias) = alias {
-                ok &= client.end_turn(&alias, fulcrum::SNAPSHOT_TIMEOUT);
+                ok &= mgr.end_turn(&alias, fulcrum::SNAPSHOT_TIMEOUT);
             }
             if !ok {
                 // Keep thread marked active so the next turn end or cleanup retries.
                 self.turns.fulcrum_turn_active.insert(thread_id.to_string());
             }
         }
+        self.sync_fulcrum_wayland_generation();
     }
 
     /// Revokes a thread's Fulcrum shares and removes any volatile capture files
@@ -1754,15 +1785,14 @@ impl Service {
                 steer.pre_strip_shares.clear();
             }
         }
-        if let Some(client) = self.fulcrum.as_mut() {
-            client.revoke_thread_shares(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
-            if let Some(alias) = alias {
-                client.revoke_thread_shares(&alias, fulcrum::SNAPSHOT_TIMEOUT);
-            }
-        }
         if let Some(mgr) = self.fulcrum_wayland.as_mut() {
+            mgr.revoke_thread_shares(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
+            if let Some(alias) = alias {
+                mgr.revoke_thread_shares(&alias, fulcrum::SNAPSHOT_TIMEOUT);
+            }
             mgr.destroy_thread_socket(thread_id);
         }
+        self.sync_fulcrum_wayland_generation();
         if let Some(entries) = self.capture_files.remove(thread_id) {
             for entry in entries {
                 remove_volatile_capture_entry(&entry);

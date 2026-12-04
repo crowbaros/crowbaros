@@ -43,7 +43,6 @@ crowbar-lever \
   --state <dir> \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
-  [--fulcrum-socket <path>] \
   [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] \
   [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>] [--harness-watch <dir>]...] \
@@ -55,8 +54,7 @@ On Base:
 - `--state` is `$HOME/.local/state/crowbaros/lever`
 - `--surface-socket` is `/run/crowbar-lever/surface`, for `crowbar-shell`'s UID
 - `--person-socket` is `/run/user/1003/crowbar-lever/person`, for the person's UID
-- `--fulcrum-socket` is `/run/crowbar-trusted/agent/compositor`, Fulcrum's agent socket for desktop context, shares, and input
-- `--fulcrum-wayland-socket` is `/run/crowbar-trusted/agent/wayland`, Fulcrum's Wayland manager socket (`crowbar_agent_manager_v1`, ADR 0047) where Lever creates one dedicated Wayland socket per active thread and sets `WAYLAND_DISPLAY` on that thread's harness process (cleaning the socket up when the thread is archived, deleted, or when Lever exits)
+- `--fulcrum-wayland-socket` is `/run/crowbar-trusted/agent/wayland`, Fulcrum's Wayland manager socket (`crowbar_agent_manager_v1` and `crowbar_agent_context_v1`, ADR 0047) where Lever receives live desktop context, creates one dedicated Wayland socket per active thread, sets `WAYLAND_DISPLAY` on that thread's harness process, sends per-thread input ops and descriptor-streamed clipboard/selection reads (`crowbar_agent_ops_v1`) and captures (`ext_image_copy_capture_manager_v1`), and cleans up thread sockets and Shares on turn end, archive, delete, or exit
 - `--cgroup-dir` is `/sys/fs/cgroup/crowbar-lever`, delegated to the person by `base/desktop/lever-run` (with Lever itself placed in `/sys/fs/cgroup/crowbar-lever/lever` and each thread's harness spawned in `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`)
 - `--harness` is `/usr/local/bin/opencode` with `--harness-arg acp` and
   `--harness-name OpenCode`
@@ -480,7 +478,8 @@ ACP today:
   first. Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
   fetched once from Fulcrum on send — including when a message is queued or
   steered, so one-shot shares stay bound to send time — wrapping UTF-8 text in
-  escaped untrusted fences and delivering validated PNGs (downscaled by Fulcrum
+  escaped untrusted fences and delivering validated PNGs (streamed raw over a
+  pipe descriptor from Fulcrum and bounded, downscaled, and re-encoded by Lever
   to at most 1920px on the longest edge) as native ACP `ContentBlock::Image`
   when the harness advertises `prompt_capabilities.image`, or as a `0600`
   volatile PNG under `$XDG_RUNTIME_DIR/crowbar-lever/captures/` (swept on

@@ -6,7 +6,10 @@ use std::{borrow::Cow, collections::HashMap, io, os::fd::AsFd, time::Duration};
 use fulcrum_wire::{
     ArgReader, ConnectionError, DecodeError, Incoming,
     protocol::{
-        crowbar_agent_v1::{crowbar_agent_manager_v1, crowbar_thread_socket_v1},
+        crowbar_agent_v1::{
+            crowbar_agent_clipboard_read_v1, crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_op_v1,
+            crowbar_agent_ops_v1, crowbar_thread_socket_v1,
+        },
         cursor_shape_v1::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
         ext_image_capture_source_v1::{
@@ -144,6 +147,7 @@ pub struct State {
     pub(crate) clipboard: crate::clipboard::Clipboard,
     pub(crate) shares: crate::shares::Shares,
     pub(crate) agent_input: crate::agent_input::AgentInput,
+    pub(crate) agent_ops: crate::agent_ops::AgentOpsState,
     pub(crate) thread_sockets: crate::thread_sockets::ThreadSockets,
     pub(crate) captures: crate::capture::Captures,
     pub(crate) data: crate::data_device::DataDevices,
@@ -221,6 +225,7 @@ impl State {
             clipboard: Default::default(),
             shares: Default::default(),
             agent_input: Default::default(),
+            agent_ops: Default::default(),
             thread_sockets: Default::default(),
             captures: Default::default(),
             data: crate::data_device::DataDevices::default(),
@@ -301,6 +306,16 @@ impl State {
             GlobalKind::AgentManager,
         );
         self.add_global(
+            &crowbar_agent_context_v1::INFO,
+            crate::agent_ops::AGENT_CONTEXT_VERSION,
+            GlobalKind::AgentContext,
+        );
+        self.add_global(
+            &crowbar_agent_ops_v1::INFO,
+            crate::agent_ops::AGENT_OPS_VERSION,
+            GlobalKind::AgentOps,
+        );
+        self.add_global(
             &ext_foreign_toplevel_list_v1::INFO,
             crate::capture::FOREIGN_TOPLEVEL_LIST_VERSION,
             GlobalKind::ForeignToplevelList,
@@ -356,10 +371,8 @@ impl State {
                 }
                 Token::ControlListener => self.accept_control(crate::control::ChannelKind::Shell),
                 Token::AuthorityListener => self.accept_control(crate::control::ChannelKind::Authority),
-                Token::AgentListener => self.accept_control(crate::control::ChannelKind::Agent),
                 Token::Control(id) => self.control_ready(id, readiness),
                 Token::Clipboard => self.clipboard_ready(),
-                Token::AgentShareRead(read_id) => self.agent_share_read_ready(read_id),
                 Token::ThreadListener(sock_id) => self.accept_thread_socket(sock_id),
                 Token::Held(surface) => self.release_held(surface),
                 Token::Backend(source) => {
@@ -379,18 +392,19 @@ impl State {
                 TimerKey::FrameWait(output, draw) => self.wait_over(output, Some(draw)),
                 TimerKey::OffscreenFrameWait(workspace, draw) => self.offscreen_wait_over(workspace, draw),
                 TimerKey::Clipboard(generation) => self.clipboard_timeout(generation),
-                TimerKey::AgentShareRead(read_id) => self.agent_share_read_timeout(read_id),
                 TimerKey::IdleLock => self.idle_timer(),
                 TimerKey::LockShown(id) => self.answer_lock_anyway(id),
                 TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
                 TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
                 TimerKey::AgentInputPace(id) => self.agent_input_pace_tick(id),
                 TimerKey::CapturePace(session_id) => self.capture_pace_timer(session_id),
+                TimerKey::HumanHoldCheck => self.human_hold_timer_expired(),
             }
         }
         self.agent_input_reconcile_owners();
         self.reconcile_capture_state();
         self.tell_shell_of_changes();
+        self.tell_agent_of_changes();
         self.run_due_draws();
         self.run_due_offscreen_draws();
         // Flushing lets go of clients that are done, and a client that goes
@@ -592,6 +606,7 @@ impl State {
 
     pub(crate) fn disconnect(&mut self, id: ClientId) {
         self.agent_input_client_disconnected(id);
+        self.forget_client_agent_ops(id);
         self.forget_client_captures(id);
         if let Some(client) = self.clients.remove(&id) {
             let identity = client.identity;
@@ -834,6 +849,14 @@ impl State {
                 }
                 ObjectKind::ThreadSocket(sock_id) => crowbar_thread_socket_v1::Request::decode(opcode, &mut args)
                     .map(|request| Request::ThreadSocket(*sock_id, request)),
+                ObjectKind::AgentContext => {
+                    crowbar_agent_context_v1::Request::decode(opcode, &mut args).map(Request::AgentContext)
+                }
+                ObjectKind::AgentOps => crowbar_agent_ops_v1::Request::decode(opcode, &mut args).map(Request::AgentOps),
+                ObjectKind::AgentOp => crowbar_agent_op_v1::Request::decode(opcode, &mut args).map(Request::AgentOp),
+                ObjectKind::AgentClipboardRead => {
+                    crowbar_agent_clipboard_read_v1::Request::decode(opcode, &mut args).map(Request::AgentClipboardRead)
+                }
                 ObjectKind::ForeignToplevelList(list_id) => {
                     ext_foreign_toplevel_list_v1::Request::decode(opcode, &mut args)
                         .map(|request| Request::ForeignToplevelList(*list_id, request))
@@ -949,6 +972,10 @@ impl State {
             Request::Imported(import, request) => self.imported_request(client_id, id, import, request)?,
             Request::AgentManager(request) => self.agent_manager_request(client_id, id, request)?,
             Request::ThreadSocket(sock_id, request) => self.thread_socket_request(sock_id, request)?,
+            Request::AgentContext(request) => self.agent_context_request(client_id, id, request)?,
+            Request::AgentOps(request) => self.agent_ops_request(client_id, id, request)?,
+            Request::AgentOp(request) => self.agent_op_request(client_id, id, request)?,
+            Request::AgentClipboardRead(request) => self.agent_clipboard_read_request(request)?,
             Request::ForeignToplevelList(list_id, request) => self.foreign_toplevel_list_request(list_id, request)?,
             Request::ForeignToplevelHandle(handle_id, request) => {
                 self.foreign_toplevel_handle_request(handle_id, request)?
@@ -1075,6 +1102,10 @@ enum Request {
     PresentationFeedback(wp_presentation_feedback::Request),
     AgentManager(crowbar_agent_manager_v1::Request),
     ThreadSocket(Option<u64>, crowbar_thread_socket_v1::Request),
+    AgentContext(crowbar_agent_context_v1::Request),
+    AgentOps(crowbar_agent_ops_v1::Request),
+    AgentOp(crowbar_agent_op_v1::Request),
+    AgentClipboardRead(crowbar_agent_clipboard_read_v1::Request),
     ForeignToplevelList(crate::capture::ToplevelListId, ext_foreign_toplevel_list_v1::Request),
     ForeignToplevelHandle(
         crate::capture::ToplevelHandleId,

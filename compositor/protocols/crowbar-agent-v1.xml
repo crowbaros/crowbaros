@@ -23,14 +23,20 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <description summary="CrowbarOS Agent thread sockets and control">
+  <description summary="CrowbarOS Agent thread sockets, desktop context, and ops">
     Fulcrum's private Wayland protocol for Lever and Agent threads (ADR 0047).
     Lever binds crowbar_agent_manager_v1 on its own Wayland connection to create
-    and end a dedicated Wayland socket for each thread.
+    and end a dedicated Wayland socket for each thread and to end turns or
+    revoke a thread's shares. Both Lever's connection and a thread's socket are
+    offered crowbar_agent_context_v1 for desktop context and its changes. A
+    thread's socket alone is offered crowbar_agent_ops_v1 for window input ops,
+    wait-for-draw, descriptor-based clipboard/selection reads, and thread
+    events (takes, holds, and stop). None of these globals is ever offered to
+    the shell or to the person's apps.
   </description>
 
   <interface name="crowbar_agent_manager_v1" version="1">
-    <description summary="create and manage per-thread Wayland sockets">
+    <description summary="create and manage per-thread Wayland sockets and thread lifecycle">
       Offered only on Lever's own Wayland connection to Fulcrum. Never offered
       to the shell, the person's apps, or clients of a thread's socket.
     </description>
@@ -42,6 +48,22 @@
         either ready(path) or failed(reason).
       </description>
       <arg name="id" type="new_id" interface="crowbar_thread_socket_v1"/>
+      <arg name="thread_id" type="string"/>
+    </request>
+
+    <request name="end_turn">
+      <description summary="end a thread's turn">
+        Clears turn-scoped (once) use shares and releases active Agent window
+        ownership for thread_id immediately (ADR 0046).
+      </description>
+      <arg name="thread_id" type="string"/>
+    </request>
+
+    <request name="revoke_thread_shares">
+      <description summary="revoke all shares and input state for a thread">
+        Drops every remaining Share, Allowance, and Agent input state held in
+        Fulcrum for thread_id.
+      </description>
       <arg name="thread_id" type="string"/>
     </request>
 
@@ -88,6 +110,382 @@
         Closes the listening socket, removes its filesystem entry, and
         disconnects any clients attached to it.
       </description>
+    </request>
+  </interface>
+
+  <interface name="crowbar_agent_context_v1" version="1">
+    <description summary="desktop context snapshot and incremental changes">
+      Offered on Lever's own Wayland connection and on each thread's Wayland
+      socket; never offered to the shell or to the person's apps. Upon bind,
+      Fulcrum emits the current state, displays, and non-Agent windows followed
+      by done. Thereafter Fulcrum emits only changed state, added/updated/removed
+      displays, and opened/updated/closed windows followed by done whenever the
+      desktop context changes.
+    </description>
+
+    <enum name="window_mode">
+      <entry name="floating" value="0"/>
+      <entry name="maximized" value="1"/>
+      <entry name="fullscreen" value="2"/>
+      <entry name="tiled" value="3"/>
+    </enum>
+
+    <event name="state">
+      <description summary="top-level desktop state">
+        Current workspace (1..=9), active non-Agent window ID (or null),
+        whether the desktop is locked (0 or 1), and the display holding the
+        person's pointer (or null).
+      </description>
+      <arg name="workspace" type="uint"/>
+      <arg name="active_window" type="string" allow-null="true"/>
+      <arg name="locked" type="uint"/>
+      <arg name="pointer_display" type="string" allow-null="true"/>
+    </event>
+
+    <event name="display">
+      <description summary="connected display geometry and scale">
+        Emitted for each connected display on bind and whenever a display is
+        added or its mode, position, or scale (in 120ths) changes.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="scale" type="uint"/>
+    </event>
+
+    <event name="display_removed">
+      <description summary="display disconnected">
+        Emitted when a previously reported display is removed.
+      </description>
+      <arg name="name" type="string"/>
+    </event>
+
+    <event name="window">
+      <description summary="mapped non-Agent window metadata">
+        Emitted for each mapped non-Agent window on bind and whenever any of
+        its fields change. Never carries window contents.
+      </description>
+      <arg name="id" type="string"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="display" type="string" allow-null="true"/>
+      <arg name="mode" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="attention" type="uint"/>
+    </event>
+
+    <event name="window_closed">
+      <description summary="mapped window closed or unmapped">
+        Emitted when a previously reported window closes or unmaps.
+      </description>
+      <arg name="id" type="string"/>
+    </event>
+
+    <event name="done">
+      <description summary="end of an atomic desktop context batch">
+        Marks the end of the initial snapshot or an incremental change batch.
+      </description>
+    </event>
+
+    <request name="refresh">
+      <description summary="flush pending context changes and emit done">
+        Emits any pending changes since the last done event, followed by done
+        even when nothing changed.
+      </description>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the desktop context watcher"/>
+    </request>
+  </interface>
+
+  <interface name="crowbar_agent_ops_v1" version="1">
+    <description summary="per-thread Agent input ops, clipboard reads, and thread events">
+      Offered only on a thread's Wayland socket; never offered to the shell,
+      the person's apps, or Lever's manager connection. Every request is scoped
+      to the thread that owns the socket.
+    </description>
+
+    <enum name="button">
+      <entry name="left" value="0"/>
+      <entry name="right" value="1"/>
+      <entry name="middle" value="2"/>
+    </enum>
+
+    <enum name="button_state">
+      <entry name="released" value="0"/>
+      <entry name="pressed" value="1"/>
+    </enum>
+
+    <enum name="clipboard_kind">
+      <entry name="clipboard" value="0"/>
+      <entry name="primary_selection" value="1"/>
+      <entry name="clipboard_and_selection" value="2"/>
+    </enum>
+
+    <enum name="clipboard_source">
+      <entry name="person" value="0"/>
+      <entry name="agent" value="1"/>
+    </enum>
+
+    <request name="pointer_move">
+      <description summary="move the Agent's pointer inside a shared window">
+        Moves the Agent's pointer to window-local logical coordinates (x, y),
+        paced when visible and uncovered, and optionally waits up to wait_ms
+        for the window to commit a visual change.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
+      <arg name="window_id" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="wait_ms" type="uint"/>
+    </request>
+
+    <request name="pointer_button">
+      <description summary="press or release a pointer button in a shared window">
+        Sends a single pointer button press or release at the Agent pointer's
+        current position in window_id (entering at the window's center if not
+        yet inside it), and optionally waits up to wait_ms for a draw. A
+        pressed button stays held in the thread's Agent pointer state across op
+        destruction or client disconnect until released by a matching
+        pointer_button(released), end_turn, share revocation, window close, or
+        global Stop.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
+      <arg name="window_id" type="string"/>
+      <arg name="button" type="uint"/>
+      <arg name="state" type="uint"/>
+      <arg name="wait_ms" type="uint"/>
+    </request>
+
+    <request name="click">
+      <description summary="click at window-local logical coordinates">
+        Moves the Agent's pointer to (x, y) and clicks button count times
+        (1..=3), optionally waiting up to wait_ms for a visual commit.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
+      <arg name="window_id" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="button" type="uint"/>
+      <arg name="count" type="uint"/>
+      <arg name="wait_ms" type="uint"/>
+    </request>
+
+    <request name="drag">
+      <description summary="drag between two window-local logical points">
+        Moves to (from_x, from_y), presses button, holds briefly for
+        start_drag, moves to (to_x, to_y), and releases button, optionally
+        waiting up to wait_ms for a visual commit.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
+      <arg name="window_id" type="string"/>
+      <arg name="from_x" type="int"/>
+      <arg name="from_y" type="int"/>
+      <arg name="to_x" type="int"/>
+      <arg name="to_y" type="int"/>
+      <arg name="button" type="uint"/>
+      <arg name="wait_ms" type="uint"/>
+    </request>
+
+    <request name="scroll">
+      <description summary="scroll at window-local logical coordinates">
+        Moves the Agent's pointer to (x, y) and sends wheel scroll deltas
+        (dx, dy) in -100..=100 (at least one non-zero), optionally waiting up
+        to wait_ms for a visual commit.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
+      <arg name="window_id" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="dx" type="int"/>
+      <arg name="dy" type="int"/>
+      <arg name="wait_ms" type="uint"/>
+    </request>
+
+    <request name="key">
+      <description summary="press a named key or key chord in a shared window">
+        Sends key (e.g. "Return", "Ctrl+c", "Ctrl+Shift+V") via the thread's
+        own keyboard state without firing any compositor binding, optionally
+        waiting up to wait_ms for a visual commit.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
+      <arg name="window_id" type="string"/>
+      <arg name="key" type="string"/>
+      <arg name="wait_ms" type="uint"/>
+    </request>
+
+    <request name="text">
+      <description summary="type plain UTF-8 text into a shared window">
+        Maps plain UTF-8 text through the active keyboard layout and types it
+        into window_id (paced when visible and uncovered, full speed out of
+        sight), optionally waiting up to wait_ms for a visual commit.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
+      <arg name="window_id" type="string"/>
+      <arg name="text" type="string"/>
+      <arg name="wait_ms" type="uint"/>
+    </request>
+
+    <request name="wait">
+      <description summary="wait until a shared window commits a visual change">
+        Read-only wait up to wait_ms for window_id to commit a visual change.
+        Does not claim exclusive window ownership and is not refused during a
+        human step-in hold.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
+      <arg name="window_id" type="string"/>
+      <arg name="wait_ms" type="uint"/>
+    </request>
+
+    <request name="read_clipboard">
+      <description summary="read clipboard and/or primary selection as descriptors">
+        Reads the person's clipboard/primary selection (under a live Clipboard
+        Share/Allowance, optionally bound to token) or this thread's own
+        isolated Agent clipboard/primary selection. Fulcrum passes raw app
+        bytes directly over a pipe descriptor without decoding or encoding
+        images.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_clipboard_read_v1"/>
+      <arg name="kind" type="uint"/>
+      <arg name="source" type="uint"/>
+      <arg name="token" type="string" allow-null="true"/>
+    </request>
+
+    <event name="share_take">
+      <description summary="a share take occurred for this thread">
+        Emitted whenever Fulcrum serves a live share take ("clipboard",
+        "selection", "window", or "display") for this thread.
+      </description>
+      <arg name="kind" type="string"/>
+      <arg name="target" type="string" allow-null="true"/>
+    </event>
+
+    <event name="hold">
+      <description summary="human step-in hold state changed for a window">
+        Emitted when the person steps into a window this thread may use or
+        owns (active = 1) and when that hold's quiet period ends (active = 0).
+      </description>
+      <arg name="window_id" type="string"/>
+      <arg name="active" type="uint"/>
+    </event>
+
+    <event name="stop">
+      <description summary="global Agent stop state changed">
+        Emitted when the person halts all Agent input (active = 1, e.g.
+        Super+Escape or the shell's stop control) and when it is resumed
+        (active = 0), and on bind if stop is already active.
+      </description>
+      <arg name="active" type="uint"/>
+    </event>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the ops object"/>
+    </request>
+  </interface>
+
+  <interface name="crowbar_agent_op_v1" version="1">
+    <description summary="result of one Agent input or wait op">
+      Created by each input or wait request on crowbar_agent_ops_v1. Fulcrum
+      sends either done or refused exactly once. Destroying this object while
+      the op is still in flight cancels the pending op.
+    </description>
+
+    <enum name="reason">
+      <entry name="not_shared" value="0"/>
+      <entry name="stepped_in" value="1"/>
+      <entry name="in_use" value="2"/>
+      <entry name="locked" value="3"/>
+      <entry name="stopped" value="4"/>
+      <entry name="not_found" value="5"/>
+      <entry name="not_visible" value="6"/>
+      <entry name="invalid_request" value="7"/>
+      <entry name="unavailable" value="8"/>
+      <entry name="busy" value="9"/>
+    </enum>
+
+    <event name="done">
+      <description summary="the op completed">
+        drawn is 1 if the target window committed a visual change during
+        wait_ms, or 0 otherwise.
+      </description>
+      <arg name="drawn" type="uint"/>
+    </event>
+
+    <event name="refused">
+      <description summary="the op was refused or aborted">
+        reason is one of the fixed crowbar_agent_op_v1::reason values.
+      </description>
+      <arg name="reason" type="uint"/>
+      <arg name="message" type="string"/>
+    </event>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the op object and cancel it if still pending"/>
+    </request>
+  </interface>
+
+  <interface name="crowbar_agent_clipboard_read_v1" version="1">
+    <description summary="result of one Agent clipboard or primary selection read">
+      Created by crowbar_agent_ops_v1.read_clipboard. On success Fulcrum emits
+      clipboard/clipboard_empty and/or selection/selection_empty according to
+      the requested kind, followed by done. On refusal Fulcrum emits refused.
+    </description>
+
+    <enum name="reason">
+      <entry name="not_shared" value="0"/>
+      <entry name="locked" value="1"/>
+      <entry name="invalid_request" value="2"/>
+      <entry name="busy" value="3"/>
+      <entry name="read_failed" value="4"/>
+    </enum>
+
+    <event name="clipboard">
+      <description summary="clipboard data descriptor">
+        Raw bytes as offered by the clipboard owner for mime_type, readable
+        from fd until EOF.
+      </description>
+      <arg name="mime_type" type="string"/>
+      <arg name="fd" type="fd"/>
+    </event>
+
+    <event name="clipboard_empty">
+      <description summary="clipboard is empty or offers no supported MIME type"/>
+    </event>
+
+    <event name="selection">
+      <description summary="primary selection data descriptor">
+        Raw bytes as offered by the primary selection owner for mime_type,
+        readable from fd until EOF.
+      </description>
+      <arg name="mime_type" type="string"/>
+      <arg name="fd" type="fd"/>
+    </event>
+
+    <event name="selection_empty">
+      <description summary="primary selection is empty or offers no supported MIME type"/>
+    </event>
+
+    <event name="done">
+      <description summary="the clipboard read descriptor handoff is complete"/>
+    </event>
+
+    <event name="refused">
+      <description summary="the clipboard read was refused">
+        reason is one of the fixed crowbar_agent_clipboard_read_v1::reason values.
+      </description>
+      <arg name="reason" type="uint"/>
+      <arg name="message" type="string"/>
+    </event>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the clipboard read object"/>
     </request>
   </interface>
 </protocol>

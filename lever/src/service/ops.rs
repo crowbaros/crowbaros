@@ -725,9 +725,10 @@ impl Service {
 
         if let Some(alias) = attached.pending_alias
             && let Some(evicted_alias) = self.turns.insert_pending_share_alias(target.thread_id.clone(), alias)
-            && let Some(client) = self.fulcrum.as_mut()
+            && let Some(mgr) = self.fulcrum_wayland.as_mut()
         {
-            client.revoke_thread_shares(&evicted_alias, fulcrum::SNAPSHOT_TIMEOUT);
+            mgr.revoke_thread_shares(&evicted_alias, fulcrum::SNAPSHOT_TIMEOUT);
+            self.sync_fulcrum_wayland_generation();
         }
 
         let handoff_pending = handoff_prompt.is_some();
@@ -802,11 +803,7 @@ impl Service {
         if is_person {
             return AmbientContext::default();
         }
-        let Some(snapshot) = self
-            .fulcrum
-            .as_mut()
-            .and_then(|client| client.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT))
-        else {
+        let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
             return AmbientContext::default();
         };
         if let Some(sid) = session_id

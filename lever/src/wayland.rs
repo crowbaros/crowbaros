@@ -2,11 +2,13 @@
 //! native-resolution `ext-image-copy-capture-v1` frame capture, scaling/PNG
 //! encoding, and an off-loop capture worker thread (CrowbarOS #531, #525).
 
-use crate::fulcrum::{CapturePayload, DesktopContext, FulcrumError};
+use crate::fulcrum::{
+    CapturePayload, DesktopContext, DesktopDisplay, DesktopWindow, FulcrumError, WindowRect, sanitize_label,
+};
 use fulcrum_wire::{
     ArgReader, ArgWriter, Connection, ConnectionError, DynamicNewId, Encode, Incoming, NewId, ObjectId,
     protocol::{
-        crowbar_agent_v1::{crowbar_agent_manager_v1, crowbar_thread_socket_v1},
+        crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1},
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
         ext_image_capture_source_v1::{
             ext_foreign_toplevel_image_capture_source_manager_v1, ext_image_capture_source_v1,
@@ -47,20 +49,21 @@ pub const MAX_CAPTURE_PNG_BYTES: usize = 6 * 1024 * 1024;
 /// Maximum raw buffer size Lever will allocate for one incoming capture frame (256 MiB).
 const MAX_RAW_CAPTURE_BYTES: usize = 256 * 1024 * 1024;
 
-const DISPLAY_ID: u32 = 1;
+pub(crate) const DISPLAY_ID: u32 = 1;
 
 #[derive(Debug, Clone)]
-struct Global {
-    name: u32,
-    interface: String,
-    version: u32,
+pub(crate) struct Global {
+    pub(crate) name: u32,
+    pub(crate) interface: String,
+    pub(crate) version: u32,
 }
 
 #[derive(Debug)]
-enum WireError {
+pub(crate) enum WireError {
     Connection(ConnectionError),
     Protocol { object_id: u32, code: u32, message: String },
     Timeout(&'static str),
+    MessageTooLong,
     MissingGlobal(&'static str),
 }
 
@@ -77,6 +80,10 @@ impl std::fmt::Display for WireError {
                 "Wayland protocol error on object {object_id} (code {code}): {message}"
             ),
             Self::Timeout(stage) => write!(f, "timed out waiting for Fulcrum Wayland {stage}"),
+            Self::MessageTooLong => write!(
+                f,
+                "Input request exceeds Fulcrum's 4096-byte wire message limit; split longer text into smaller chunks."
+            ),
             Self::MissingGlobal(iface) => write!(f, "Fulcrum Wayland socket did not offer {iface}"),
         }
     }
@@ -89,15 +96,15 @@ impl From<ConnectionError> for WireError {
 }
 
 /// Low-level `fulcrum-wire` client connection with explicit deadlines.
-struct RawWayland {
+pub(crate) struct RawWayland {
     conn: Connection,
     next_id: u32,
     registry_id: u32,
-    globals: Vec<Global>,
+    pub(crate) globals: Vec<Global>,
 }
 
 impl RawWayland {
-    fn connect(path: &Path, deadline: Instant) -> Result<Self, WireError> {
+    pub(crate) fn connect(path: &Path, deadline: Instant) -> Result<Self, WireError> {
         let stream = UnixStream::connect(path).map_err(|e| WireError::Connection(ConnectionError::Io(e)))?;
         let conn = Connection::new(stream).map_err(|e| WireError::Connection(ConnectionError::Io(e)))?;
         let mut raw = Self {
@@ -118,11 +125,11 @@ impl RawWayland {
         Ok(raw)
     }
 
-    fn raw_fd(&self) -> RawFd {
+    pub(crate) fn raw_fd(&self) -> RawFd {
         self.conn.stream().as_raw_fd()
     }
 
-    fn is_peer_closed(&self) -> bool {
+    pub(crate) fn is_peer_closed(&self) -> bool {
         let mut fds = [PollFd::new(
             self.conn.stream(),
             PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR,
@@ -136,19 +143,19 @@ impl RawWayland {
         }
     }
 
-    fn alloc_id(&mut self) -> u32 {
+    pub(crate) fn alloc_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(2);
         id
     }
 
-    fn send(&mut self, object_id: u32, message: impl Encode, deadline: Instant) -> Result<(), WireError> {
+    pub(crate) fn send(&mut self, object_id: u32, message: impl Encode, deadline: Instant) -> Result<(), WireError> {
         let mut writer = ArgWriter::default();
         let opcode = message.opcode();
         message.encode(&mut writer);
         let (bytes, fds) = writer
             .finish(object_id, opcode)
-            .map_err(|_| WireError::Timeout("message too long"))?;
+            .map_err(|_| WireError::MessageTooLong)?;
         self.conn.queue(bytes, fds)?;
         self.flush_until(deadline)
     }
@@ -170,7 +177,7 @@ impl RawWayland {
         Ok(())
     }
 
-    fn next_event(&mut self, deadline: Instant) -> Result<Option<Incoming>, WireError> {
+    pub(crate) fn next_event(&mut self, deadline: Instant) -> Result<Option<Incoming>, WireError> {
         loop {
             if let Some(msg) = self.conn.next_message().map_err(ConnectionError::Decode)? {
                 if msg.header.object == DISPLAY_ID {
@@ -283,7 +290,12 @@ impl RawWayland {
         Ok(out)
     }
 
-    fn bind_global(&mut self, interface: &'static str, max_version: u32, deadline: Instant) -> Result<u32, WireError> {
+    pub(crate) fn bind_global(
+        &mut self,
+        interface: &'static str,
+        max_version: u32,
+        deadline: Instant,
+    ) -> Result<u32, WireError> {
         let global = self
             .globals
             .iter()
@@ -307,8 +319,133 @@ impl RawWayland {
         Ok(id)
     }
 
-    fn fds(&mut self) -> &mut VecDeque<OwnedFd> {
+    pub(crate) fn fds(&mut self) -> &mut VecDeque<OwnedFd> {
         self.conn.fds()
+    }
+}
+
+#[derive(Default)]
+struct ContextCache {
+    workspace: i32,
+    active_window: Option<String>,
+    locked: bool,
+    pointer_display: Option<String>,
+    displays: BTreeMap<String, DesktopDisplay>,
+    windows: BTreeMap<String, DesktopWindow>,
+    received_done: bool,
+}
+
+impl ContextCache {
+    fn apply(&mut self, event: crowbar_agent_context_v1::Event) {
+        match event {
+            crowbar_agent_context_v1::Event::State {
+                workspace,
+                active_window,
+                locked,
+                pointer_display,
+            } => {
+                self.workspace = workspace as i32;
+                self.active_window = active_window.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty());
+                self.locked = locked != 0;
+                self.pointer_display = pointer_display.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty());
+            }
+            crowbar_agent_context_v1::Event::Display {
+                name,
+                width,
+                height,
+                x,
+                y,
+                scale,
+            } => {
+                let clean_name = sanitize_label(&name);
+                if !clean_name.is_empty() {
+                    self.displays.insert(
+                        name,
+                        DesktopDisplay {
+                            name: clean_name,
+                            width,
+                            height,
+                            x,
+                            y,
+                            scale: scale as i32,
+                        },
+                    );
+                }
+            }
+            crowbar_agent_context_v1::Event::DisplayRemoved { name } => {
+                self.displays.remove(&name);
+            }
+            crowbar_agent_context_v1::Event::Window {
+                id,
+                app_id,
+                title,
+                workspace,
+                display,
+                mode,
+                x,
+                y,
+                width,
+                height,
+                attention,
+            } => {
+                let mode_str = match mode {
+                    crowbar_agent_context_v1::window_mode::FLOATING => "floating",
+                    crowbar_agent_context_v1::window_mode::TILED => "tiled",
+                    crowbar_agent_context_v1::window_mode::MAXIMIZED => "maximized",
+                    crowbar_agent_context_v1::window_mode::FULLSCREEN => "fullscreen",
+                    _ => "floating",
+                };
+                let clean_id = sanitize_label(&id);
+                self.windows.insert(
+                    id,
+                    DesktopWindow {
+                        id: clean_id,
+                        app_id: sanitize_label(&app_id),
+                        title: sanitize_label(&title),
+                        workspace: workspace as i32,
+                        display: display.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
+                        mode: Some(mode_str.to_string()),
+                        rect: Some(WindowRect { x, y, width, height }),
+                        attention: attention != 0,
+                    },
+                );
+            }
+            crowbar_agent_context_v1::Event::WindowClosed { id } => {
+                self.windows.remove(&id);
+            }
+            crowbar_agent_context_v1::Event::Done => {
+                self.received_done = true;
+            }
+        }
+    }
+
+    fn to_desktop_context(&self) -> DesktopContext {
+        let mut windows: Vec<DesktopWindow> = self.windows.values().cloned().collect();
+        windows.sort_by(|a, b| {
+            let ka =
+                a.id.strip_prefix("0x")
+                    .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+                    .unwrap_or(u64::MAX);
+            let kb =
+                b.id.strip_prefix("0x")
+                    .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+                    .unwrap_or(u64::MAX);
+            ka.cmp(&kb).then_with(|| a.id.cmp(&b.id))
+        });
+        let displays: Vec<DesktopDisplay> = self.displays.values().cloned().collect();
+        let active = self
+            .active_window
+            .as_deref()
+            .and_then(|id| windows.iter().find(|w| w.id == id).cloned());
+        DesktopContext {
+            workspace: self.workspace,
+            active,
+            locked: self.locked,
+            pointer_display: self.pointer_display.clone(),
+            windows,
+            displays,
+            delta: None,
+        }
     }
 }
 
@@ -320,6 +457,8 @@ struct LiveThreadSocket {
 struct ManagerConn {
     raw: RawWayland,
     manager_id: u32,
+    context_id: Option<u32>,
+    context: ContextCache,
     threads: HashMap<String, LiveThreadSocket>,
     ephemeral: HashMap<u32, PathBuf>,
 }
@@ -453,15 +592,27 @@ impl FulcrumWaylandManager {
             let manager_id = raw
                 .bind_global(crowbar_agent_manager_v1::NAME, 1, deadline)
                 .map_err(|e| format!("Fulcrum Wayland socket missing manager global: {e}"))?;
+            let context_id = match raw.bind_global(crowbar_agent_context_v1::NAME, 1, deadline) {
+                Ok(id) => Some(id),
+                Err(WireError::MissingGlobal(_)) => None,
+                Err(e) => return Err(format!("Fulcrum Wayland context bind failed: {e}")),
+            };
             self.conn = Some(ManagerConn {
                 raw,
                 manager_id,
+                context_id,
+                context: ContextCache::default(),
                 threads: HashMap::new(),
                 ephemeral: HashMap::new(),
             });
             self.reconnect_generation = self.reconnect_generation.wrapping_add(1);
         }
         Ok(self.conn.as_mut().expect("manager conn initialized"))
+    }
+
+    #[cfg(test)]
+    pub fn is_connected(&self) -> bool {
+        self.conn.is_some()
     }
 
     fn destroy_dead_socket_object(conn: &mut ManagerConn, obj_id: u32) {
@@ -471,23 +622,173 @@ impl FulcrumWaylandManager {
             .send(obj_id, crowbar_thread_socket_v1::Request::Destroy, deadline);
     }
 
+    fn handle_manager_event(conn: &mut ManagerConn, msg: Incoming) {
+        let obj = msg.header.object;
+        let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
+        if conn.context_id == Some(obj) {
+            if let Ok(ev) = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader) {
+                conn.context.apply(ev);
+            }
+            return;
+        }
+        if let Ok(crowbar_thread_socket_v1::Event::Closed) =
+            crowbar_thread_socket_v1::Event::decode(msg.header.opcode, &mut reader)
+        {
+            let before = conn.threads.len();
+            conn.threads.retain(|_, s| s.object_id != obj);
+            let removed = conn.threads.len() < before || conn.ephemeral.remove(&obj).is_some();
+            if removed {
+                Self::destroy_dead_socket_object(conn, obj);
+            }
+        }
+    }
+
     fn drain_closed_events(conn: &mut ManagerConn) -> Result<(), WireError> {
         let events = conn.raw.drain_available()?;
         for msg in events {
-            let obj = msg.header.object;
-            let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
-            if let Ok(crowbar_thread_socket_v1::Event::Closed) =
-                crowbar_thread_socket_v1::Event::decode(msg.header.opcode, &mut reader)
-            {
-                let before = conn.threads.len();
-                conn.threads.retain(|_, s| s.object_id != obj);
-                let removed = conn.threads.len() < before || conn.ephemeral.remove(&obj).is_some();
-                if removed {
-                    Self::destroy_dead_socket_object(conn, obj);
-                }
-            }
+            Self::handle_manager_event(conn, msg);
         }
         Ok(())
+    }
+
+    /// Non-blockingly drains queued desktop-context and thread-socket events
+    /// from Lever's persistent Wayland manager connection, dropping the
+    /// connection if the peer closed it.
+    pub fn drain_events(&mut self) {
+        let Some(conn) = self.conn.as_mut() else {
+            return;
+        };
+        if Self::drain_closed_events(conn).is_err() || conn.raw.is_peer_closed() {
+            self.drop_connection();
+            self.last_connect_attempt = None;
+        }
+    }
+
+    fn sync_manager_conn(conn: &mut ManagerConn, deadline: Instant) -> Result<(), SocketCreateError> {
+        let sync_id = conn.raw.alloc_id();
+        conn.raw
+            .send(
+                DISPLAY_ID,
+                wl_display::Request::Sync {
+                    callback: NewId(sync_id),
+                },
+                deadline,
+            )
+            .map_err(|e| SocketCreateError::Transport(format!("Fulcrum Wayland sync send failed: {e}")))?;
+        loop {
+            let Some(msg) = conn
+                .raw
+                .next_event(deadline)
+                .map_err(|e| SocketCreateError::Transport(format!("Fulcrum Wayland sync read failed: {e}")))?
+            else {
+                return Err(SocketCreateError::Refused(
+                    "Timed out waiting for Fulcrum Wayland sync".to_string(),
+                ));
+            };
+            if msg.header.object == sync_id {
+                return Ok(());
+            }
+            Self::handle_manager_event(conn, msg);
+        }
+    }
+
+    /// Fetches a fresh desktop context snapshot over `crowbar_agent_context_v1`
+    /// on Lever's persistent manager connection.
+    pub fn fetch_snapshot(&mut self, timeout: Duration) -> Option<DesktopContext> {
+        let deadline = Instant::now() + timeout;
+        let had_conn = self.conn.is_some();
+        match self.fetch_snapshot_once(deadline) {
+            Ok(ctx) => Some(ctx),
+            Err(SocketCreateError::Transport(_)) if had_conn && Instant::now() < deadline => {
+                self.drop_connection();
+                self.fetch_snapshot_once(deadline).ok()
+            }
+            Err(_) => None,
+        }
+    }
+
+    fn fetch_snapshot_once(&mut self, deadline: Instant) -> Result<DesktopContext, SocketCreateError> {
+        let conn = self.ensure_connected(deadline).map_err(SocketCreateError::Transport)?;
+        let Some(context_id) = conn.context_id else {
+            return Err(SocketCreateError::Refused(
+                "Fulcrum Wayland socket did not offer crowbar_agent_context_v1".to_string(),
+            ));
+        };
+        conn.raw
+            .send(context_id, crowbar_agent_context_v1::Request::Refresh, deadline)
+            .map_err(|e| SocketCreateError::Transport(format!("context refresh failed: {e}")))?;
+        Self::sync_manager_conn(conn, deadline)?;
+        if !conn.context.received_done {
+            return Err(SocketCreateError::Refused(
+                "Fulcrum did not finish desktop context snapshot".to_string(),
+            ));
+        }
+        Ok(conn.context.to_desktop_context())
+    }
+
+    /// Tells Fulcrum a thread's turn ended so turn-scoped (`once`) use shares
+    /// and active window ownership for that thread are released immediately.
+    pub fn end_turn(&mut self, thread_id: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let Ok(conn) = self.ensure_connected(deadline) else {
+            return false;
+        };
+        if conn
+            .raw
+            .send(
+                conn.manager_id,
+                crowbar_agent_manager_v1::Request::EndTurn {
+                    thread_id: thread_id.to_string(),
+                },
+                deadline,
+            )
+            .is_err()
+        {
+            self.drop_connection();
+            return false;
+        }
+        match Self::sync_manager_conn(conn, deadline) {
+            Ok(()) => true,
+            Err(SocketCreateError::Transport(_)) => {
+                self.drop_connection();
+                false
+            }
+            Err(SocketCreateError::Refused(_)) => false,
+        }
+    }
+
+    /// Revokes all Fulcrum shares for `thread_id`. Fail-closed: if Fulcrum does
+    /// not confirm within `timeout`, drops the persistent manager connection so
+    /// Fulcrum clears every Allowance immediately, then attempts a clean reconnect.
+    pub fn revoke_thread_shares(&mut self, thread_id: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let had_conn = self.conn.is_some();
+        let attempt = |mgr: &mut Self| -> Result<(), SocketCreateError> {
+            let conn = mgr.ensure_connected(deadline).map_err(SocketCreateError::Transport)?;
+            conn.raw
+                .send(
+                    conn.manager_id,
+                    crowbar_agent_manager_v1::Request::RevokeThreadShares {
+                        thread_id: thread_id.to_string(),
+                    },
+                    deadline,
+                )
+                .map_err(|e| SocketCreateError::Transport(format!("revoke_thread_shares send failed: {e}")))?;
+            Self::sync_manager_conn(conn, deadline)
+        };
+        let ok = match attempt(self) {
+            Ok(()) => true,
+            Err(SocketCreateError::Transport(_)) if had_conn && Instant::now() < deadline => {
+                self.drop_connection();
+                attempt(self).is_ok()
+            }
+            Err(_) => false,
+        };
+        if !ok {
+            self.drop_connection();
+            self.try_connect(Duration::from_millis(250));
+        }
+        ok
     }
 
     fn create_socket_inner(
@@ -519,8 +820,8 @@ impl FulcrumWaylandManager {
                     "Timed out waiting for Fulcrum to create thread Wayland socket".to_string(),
                 ));
             };
-            let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
             if msg.header.object == obj_id {
+                let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
                 let event = crowbar_thread_socket_v1::Event::decode(msg.header.opcode, &mut reader).map_err(|e| {
                     SocketCreateError::Transport(format!("Malformed thread socket reply from Fulcrum: {e}"))
                 })?;
@@ -541,16 +842,8 @@ impl FulcrumWaylandManager {
                         ));
                     }
                 }
-            } else if let Ok(crowbar_thread_socket_v1::Event::Closed) =
-                crowbar_thread_socket_v1::Event::decode(msg.header.opcode, &mut reader)
-            {
-                let closed_id = msg.header.object;
-                let before = conn.threads.len();
-                conn.threads.retain(|_, s| s.object_id != closed_id);
-                let removed = conn.threads.len() < before || conn.ephemeral.remove(&closed_id).is_some();
-                if removed {
-                    Self::destroy_dead_socket_object(conn, closed_id);
-                }
+            } else {
+                Self::handle_manager_event(conn, msg);
             }
         }
     }
