@@ -630,9 +630,107 @@ def run_checks(ev, built):
         qmp.screendump(vm.work / f"compositor-{ev.stamp}-4-foot.png", 0)
         ev.run("pkill -x foot; true")
 
+        check_apps_start(ev)
         run_agent_input_checks(ev, qmp)
     finally:
         qmp.close()
+
+
+def check_apps_start(ev):
+    """Verify `crowbar apps list` and `crowbar apps start` launch a real app
+    through Base's launcher service outside a Lever thread control group."""
+    vm = ev.vm
+    ev.log()
+    ev.log("== starting an app through Base's launcher with crowbar apps start (ADR 0049, ADR 0050)")
+    person_sock = f"/run/user/{PERSON_UID}/crowbar-launcher/socket"
+    thread_cg = "/sys/fs/cgroup/crowbar-lever/threads/t-appscheck001"
+    try:
+        ev.run("sv up crowbar-launcher")
+        launcher_up = wait_for(
+            ev,
+            "Base's launcher person socket",
+            lambda: vm.ssh(f"test -S {person_sock} && echo ready", check=False).stdout.strip() == "ready",
+        )
+        ev.check("Base's launcher service binds the person's launch socket", bool(launcher_up))
+        if not launcher_up:
+            return
+
+        listed_raw = ev.run(
+            f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+            "/usr/local/bin/crowbar apps list --json",
+            check=False,
+        )
+        try:
+            listed = json.loads(listed_raw)
+        except ValueError:
+            listed = {}
+        app_ids = {a.get("id") for a in listed.get("apps", []) if isinstance(a, dict)}
+        ev.check("crowbar apps list includes foot.desktop", "foot.desktop" in app_ids, f"count={len(app_ids)}")
+
+        before_foot = ev.compositor_log().count("app_id=foot")
+        ev.run(f"chpst -u {PERSON}:{PERSON} mkdir -p {thread_cg}")
+        start_out = ev.run(
+            f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+            f"CROWBAR_THREAD_ID=t-appscheck001 sh -c "
+            f"'printf \"%s\\n\" \"$$\" > {thread_cg}/cgroup.procs; "
+            "echo \"caller_cgroup=$(cat /proc/self/cgroup)\"; "
+            "exec /usr/local/bin/crowbar apps start foot.desktop --json'",
+            check=False,
+        )
+        caller_cg = ""
+        json_lines = []
+        for line in start_out.splitlines():
+            if line.startswith("caller_cgroup="):
+                caller_cg = line.split("=", 1)[1]
+            else:
+                json_lines.append(line)
+        try:
+            started = json.loads("\n".join(json_lines))
+        except ValueError:
+            started = {}
+        ev.check(
+            "crowbar apps start runs inside the simulated thread control group and succeeds",
+            "/crowbar-lever/threads/t-appscheck001" in caller_cg
+            and started.get("id") == "foot.desktop"
+            and started.get("started") is True,
+            f"caller_cg={caller_cg!r}, reply={started!r}",
+        )
+
+        opened = wait_for(
+            ev,
+            "foot started by crowbar apps start",
+            lambda: (
+                ev.compositor_log().count("app_id=foot") > before_foot
+                and bool(vm.ssh("pgrep -x foot", check=False).stdout.strip())
+            ),
+        )
+        ev.check("crowbar apps start opens foot on Fulcrum", bool(opened))
+        foot_pid = ev.run("pgrep -x foot | head -n 1", check=False).strip()
+        if foot_pid.isdigit():
+            foot_uid = ev.run(f"awk '/^Uid:/ {{print $2}}' /proc/{foot_pid}/status", check=False).strip()
+            foot_cg = ev.run(f"cat /proc/{foot_pid}/cgroup", check=False).strip()
+            foot_env = ev.run(f"tr '\\0' '\\n' < /proc/{foot_pid}/environ", check=False)
+            ev.check(
+                "foot started by crowbar apps start runs as the person outside the thread's control group",
+                foot_uid == str(PERSON_UID)
+                and bool(foot_cg)
+                and "/crowbar-lever/threads/" not in foot_cg
+                and "WAYLAND_DISPLAY=wayland-0" in foot_env.splitlines()
+                and not any(line.startswith("CROWBAR_THREAD_ID=") for line in foot_env.splitlines()),
+                f"pid={foot_pid} uid={foot_uid} cgroup={foot_cg}",
+            )
+        else:
+            ev.check("foot started by crowbar apps start runs as the person outside the thread's control group", False, "no foot pid")
+    finally:
+        ev.run("pkill -x foot; true", check=False)
+        ev.run(f"rmdir {thread_cg} 2>/dev/null || true", check=False)
+        ev.run("sv down crowbar-launcher", check=False)
+        wait_for(
+            ev,
+            "Base's launcher service to stop",
+            lambda: "run:" not in vm.ssh("sv status crowbar-launcher", check=False).stdout,
+            timeout=15,
+        )
 
 
 def format_driver_cmd(payload):
