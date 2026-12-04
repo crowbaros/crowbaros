@@ -497,7 +497,7 @@ def run_checks(ev, built):
         rh_roundtrip = ev.run(
             "python3 -c '\n"
             "import socket, struct, json\n"
-            f"s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect({ROOT_HELPER_SOCKET!r})\n"
+            f's = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect("{ROOT_HELPER_SOCKET}")\n'
             "def send(obj):\n"
             "    b = json.dumps(obj, separators=(\",\", \":\")).encode()\n"
             "    s.sendall(struct.pack(\">I\", len(b)) + b)\n"
