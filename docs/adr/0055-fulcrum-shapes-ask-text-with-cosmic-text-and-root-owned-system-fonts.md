@@ -25,5 +25,5 @@ Under ADR 0054, Fulcrum draws every ask itself from system-owned fonts that only
 ## Consequences
 
 - `compositor/Cargo.toml` and `compositor/Cargo.lock` gain `cosmic-text` (with `fontconfig` disabled) and its pure-Rust dependencies; `compositor/tests/suite/linked.rs` stays unchanged with zero new `DT_NEEDED` C libraries and zero Smithay crates.
-- `.github/workflows/compositor.yml` installs `fonts-dejavu-core` on the runner so Fulcrum's ask rendering tests run against real root-owned system fonts in CI without installing C text libraries.
+- `.github/workflows/compositor.yml` installs `fonts-dejavu-core` on the runner, and takes group and other write off `/usr/share` and its fonts, which GitHub's runner image leaves writable by anyone, so Fulcrum's ask rendering tests run against real root-owned system fonts in CI without installing C text libraries.
 - Future trusted surfaces drawn by Fulcrum (thread asks in #566, YOLO and root-allowance asks in #569) reuse the same `TrustedFonts` loader and text-shaping pipeline.

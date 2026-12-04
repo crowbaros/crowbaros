@@ -271,7 +271,14 @@ impl TrustedFonts {
                         false
                     }
                 }
-                Err(_) => false,
+                Err(reason) => {
+                    // A font that is there and was refused is worth a line:
+                    // it is why an ask has a fallback face, or no ask at all.
+                    if path.exists() {
+                        log::warning!("refused a system font for asks: {reason}");
+                    }
+                    false
+                }
             }
         };
 

@@ -39,6 +39,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data libinput-dev \
             libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri fonts-dejavu-core
 
+      # Fulcrum draws an ask only from fonts in directories that root alone
+      # may write (ADR 0055). GitHub's runner image leaves /usr/share writable
+      # by anyone, so every font there is refused until it has the modes any
+      # other system gives it.
+      - name: Make the system fonts root's alone
+        run: |
+          sudo chmod go-w / /usr /usr/share
+          sudo chmod -R go-w /usr/share/fonts
+          stat -c '%U %a %n' / /usr /usr/share /usr/share/fonts /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+
       - name: Format
         run: cargo fmt --all --check
 
