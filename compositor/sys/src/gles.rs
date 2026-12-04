@@ -137,6 +137,7 @@ functions! {
 functions! {
     /// GLES 2.0, from libGLESv2.
     GlFunctions {
+        fn glGetError() -> u32;
         fn glGetString(name: u32) -> *const u8;
         fn glViewport(x: i32, y: i32, width: i32, height: i32);
         fn glScissor(x: i32, y: i32, width: i32, height: i32);
@@ -886,6 +887,10 @@ impl Gles {
                 return Ok(target);
             }
             drop(target);
+            // Clear any GL error left by the rejected renderbuffer import before falling back.
+            unsafe {
+                let _ = (gl.glGetError)();
+            }
         }
         let mut framebuffer = 0;
         // Safety: the context is current and `texture.id` stays alive via `_source_texture`.

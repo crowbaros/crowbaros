@@ -176,7 +176,8 @@ impl Wire {
     }
 }
 
-fn open_gbm_render_device() -> Option<gbm::Device> {
+fn open_gbm_render_device(preferred_dev: Option<u64>) -> Option<gbm::Device> {
+    use std::os::unix::fs::MetadataExt;
     let entries = std::fs::read_dir("/dev/dri").ok()?;
     let mut nodes: Vec<_> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -186,6 +187,18 @@ fn open_gbm_render_device() -> Option<gbm::Device> {
         })
         .collect();
     nodes.sort();
+    // Prefer the exact render node advertised by `dmabuf_device` (critical on multi-GPU machines).
+    if let Some(target_dev) = preferred_dev {
+        for path in &nodes {
+            if let Ok(meta) = std::fs::metadata(path)
+                && meta.rdev() == target_dev
+                && let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(path)
+                && let Ok(device) = gbm::Device::new(file.into())
+            {
+                return Some(device);
+            }
+        }
+    }
     for path in nodes {
         if let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) {
             let fd: OwnedFd = file.into();
@@ -235,28 +248,36 @@ impl BufferRing {
     }
 }
 
+struct RingConstraints<'a> {
+    size: (u32, u32),
+    shm_formats: &'a [u32],
+    dmabuf_device: Option<u64>,
+    dmabuf_formats: &'a [(u32, Vec<u64>)],
+}
+
 fn allocate_ring(
     wire: &mut Wire,
     shm_id: u32,
     dmabuf_id: Option<u32>,
-    size: (u32, u32),
-    shm_formats: &[u32],
-    dmabuf_formats: &[(u32, Vec<u64>)],
+    constraints: &RingConstraints<'_>,
     mode: StreamMode,
 ) -> Result<BufferRing, Error> {
-    let (width, height) = size;
+    let (width, height) = constraints.size;
     if mode != StreamMode::Shm
         && let Some(dmabuf_global) = dmabuf_id
-        && let Some((fourcc, mods)) = dmabuf_formats
+        && let Some((fourcc, mods)) = constraints
+            .dmabuf_formats
             .iter()
             .find(|(f, m)| (*f == XR24 || *f == AR24) && !m.is_empty())
-        && let Some(device) = open_gbm_render_device()
+        && let Some(device) = open_gbm_render_device(constraints.dmabuf_device)
     {
+        // Strip DRM_FORMAT_MOD_INVALID so GBM falls back to implicit layout when no explicit modifiers exist.
+        let explicit_mods: Vec<u64> = mods.iter().copied().filter(|m| *m != gbm::MODIFIER_INVALID).collect();
         let mut gbm_buffers = Vec::new();
         let mut wl_buffers = Vec::new();
         let mut ok = true;
         for _ in 0..2 {
-            let Ok(gbm_buf) = device.create_buffer(width, height, *fourcc, mods, gbm::USE_RENDERING) else {
+            let Ok(gbm_buf) = device.create_buffer(width, height, *fourcc, &explicit_mods, gbm::USE_RENDERING) else {
                 ok = false;
                 break;
             };
@@ -313,9 +334,9 @@ fn allocate_ring(
         return Err("dmabuf capture requested but unavailable (no advertised dmabuf format or render node)".into());
     }
 
-    let shm_fmt = if shm_formats.contains(&wl_shm::format::ARGB8888) {
+    let shm_fmt = if constraints.shm_formats.contains(&wl_shm::format::ARGB8888) {
         wl_shm::format::ARGB8888
-    } else if shm_formats.contains(&wl_shm::format::XRGB8888) {
+    } else if constraints.shm_formats.contains(&wl_shm::format::XRGB8888) {
         wl_shm::format::XRGB8888
     } else {
         return Err("no supported SHM capture format advertised".into());
@@ -527,7 +548,7 @@ pub fn run_stream_watch(
     let mut width = 0u32;
     let mut height = 0u32;
     let mut shm_formats = Vec::new();
-    let mut dmabuf_device_offered = false;
+    let mut dmabuf_device_dev: Option<u64> = None;
     let mut dmabuf_formats: Vec<(u32, Vec<u64>)> = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -552,7 +573,11 @@ pub fn run_stream_watch(
                 }
                 ext_image_copy_capture_session_v1::Event::ShmFormat { format } => shm_formats.push(format),
                 ext_image_copy_capture_session_v1::Event::DmabufDevice { device } => {
-                    dmabuf_device_offered = !device.is_empty();
+                    if let Ok(bytes) = <[u8; 8]>::try_from(device.as_slice()) {
+                        dmabuf_device_dev = Some(u64::from_ne_bytes(bytes));
+                    } else if let Ok(bytes) = <[u8; 4]>::try_from(device.as_slice()) {
+                        dmabuf_device_dev = Some(u64::from(u32::from_ne_bytes(bytes)));
+                    }
                 }
                 ext_image_copy_capture_session_v1::Event::DmabufFormat { format, modifiers } => {
                     let mods: Vec<u64> = modifiers
@@ -572,18 +597,16 @@ pub fn run_stream_watch(
         }
     }
 
-    let dmabuf_offered = dmabuf_device_offered && !dmabuf_formats.is_empty();
-    let ring = allocate_ring(
-        &mut wire,
-        shm_id,
-        dmabuf_id,
-        (width, height),
-        &shm_formats,
-        &dmabuf_formats,
-        mode,
-    )?;
+    let dmabuf_offered = dmabuf_device_dev.is_some() && !dmabuf_formats.is_empty();
+    let constraints = RingConstraints {
+        size: (width, height),
+        shm_formats: &shm_formats,
+        dmabuf_device: dmabuf_device_dev,
+        dmabuf_formats: &dmabuf_formats,
+    };
+    let ring = allocate_ring(&mut wire, shm_id, dmabuf_id, &constraints, mode)?;
 
-    let submit_frame = |wire: &mut Wire, buf_id: u32, full_damage: bool| -> Result<u32, Error> {
+    let submit_frame = |wire: &mut Wire, buf_id: u32, damage_rects: &[(i32, i32, i32, i32)]| -> Result<u32, Error> {
         let frame_id = wire.alloc_id();
         wire.send(
             session_id,
@@ -595,14 +618,14 @@ pub fn run_stream_watch(
                 buffer: ObjectId(buf_id),
             },
         )?;
-        if full_damage {
+        for &(x, y, w, h) in damage_rects {
             wire.send(
                 frame_id,
                 ext_image_copy_capture_frame_v1::Request::DamageBuffer {
-                    x: 0,
-                    y: 0,
-                    width: width as i32,
-                    height: height as i32,
+                    x,
+                    y,
+                    width: w,
+                    height: h,
                 },
             )?;
         }
@@ -610,14 +633,24 @@ pub fn run_stream_watch(
         Ok(frame_id)
     };
 
-    // Frame 1 warmup (initial full frame).
-    let f1 = submit_frame(&mut wire, ring.ids()[0], true)?;
+    let full_rect = [(0i32, 0i32, width as i32, height as i32)];
+    // Frame 1 warmup into slot 0 (initial full frame).
+    let f1 = submit_frame(&mut wire, ring.ids()[0], &full_rect)?;
     let mut f1_damage = 0u64;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let msg = wire.next_message(deadline)?.ok_or("timed out waiting for frame 1")?;
         let mut r = ArgReader::new(&msg.body, wire.conn.fds());
-        if msg.header.object == f1 {
+        if msg.header.object == 1 {
+            if let wl_display::Event::Error {
+                object_id,
+                code,
+                message,
+            } = wl_display::Event::decode(msg.header.opcode, &mut r)?
+            {
+                return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
+            }
+        } else if msg.header.object == f1 {
             match ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)? {
                 ext_image_copy_capture_frame_v1::Event::Damage { .. } => f1_damage += 1,
                 ext_image_copy_capture_frame_v1::Event::Ready => break,
@@ -632,21 +665,34 @@ pub fn run_stream_watch(
 
     if hold_ms > 0 {
         // Hold a parked frame so an external check can observe the standing outline and mark.
-        let parked = submit_frame(&mut wire, ring.ids()[0], false)?;
+        let mut slot = 1usize;
+        let mut slot_dirty: [Vec<(i32, i32, i32, i32)>; 2] = [Vec::new(), full_rect.to_vec()];
+        let mut active = submit_frame(&mut wire, ring.ids()[slot], &slot_dirty[slot])?;
         eprintln!("watching");
         let _ = std::io::stderr().flush();
         let hold_end = Instant::now() + Duration::from_millis(hold_ms);
         let mut extra_frames = 0u64;
-        let mut active = parked;
+        let mut extra_damage_frames = 0u64;
+        let mut frame_damage: Vec<(i32, i32, i32, i32)> = Vec::new();
         while Instant::now() < hold_end {
             if let Some(msg) = wire.next_message(hold_end)? {
                 let mut r = ArgReader::new(&msg.body, wire.conn.fds());
                 if msg.header.object == active {
                     match ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)? {
+                        ext_image_copy_capture_frame_v1::Event::Damage { x, y, width, height } => {
+                            frame_damage.push((x, y, width, height));
+                        }
                         ext_image_copy_capture_frame_v1::Event::Ready => {
                             extra_frames += 1;
+                            if !frame_damage.is_empty() {
+                                extra_damage_frames += 1;
+                            }
+                            slot_dirty[slot].clear();
+                            slot_dirty[slot ^ 1].extend_from_slice(&frame_damage);
+                            frame_damage.clear();
                             wire.send(active, ext_image_copy_capture_frame_v1::Request::Destroy)?;
-                            active = submit_frame(&mut wire, ring.ids()[0], false)?;
+                            slot ^= 1;
+                            active = submit_frame(&mut wire, ring.ids()[slot], &slot_dirty[slot])?;
                         }
                         ext_image_copy_capture_frame_v1::Event::Failed { .. } => break,
                         _ => {}
@@ -668,26 +714,45 @@ pub fn run_stream_watch(
         println!(
             "{{\"target\":\"{target}\",\"mode\":\"{mode_str}\",\"width\":{width},\"height\":{height},\"dmabuf_offered\":{dmabuf_offered},\"frames\":{},\"damage_frames\":{}}}",
             1 + extra_frames,
-            u64::from(f1_damage > 0) + extra_frames
+            u64::from(f1_damage > 0) + extra_damage_frames
         );
         return Ok(());
     }
 
     if quiet_ms > 0 {
-        let parked = submit_frame(&mut wire, ring.ids()[0], false)?;
+        let parked = submit_frame(&mut wire, ring.ids()[1], &full_rect)?;
         let quiet_end = Instant::now() + Duration::from_millis(quiet_ms);
         let mut unexpected = 0u64;
         while Instant::now() < quiet_end {
-            if let Some(msg) = wire.next_message(quiet_end)?
-                && msg.header.object == parked
-            {
+            if let Some(msg) = wire.next_message(quiet_end)? {
                 let mut r = ArgReader::new(&msg.body, wire.conn.fds());
-                if matches!(
-                    ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)?,
-                    ext_image_copy_capture_frame_v1::Event::Ready
-                ) {
-                    unexpected += 1;
-                    break;
+                if msg.header.object == 1 {
+                    if let wl_display::Event::Error {
+                        object_id,
+                        code,
+                        message,
+                    } = wl_display::Event::decode(msg.header.opcode, &mut r)?
+                    {
+                        return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
+                    }
+                } else if msg.header.object == parked {
+                    match ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)? {
+                        ext_image_copy_capture_frame_v1::Event::Ready => {
+                            unexpected += 1;
+                            break;
+                        }
+                        ext_image_copy_capture_frame_v1::Event::Failed { reason } => {
+                            return Err(format!("quiet capture frame failed (reason {reason})").into());
+                        }
+                        _ => {}
+                    }
+                } else if msg.header.object == session_id
+                    && matches!(
+                        ext_image_copy_capture_session_v1::Event::decode(msg.header.opcode, &mut r)?,
+                        ext_image_copy_capture_session_v1::Event::Stopped
+                    )
+                {
+                    return Err("quiet capture session stopped unexpectedly".into());
                 }
             }
         }
@@ -701,14 +766,17 @@ pub fn run_stream_watch(
         return Ok(());
     }
 
-    // Timed streaming benchmark over `seconds`.
+    // Timed streaming benchmark over `seconds`, rotating through both ring buffers
+    // and passing each buffer's accumulated client damage rects.
     let start = Instant::now();
     let end = start + Duration::from_secs_f64(seconds.max(0.1));
     let mut frames = 0u64;
     let mut damage_frames = 0u64;
+    let mut slot = 1usize;
+    let mut slot_dirty: [Vec<(i32, i32, i32, i32)>; 2] = [Vec::new(), full_rect.to_vec()];
     while Instant::now() < end {
-        let fid = submit_frame(&mut wire, ring.ids()[0], false)?;
-        let mut saw_damage = false;
+        let fid = submit_frame(&mut wire, ring.ids()[slot], &slot_dirty[slot])?;
+        let mut frame_damage: Vec<(i32, i32, i32, i32)> = Vec::new();
         let mut got_ready = false;
         let mut stopped = false;
         while Instant::now() < end {
@@ -718,7 +786,9 @@ pub fn run_stream_watch(
             let mut r = ArgReader::new(&msg.body, wire.conn.fds());
             if msg.header.object == fid {
                 match ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)? {
-                    ext_image_copy_capture_frame_v1::Event::Damage { .. } => saw_damage = true,
+                    ext_image_copy_capture_frame_v1::Event::Damage { x, y, width, height } => {
+                        frame_damage.push((x, y, width, height));
+                    }
                     ext_image_copy_capture_frame_v1::Event::Ready => {
                         got_ready = true;
                         break;
@@ -742,9 +812,12 @@ pub fn run_stream_watch(
         let _ = wire.send(fid, ext_image_copy_capture_frame_v1::Request::Destroy);
         if got_ready {
             frames += 1;
-            if saw_damage {
+            if !frame_damage.is_empty() {
                 damage_frames += 1;
             }
+            slot_dirty[slot].clear();
+            slot_dirty[slot ^ 1].extend_from_slice(&frame_damage);
+            slot ^= 1;
         }
         if stopped {
             break;

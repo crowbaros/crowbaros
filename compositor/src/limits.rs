@@ -10,6 +10,7 @@
 //!   fewer than [`RESERVE`] descriptors. The shell is served down to the
 //!   last one.
 //! - **Each client has a budget** of [`CLIENT_POOLS`] pools,
+//!   [`CLIENT_BUFFERS`] live `wl_buffer` objects (shared memory or dma-buf),
 //!   [`CLIENT_POOL_BYTES`] bytes of them mapped, and [`CLIENT_PIXEL_BYTES`]
 //!   bytes of pixels: the compositor copies each buffer a client commits,
 //!   and holds the copy until the next. It may hold [`CLIENT_EXPORTS`]

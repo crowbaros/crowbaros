@@ -410,8 +410,11 @@ impl State {
         flags: u32,
     ) -> Result<Option<Made>, ProtocolError> {
         let fail = |code, message: String| ProtocolError { object, code, message };
-        self.may_make_buffer(client_id)
-            .map_err(|over| fail(wl_display::error::NO_MEMORY, format!("no buffer: {over}")))?;
+        self.may_make_buffer(client_id).map_err(|over| ProtocolError {
+            object: 1,
+            code: wl_display::error::NO_MEMORY,
+            message: format!("no buffer: {over}"),
+        })?;
         let on_gpu = self.dmabufs.gpu.is_some();
         let params = self.dmabufs.params.get_mut(&params_id).expect("checked by the caller");
         if params.used {

@@ -575,8 +575,8 @@ impl AgentState {
         true
     }
 
-    fn refresh_mark(&mut self) {
-        let base = if self.watching {
+    fn base_mark(&self) -> Mark {
+        if self.watching {
             if !self.waiting_threads.is_empty() {
                 Mark::Waiting
             } else if !self.working_threads.is_empty() {
@@ -598,7 +598,19 @@ impl AgentState {
             Mark::Waiting
         } else {
             self.thread_mark
-        };
+        }
+    }
+
+    /// Whether the bar mark and fullscreen overlay should show the `Stop`
+    /// control: whenever the Agent is actively using a window, working on a
+    /// turn (even while `Looking` is shown on top for an active capture
+    /// stream), or waiting on a request.
+    pub fn mark_shows_stop(&self) -> bool {
+        crate::chrome::mark_shows_stop(self.mark) || matches!(self.base_mark(), Mark::Working | Mark::Waiting)
+    }
+
+    fn refresh_mark(&mut self) {
+        let base = self.base_mark();
         // Mark precedence: Waiting > Using > Looking (active stream) > Working > Looking (allowance) > Done > Idle.
         // While any thread's Agent pointer is actively working in a window,
         // the mark shows `Using` (even over `Working` so the person notices

@@ -11,9 +11,10 @@
 //!   `ext_foreign_toplevel_image_capture_source_manager_v1`: create opaque
 //!   capture sources for an output or a foreign toplevel handle.
 //! - `ext_image_copy_capture_manager_v1`: creates capture sessions and frames
-//!   that copy rendered pixels straight into a client-supplied shared-memory
-//!   `wl_buffer` with per-session damage, brief capture outline, and
-//!   `share_take` reporting.
+//!   that draw rendered scenes straight into client-supplied GPU dma-bufs (with
+//!   `wl_shm` fallback), tracking per-session damage, standing watched outlines
+//!   and `active_streams` for streaming sessions, and brief capture outlines /
+//!   `share_take` reporting for single takes.
 
 use std::{
     borrow::Cow,
@@ -1181,13 +1182,13 @@ impl State {
                         return;
                     }
                 };
-                let mut tracker = self
+                let mut next_tracker = self
                     .captures
                     .sessions
-                    .get_mut(&session_id)
-                    .map(|s| std::mem::take(&mut s.damage))
+                    .get(&session_id)
+                    .map(|s| s.damage.clone())
                     .unwrap_or_default();
-                let rects = tracker.damage(self, &scene, 1);
+                let rects = next_tracker.damage(self, &scene, 1);
                 let whole = Rect::new(0, 0, scene.size.0, scene.size.1);
                 let draw_damage = if !has_captured_first
                     || (last_captured_buffer != Some(buffer_id) && frame_buffer_damage.is_empty())
@@ -1201,15 +1202,12 @@ impl State {
                 let draw_result = self.render_capture_to_dmabuf_target(&target, &scene, &draw_damage);
                 self.restore_dmabuf_capture_target(buffer_id, target);
                 if let Err(err) = draw_result {
-                    if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                        session.damage = tracker;
-                    }
                     log::warning!("capture dma-buf draw failed: {err}");
                     fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::UNKNOWN);
                     return;
                 }
                 if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                    session.damage = tracker;
+                    session.damage = next_tracker;
                 }
                 rects
             }

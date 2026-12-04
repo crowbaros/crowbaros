@@ -2997,12 +2997,15 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
     );
 
     // 2. While a thread is Working and also streaming a display, active-stream
-    //    Looking takes precedence over Working so the person sees it is watching.
+    //    Looking takes precedence over Working so the person sees it is watching,
+    //    while the Stop control stays visible because the turn is still running.
+    assert!(!ctrl.state().mark_shows_stop());
     let _ = ctrl.handle_event(AgentEvent::Activity {
         working: vec!["t-watch".into()],
         waiting: Vec::new(),
     });
     assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert!(ctrl.state().mark_shows_stop());
 
     // 3. Active window use (Using) and Waiting still outrank active-stream Looking.
     let _ = ctrl.handle_intent(AgentIntent::SharesState {

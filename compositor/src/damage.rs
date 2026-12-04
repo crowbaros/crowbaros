@@ -31,7 +31,7 @@ const MAX_RECTS: usize = 16;
 type Drawn = (Element, u64);
 
 /// What one output's frames changed.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct DamageTracker {
     /// The last scene drawn: its size, background, and elements.
     last: Option<((i32, i32), u32, Vec<Drawn>)>,

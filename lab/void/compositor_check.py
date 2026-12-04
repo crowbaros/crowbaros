@@ -993,30 +993,48 @@ def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared
     # Keep focus on person-window so agent-shared's standing watched outline is unmistakable.
     ask_shell_control({"op": "focus_window", "id": person_addr})
     time.sleep(0.2)
+    agent_snap = ask_agent_driver({"op": "snapshot"})
+    shared_rect = next(
+        (w.get("rect") for w in agent_snap.get("windows", []) if w.get("id") == shared_addr),
+        None,
+    ) or {}
+
+    def top_edge_colors(png_path):
+        if not shared_rect:
+            return set()
+        width, height, rows = guest.png_pixels(png_path)
+        sx = min(max(0, shared_rect["x"] + 20), width - 1)
+        y0 = max(0, shared_rect["y"] - 4)
+        y1 = min(height, shared_rect["y"] + 8)
+        return {rows[y][3 * sx:3 * sx + 3].hex() for y in range(y0, y1)}
 
     themes = [
         (
             "dark",
             {"op": "set_theme", "focused": "#49d7e8", "unfocused": "#364957", "background": "#080d12"},
+            "49d7e8",
             "5-watched-dark-before.png",
             "6-watched-dark-after.png",
         ),
         (
             "light",
             {"op": "set_theme", "focused": "#086a78", "unfocused": "#b2c2cc", "background": "#f4f7f9"},
+            "086a78",
             "7-watched-light-before.png",
             "8-watched-light-after.png",
         ),
     ]
-    for label, theme_op, before_name, after_name in themes:
+    for label, theme_op, accent_hex, before_name, after_name in themes:
         ask_shell_control(theme_op)
         time.sleep(0.25)
-        qmp.screendump(vm.work / f"compositor-{ev.stamp}-{before_name}", 0)
+        before_path = vm.work / f"compositor-{ev.stamp}-{before_name}"
+        after_path = vm.work / f"compositor-{ev.stamp}-{after_name}"
+        qmp.screendump(before_path, 0)
 
         out_path = f"/tmp/stream-{label}.out"
         err_path = f"/tmp/stream-{label}.err"
         ev.run(f"rm -f {out_path} {err_path}; ({AS_APP} WAYLAND_DISPLAY={shlex.quote(thread_sock)} "
-               f"crowbar-probe stream-watch {shlex.quote(shared_addr)} --hold-ms 2500 "
+               f"crowbar-probe stream-watch {shlex.quote(shared_addr)} --hold-ms 3500 "
                f">{out_path} 2>{err_path} &); true")
         watching = wait_for(
             ev,
@@ -1031,7 +1049,15 @@ def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared
             s.get("thread") == "t-check" and s.get("kind") == "window" and s.get("target") == shared_addr
             for s in shares_during.get("active_streams", [])
         )
-        qmp.screendump(vm.work / f"compositor-{ev.stamp}-{after_name}", 0)
+        qmp.screendump(after_path, 0)
+        before_colors = top_edge_colors(before_path)
+        after_colors = top_edge_colors(after_path)
+        outline_drawn = (
+            accent_hex not in before_colors
+            and "f5fafc" not in before_colors
+            and accent_hex in after_colors
+            and "f5fafc" in after_colors
+        )
 
         watch_json = wait_for(
             ev,
@@ -1043,11 +1069,13 @@ def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared
         shares_after = ask_shell_control({"op": "list_shares"})
         active_after = bool(shares_after.get("active_streams", []))
         ev.check(
-            f"watched window holds active stream and clears on close ({label} theme)",
-            bool(watching) and active_during and bool(watch_json) and not active_after,
+            f"watched window draws standing outline, holds active stream, and clears on close ({label} theme)",
+            bool(watching) and active_during and outline_drawn and bool(watch_json) and not active_after,
             json.dumps({
                 "during": shares_during.get("active_streams"),
                 "after": shares_after.get("active_streams"),
+                "before_edge": sorted(before_colors),
+                "after_edge": sorted(after_colors),
                 "watch": watch_json,
             }),
         )
@@ -1068,7 +1096,9 @@ def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared
     )
 
     # Sustained display stream rate over Virtual-1 while a window animates at frame cadence.
-    ev.run("ls -la /dev/dri || true", check=False)
+    # Under QEMU's non-3D virtio-gpu-pci (llvmpipe), Fulcrum advertises dmabuf capture
+    # constraints (`dmabuf_offered=True`) while kms_swrast's render-node GBM allocation
+    # falls back to SHM; on real GPU hardware `--mode auto` takes the zero-copy dmabuf path.
     ev.run(f"rm -f /tmp/stream-anim.out; ({AS_CLIENT} crowbar-probe animate stream-anim >/tmp/stream-anim.out 2>&1 &); true")
     anim_up = wait_for(
         ev,

@@ -183,7 +183,7 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
         view.mark_overlay = m.mark_overlay.is_some();
         view.mark_overlay_output = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
         view.state = m.agent.state().clone();
-        if !chrome::mark_shows_stop(view.state.mark) {
+        if !view.state.mark_shows_stop() {
             view.mark_stop = None;
         }
         if !view.drawer_up {

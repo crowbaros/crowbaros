@@ -418,12 +418,19 @@ impl State {
         self.run_due_draws();
         self.run_due_offscreen_draws();
         // Flushing lets go of clients that are done, and a client that goes
-        // can take a window with it: draw that before the loop sleeps.
-        self.flush_clients();
-        if !self.draws_due.is_empty() || !self.offscreen_draws_due.is_empty() {
+        // can take a window or capture session with it: reconcile shares,
+        // capture streams, and draws before the loop sleeps.
+        let disconnected = self.flush_clients();
+        if disconnected {
+            self.agent_input_reconcile_owners();
+            self.reconcile_capture_state();
+            self.tell_shell_of_changes();
+            self.tell_agent_of_changes();
+        }
+        if disconnected || !self.draws_due.is_empty() || !self.offscreen_draws_due.is_empty() {
             self.run_due_draws();
             self.run_due_offscreen_draws();
-            self.flush_clients();
+            let _ = self.flush_clients();
         }
         self.answer_locks_shown();
         Ok(())
@@ -583,8 +590,9 @@ impl State {
     }
 
     /// Sends what is queued for every client, watches the sockets that are
-    /// full, and lets go of the clients that are done.
-    fn flush_clients(&mut self) {
+    /// full, and lets go of the clients that are done. Returns whether any
+    /// client disconnected.
+    fn flush_clients(&mut self) -> bool {
         let mut gone = Vec::new();
         for (id, client) in &mut self.clients {
             let flushed = match client.conn.flush() {
@@ -609,9 +617,11 @@ impl State {
                 }
             }
         }
+        let disconnected = !gone.is_empty();
         for id in gone {
             self.disconnect(id);
         }
+        disconnected
     }
 
     pub(crate) fn disconnect(&mut self, id: ClientId) {

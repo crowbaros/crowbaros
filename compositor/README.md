@@ -455,24 +455,27 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   After a session's first frame, Fulcrum renders a subsequent `capture`
   synchronously before dispatching a following `wl_display.sync` whenever the
   source has damaged and the output pacing interval has elapsed, and parks the
-  frame without replying when nothing has changed.
-  **What makes a session a stream:** a session becomes a stream when either (a)
-  a frame after frame 1 stays parked waiting for a change past 100 ms, or (b) a
-  second or later frame completes within 2 s of the previous frame. Once a
-  session is a stream, Fulcrum keeps a standing outline around the watched
-  window or display and reports it in `active_streams` (for the shell's
-  `Looking` mark) without repeating per-frame `share_take` events. The stream
-  state, standing outline, and `active_streams` entry clear immediately when the
-  session closes or stops (including on Share revocation, window close, or
-  desktop lock), or after 2 s idle with no waiting frame. Opening a session
-  alone, taking a single capture, or keeping a session open for synchronous
-  unchanged probes (as Lever does to learn whether a window changed) is not a
-  stream: single captures draw only the brief 1.5 s capture outline and emit
-  `share_take`. Each completed frame also nudges pending frame callbacks on
-  hidden-workspace windows once and consumes one-shot Shares; unshared or locked
-  captures stop or fail cleanly without closing the client, and capture
-  sessions, frames, and buffers are held to per-client caps (`CLIENT_BUFFERS`,
-  `CLIENT_CAPTURE_SESSIONS`).
+  frame without replying when nothing has changed. Each completed frame also
+  nudges pending frame callbacks on hidden-workspace windows once and consumes
+  one-shot Shares; unshared or locked captures stop or fail cleanly without
+  closing the client, and capture sessions, frames, and buffers are held to
+  per-client caps (`CLIENT_BUFFERS`, `CLIENT_CAPTURE_SESSIONS`).
+
+  **What makes a session a stream:**
+  - **Starts** when either (a) a frame after frame 1 stays parked waiting for a
+    change past 100 ms, or (b) a second or later frame completes within 2 s of
+    the previous frame (which also includes repeated captures of a changing
+    window under 2 s apart on a reused session).
+  - **While streaming**, Fulcrum keeps a standing outline around the watched
+    window or display and reports it in `active_streams` (for the shell's
+    `Looking` mark) without repeating per-frame `share_take` events.
+  - **Clears** immediately when the session closes or stops (including on Share
+    revocation, window close, or desktop lock), or after 2 s idle with no
+    waiting frame.
+  - **Not a stream:** opening a session alone, taking a single capture, or
+    keeping a session open for synchronous unchanged probes (as Lever does to
+    learn whether a window changed); single captures draw only the brief 1.5 s
+    capture outline and emit `share_take`.
 - **`crowbar_agent_ops_v1`**: drives shared windows and reads clipboards for
   that thread (`src/agent_ops.rs`, `src/agent_input.rs`, ADR 0046, ADR 0047):
   - **Input ops** (`pointer_move`, `pointer_button`, `click`, `drag`, `scroll`,

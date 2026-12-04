@@ -210,11 +210,10 @@ impl State {
                         ),
                     ));
                 }
-                self.may_make_buffer(client_id).map_err(|over| {
-                    fail(
-                        fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY,
-                        format!("no buffer: {over}"),
-                    )
+                self.may_make_buffer(client_id).map_err(|over| ProtocolError {
+                    object: 1,
+                    code: fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY,
+                    message: format!("no buffer: {over}"),
                 })?;
                 let buffer = self.next_resource();
                 let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
@@ -377,12 +376,17 @@ impl State {
 
     /// Whether `buffer_id` is a valid capture destination matching `size`:
     /// either a shared-memory buffer (`ARGB8888`/`XRGB8888`) or a GPU-imported
-    /// renderable dma-buf advertised by this compositor.
+    /// renderable dma-buf advertised by this compositor. Rejects any buffer
+    /// currently held by a live `wl_surface` so capture cannot overwrite a
+    /// surface or create a GLES rendering feedback loop.
     pub(crate) fn capture_buffer_kind(&self, buffer_id: BufferId, size: (i32, i32)) -> Option<CaptureBufferKind> {
+        let buffer = self.buffers.get(&buffer_id)?;
+        if buffer.held > 0 {
+            return None;
+        }
         if self.is_valid_shm_capture_buffer(buffer_id, size) {
             return Some(CaptureBufferKind::Shm);
         }
-        let buffer = self.buffers.get(&buffer_id)?;
         if (buffer.width, buffer.height) != size {
             return None;
         }
@@ -414,8 +418,9 @@ impl State {
             .ok_or("capture dma-buf no longer exists")?;
         let Source::Gpu {
             texture,
+            fourcc,
+            modifier,
             capture_target,
-            ..
         } = &mut buffer.source
         else {
             return Err("capture buffer is not a GPU dma-buf");
@@ -423,8 +428,14 @@ impl State {
         if let Some(target) = capture_target.take() {
             return Ok(target);
         }
-        gles.target_from_texture(texture)
-            .map_err(|_| "dma-buf cannot be used as a GLES render target")
+        gles.target_from_texture(texture).map_err(|err| {
+            crate::log::warning!(
+                "capture dma-buf target rejected fourcc={:#010x} modifier={:#018x}: {err}",
+                *fourcc,
+                *modifier
+            );
+            "dma-buf cannot be used as a GLES render target"
+        })
     }
 
     /// Returns a borrowed dma-buf capture render target to its buffer's cache.
