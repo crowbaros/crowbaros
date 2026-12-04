@@ -13,7 +13,7 @@ use std::{
 use fulcrum_wire::{
     ArgReader, ArgWriter, Connection, ConnectionError, DynamicNewId, Encode, Incoming, NewId, ObjectId,
     protocol::{
-        crowbar_agent_v1::{crowbar_agent_manager_v1, crowbar_thread_socket_v1},
+        crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1},
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
         ext_image_capture_source_v1::{
             ext_foreign_toplevel_image_capture_source_manager_v1, ext_image_capture_source_v1,
@@ -220,6 +220,8 @@ pub struct ThreadSocket {
 pub struct LeverWayland {
     raw: RawWayland,
     manager_id: u32,
+    context_id: Option<u32>,
+    pub context: super::agent_ops::ContextState,
     pub closed_sockets: Vec<u32>,
 }
 
@@ -245,8 +247,21 @@ impl LeverWayland {
         Ok(Self {
             raw,
             manager_id,
+            context_id: None,
+            context: super::agent_ops::ContextState::default(),
             closed_sockets: Vec::new(),
         })
+    }
+
+    pub fn desktop_context(&mut self) -> Result<&super::agent_ops::ContextState, WireFailure> {
+        if let Some(ctx_id) = self.context_id {
+            self.raw.send(ctx_id, crowbar_agent_context_v1::Request::Refresh)?;
+        } else {
+            let ctx_id = self.raw.bind_global(crowbar_agent_context_v1::NAME, 1)?;
+            self.context_id = Some(ctx_id);
+        }
+        self.roundtrip()?;
+        Ok(&self.context)
     }
 
     pub fn globals(&self) -> Vec<String> {
@@ -292,6 +307,11 @@ impl LeverWayland {
                     crowbar_thread_socket_v1::Event::Closed => {
                         self.closed_sockets.push(obj_id);
                     }
+                }
+            } else if self.context_id == Some(msg.header.object) {
+                let mut reader = ArgReader::new(&msg.body, self.raw.fds());
+                if let Ok(ev) = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader) {
+                    self.context.apply(ev);
                 }
             }
         }
@@ -342,6 +362,13 @@ impl LeverWayland {
             };
             if msg.header.object == sync_id {
                 return Ok(());
+            }
+            if self.context_id == Some(msg.header.object) {
+                let mut reader = ArgReader::new(&msg.body, self.raw.fds());
+                if let Ok(ev) = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader) {
+                    self.context.apply(ev);
+                }
+                continue;
             }
             let mut reader = ArgReader::new(&msg.body, self.raw.fds());
             if let Ok(crowbar_thread_socket_v1::Event::Closed) =

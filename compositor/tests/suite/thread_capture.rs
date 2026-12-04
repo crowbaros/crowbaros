@@ -32,7 +32,7 @@ use fulcrum_wire::{
 const OVERLAY: u32 = 3;
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 
-use super::agent_socket::{agent_connect, ask_reply};
+use super::agent_socket::ask_reply;
 
 fn open_drawer(compositor: &Compositor, control: &mut Control) -> crowbar_probe::Client {
     let mut shell = compositor.shell();
@@ -62,18 +62,21 @@ fn human_key(compositor: &Compositor) {
     });
 }
 
-fn window_ids(snap: &str) -> Vec<String> {
-    snap.split(r#""id":""#)
-        .skip(1)
-        .filter_map(|rest| rest.split('"').next().map(str::to_string))
-        .collect()
+fn window_ids(lever: &mut crate::common::capture::LeverWayland) -> Vec<String> {
+    let ctx = lever.desktop_context().expect("desktop_context");
+    let mut ids: Vec<String> = ctx.windows.keys().cloned().collect();
+    ids.sort_by_key(|id| {
+        id.strip_prefix("0x")
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+            .unwrap_or(u64::MAX)
+    });
+    ids
 }
 
 #[test]
 fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_destroy_or_disconnect() {
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
-    let mut agent = agent_connect(&compositor);
     let mut lever = compositor.lever_wayland();
 
     let mut app_a = compositor.app();
@@ -88,9 +91,8 @@ fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_des
     app_b.roundtrip().unwrap();
 
     let _drawer = open_drawer(&compositor, &mut control);
-    let snap = agent.ask(r#"{"op":"snapshot"}"#);
-    let ids = window_ids(&snap);
-    assert_eq!(ids.len(), 2, "expected 2 windows in {snap}");
+    let ids = window_ids(&mut lever);
+    assert_eq!(ids.len(), 2, "expected 2 windows: {ids:?}");
     let (id_a, id_b) = (&ids[0], &ids[1]);
 
     // Two threads get two distinct sockets inside the threads directory with 0660 permissions.
@@ -222,7 +224,6 @@ fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_des
 fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_buffer_and_revoke() {
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
-    let mut agent = agent_connect(&compositor);
     let mut lever = compositor.lever_wayland();
 
     let mut app = compositor.app();
@@ -232,8 +233,7 @@ fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_b
     app.roundtrip().unwrap();
     let _drawer = open_drawer(&compositor, &mut control);
 
-    let snap = agent.ask(r#"{"op":"snapshot"}"#);
-    let win_id = window_ids(&snap)[0].clone();
+    let win_id = window_ids(&mut lever)[0].clone();
 
     human_key(&compositor);
     assert_eq!(
@@ -578,7 +578,6 @@ fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_dest
 
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
-    let mut agent = agent_connect(&compositor);
     let mut app = compositor.app();
     let win = app
         .open_toplevel("Paced", "org.crowbaros.Paced", (160, 120), 0xff22_44aa)
@@ -588,8 +587,7 @@ fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_dest
     let mut lever = compositor.lever_wayland();
     let sock = lever.create_thread_socket("t-cap-regress").unwrap();
     let _drawer = open_drawer(&compositor, &mut control);
-    let snap = agent.ask(r#"{"op":"snapshot"}"#);
-    let win_id = window_ids(&snap).into_iter().next().expect("window id");
+    let win_id = window_ids(&mut lever).into_iter().next().expect("window id");
     human_key(&compositor);
     assert_eq!(
         ask_reply(
@@ -831,7 +829,6 @@ fn two_concurrent_parked_sessions_each_receive_exactly_one_ready_without_reentra
 
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
-    let mut agent = agent_connect(&compositor);
     let mut app = compositor.app();
     let win = app
         .open_toplevel("DualPark", "org.crowbaros.DualPark", (160, 120), 0xff22_4488)
@@ -841,8 +838,7 @@ fn two_concurrent_parked_sessions_each_receive_exactly_one_ready_without_reentra
     let mut lever = compositor.lever_wayland();
     let sock = lever.create_thread_socket("t-dual-park").unwrap();
     let _drawer = open_drawer(&compositor, &mut control);
-    let snap = agent.ask(r#"{"op":"snapshot"}"#);
-    let win_id = window_ids(&snap).into_iter().next().expect("window id");
+    let win_id = window_ids(&mut lever).into_iter().next().expect("window id");
     human_key(&compositor);
     assert_eq!(
         ask_reply(
@@ -985,7 +981,7 @@ fn two_concurrent_parked_sessions_each_receive_exactly_one_ready_without_reentra
     // plus revoke the share: neither completed frame may receive a second
     // Ready or a post-Ready Failed event.
     let _c2 = commit_colour(&mut app, 0xffcc_6622);
-    let _ = agent.ask(r#"{"op":"revoke_thread_shares","thread":"t-dual-park"}"#);
+    lever.revoke_thread_shares("t-dual-park").unwrap();
     client.roundtrip().unwrap();
     while let Some(msg) = client.raw.next_event(Duration::from_millis(80)).unwrap() {
         if msg.header.object == frame_a || msg.header.object == frame_b {
@@ -1031,7 +1027,6 @@ fn open_capture_stream_keeps_standing_outline_and_paint_cursors_draws_person_cur
 
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
-    let mut agent = agent_connect(&compositor);
     let mut app = compositor.app();
     let _win = app
         .open_toplevel("Streamed", "org.crowbaros.Streamed", (200, 160), 0xff11_3377)
@@ -1041,8 +1036,7 @@ fn open_capture_stream_keeps_standing_outline_and_paint_cursors_draws_person_cur
     let mut lever = compositor.lever_wayland();
     let sock = lever.create_thread_socket("t-stream-outline").unwrap();
     let _drawer = open_drawer(&compositor, &mut control);
-    let snap = agent.ask(r#"{"op":"snapshot"}"#);
-    let win_id = window_ids(&snap).into_iter().next().expect("window id");
+    let win_id = window_ids(&mut lever).into_iter().next().expect("window id");
     human_key(&compositor);
     assert_eq!(
         ask_reply(

@@ -39,7 +39,9 @@ use fulcrum_wire::{
 
 use crate::common::{
     Compositor, OUTPUT_SIZE,
-    agent_ops::{ClipboardReadOutcome, ContextWatcher, LeverOpsHarness, OpOutcome, ThreadOpsClient, ThreadOpsEvent, read_all_fd},
+    agent_ops::{
+        ClipboardReadOutcome, ContextWatcher, LeverOpsHarness, OpOutcome, ThreadOpsClient, ThreadOpsEvent, read_all_fd,
+    },
     control::Control,
 };
 
@@ -123,9 +125,7 @@ fn set_clipboard_source(client: &mut crowbar_probe::Client, mime_type: &str) -> 
 }
 
 fn set_primary_source(client: &mut crowbar_probe::Client, mime_type: &str) -> u32 {
-    let manager = client
-        .bind(zwp_primary_selection_device_manager_v1::NAME, 1)
-        .unwrap();
+    let manager = client.bind(zwp_primary_selection_device_manager_v1::NAME, 1).unwrap();
     let seat = client.bind("wl_seat", 7).unwrap();
     let device = client.new_id(zwp_primary_selection_device_v1::NAME);
     client
@@ -168,7 +168,10 @@ fn set_primary_source(client: &mut crowbar_probe::Client, mime_type: &str) -> u3
 fn serve_next_send(client: &mut crowbar_probe::Client, source: u32, payload: &[u8]) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        if let Some(pos) = client.events.iter().position(|ev| ev.object == source && ev.name == "send")
+        if let Some(pos) = client
+            .events
+            .iter()
+            .position(|ev| ev.object == source && ev.name == "send")
             && let Some(ev) = client.events.remove(pos)
             && let [Arg::String(_), Arg::Fd(fd)] = ev.args.as_slice()
         {
@@ -189,14 +192,10 @@ fn serve_next_send(client: &mut crowbar_probe::Client, source: u32, payload: &[u
 /// excluding the Agent's surface window and keeping the prior active window.
 #[test]
 fn desktop_context_protocol_streams_initial_snapshot_and_changes() {
-    let compositor = Compositor::start_with(
-        crate::common::own_uid(),
-        crate::common::own_uid(),
-        |state| {
-            state.add_output("DP-1", OUTPUT_SIZE, 60_000);
-            state.set_backend(crowbar_compositor::backend::headless::Headless::default());
-        },
-    );
+    let compositor = Compositor::start_with(crate::common::own_uid(), crate::common::own_uid(), |state| {
+        state.add_output("DP-1", OUTPUT_SIZE, 60_000);
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+    });
     let mut shell_control = Control::connect(&compositor);
     let mut lever = compositor.lever_wayland();
     let thread_sock = lever.create_thread_socket("t-ctx").unwrap();
@@ -211,9 +210,15 @@ fn desktop_context_protocol_streams_initial_snapshot_and_changes() {
     // Open an app window -> incremental batch reports the new window & active focus.
     let mut app = compositor.app();
     app.listen_to_keyboard().unwrap();
-    let _win = app.open_toplevel("Editor", "com.crowbaros.Editor", (400, 300), 0xff30_4050).unwrap();
+    let _win = app
+        .open_toplevel("Editor", "com.crowbaros.Editor", (400, 300), 0xff30_4050)
+        .unwrap();
     assert!(thread_ctx.wait_next_batch(Duration::from_secs(2)).unwrap());
-    let win_entry = thread_ctx.state.window_by_title("Editor").expect("window reported").clone();
+    let win_entry = thread_ctx
+        .state
+        .window_by_title("Editor")
+        .expect("window reported")
+        .clone();
     assert_eq!(win_entry.app_id, "com.crowbaros.Editor");
     assert_eq!(win_entry.workspace, 1);
     assert_eq!(win_entry.display.as_deref(), Some("DP-1"));
@@ -223,13 +228,18 @@ fn desktop_context_protocol_streams_initial_snapshot_and_changes() {
     // desktop context and leaves the previous window active.
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
-    let _agent_win = shell.open_toplevel("Agent", AGENT_APP_ID, (400, 500), 0xff10_1010).unwrap();
+    let _agent_win = shell
+        .open_toplevel("Agent", AGENT_APP_ID, (400, 500), 0xff10_1010)
+        .unwrap();
     thread_ctx.refresh().unwrap();
     assert_eq!(thread_ctx.state.windows.len(), 1);
     assert_eq!(thread_ctx.state.active_window.as_deref(), Some(win_entry.id.as_str()));
 
     // Switch workspace, lock/unlock, add output, and close window -> incremental batches follow.
-    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":3}"#), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":3}"#),
+        r#"{"reply":"ok"}"#
+    );
     assert!(thread_ctx.wait_next_batch(Duration::from_secs(2)).unwrap());
     assert_eq!(thread_ctx.state.workspace, 3);
 
@@ -284,11 +294,15 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         .clone();
 
     // 1. Without a share -> refused with NOT_SHARED.
-    let denied = ext.click(&win_id, 50, 50, crowbar_agent_ops_v1::button::LEFT, 1, 0).unwrap();
+    let denied = ext
+        .click(&win_id, 50, 50, crowbar_agent_ops_v1::button::LEFT, 1, 0)
+        .unwrap();
     assert_eq!(denied.reason_str(), Some("not_shared"));
 
     // 2. Unknown window -> NOT_FOUND.
-    let missing = ext.click("0xdeadbeef", 10, 10, crowbar_agent_ops_v1::button::LEFT, 1, 0).unwrap();
+    let missing = ext
+        .click("0xdeadbeef", 10, 10, crowbar_agent_ops_v1::button::LEFT, 1, 0)
+        .unwrap();
     assert_eq!(missing.reason_str(), Some("not_found"));
 
     // 3. Grant use_window allowance and drive with pointer_move + pointer_button + text + key.
@@ -297,14 +311,19 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
     assert_eq!(
         ask_reply(
             &mut shell_control,
-            &format!(r#"{{"op":"grant_share","thread":"t-external","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#)
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-external","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#
+            )
         ),
         r#"{"reply":"ok"}"#
     );
     drop(_shell);
 
     // Move off workspace 1 so pointer_move/text run immediately without visible glide pacing.
-    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
+        r#"{"reply":"ok"}"#
+    );
 
     app.events.clear();
     let moved = ext.pointer_move(&win_id, 80, 90, 0).unwrap();
@@ -333,11 +352,17 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
     assert_eq!(quiet, OpOutcome::Done { drawn: false });
 
     // 6. None of Fulcrum's own bindings (Super+2 / Super+Space) fire on Agent keys.
-    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
+        r#"{"reply":"ok"}"#
+    );
     let super_key = ext.key(&win_id, "Super+3", 0).unwrap();
     assert!(super_key.is_done());
     ext.refresh_context().unwrap();
-    assert_eq!(ext.context.workspace, 1, "Agent key must never fire Fulcrum workspace binding");
+    assert_eq!(
+        ext.context.workspace, 1,
+        "Agent key must never fire Fulcrum workspace binding"
+    );
 
     // 7. Second thread is refused with IN_USE while t-external owns the window.
     let _shell = setup_drawer(&compositor, &mut shell_control);
@@ -345,7 +370,9 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
     assert_eq!(
         ask_reply(
             &mut shell_control,
-            &format!(r#"{{"op":"grant_share","thread":"t-other","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#)
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-other","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#
+            )
         ),
         r#"{"reply":"ok"}"#
     );
@@ -368,27 +395,49 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
 
     // 9. Global stop refuses with STOPPED and emits `stop(true)` / `stop(false)` events.
     ext.events.clear();
-    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"stop_agent"}"#), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"stop_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
     let stopped = other.key(&win_id, "c", 0).unwrap();
     assert_eq!(stopped.reason_str(), Some("stopped"));
     ext.roundtrip().unwrap();
-    assert!(ext.events.contains(&ThreadOpsEvent::Stop { active: true }), "{:?}", ext.events);
+    assert!(
+        ext.events.contains(&ThreadOpsEvent::Stop { active: true }),
+        "{:?}",
+        ext.events
+    );
 
     // A client binding while already stopped immediately receives `stop(true)`.
     let fresh_while_stopped = ThreadOpsClient::connect(&thread_sock.path).unwrap();
     assert!(
-        fresh_while_stopped.events.contains(&ThreadOpsEvent::Stop { active: true }),
+        fresh_while_stopped
+            .events
+            .contains(&ThreadOpsEvent::Stop { active: true }),
         "{:?}",
         fresh_while_stopped.events
     );
 
-    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
     ext.roundtrip().unwrap();
-    assert!(ext.events.contains(&ThreadOpsEvent::Stop { active: false }), "{:?}", ext.events);
+    assert!(
+        ext.events.contains(&ThreadOpsEvent::Stop { active: false }),
+        "{:?}",
+        ext.events
+    );
 
     // 10. Human step-in refuses with STEPPED_IN and emits `hold(win_id, true)` then `hold(win_id, false)`.
     compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(120)));
-    assert_eq!(ask_reply(&mut shell_control, &format!(r#"{{"op":"focus_window","id":"{win_id}"}}"#)), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"focus_window","id":"{win_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
     ext.events.clear();
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, 30, true, 10);
@@ -621,7 +670,9 @@ fn destroying_in_flight_agent_op_cancels_it_cleanly() {
     assert_eq!(
         ask_reply(
             &mut shell_control,
-            &format!(r#"{{"op":"grant_share","thread":"t-cancel","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#)
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-cancel","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#
+            )
         ),
         r#"{"reply":"ok"}"#
     );

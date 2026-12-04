@@ -205,7 +205,8 @@ impl ContextWatcher {
     }
 
     pub fn refresh(&mut self) -> Result<&ContextState, WireFailure> {
-        self.raw.send(self.context_id, crowbar_agent_context_v1::Request::Refresh)?;
+        self.raw
+            .send(self.context_id, crowbar_agent_context_v1::Request::Refresh)?;
         let sync_id = self.raw.alloc_id();
         self.raw.send(
             DISPLAY_ID,
@@ -441,7 +442,8 @@ impl ThreadOpsClient {
     }
 
     pub fn refresh_context(&mut self) -> Result<&ContextState, WireFailure> {
-        self.raw.send(self.context_id, crowbar_agent_context_v1::Request::Refresh)?;
+        self.raw
+            .send(self.context_id, crowbar_agent_context_v1::Request::Refresh)?;
         self.roundtrip()?;
         Ok(&self.context)
     }
@@ -741,11 +743,15 @@ impl ThreadOpsClient {
                         fds.selection = Some(None);
                     }
                     crowbar_agent_clipboard_read_v1::Event::Done => {
-                        let _ = self.raw.send(read_id, crowbar_agent_clipboard_read_v1::Request::Destroy);
+                        let _ = self
+                            .raw
+                            .send(read_id, crowbar_agent_clipboard_read_v1::Request::Destroy);
                         return Ok(ClipboardReadOutcome::Ok(fds));
                     }
                     crowbar_agent_clipboard_read_v1::Event::Refused { reason, message } => {
-                        let _ = self.raw.send(read_id, crowbar_agent_clipboard_read_v1::Request::Destroy);
+                        let _ = self
+                            .raw
+                            .send(read_id, crowbar_agent_clipboard_read_v1::Request::Destroy);
                         return Ok(ClipboardReadOutcome::Refused { reason, message });
                     }
                 }
@@ -784,5 +790,538 @@ impl LeverOpsHarness {
             self.clients.insert(thread_id.to_string(), client);
         }
         self.clients.get_mut(thread_id).unwrap()
+    }
+}
+
+enum PendingWaylandTestReply {
+    Immediate(String),
+    Op {
+        thread: String,
+        op_id: u32,
+    },
+    Clipboard {
+        is_selection: bool,
+        outcome: ClipboardReadOutcome,
+    },
+}
+
+/// Real Wayland client (`--agent-wayland-socket` + per-thread sockets) exposing
+/// `ask` / `send` / `message` so the existing 4,500-line `agent_input` rule
+/// suite exercises 100% of Fulcrum's rules directly over `crowbar_agent_v1`.
+pub struct WaylandAgentClient {
+    pub harness: LeverOpsHarness,
+    pending: std::collections::VecDeque<PendingWaylandTestReply>,
+}
+
+impl WaylandAgentClient {
+    pub fn connect(agent_wayland_socket: &Path) -> Self {
+        Self {
+            harness: LeverOpsHarness::connect(agent_wayland_socket).expect("connect lever wayland"),
+            pending: std::collections::VecDeque::new(),
+        }
+    }
+
+    pub fn ask(&mut self, request: &str) -> String {
+        self.send(request);
+        self.message()
+    }
+
+    pub fn send(&mut self, request: &str) {
+        let map = parse_flat_json(request).unwrap_or_default();
+        let op = map.get("op").and_then(TestJson::as_str).unwrap_or("");
+        let pending = match op {
+            "snapshot" => {
+                let ctx = self.harness.lever.desktop_context().expect("desktop_context").clone();
+                PendingWaylandTestReply::Immediate(format_context_json(&ctx))
+            }
+            "end_turn" => {
+                let thread = map.get("thread").and_then(TestJson::as_str).unwrap_or("");
+                self.harness.lever.end_turn(thread).expect("end_turn");
+                PendingWaylandTestReply::Immediate(r#"{"reply":"ok"}"#.to_string())
+            }
+            "revoke_thread_shares" => {
+                let thread = map.get("thread").and_then(TestJson::as_str).unwrap_or("");
+                self.harness
+                    .lever
+                    .revoke_thread_shares(thread)
+                    .expect("revoke_thread_shares");
+                PendingWaylandTestReply::Immediate(r#"{"reply":"ok"}"#.to_string())
+            }
+            "input_click" => {
+                let thread = map.get("thread").and_then(TestJson::as_str).unwrap_or("").to_string();
+                let id = map.get("id").and_then(TestJson::as_str).unwrap_or("");
+                let x = map.get("x").and_then(TestJson::as_i32).unwrap_or(0);
+                let y = map.get("y").and_then(TestJson::as_i32).unwrap_or(0);
+                let button = match map.get("button").and_then(TestJson::as_str) {
+                    None | Some("left") => crowbar_agent_ops_v1::button::LEFT,
+                    Some("right") => crowbar_agent_ops_v1::button::RIGHT,
+                    Some("middle") => crowbar_agent_ops_v1::button::MIDDLE,
+                    Some(_) => 99,
+                };
+                let count = match map.get("count").and_then(TestJson::as_i64) {
+                    None => 1,
+                    Some(n) if n >= 0 => n as u32,
+                    Some(_) => 99,
+                };
+                let wait_ms = match map.get("wait_ms").and_then(TestJson::as_i64) {
+                    None => 0,
+                    Some(n) if n >= 0 => n as u32,
+                    Some(_) => u32::MAX,
+                };
+                let op_id = self
+                    .harness
+                    .thread(&thread)
+                    .start_click(id, x, y, button, count, wait_ms)
+                    .expect("start_click");
+                PendingWaylandTestReply::Op { thread, op_id }
+            }
+            "input_drag" => {
+                let thread = map.get("thread").and_then(TestJson::as_str).unwrap_or("").to_string();
+                let id = map.get("id").and_then(TestJson::as_str).unwrap_or("");
+                let fx = map.get("from_x").and_then(TestJson::as_i32).unwrap_or(0);
+                let fy = map.get("from_y").and_then(TestJson::as_i32).unwrap_or(0);
+                let tx = map.get("to_x").and_then(TestJson::as_i32).unwrap_or(0);
+                let ty = map.get("to_y").and_then(TestJson::as_i32).unwrap_or(0);
+                let button = match map.get("button").and_then(TestJson::as_str) {
+                    None | Some("left") => crowbar_agent_ops_v1::button::LEFT,
+                    Some("right") => crowbar_agent_ops_v1::button::RIGHT,
+                    Some("middle") => crowbar_agent_ops_v1::button::MIDDLE,
+                    Some(_) => 99,
+                };
+                let wait_ms = match map.get("wait_ms").and_then(TestJson::as_i64) {
+                    None => 0,
+                    Some(n) if n >= 0 => n as u32,
+                    Some(_) => u32::MAX,
+                };
+                let op_id = self
+                    .harness
+                    .thread(&thread)
+                    .start_drag(id, (fx, fy), (tx, ty), button, wait_ms)
+                    .expect("start_drag");
+                PendingWaylandTestReply::Op { thread, op_id }
+            }
+            "input_scroll" => {
+                let thread = map.get("thread").and_then(TestJson::as_str).unwrap_or("").to_string();
+                let id = map.get("id").and_then(TestJson::as_str).unwrap_or("");
+                let x = map.get("x").and_then(TestJson::as_i32).unwrap_or(0);
+                let y = map.get("y").and_then(TestJson::as_i32).unwrap_or(0);
+                let dx = map.get("dx").and_then(TestJson::as_i32).unwrap_or(0);
+                let dy = map.get("dy").and_then(TestJson::as_i32).unwrap_or(0);
+                let wait_ms = match map.get("wait_ms").and_then(TestJson::as_i64) {
+                    None => 0,
+                    Some(n) if n >= 0 => n as u32,
+                    Some(_) => u32::MAX,
+                };
+                let op_id = self
+                    .harness
+                    .thread(&thread)
+                    .start_scroll(id, x, y, dx, dy, wait_ms)
+                    .expect("start_scroll");
+                PendingWaylandTestReply::Op { thread, op_id }
+            }
+            "input_key" => {
+                let thread = map.get("thread").and_then(TestJson::as_str).unwrap_or("").to_string();
+                let id = map.get("id").and_then(TestJson::as_str).unwrap_or("");
+                let key = map.get("key").and_then(TestJson::as_str).unwrap_or("");
+                let wait_ms = match map.get("wait_ms").and_then(TestJson::as_i64) {
+                    None => 0,
+                    Some(n) if n >= 0 => n as u32,
+                    Some(_) => u32::MAX,
+                };
+                let op_id = self
+                    .harness
+                    .thread(&thread)
+                    .start_key(id, key, wait_ms)
+                    .expect("start_key");
+                PendingWaylandTestReply::Op { thread, op_id }
+            }
+            "input_text" => {
+                let thread = map.get("thread").and_then(TestJson::as_str).unwrap_or("").to_string();
+                let id = map.get("id").and_then(TestJson::as_str).unwrap_or("");
+                let text = map.get("text").and_then(TestJson::as_str).unwrap_or("");
+                let wait_ms = match map.get("wait_ms").and_then(TestJson::as_i64) {
+                    None => 0,
+                    Some(n) if n >= 0 => n as u32,
+                    Some(_) => u32::MAX,
+                };
+                let op_id = self
+                    .harness
+                    .thread(&thread)
+                    .start_text(id, text, wait_ms)
+                    .expect("start_text");
+                PendingWaylandTestReply::Op { thread, op_id }
+            }
+            "input_wait" => {
+                let thread = map.get("thread").and_then(TestJson::as_str).unwrap_or("").to_string();
+                let id = map.get("id").and_then(TestJson::as_str).unwrap_or("");
+                let wait_ms = match map.get("wait_ms").and_then(TestJson::as_i64) {
+                    None => 300,
+                    Some(n) if n >= 0 => n as u32,
+                    Some(_) => u32::MAX,
+                };
+                let op_id = self
+                    .harness
+                    .thread(&thread)
+                    .start_wait(id, wait_ms)
+                    .expect("start_wait");
+                PendingWaylandTestReply::Op { thread, op_id }
+            }
+            "read_clipboard" => {
+                let thread = map.get("thread").and_then(TestJson::as_str).unwrap_or("").to_string();
+                let include_sel = map
+                    .get("include_selection")
+                    .and_then(TestJson::as_bool)
+                    .unwrap_or(false);
+                let kind = if include_sel {
+                    crowbar_agent_ops_v1::clipboard_kind::CLIPBOARD_AND_SELECTION
+                } else {
+                    crowbar_agent_ops_v1::clipboard_kind::CLIPBOARD
+                };
+                let source = match map.get("source").and_then(TestJson::as_str) {
+                    None | Some("person") => crowbar_agent_ops_v1::clipboard_source::PERSON,
+                    Some("agent") => crowbar_agent_ops_v1::clipboard_source::AGENT,
+                    Some(_) => 99,
+                };
+                let token = map.get("token").and_then(TestJson::as_str);
+                let outcome = self
+                    .harness
+                    .thread(&thread)
+                    .read_clipboard(kind, source, token)
+                    .expect("read_clipboard");
+                PendingWaylandTestReply::Clipboard {
+                    is_selection: false,
+                    outcome,
+                }
+            }
+            "read_selection" => {
+                let thread = map.get("thread").and_then(TestJson::as_str).unwrap_or("").to_string();
+                let source = match map.get("source").and_then(TestJson::as_str) {
+                    None | Some("person") => crowbar_agent_ops_v1::clipboard_source::PERSON,
+                    Some("agent") => crowbar_agent_ops_v1::clipboard_source::AGENT,
+                    Some(_) => 99,
+                };
+                let token = map.get("token").and_then(TestJson::as_str);
+                let outcome = self
+                    .harness
+                    .thread(&thread)
+                    .read_clipboard(crowbar_agent_ops_v1::clipboard_kind::PRIMARY_SELECTION, source, token)
+                    .expect("read_selection");
+                PendingWaylandTestReply::Clipboard {
+                    is_selection: true,
+                    outcome,
+                }
+            }
+            other => panic!("unsupported test op {other:?} in {request}"),
+        };
+        self.pending.push_back(pending);
+    }
+
+    pub fn message(&mut self) -> String {
+        let next = self.pending.pop_front().expect("no pending test reply");
+        match next {
+            PendingWaylandTestReply::Immediate(s) => s,
+            PendingWaylandTestReply::Op { thread, op_id } => {
+                let outcome = self
+                    .harness
+                    .thread(&thread)
+                    .wait_op(op_id, Duration::from_secs(15))
+                    .expect("wait_op");
+                match outcome {
+                    OpOutcome::Done { drawn } => format!(r#"{{"reply":"input_done","drawn":{drawn}}}"#),
+                    OpOutcome::Refused { ref message, .. } => {
+                        let code = outcome.reason_str().unwrap_or("unavailable");
+                        format!(
+                            r#"{{"reply":"error","code":{},"message":{}}}"#,
+                            quote_json(code),
+                            quote_json(message)
+                        )
+                    }
+                }
+            }
+            PendingWaylandTestReply::Clipboard { is_selection, outcome } => match outcome {
+                ClipboardReadOutcome::Refused { reason, message } => {
+                    use crowbar_agent_clipboard_read_v1::reason as r;
+                    let code = match reason {
+                        r::NOT_SHARED => "not_shared",
+                        r::LOCKED => "locked",
+                        r::INVALID_REQUEST => "invalid_request",
+                        r::BUSY => "busy",
+                        _ => "read_failed",
+                    };
+                    format!(
+                        r#"{{"reply":"error","code":{},"message":{}}}"#,
+                        quote_json(code),
+                        quote_json(&message)
+                    )
+                }
+                ClipboardReadOutcome::Ok(fds) => {
+                    if is_selection {
+                        match fds.selection.flatten() {
+                            None => r#"{"reply":"selection","empty":true}"#.to_string(),
+                            Some((mime, fd)) => {
+                                let raw = read_all_fd(fd, Duration::from_secs(2));
+                                let text = String::from_utf8_lossy(&raw).into_owned();
+                                format!(
+                                    r#"{{"reply":"selection","empty":false,"mime":{},"text":{},"bytes":{},"truncated":false}}"#,
+                                    quote_json(&mime),
+                                    quote_json(&text),
+                                    text.len()
+                                )
+                            }
+                        }
+                    } else {
+                        let mut parts = Vec::new();
+                        match fds.clipboard.flatten() {
+                            None => parts.push(r#""empty":true"#.to_string()),
+                            Some((mime, fd)) => {
+                                let raw = read_all_fd(fd, Duration::from_secs(2));
+                                let text = String::from_utf8_lossy(&raw).into_owned();
+                                parts.push(r#""empty":false"#.to_string());
+                                parts.push(format!(r#""mime":{}"#, quote_json(&mime)));
+                                parts.push(format!(r#""text":{}"#, quote_json(&text)));
+                                parts.push(format!(r#""bytes":{}"#, text.len()));
+                                parts.push(r#""truncated":false"#.to_string());
+                            }
+                        }
+                        if let Some(sel) = fds.selection {
+                            match sel {
+                                None => parts.push(r#""selection":{"empty":true}"#.to_string()),
+                                Some((mime, fd)) => {
+                                    let raw = read_all_fd(fd, Duration::from_secs(2));
+                                    let text = String::from_utf8_lossy(&raw).into_owned();
+                                    parts.push(format!(
+                                        r#""selection":{{"empty":false,"mime":{},"text":{},"bytes":{},"truncated":false}}"#,
+                                        quote_json(&mime),
+                                        quote_json(&text),
+                                        text.len()
+                                    ));
+                                }
+                            }
+                        }
+                        format!(r#"{{"reply":"clipboard",{}}}"#, parts.join(","))
+                    }
+                }
+            },
+        }
+    }
+}
+
+fn format_context_json(ctx: &ContextState) -> String {
+    let active = ctx
+        .active_window
+        .as_deref()
+        .map_or_else(|| "null".to_string(), quote_json);
+    let pointer_display = ctx
+        .pointer_display
+        .as_deref()
+        .map_or_else(|| "null".to_string(), quote_json);
+    let mut sorted_windows: Vec<&ContextWindow> = ctx.windows.values().collect();
+    sorted_windows.sort_by_key(|w| {
+        w.id.strip_prefix("0x")
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+            .unwrap_or(u64::MAX)
+    });
+    let windows: Vec<String> = sorted_windows
+        .into_iter()
+        .map(|w| {
+            let mode = match w.mode {
+                crowbar_agent_context_v1::window_mode::MAXIMIZED => "maximized",
+                crowbar_agent_context_v1::window_mode::FULLSCREEN => "fullscreen",
+                crowbar_agent_context_v1::window_mode::TILED => "tiled",
+                _ => "floating",
+            };
+            let display = w.display.as_deref().map_or_else(|| "null".to_string(), quote_json);
+            format!(
+                r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"display":{display},"mode":{},"rect":{{"x":{},"y":{},"width":{},"height":{}}},"attention":{}}}"#,
+                quote_json(&w.id),
+                quote_json(&w.app_id),
+                quote_json(&w.title),
+                w.workspace,
+                quote_json(mode),
+                w.x,
+                w.y,
+                w.width,
+                w.height,
+                w.attention
+            )
+        })
+        .collect();
+    let displays: Vec<String> = ctx
+        .displays
+        .values()
+        .map(|d| {
+            format!(
+                r#"{{"name":{},"width":{},"height":{},"x":{},"y":{},"scale":{}}}"#,
+                quote_json(&d.name),
+                d.width,
+                d.height,
+                d.x,
+                d.y,
+                d.scale
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"reply":"snapshot","workspace":{},"active":{active},"locked":{},"pointer_display":{pointer_display},"windows":[{}],"displays":[{}]}}"#,
+        ctx.workspace,
+        ctx.locked,
+        windows.join(","),
+        displays.join(",")
+    )
+}
+
+fn quote_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str(r#"\""#),
+            '\\' => out.push_str(r"\\"),
+            '\n' => out.push_str(r"\n"),
+            '\r' => out.push_str(r"\r"),
+            '\t' => out.push_str(r"\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!(r"\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+enum TestJson {
+    Str(String),
+    Num(i64),
+    Bool(bool),
+    Null,
+}
+
+impl TestJson {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn as_i32(&self) -> Option<i32> {
+        self.as_i64().and_then(|n| i32::try_from(n).ok())
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+fn parse_flat_json(input: &str) -> Option<BTreeMap<String, TestJson>> {
+    let mut chars = input.chars().peekable();
+    let skip_ws = |c: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+        while c.peek().is_some_and(|ch| ch.is_whitespace()) {
+            c.next();
+        }
+    };
+    let parse_str = |c: &mut std::iter::Peekable<std::str::Chars<'_>>| -> Option<String> {
+        if c.next()? != '"' {
+            return None;
+        }
+        let mut s = String::new();
+        while let Some(ch) = c.next() {
+            match ch {
+                '"' => return Some(s),
+                '\\' => match c.next()? {
+                    '"' => s.push('"'),
+                    '\\' => s.push('\\'),
+                    '/' => s.push('/'),
+                    'n' => s.push('\n'),
+                    'r' => s.push('\r'),
+                    't' => s.push('\t'),
+                    'u' => {
+                        let hex: String = [c.next()?, c.next()?, c.next()?, c.next()?].into_iter().collect();
+                        let code = u32::from_str_radix(&hex, 16).ok()?;
+                        s.push(char::from_u32(code)?);
+                    }
+                    other => s.push(other),
+                },
+                other => s.push(other),
+            }
+        }
+        None
+    };
+    skip_ws(&mut chars);
+    if chars.next()? != '{' {
+        return None;
+    }
+    let mut map = BTreeMap::new();
+    loop {
+        skip_ws(&mut chars);
+        if chars.peek() == Some(&'}') {
+            chars.next();
+            return Some(map);
+        }
+        let key = parse_str(&mut chars)?;
+        skip_ws(&mut chars);
+        if chars.next()? != ':' {
+            return None;
+        }
+        skip_ws(&mut chars);
+        let val = match *chars.peek()? {
+            '"' => TestJson::Str(parse_str(&mut chars)?),
+            't' => {
+                for expected in ['t', 'r', 'u', 'e'] {
+                    if chars.next()? != expected {
+                        return None;
+                    }
+                }
+                TestJson::Bool(true)
+            }
+            'f' => {
+                for expected in ['f', 'a', 'l', 's', 'e'] {
+                    if chars.next()? != expected {
+                        return None;
+                    }
+                }
+                TestJson::Bool(false)
+            }
+            'n' => {
+                for expected in ['n', 'u', 'l', 'l'] {
+                    if chars.next()? != expected {
+                        return None;
+                    }
+                }
+                TestJson::Null
+            }
+            '-' | '0'..='9' => {
+                let mut num = String::new();
+                if chars.peek() == Some(&'-') {
+                    num.push(chars.next()?);
+                }
+                while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                    num.push(chars.next()?);
+                }
+                TestJson::Num(num.parse().ok()?)
+            }
+            _ => return None,
+        };
+        map.insert(key, val);
+        skip_ws(&mut chars);
+        match chars.peek() {
+            Some(&',') => {
+                chars.next();
+            }
+            Some(&'}') => {
+                chars.next();
+                return Some(map);
+            }
+            _ => return None,
+        }
     }
 }

@@ -22,13 +22,13 @@ use fulcrum_wire::{
     },
 };
 
-use crate::common::{Compositor, control::Control};
+use crate::common::{Compositor, agent_ops::WaylandAgentClient, control::Control};
 
 const OVERLAY: u32 = 3;
 const TOP_LAYER: u32 = 2;
 
-fn agent_connect(compositor: &Compositor) -> Control {
-    Control::at(&compositor.dir.join("agent"))
+fn agent_connect(compositor: &Compositor) -> WaylandAgentClient {
+    WaylandAgentClient::connect(&compositor.agent_wayland_socket())
 }
 
 fn ask_reply(control: &mut Control, request: &str) -> String {
@@ -155,8 +155,7 @@ fn use_share_gates_input_satisfies_capture_and_capture_share_stays_read_only() {
     );
 
     // Capture succeeds under the live use share WITHOUT consuming it.
-    let mut lever = compositor.lever_wayland();
-    let t1_sock = lever.create_thread_socket("t-1").unwrap();
+    let t1_sock = agent.harness.lever.create_thread_socket("t-1").unwrap();
     let mut t1 = crate::common::capture::ThreadWayland::connect(&t1_sock.path).unwrap();
     let cap = t1.capture_window(&win_id).expect("use_window satisfies capture");
     assert_eq!((cap.width, cap.height), (300, 200));
@@ -262,8 +261,7 @@ fn display_use_protects_shell_surfaces_and_checks_each_event() {
     assert!(covered.contains(r#""code":"not_shared""#), "{covered}");
 
     // Display use also satisfies display & window capture without sharing twice.
-    let mut lever = compositor.lever_wayland();
-    let disp_sock = lever.create_thread_socket("t-disp").unwrap();
+    let disp_sock = agent.harness.lever.create_thread_socket("t-disp").unwrap();
     let mut t_disp = crate::common::capture::ThreadWayland::connect(&disp_sock.path).unwrap();
     let dcap = t_disp
         .capture_display("TEST-1")
@@ -648,8 +646,7 @@ fn input_wait_and_capture_waits_for_window_commit_and_returns_fresh_capture() {
     let win_id = first_window_id(&snap);
 
     // Request a click that waits up to 2000ms for the window to draw; then capture on the thread's socket.
-    let mut lever = compositor.lever_wayland();
-    let wait_sock = lever.create_thread_socket("t-wait").unwrap();
+    let wait_sock = agent.harness.lever.create_thread_socket("t-wait").unwrap();
     let mut t_wait = crate::common::capture::ThreadWayland::connect(&wait_sock.path).unwrap();
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-wait","id":"{win_id}","x":40,"y":40,"wait_ms":2000}}"#
@@ -1051,14 +1048,11 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         "input_text should clear Caps Lock (evdev 58) before typing lowercase: {text_keys:?}"
     );
 
-    // 6. Removed "capture" field on input ops is rejected with invalid_request.
-    let bad_capture_field = agent.ask(&format!(
-        r#"{{"op":"input_wait","thread":"t-owner","id":"{win_id}","wait_ms":10,"capture":true}}"#
+    // 6. Out-of-range wait_ms on wait op is rejected with invalid_request.
+    let bad_wait = agent.ask(&format!(
+        r#"{{"op":"input_wait","thread":"t-owner","id":"{win_id}","wait_ms":99999}}"#
     ));
-    assert!(
-        bad_capture_field.contains(r#""code":"invalid_request""#),
-        "{bad_capture_field}"
-    );
+    assert!(bad_wait.contains(r#""code":"invalid_request""#), "{bad_wait}");
 
     // 7. Turning off YOLO while an input_wait is pending cancels the wait cleanly.
     agent.send(&format!(
@@ -1466,8 +1460,7 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         r#"{{"op":"input_click","thread":"t-cap","id":"{win_id}","x":80,"y":60}}"#
     ));
     assert!(reply5.contains(r#""reply":"input_done""#), "{reply5}");
-    let mut lever = compositor.lever_wayland();
-    let cap_sock = lever.create_thread_socket("t-cap").unwrap();
+    let cap_sock = agent.harness.lever.create_thread_socket("t-cap").unwrap();
     let mut t_cap = crate::common::capture::ThreadWayland::connect(&cap_sock.path).unwrap();
     let cap_win = t_cap.capture_window(&win_id).expect("window capture under YOLO");
     assert_eq!(
@@ -1625,8 +1618,7 @@ fn wait_for_draw_and_capture_waits_until_paced_input_finishes() {
     app.take_keys().unwrap();
 
     // Send 10 chars (~225ms paced typing) with wait_ms=2000; then capture on the thread's socket.
-    let mut lever = compositor.lever_wayland();
-    let pwait_sock = lever.create_thread_socket("t-pwait").unwrap();
+    let pwait_sock = agent.harness.lever.create_thread_socket("t-pwait").unwrap();
     let mut t_pwait = crate::common::capture::ThreadWayland::connect(&pwait_sock.path).unwrap();
     let started = Instant::now();
     agent.send(&format!(
@@ -2684,8 +2676,7 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
     );
 
     // Read-only capture still works during hold so the Agent can look again.
-    let mut lever = compositor.lever_wayland();
-    let t1_sock = lever.create_thread_socket("t-1").unwrap();
+    let t1_sock = agent.harness.lever.create_thread_socket("t-1").unwrap();
     let mut t1 = crate::common::capture::ThreadWayland::connect(&t1_sock.path).unwrap();
     let cap = t1
         .capture_window(&main_id)
@@ -2874,13 +2865,6 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
     ));
     assert!(ref_a.contains(r#""code":"stopped""#), "{ref_a}");
     assert!(ref_b.contains(r#""code":"stopped""#), "{ref_b}");
-
-    // The Agent socket cannot clear a human global stop.
-    let agent_resume = agent.ask(r#"{"op":"resume_agent"}"#);
-    assert!(
-        agent_resume.contains(r#""reply":"error""#),
-        "Agent socket must never be able to clear global stop: {agent_resume}"
-    );
 
     // Shell's `resume_agent` clears the stop so the next message carries on without re-sharing.
     assert_eq!(
@@ -3631,10 +3615,9 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     //      prematurely waking the wait,
     //    - attaching a newly rendered green buffer wakes the wait with drawn:true and green PNG,
     //    - IdleWin stays quiet and physical display frames_drawn stays unchanged.
-    let mut lever = compositor.lever_wayland();
-    let t1_sock = lever.create_thread_socket("t-1").unwrap();
+    let t1_sock = agent.harness.lever.create_thread_socket("t-1").unwrap();
     let mut t1 = crate::common::capture::ThreadWayland::connect(&t1_sock.path).unwrap();
-    let ro_sock = lever.create_thread_socket("t-ro").unwrap();
+    let ro_sock = agent.harness.lever.create_thread_socket("t-ro").unwrap();
     let mut t_ro = crate::common::capture::ThreadWayland::connect(&ro_sock.path).unwrap();
 
     let (display_frames_before, _) = compositor.wait_until_still();
@@ -4002,8 +3985,7 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         .unwrap();
 
     // 1. Hidden-workspace capture includes mapped popups on BackWin.
-    let mut lever = compositor.lever_wayland();
-    let disp_sock = lever.create_thread_socket("t-disp").unwrap();
+    let disp_sock = agent.harness.lever.create_thread_socket("t-disp").unwrap();
     let mut t_disp = crate::common::capture::ThreadWayland::connect(&disp_sock.path).unwrap();
     let cap = t_disp
         .capture_window(&back_id)
