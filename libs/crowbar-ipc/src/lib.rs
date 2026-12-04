@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Shared local IPC primitives for CrowbarOS:
 //!
+//! - [`cgroup`]: Lever's per-thread control group path contract and
+//!   `/proc/<pid>/cgroup` parser (ADR 0050, ADR 0054).
 //! - [`frames`]: 4-byte big-endian length-prefixed JSON framing, incremental
 //!   decoding, version-1 handshakes, and monotonic deadline I/O.
 //! - [`line`]: bounded newline-delimited JSON RPC over Unix stream sockets.
@@ -14,6 +16,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod cgroup;
 pub mod frames;
 pub mod line;
 pub mod notifications;

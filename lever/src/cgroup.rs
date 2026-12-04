@@ -13,6 +13,7 @@
 
 use crate::log::{Event, Log};
 use crate::sys;
+use crowbar_ipc::cgroup as ipc_cgroup;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Default delegated cgroup v2 directory on Base.
-pub const DEFAULT_CGROUP_DIR: &str = "/sys/fs/cgroup/crowbar-lever";
+pub const DEFAULT_CGROUP_DIR: &str = ipc_cgroup::DEFAULT_LEVER_CGROUP_DIR;
 
 /// Controllers Lever asks its delegated subtree to offer to thread groups.
 const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
@@ -29,10 +30,10 @@ const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 /// Manages per-thread control groups under a delegated cgroup v2 root, with
 /// per-thread fallback POSIX process group tracking when cgroups cannot be used.
 pub struct CgroupManager {
-    threads_dir: Option<PathBuf>,
+    root_dir: Option<PathBuf>,
     /// Set to `true` after a spawn-time placement failure so Lever stops
     /// attempting new control-group placements for the rest of the run while
-    /// still retaining `threads_dir` to tear down any thread groups already
+    /// still retaining `root_dir` to tear down any thread groups already
     /// created earlier.
     placement_disabled: bool,
     /// Fallback `(pgid, start_time)` entries recorded per thread when control
@@ -45,7 +46,7 @@ impl CgroupManager {
     /// Disabled manager for in-process tests that do not spawn OS processes.
     pub fn disabled() -> Self {
         Self {
-            threads_dir: None,
+            root_dir: None,
             placement_disabled: true,
             fallback_groups: HashMap::new(),
         }
@@ -58,8 +59,8 @@ impl CgroupManager {
     /// runs each thread on a process of its own.
     pub fn init(root: PathBuf, log: &mut Log) -> Self {
         match prepare_root(&root) {
-            Ok(threads_dir) => Self {
-                threads_dir: Some(threads_dir),
+            Ok(()) => Self {
+                root_dir: Some(root),
                 placement_disabled: false,
                 fallback_groups: HashMap::new(),
             },
@@ -78,16 +79,15 @@ impl CgroupManager {
 
     /// Whether new threads will be placed into per-thread control groups.
     pub fn is_enabled(&self) -> bool {
-        self.threads_dir.is_some() && !self.placement_disabled
+        self.root_dir.is_some() && !self.placement_disabled
     }
 
     /// Path of `thread_id`'s control group directory, if control groups were
     /// initialized and `thread_id` is a safe single path component.
     pub fn thread_dir(&self, thread_id: &str) -> Option<PathBuf> {
-        if !is_safe_cgroup_name(thread_id) {
-            return None;
-        }
-        self.threads_dir.as_ref().map(|dir| dir.join(thread_id))
+        self.root_dir
+            .as_deref()
+            .and_then(|root| ipc_cgroup::thread_cgroup_dir(root, thread_id))
     }
 
     /// Ensures `threads/<thread_id>` exists and returns its path. On failure
@@ -114,7 +114,7 @@ impl CgroupManager {
     /// Logs that moving a newly spawned harness into `thread_id`'s control
     /// group failed, cleans up the empty directory if possible, and disables
     /// further cgroup placement attempts for new spawns while preserving
-    /// `threads_dir` so earlier threads' control groups still tear down cleanly.
+    /// `root_dir` so earlier threads' control groups still tear down cleanly.
     pub fn note_spawn_placement_failed(&mut self, thread_id: &str, err: &io::Error, log: &mut Log) {
         let path = self
             .thread_dir(thread_id)
@@ -179,15 +179,9 @@ impl CgroupManager {
     }
 }
 
-/// Validates that `name` is a safe single cgroup directory component.
-pub fn is_safe_cgroup_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
+/// Validates that `name` is a safe single cgroup directory component under the
+/// shared contract in [`crowbar_ipc::cgroup`].
+pub use ipc_cgroup::is_valid_thread_cgroup_name as is_safe_cgroup_name;
 
 /// Opens `<cgroup_dir>/cgroup.procs` for writing with `O_CLOEXEC`, ready for a
 /// forked child to write `"0\n"` before `exec`.
@@ -198,7 +192,7 @@ pub fn open_procs_for_exec(cgroup_dir: &Path) -> io::Result<File> {
         .open(cgroup_dir.join("cgroup.procs"))
 }
 
-fn prepare_root(root: &Path) -> io::Result<PathBuf> {
+fn prepare_root(root: &Path) -> io::Result<()> {
     let meta = fs::metadata(root)?;
     if !meta.is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory"));
@@ -210,14 +204,14 @@ fn prepare_root(root: &Path) -> io::Result<PathBuf> {
         ));
     }
     enable_controllers(root);
-    let threads_dir = root.join("threads");
+    let threads_dir = root.join(ipc_cgroup::THREADS_DIR_NAME);
     create_cgroup_dir(&threads_dir)?;
     enable_controllers(&threads_dir);
     // Verify we can actually create and remove a child group under `threads/`.
     let probe = threads_dir.join(format!(".probe-{}", std::process::id()));
     create_cgroup_dir(&probe)?;
     let _ = fs::remove_dir(&probe);
-    Ok(threads_dir)
+    Ok(())
 }
 
 fn create_cgroup_dir(dir: &Path) -> io::Result<()> {
@@ -413,8 +407,27 @@ mod tests {
         assert!(!is_safe_cgroup_name(""));
         assert!(!is_safe_cgroup_name("."));
         assert!(!is_safe_cgroup_name(".."));
+        assert!(!is_safe_cgroup_name(".probe-1"));
+        assert!(!is_safe_cgroup_name("cgroup.procs"));
         assert!(!is_safe_cgroup_name("a/b"));
         assert!(!is_safe_cgroup_name("../x"));
+    }
+
+    #[test]
+    fn generated_lever_thread_ids_round_trip_through_shared_parser() {
+        assert_eq!(DEFAULT_CGROUP_DIR, ipc_cgroup::DEFAULT_LEVER_CGROUP_DIR);
+        let root = Path::new(DEFAULT_CGROUP_DIR);
+        for _ in 0..32 {
+            let tid = format!("t-{}", sys::random_hex(6));
+            assert!(is_safe_cgroup_name(&tid), "generated thread ID must be valid: {tid}");
+            let dir = ipc_cgroup::thread_cgroup_dir(root, &tid).unwrap();
+            let cgroup_path = ipc_cgroup::cgroup_path_from_dir(&dir).unwrap();
+            let proc_content = format!("0::{cgroup_path}\n");
+            assert_eq!(
+                ipc_cgroup::thread_id_from_proc_cgroup(&proc_content).as_deref(),
+                Some(tid.as_str())
+            );
+        }
     }
 
     #[test]

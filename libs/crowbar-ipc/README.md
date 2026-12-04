@@ -3,6 +3,27 @@
 Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base/notify`,
 `lever`, `lever/client`, `apps/shell`, and `apps/studio-settings`):
 
+- **`cgroup`**: Lever's per-thread Linux control group (cgroup v2) path
+  contract and `/proc/<pid>/cgroup` parser ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md),
+  [ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).
+  Pins Base's delegated subtree (`/sys/fs/cgroup/crowbar-lever`, hierarchy path
+  `/crowbar-lever`), Lever's own leaf (`/crowbar-lever/lever`), and each
+  thread's directory (`/crowbar-lever/threads/<thread_id>`). Thread directory
+  names are 1–255 bytes of ASCII `[A-Za-z0-9_-]` (`is_valid_thread_cgroup_name`),
+  which every Lever thread ID (`t-<12 lowercase hex digits>`) satisfies
+  literally with no escaping, no `.` / `..` traversal, and no collision with
+  cgroup interface files or `.probe-<pid>`. Exposes `thread_cgroup_dir`,
+  `thread_cgroup_path`, `cgroup_path_from_dir`, `thread_id_from_proc_cgroup`,
+  `thread_id_from_proc_cgroup_bytes_under`, `thread_id_from_cgroup_path`,
+  `thread_id_for_pid`, and `*_under` variants for custom test subtrees:
+  processes in `/crowbar-lever/threads/<thread_id>` (including nested
+  subgroups) map to `Some(thread_id)`, while Lever's own `lever` leaf,
+  non-thread processes, dead (` (deleted)`) cgroups, non-UTF-8 v2 cgroup names,
+  cgroup v1 lines, and malformed or out-of-subtree paths map to `None`.
+  Because `/proc/<pid>/cgroup` reports paths relative to the reader's cgroup
+  namespace, the contract assumes the reader runs in the initial cgroup
+  namespace (as Base's root helper does under runit), so a thread cannot spoof
+  its path via `unshare(CLONE_NEWCGROUP)`.
 - **`frames`**: 4-byte big-endian length-prefixed JSON framing, incremental
   `FrameDecoder`, version-1 handshakes, and monotonic deadline `FramedStream`
   I/O. (`compositor/src/frames.rs` stays independent and zero-`serde`.)
