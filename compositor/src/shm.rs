@@ -11,7 +11,10 @@
 
 use std::{borrow::Cow, rc::Rc};
 
-use fulcrum_sys::{gles::Texture, shm::BufferFile};
+use fulcrum_sys::{
+    gles::{Target, Texture},
+    shm::BufferFile,
+};
 use fulcrum_wire::protocol::wayland::{wl_buffer, wl_shm, wl_shm_pool};
 
 use crate::{
@@ -45,8 +48,21 @@ pub(crate) enum Source {
     Pool(PoolId),
     /// A dma-buf of its own that the CPU copies (see `dmabuf.rs`).
     Dmabuf { file: BufferFile },
-    /// A dma-buf the GPU imported, which it draws from where it is.
-    Gpu(Rc<Texture>),
+    /// A dma-buf the GPU imported, which it draws from where it is, and (when
+    /// used as an `ext-image-copy-capture-v1` target) draws straight into with
+    /// no CPU readback.
+    Gpu {
+        texture: Rc<Texture>,
+        fourcc: u32,
+        modifier: u64,
+        capture_target: Option<Target>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureBufferKind {
+    Shm,
+    Dmabuf,
 }
 
 pub(crate) struct Buffer {
@@ -194,6 +210,12 @@ impl State {
                         ),
                     ));
                 }
+                self.may_make_buffer(client_id).map_err(|over| {
+                    fail(
+                        fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY,
+                        format!("no buffer: {over}"),
+                    )
+                })?;
                 let buffer = self.next_resource();
                 let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
                 client.create(
@@ -295,7 +317,7 @@ impl State {
         let file = match &mut buffer.source {
             Source::Pool(pool) => &self.pools.get(pool).expect("a buffer's pool lives as long as it").file,
             Source::Dmabuf { file } => file,
-            Source::Gpu(texture) => {
+            Source::Gpu { texture, .. } => {
                 buffer.held += 1;
                 return Ok(Content::Gpu(GpuContent {
                     texture: texture.clone(),
@@ -346,11 +368,72 @@ impl State {
     pub(crate) fn on_gpu(&self, buffer: BufferId) -> bool {
         self.buffers
             .get(&buffer)
-            .is_some_and(|buffer| matches!(buffer.source, Source::Gpu(_)))
+            .is_some_and(|buffer| matches!(buffer.source, Source::Gpu { .. }))
     }
 
     pub(crate) fn buffer_size(&self, buffer: BufferId) -> Option<(i32, i32)> {
         self.buffers.get(&buffer).map(Buffer::size)
+    }
+
+    /// Whether `buffer_id` is a valid capture destination matching `size`:
+    /// either a shared-memory buffer (`ARGB8888`/`XRGB8888`) or a GPU-imported
+    /// renderable dma-buf advertised by this compositor.
+    pub(crate) fn capture_buffer_kind(&self, buffer_id: BufferId, size: (i32, i32)) -> Option<CaptureBufferKind> {
+        if self.is_valid_shm_capture_buffer(buffer_id, size) {
+            return Some(CaptureBufferKind::Shm);
+        }
+        let buffer = self.buffers.get(&buffer_id)?;
+        if (buffer.width, buffer.height) != size {
+            return None;
+        }
+        let Source::Gpu {
+            texture,
+            fourcc,
+            modifier,
+            ..
+        } = &buffer.source
+        else {
+            return None;
+        };
+        if texture.is_external() || !self.is_renderable_capture_dmabuf(*fourcc, *modifier) {
+            return None;
+        }
+        Some(CaptureBufferKind::Dmabuf)
+    }
+
+    /// Ensures a GPU dma-buf capture buffer has a live GLES render target
+    /// cached on it and temporarily takes ownership of that target for a draw.
+    pub(crate) fn take_dmabuf_capture_target(&mut self, buffer_id: BufferId) -> Result<Target, &'static str> {
+        let gles = self
+            .dmabufs
+            .gpu_context()
+            .ok_or("GPU renderer unavailable for dma-buf capture")?;
+        let buffer = self
+            .buffers
+            .get_mut(&buffer_id)
+            .ok_or("capture dma-buf no longer exists")?;
+        let Source::Gpu {
+            texture,
+            capture_target,
+            ..
+        } = &mut buffer.source
+        else {
+            return Err("capture buffer is not a GPU dma-buf");
+        };
+        if let Some(target) = capture_target.take() {
+            return Ok(target);
+        }
+        gles.target_from_texture(texture)
+            .map_err(|_| "dma-buf cannot be used as a GLES render target")
+    }
+
+    /// Returns a borrowed dma-buf capture render target to its buffer's cache.
+    pub(crate) fn restore_dmabuf_capture_target(&mut self, buffer_id: BufferId, target: Target) {
+        if let Some(buffer) = self.buffers.get_mut(&buffer_id)
+            && let Source::Gpu { capture_target, .. } = &mut buffer.source
+        {
+            *capture_target = Some(target);
+        }
     }
 
     /// Whether `buffer_id` is an SHM `wl_buffer` matching `size` and a

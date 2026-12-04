@@ -154,6 +154,9 @@ pub struct State {
     pub(crate) captures: crate::capture::Captures,
     pub(crate) data: crate::data_device::DataDevices,
     pub(crate) dmabufs: crate::dmabuf::Dmabufs,
+    /// Lazy GLES renderer used for offscreen/dma-buf captures when the active
+    /// backend (such as `Headless` in GPU tests) does not own one.
+    pub(crate) capture_renderer: Option<crate::render::Renderer>,
 }
 
 impl Drop for State {
@@ -232,6 +235,7 @@ impl State {
             captures: Default::default(),
             data: crate::data_device::DataDevices::default(),
             dmabufs: crate::dmabuf::Dmabufs::default(),
+            capture_renderer: None,
         };
         state.add_table_globals();
         Ok(state)
@@ -402,6 +406,8 @@ impl State {
                 TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
                 TimerKey::AgentInputPace(id) => self.agent_input_pace_tick(id),
                 TimerKey::CapturePace(session_id) => self.capture_pace_timer(session_id),
+                TimerKey::CaptureStreamPromote(session_id) => self.capture_stream_promote_timer(session_id),
+                TimerKey::CaptureStreamIdle(session_id) => self.capture_stream_idle_timer(session_id),
                 TimerKey::HumanHoldCheck => self.human_hold_timer_expired(),
             }
         }

@@ -176,7 +176,7 @@ fn changed(old: &[Drawn], new: &[Drawn], since: Since<'_>) -> Vec<Rect> {
 
 /// Rectangles inside the output, with none overlapping another: those that
 /// overlap become the one around both. Too many become one.
-fn simplify(rects: Vec<Rect>, output: Rect) -> Vec<Rect> {
+pub(crate) fn simplify(rects: Vec<Rect>, output: Rect) -> Vec<Rect> {
     let mut out: Vec<Rect> = Vec::new();
     for rect in rects.iter().map(|rect| rect.intersection(&output)) {
         if rect.is_empty() {

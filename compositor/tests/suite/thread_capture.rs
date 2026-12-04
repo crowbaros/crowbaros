@@ -1028,7 +1028,7 @@ fn open_capture_stream_keeps_standing_outline_and_paint_cursors_draws_person_cur
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
     let mut app = compositor.app();
-    let _win = app
+    let win = app
         .open_toplevel("Streamed", "org.crowbaros.Streamed", (200, 160), 0xff11_3377)
         .unwrap();
     app.roundtrip().unwrap();
@@ -1053,20 +1053,85 @@ fn open_capture_stream_keeps_standing_outline_and_paint_cursors_draws_person_cur
         "no capture outline before a stream opens"
     );
 
-    // 1. Opening a capture session keeps a standing outline without taking any
-    //    frame (ADR 0047), and closing the session removes it immediately.
+    // 1. Opening a session alone or taking a single capture does NOT become a
+    //    stream: frame 1 draws only the brief outline, while a 2nd frame within
+    //    the cadence window promotes to a stream (standing outline + active_streams),
+    //    and closing the session removes both immediately.
     let mut client = ThreadWayland::connect(&sock.path).unwrap();
-    let sess = client.open_window_session(&win_id).unwrap();
+    let mut sess = client.open_window_session(&win_id).unwrap();
     client.roundtrip().unwrap();
     assert!(
+        !compositor.with(|s| s.has_open_capture_stream()),
+        "opening a session before capturing must not start a stream"
+    );
+    assert!(
+        !compositor.with(|s| s.has_active_capture_outline()),
+        "opening a session before capturing must not draw an outline"
+    );
+    let _frame1 = client.take_frame(&mut sess).expect("frame 1");
+    assert!(
         compositor.with(|s| s.has_active_capture_outline()),
-        "open capture stream must keep the standing capture outline active"
+        "one capture must draw the brief capture outline"
+    );
+    assert!(
+        !compositor.with(|s| s.has_open_capture_stream()),
+        "one capture alone must not become a stream"
+    );
+    let shares_after_one = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
+    assert!(
+        !shares_after_one.contains("active_streams"),
+        "one capture must not report active_streams: {shares_after_one}"
+    );
+
+    // Commit a change and take frame 2 within the cadence window -> promotes to stream.
+    let buf2 = app.shm_buffer((200, 160), 0xff44_88bb).unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::Attach {
+            buffer: Some(ObjectId(buf2.buffer)),
+            x: 0,
+            y: 0,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::DamageBuffer {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 160,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    let _frame2 = client.take_frame(&mut sess).expect("frame 2 promotes to stream");
+    assert!(
+        compositor.with(|s| s.has_open_capture_stream()),
+        "second frame within the cadence window must promote the session to a stream"
+    );
+    let shares_during_stream = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
+    assert!(
+        shares_during_stream.contains(&format!(
+            r#""active_streams":[{{"thread":"t-stream-outline","kind":"window","target":"{win_id}"}}]"#
+        )),
+        "open stream must report active_streams to the shell: {shares_during_stream}"
     );
     client.close_session(&sess).unwrap();
     client.roundtrip().unwrap();
     assert!(
+        !compositor.with(|s| s.has_open_capture_stream()),
+        "closing the capture stream must clear its standing stream state immediately"
+    );
+    assert!(
         !compositor.with(|s| s.has_active_capture_outline()),
         "closing the capture stream must clear its standing outline immediately"
+    );
+    let shares_after_close = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
+    assert!(
+        !shares_after_close.contains("active_streams"),
+        "closing the capture stream must clear active_streams immediately: {shares_after_close}"
     );
 
     // 2. Honoring PAINT_CURSORS on a window capture composites the person's
@@ -1468,7 +1533,9 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
     };
 
     // 2. With no damage: `wl_display.sync` Done arrives BEFORE any `Ready`, and
-    //    while the frame is parked the standing stream outline is active until destroyed.
+    //    Lever's instant probe (destroying before STREAM_PARK_GRACE) NEVER
+    //    triggers a stream. Waiting past STREAM_PARK_GRACE DOES promote a
+    //    parked watcher to a stream until destroyed/closed.
     let (pool2, buf2, frame2, sync2) = submit_probe(&mut client, &sess);
     loop {
         let msg = client
@@ -1486,8 +1553,8 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
         }
     }
     assert!(
-        compositor.with(|s| s.has_open_capture_stream()),
-        "a parked frame waiting for changes must hold the standing stream outline"
+        !compositor.with(|s| s.has_open_capture_stream()),
+        "Lever's immediate unchanged probe must not become a stream before the park grace elapses"
     );
     client
         .raw
@@ -1498,8 +1565,35 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
     client.roundtrip().unwrap();
     assert!(
         !compositor.with(|s| s.has_open_capture_stream()),
-        "destroying the parked frame must clear the standing stream outline"
+        "an idle session after Lever's unchanged probe must not hold a standing stream"
     );
+
+    // Leaving a parked frame open past STREAM_PARK_GRACE promotes the session to a stream.
+    let (pool_p, buf_p, frame_p, sync_p) = submit_probe(&mut client, &sess);
+    loop {
+        let msg = client
+            .raw
+            .next_event(Duration::from_secs(1))
+            .unwrap()
+            .expect("sync event");
+        if msg.header.object == sync_p {
+            let mut r = ArgReader::new(&msg.body, client.raw.fds());
+            let _ = wl_callback::Event::decode(msg.header.opcode, &mut r);
+            break;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(140));
+    assert!(
+        compositor.with(|s| s.has_open_capture_stream()),
+        "a parked frame waiting past STREAM_PARK_GRACE must promote to a live stream"
+    );
+    client
+        .raw
+        .send(frame_p, ext_image_copy_capture_frame_v1::Request::Destroy)
+        .unwrap();
+    client.raw.send(buf_p, wl_buffer::Request::Destroy).unwrap();
+    client.raw.send(pool_p, wl_shm_pool::Request::Destroy).unwrap();
+    client.roundtrip().unwrap();
 
     // 3. After a real window commit + pacing interval: `Ready` arrives strictly BEFORE `sync.Done`.
     let new_buf = app.shm_buffer((180, 120), 0xffaa_5522).unwrap();
@@ -1559,4 +1653,876 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
     client.raw.send(buf3, wl_buffer::Request::Destroy).unwrap();
     client.raw.send(pool3, wl_shm_pool::Request::Destroy).unwrap();
     client.close_session(&sess).unwrap();
+}
+
+/// Opens a render node GBM device + GLES context when available on this machine.
+fn render_node_gpu() -> Option<(fulcrum_sys::gbm::Device, fulcrum_sys::gles::Gles)> {
+    let path = std::fs::read_dir("/dev/dri")
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("renderD"))
+        })?;
+    let fd: std::os::fd::OwnedFd = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .ok()?
+        .into();
+    let device = fulcrum_sys::gbm::Device::new(fd).ok()?;
+    let gles = fulcrum_sys::gles::Gles::on_gbm(&device).ok()?;
+    Some((device, gles))
+}
+
+#[test]
+fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readback() {
+    use crate::common::{OUTPUT_SIZE, TEST_DEVICE, own_uid};
+    use fulcrum_sys::{
+        gbm,
+        gles::{Dmabuf, DmabufPlane, Gles},
+    };
+    use fulcrum_wire::{
+        ArgReader,
+        protocol::{
+            ext_image_copy_capture_v1::ext_image_copy_capture_session_v1,
+            linux_dmabuf_v1::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1},
+        },
+    };
+
+    const XR24: u32 = u32::from_le_bytes(*b"XR24");
+    const AR24: u32 = u32::from_le_bytes(*b"AR24");
+    const COLOR_A: u32 = 0xff22_66cc;
+    const COLOR_B: u32 = 0xffcc_5533;
+
+    // Prefer a real render node (GBM + hardware/Mesa GPU); fall back to surfaceless
+    // Mesa with memfds for headless CI runners without /dev/dri/renderD*.
+    let use_render_node = render_node_gpu().is_some();
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+        if use_render_node {
+            if let Some((_dev, gles)) = render_node_gpu() {
+                state.offer_dmabuf_on_gpu(TEST_DEVICE, gles);
+            }
+        } else if let Ok(gles) = Gles::surfaceless() {
+            let test_fd = memfd_create("probe-dmabuf", MemfdFlags::CLOEXEC).unwrap();
+            let init = vec![0u8; 64 * 48 * 4];
+            let _ = rustix::io::write(&test_fd, &init);
+            let ok = gles
+                .import(&Dmabuf {
+                    width: 64,
+                    height: 48,
+                    format: XR24,
+                    modifier: 0,
+                    planes: vec![DmabufPlane {
+                        fd: test_fd,
+                        offset: 0,
+                        stride: 64 * 4,
+                    }],
+                })
+                .is_ok();
+            if ok {
+                state.offer_dmabuf_on_gpu(TEST_DEVICE, gles);
+                state.import_memfds_for_tests();
+            }
+        }
+    });
+    if compositor.with(|s| s.dmabuf_gpu().is_none()) {
+        eprintln!("no GPU/EGL dma-buf support: skipped");
+        return;
+    }
+
+    let mut control = Control::connect(&compositor);
+    let mut lever = compositor.lever_wayland();
+    let mut app = compositor.app();
+    let win = app
+        .open_toplevel("DmabufTarget", "com.crowbaros.Editor", (160, 120), COLOR_A)
+        .unwrap();
+    app.roundtrip().unwrap();
+    let _drawer = open_drawer(&compositor, &mut control);
+    let win_id = window_ids(&mut lever).into_iter().next().expect("window id");
+
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-dmabuf","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    let sock = lever.create_thread_socket("t-dmabuf").unwrap();
+    let mut client = ThreadWayland::connect(&sock.path).unwrap();
+    let sess = client.open_window_session(&win_id).expect("open session");
+    assert_eq!((sess.width, sess.height), (160, 120));
+    assert_eq!(
+        sess.dmabuf_device.as_deref(),
+        Some(TEST_DEVICE.to_ne_bytes().as_slice()),
+        "capture session must advertise the GPU dmabuf device"
+    );
+    let &(chosen_fourcc, ref chosen_mods) = sess
+        .dmabuf_formats
+        .iter()
+        .find(|(fmt, mods)| (*fmt == XR24 || *fmt == AR24) && !mods.is_empty())
+        .expect("capture session must advertise XR24 or AR24 dmabuf formats with modifiers");
+
+    let dmabuf_global = client
+        .raw
+        .bind_global(zwp_linux_dmabuf_v1::NAME, 4)
+        .expect("thread socket offers zwp_linux_dmabuf_v1");
+
+    // Allocate a client dmabuf matching the advertised constraints.
+    enum ClientDmabuf {
+        Gbm {
+            _device: gbm::Device,
+            gles: Gles,
+            buffer: gbm::Buffer,
+            fourcc: u32,
+        },
+        Memfd {
+            fd: std::os::fd::OwnedFd,
+            stride: u32,
+        },
+    }
+    impl ClientDmabuf {
+        fn read_pixel(&self, x: i32, y: i32, width: i32, height: i32) -> u32 {
+            match self {
+                ClientDmabuf::Gbm {
+                    gles, buffer, fourcc, ..
+                } => {
+                    let dmabuf = Dmabuf {
+                        width,
+                        height,
+                        format: *fourcc,
+                        modifier: buffer.modifier(),
+                        planes: buffer
+                            .planes()
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, p)| DmabufPlane {
+                                fd: buffer.export(idx).unwrap(),
+                                offset: p.offset,
+                                stride: p.stride,
+                            })
+                            .collect(),
+                    };
+                    let tex = gles.import(&dmabuf).expect("client imports captured dmabuf");
+                    let target = gles.offscreen(width, height).unwrap();
+                    let mut frame = gles.frame(&target);
+                    frame.draw(
+                        &tex,
+                        (0.0, 0.0, width as f32, height as f32),
+                        (0, 0, width, height),
+                        (0, 0, width, height),
+                        true,
+                        1.0,
+                    );
+                    let pixels = frame.read((x, y, 1, 1));
+                    frame.finish();
+                    pixels[0]
+                }
+                ClientDmabuf::Memfd { fd, stride } => {
+                    let mut bytes = [0u8; 4];
+                    let off = (y as u64) * (*stride as u64) + (x as u64) * 4;
+                    rustix::io::pread(fd, &mut bytes, off).unwrap();
+                    u32::from_le_bytes(bytes) | 0xff00_0000
+                }
+            }
+        }
+    }
+
+    let (client_buf, wl_buf_id) = if use_render_node {
+        let (device, gles) = render_node_gpu().unwrap();
+        let gbm_buf = device
+            .create_buffer(160, 120, chosen_fourcc, chosen_mods, gbm::USE_RENDERING)
+            .expect("allocate GBM renderable buffer");
+        let params_id = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                dmabuf_global,
+                zwp_linux_dmabuf_v1::Request::CreateParams {
+                    params_id: NewId(params_id),
+                },
+            )
+            .unwrap();
+        let modifier = gbm_buf.modifier();
+        for (idx, plane) in gbm_buf.planes().iter().enumerate() {
+            client
+                .raw
+                .send(
+                    params_id,
+                    zwp_linux_buffer_params_v1::Request::Add {
+                        fd: gbm_buf.export(idx).unwrap(),
+                        plane_idx: idx as u32,
+                        offset: plane.offset,
+                        stride: plane.stride,
+                        modifier_hi: (modifier >> 32) as u32,
+                        modifier_lo: modifier as u32,
+                    },
+                )
+                .unwrap();
+        }
+        let buf_id = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                params_id,
+                zwp_linux_buffer_params_v1::Request::CreateImmed {
+                    buffer_id: NewId(buf_id),
+                    width: 160,
+                    height: 120,
+                    format: chosen_fourcc,
+                    flags: 0,
+                },
+            )
+            .unwrap();
+        client
+            .raw
+            .send(params_id, zwp_linux_buffer_params_v1::Request::Destroy)
+            .unwrap();
+        (
+            ClientDmabuf::Gbm {
+                _device: device,
+                gles,
+                buffer: gbm_buf,
+                fourcc: chosen_fourcc,
+            },
+            buf_id,
+        )
+    } else {
+        let fd = memfd_create("client-capture-dmabuf", MemfdFlags::CLOEXEC).unwrap();
+        let stride = 160u32 * 4;
+        ftruncate(&fd, u64::from(stride) * 120).unwrap();
+        let params_id = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                dmabuf_global,
+                zwp_linux_dmabuf_v1::Request::CreateParams {
+                    params_id: NewId(params_id),
+                },
+            )
+            .unwrap();
+        client
+            .raw
+            .send(
+                params_id,
+                zwp_linux_buffer_params_v1::Request::Add {
+                    fd: fd.try_clone().unwrap(),
+                    plane_idx: 0,
+                    offset: 0,
+                    stride,
+                    modifier_hi: 0,
+                    modifier_lo: 0,
+                },
+            )
+            .unwrap();
+        let buf_id = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                params_id,
+                zwp_linux_buffer_params_v1::Request::CreateImmed {
+                    buffer_id: NewId(buf_id),
+                    width: 160,
+                    height: 120,
+                    format: chosen_fourcc,
+                    flags: 0,
+                },
+            )
+            .unwrap();
+        client
+            .raw
+            .send(params_id, zwp_linux_buffer_params_v1::Request::Destroy)
+            .unwrap();
+        (ClientDmabuf::Memfd { fd, stride }, buf_id)
+    };
+
+    let capture_into = |client: &mut ThreadWayland, buf_id: u32| -> Result<Vec<(i32, i32, i32, i32)>, u32> {
+        let frame_id = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                sess.session_id,
+                ext_image_copy_capture_session_v1::Request::CreateFrame { frame: NewId(frame_id) },
+            )
+            .unwrap();
+        client
+            .raw
+            .send(
+                frame_id,
+                ext_image_copy_capture_frame_v1::Request::AttachBuffer {
+                    buffer: ObjectId(buf_id),
+                },
+            )
+            .unwrap();
+        client
+            .raw
+            .send(frame_id, ext_image_copy_capture_frame_v1::Request::Capture)
+            .unwrap();
+        let mut damage = Vec::new();
+        let outcome = loop {
+            let msg = client
+                .raw
+                .next_event(Duration::from_secs(2))
+                .unwrap()
+                .expect("capture frame event");
+            if msg.header.object == frame_id {
+                let mut reader = ArgReader::new(&msg.body, client.raw.fds());
+                let ev = ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut reader).unwrap();
+                match ev {
+                    ext_image_copy_capture_frame_v1::Event::Damage { x, y, width, height } => {
+                        damage.push((x, y, width, height));
+                    }
+                    ext_image_copy_capture_frame_v1::Event::Ready => break Ok(damage),
+                    ext_image_copy_capture_frame_v1::Event::Failed { reason } => break Err(reason),
+                    ext_image_copy_capture_frame_v1::Event::Transform { .. }
+                    | ext_image_copy_capture_frame_v1::Event::PresentationTime { .. } => {}
+                }
+            }
+        };
+        client
+            .raw
+            .send(frame_id, ext_image_copy_capture_frame_v1::Request::Destroy)
+            .unwrap();
+        outcome
+    };
+
+    // Frame 1: drawn straight into the client's dmabuf with full damage and ZERO CPU readback.
+    let dmg1 = capture_into(&mut client, wl_buf_id).expect("frame 1 into dmabuf");
+    assert_eq!(dmg1, vec![(0, 0, 160, 120)]);
+    assert_eq!(
+        compositor.with(|s| s.capture_draw_counts()),
+        (1, 0, 0),
+        "dmabuf capture must draw on GPU with zero SHM draws and zero CPU readbacks"
+    );
+    assert_eq!(
+        client_buf.read_pixel(80, 60, 160, 120),
+        COLOR_A,
+        "client dmabuf must hold the window's pixels drawn directly by Fulcrum"
+    );
+
+    // Commit a partial damage update to (10, 20, 40, 30) in COLOR_B and capture Frame 2
+    // into the SAME dmabuf.
+    let updated_buf = app.shm_buffer((160, 120), COLOR_B).unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::Attach {
+            buffer: Some(ObjectId(updated_buf.buffer)),
+            x: 0,
+            y: 0,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::DamageBuffer {
+            x: 10,
+            y: 20,
+            width: 40,
+            height: 30,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+
+    let dmg2 = capture_into(&mut client, wl_buf_id).expect("frame 2 into dmabuf");
+    assert_eq!(dmg2, vec![(10, 20, 40, 30)]);
+    assert_eq!(
+        compositor.with(|s| s.capture_draw_counts()),
+        (2, 0, 0),
+        "second dmabuf capture must also perform zero CPU readbacks"
+    );
+    assert_eq!(
+        client_buf.read_pixel(25, 35, 160, 120),
+        COLOR_B,
+        "damaged rectangle must reflect the new colour"
+    );
+    assert_eq!(
+        client_buf.read_pixel(120, 90, 160, 120),
+        COLOR_A,
+        "undamaged region of the reused dmabuf must keep previous frame pixels"
+    );
+
+    // Wrong-sized dmabuf fails cleanly with BUFFER_CONSTRAINTS without crashing or closing client.
+    if use_render_node {
+        let (device, _gles) = render_node_gpu().unwrap();
+        let bad_gbm = device
+            .create_buffer(32, 32, chosen_fourcc, chosen_mods, gbm::USE_RENDERING)
+            .unwrap();
+        let params_id = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                dmabuf_global,
+                zwp_linux_dmabuf_v1::Request::CreateParams {
+                    params_id: NewId(params_id),
+                },
+            )
+            .unwrap();
+        let modifier = bad_gbm.modifier();
+        for (idx, plane) in bad_gbm.planes().iter().enumerate() {
+            client
+                .raw
+                .send(
+                    params_id,
+                    zwp_linux_buffer_params_v1::Request::Add {
+                        fd: bad_gbm.export(idx).unwrap(),
+                        plane_idx: idx as u32,
+                        offset: plane.offset,
+                        stride: plane.stride,
+                        modifier_hi: (modifier >> 32) as u32,
+                        modifier_lo: modifier as u32,
+                    },
+                )
+                .unwrap();
+        }
+        let bad_buf_id = client.raw.alloc_id();
+        client
+            .raw
+            .send(
+                params_id,
+                zwp_linux_buffer_params_v1::Request::CreateImmed {
+                    buffer_id: NewId(bad_buf_id),
+                    width: 32,
+                    height: 32,
+                    format: chosen_fourcc,
+                    flags: 0,
+                },
+            )
+            .unwrap();
+        let err = capture_into(&mut client, bad_buf_id).unwrap_err();
+        assert_eq!(err, ext_image_copy_capture_frame_v1::failure_reason::BUFFER_CONSTRAINTS);
+        client.raw.send(bad_buf_id, wl_buffer::Request::Destroy).unwrap();
+    }
+
+    client.raw.send(wl_buf_id, wl_buffer::Request::Destroy).unwrap();
+    client.close_session(&sess).unwrap();
+}
+
+#[test]
+fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_lock_revoke_close_and_idle() {
+    use crowbar_compositor::agent::{ASK_NAMESPACE, MARK_NAMESPACE};
+    use fulcrum_wire::{
+        ArgReader,
+        protocol::{
+            ext_image_copy_capture_v1::ext_image_copy_capture_session_v1,
+            wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+                anchor::{LEFT, RIGHT, TOP},
+                keyboard_interactivity::NONE,
+            },
+        },
+    };
+
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+
+    // Open the Agent's surface, floating mark overlay, and an ask surface, each
+    // in a distinct bright colour, to verify a stream leaves every one of them out.
+    const DRAWER_COLOR: u32 = 0xffff_00aa;
+    const MARK_COLOR: u32 = 0xffaa_ff00;
+    const ASK_COLOR: u32 = 0xff00_aaff;
+    const WIN_COLOR_1: u32 = 0xff20_4080;
+    const WIN_COLOR_2: u32 = 0xff30_9060;
+
+    let _drawer = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: AGENT_NAMESPACE,
+                size: (200, 200),
+                anchor: TOP | RIGHT,
+                exclusive_zone: 0,
+                keyboard: ON_DEMAND,
+            },
+            DRAWER_COLOR,
+        )
+        .unwrap();
+    let _mark = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: MARK_NAMESPACE,
+                size: (120, 40),
+                anchor: TOP | LEFT,
+                exclusive_zone: 0,
+                keyboard: NONE,
+            },
+            MARK_COLOR,
+        )
+        .unwrap();
+    let _ask = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: ASK_NAMESPACE,
+                size: (160, 120),
+                anchor: TOP,
+                exclusive_zone: 0,
+                keyboard: NONE,
+            },
+            ASK_COLOR,
+        )
+        .unwrap();
+    assert_eq!(ask_reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    shell.roundtrip().unwrap();
+
+    let mut app = compositor.app();
+    let win = app
+        .open_toplevel("StreamWin", "com.crowbaros.Editor", (220, 160), WIN_COLOR_1)
+        .unwrap();
+    app.roundtrip().unwrap();
+
+    let mut lever = compositor.lever_wayland();
+    let win_id = window_ids(&mut lever).into_iter().next().expect("window id");
+    let sock = lever.create_thread_socket("t-stream").unwrap();
+    let mut client = ThreadWayland::connect(&sock.path).unwrap();
+
+    // 1. Without a share, opening a display stream is refused immediately with Stopped.
+    assert!(matches!(
+        client.open_display_session("TEST-1"),
+        Err(CaptureFailure::SessionStopped)
+    ));
+
+    // 2. Grant display allowance -> open display stream, verify frame 1 + frame 2
+    //    promote to a live display stream, report `active_streams` for display,
+    //    draw the standing display outline on screen, and exclude Agent surface,
+    //    mark overlay, ask surface, and the standing outline from stream frames.
+    assert_eq!(ask_reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            r#"{"op":"grant_share","thread":"t-stream","kind":"display","scope":"allowance","target":"TEST-1"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let mut disp_sess = client.open_display_session("TEST-1").expect("open display session");
+    let disp_f1 = client.take_frame(&mut disp_sess).expect("display frame 1");
+    assert!(!compositor.with(|s| s.has_open_capture_stream()));
+
+    // Update the window so frame 2 renders within cadence and promotes to a stream.
+    let buf2 = app.shm_buffer((220, 160), WIN_COLOR_2).unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::Attach {
+            buffer: Some(ObjectId(buf2.buffer)),
+            x: 0,
+            y: 0,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::DamageBuffer {
+            x: 0,
+            y: 0,
+            width: 220,
+            height: 160,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+
+    let disp_f2 = client
+        .take_frame(&mut disp_sess)
+        .expect("display frame 2 promotes stream");
+    assert!(compositor.with(|s| s.has_open_capture_stream()));
+    let shares = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
+    assert!(
+        shares.contains(r#""active_streams":[{"thread":"t-stream","kind":"display","target":"TEST-1"}]"#),
+        "display stream must report active_streams to shell: {shares}"
+    );
+    // Live compositor output shows the standing accent outline at (0, 0).
+    let screen = compositor.screen(0);
+    assert_eq!(
+        screen.pixel(0, 0),
+        Some(crowbar_compositor::FRAME_FOCUSED),
+        "watched display must show its standing outline on screen"
+    );
+    // Stream frames must leave out Agent surface, mark, ask, and the standing outline itself.
+    for frame in [&disp_f1, &disp_f2] {
+        let mut saw_forbidden = false;
+        for &chunk in frame.pixels.as_chunks::<4>().0 {
+            let argb = u32::from_le_bytes(chunk);
+            if argb == DRAWER_COLOR || argb == MARK_COLOR || argb == ASK_COLOR {
+                saw_forbidden = true;
+                break;
+            }
+        }
+        assert!(
+            !saw_forbidden,
+            "stream frame must exclude Agent surface, mark overlay, and ask cards"
+        );
+        // Top-left corner (0, 0) in the captured frame must be flat canvas, not the standing outline.
+        let tl = frame.pixel_rgba(0, 0);
+        let bg = crowbar_compositor::BACKGROUND;
+        assert_eq!(
+            tl,
+            [
+                ((bg >> 16) & 0xff) as u8,
+                ((bg >> 8) & 0xff) as u8,
+                (bg & 0xff) as u8,
+                0xff
+            ],
+            "stream frame must not include its own standing capture outline"
+        );
+    }
+
+    // 3. Desktop lock stops the display stream immediately and clears outline + active_streams.
+    assert_eq!(ask_reply(&mut control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    assert!(
+        !compositor.with(|s| s.has_open_capture_stream()),
+        "desktop lock must stop open capture streams"
+    );
+    let shares_locked = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
+    assert!(
+        !shares_locked.contains("active_streams"),
+        "desktop lock must clear active_streams: {shares_locked}"
+    );
+    assert!(matches!(
+        client.take_frame(&mut disp_sess),
+        Err(CaptureFailure::SessionStopped
+            | CaptureFailure::FrameFailed(ext_image_copy_capture_frame_v1::failure_reason::STOPPED))
+    ));
+    client.close_session(&disp_sess).unwrap();
+
+    // Unlock and verify revoke + window close + idle timeout each end a window stream cleanly.
+    assert_eq!(ask_reply(&mut control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            r#"{"op":"revoke_share","thread":"t-stream","kind":"display"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-stream","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // 4. Parked frame promoted to stream -> share revocation fails parked frame with STOPPED and clears stream.
+    let mut win_sess = client.open_window_session(&win_id).expect("open window session");
+    let _wf1 = client.take_frame(&mut win_sess).expect("window frame 1");
+    let stride = win_sess.width * 4;
+    let byte_len = (stride * win_sess.height) as usize;
+    let fd = memfd_create("park-revoke", MemfdFlags::CLOEXEC).unwrap();
+    ftruncate(&fd, byte_len as u64).unwrap();
+    let pool = client.raw.alloc_id();
+    client
+        .raw
+        .send(
+            client.shm_id,
+            wl_shm::Request::CreatePool {
+                id: NewId(pool),
+                fd,
+                size: byte_len as i32,
+            },
+        )
+        .unwrap();
+    let buf = client.raw.alloc_id();
+    client
+        .raw
+        .send(
+            pool,
+            wl_shm_pool::Request::CreateBuffer {
+                id: NewId(buf),
+                offset: 0,
+                width: win_sess.width as i32,
+                height: win_sess.height as i32,
+                stride: stride as i32,
+                format: wl_shm::format::ARGB8888,
+            },
+        )
+        .unwrap();
+    let parked_frame = client.raw.alloc_id();
+    client
+        .raw
+        .send(
+            win_sess.session_id,
+            ext_image_copy_capture_session_v1::Request::CreateFrame {
+                frame: NewId(parked_frame),
+            },
+        )
+        .unwrap();
+    client
+        .raw
+        .send(
+            parked_frame,
+            ext_image_copy_capture_frame_v1::Request::AttachBuffer { buffer: ObjectId(buf) },
+        )
+        .unwrap();
+    client
+        .raw
+        .send(parked_frame, ext_image_copy_capture_frame_v1::Request::Capture)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(140));
+    assert!(compositor.with(|s| s.has_open_capture_stream()));
+
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            r#"{"op":"revoke_share","thread":"t-stream","kind":"window"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let mut saw_failed_stopped = false;
+    let mut saw_session_stopped = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !(saw_failed_stopped && saw_session_stopped) && Instant::now() < deadline {
+        let Some(msg) = client.raw.next_event(Duration::from_millis(200)).unwrap() else {
+            continue;
+        };
+        let mut r = ArgReader::new(&msg.body, client.raw.fds());
+        if msg.header.object == parked_frame {
+            if let Ok(ext_image_copy_capture_frame_v1::Event::Failed { reason }) =
+                ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)
+            {
+                assert_eq!(reason, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
+                saw_failed_stopped = true;
+            }
+        } else if msg.header.object == win_sess.session_id
+            && let Ok(ext_image_copy_capture_session_v1::Event::Stopped) =
+                ext_image_copy_capture_session_v1::Event::decode(msg.header.opcode, &mut r)
+        {
+            saw_session_stopped = true;
+        } else {
+            client.handle_shared_event(&msg);
+        }
+    }
+    assert!(saw_failed_stopped && saw_session_stopped);
+    assert!(!compositor.with(|s| s.has_open_capture_stream()));
+    assert!(!compositor.with(|s| s.has_active_capture_outline()));
+    client
+        .raw
+        .send(parked_frame, ext_image_copy_capture_frame_v1::Request::Destroy)
+        .unwrap();
+    client.raw.send(buf, wl_buffer::Request::Destroy).unwrap();
+    client.raw.send(pool, wl_shm_pool::Request::Destroy).unwrap();
+    client.close_session(&win_sess).unwrap();
+    client.roundtrip().unwrap();
+
+    // 5. Re-grant window share, promote a new stream, and verify closing the window
+    //    stops the stream and clears active_streams immediately.
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-stream","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    client.roundtrip().unwrap();
+    let mut win_sess2 = client.open_window_session(&win_id).expect("reopen window session");
+    let _ = client.take_frame(&mut win_sess2).unwrap();
+    let buf3 = app.shm_buffer((220, 160), 0xff88_44aa).unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::Attach {
+            buffer: Some(ObjectId(buf3.buffer)),
+            x: 0,
+            y: 0,
+        },
+    )
+    .unwrap();
+    app.request(
+        win.surface,
+        wl_surface::Request::DamageBuffer {
+            x: 0,
+            y: 0,
+            width: 220,
+            height: 160,
+        },
+    )
+    .unwrap();
+    app.request(win.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    let _ = client.take_frame(&mut win_sess2).unwrap();
+    assert!(compositor.with(|s| s.has_open_capture_stream()));
+
+    drop(app);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while compositor.with(|s| s.has_open_capture_stream()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        !compositor.with(|s| s.has_open_capture_stream()),
+        "closing the watched window must end the stream immediately"
+    );
+    assert!(!ask_reply(&mut control, r#"{"op":"list_shares"}"#).contains("active_streams"));
+    client.close_session(&win_sess2).unwrap();
+
+    // 6. Idle timeout: an open stream that stops asking for frames clears its
+    //    standing outline and active_streams after STREAM_IDLE_TIMEOUT (2s).
+    let mut app2 = compositor.app();
+    let win2 = app2
+        .open_toplevel("IdleStreamWin", "com.crowbaros.Editor", (180, 120), WIN_COLOR_1)
+        .unwrap();
+    app2.roundtrip().unwrap();
+    let win2_id = window_ids(&mut lever).into_iter().next().expect("win2 id");
+    assert_eq!(ask_reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-stream","kind":"window","scope":"allowance","target":"{win2_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let mut idle_sess = client.open_window_session(&win2_id).unwrap();
+    let _ = client.take_frame(&mut idle_sess).unwrap();
+    let buf4 = app2.shm_buffer((180, 120), WIN_COLOR_2).unwrap();
+    app2.request(
+        win2.surface,
+        wl_surface::Request::Attach {
+            buffer: Some(ObjectId(buf4.buffer)),
+            x: 0,
+            y: 0,
+        },
+    )
+    .unwrap();
+    app2.request(
+        win2.surface,
+        wl_surface::Request::DamageBuffer {
+            x: 0,
+            y: 0,
+            width: 180,
+            height: 120,
+        },
+    )
+    .unwrap();
+    app2.request(win2.surface, wl_surface::Request::Commit).unwrap();
+    app2.roundtrip().unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    let _ = client.take_frame(&mut idle_sess).unwrap();
+    assert!(compositor.with(|s| s.has_open_capture_stream()));
+
+    std::thread::sleep(Duration::from_millis(2150));
+    assert!(
+        !compositor.with(|s| s.has_open_capture_stream()),
+        "a stream left idle with no waiting frame must clear after STREAM_IDLE_TIMEOUT"
+    );
+    assert!(!ask_reply(&mut control, r#"{"op":"list_shares"}"#).contains("active_streams"));
+    client.close_session(&idle_sess).unwrap();
 }

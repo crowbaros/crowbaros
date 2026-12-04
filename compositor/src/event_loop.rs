@@ -120,6 +120,10 @@ pub enum TimerKey {
     AgentInputPace(u64),
     /// The next capture frame on a streaming `ext_image_copy_capture_session_v1` is due.
     CapturePace(u64),
+    /// A parked capture frame after frame 1 waited past the probe grace and promotes its session to a stream.
+    CaptureStreamPromote(u64),
+    /// An open capture stream sat idle with no waiting frame past the idle timeout.
+    CaptureStreamIdle(u64),
     /// Earliest active human step-in hold deadline expired (notifies `crowbar_agent_ops_v1` watchers).
     HumanHoldCheck,
 }

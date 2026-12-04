@@ -158,6 +158,61 @@ fn a_client_is_stopped_at_its_budget_of_pools() {
     compositor.shell().roundtrip().unwrap();
 }
 
+#[test]
+fn a_client_is_stopped_at_its_budget_of_buffers() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let shm = client.bind(wl_shm::NAME, 1).unwrap();
+    let file = rustix::fs::memfd_create("many-buffers", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+    rustix::fs::ftruncate(&file, 4096).unwrap();
+    let pool = client.new_id(wl_shm_pool::NAME);
+    client
+        .request(
+            shm,
+            wl_shm::Request::CreatePool {
+                id: pool,
+                fd: file,
+                size: 4096,
+            },
+        )
+        .unwrap();
+    let make_buf = |client: &mut Client| {
+        let id = client.new_id(wl_buffer::NAME);
+        client.request(
+            pool.0,
+            wl_shm_pool::Request::CreateBuffer {
+                id,
+                offset: 0,
+                width: 1,
+                height: 1,
+                stride: 4,
+                format: wl_shm::format::ARGB8888,
+            },
+        )?;
+        Ok::<u32, probe::Error>(id.0)
+    };
+    let mut held = Vec::new();
+    for _ in 0..limits::CLIENT_BUFFERS {
+        held.push(make_buf(&mut client).unwrap());
+    }
+    client.roundtrip().unwrap();
+    // Destroying one frees room for one more.
+    client
+        .request(held.pop().unwrap(), wl_buffer::Request::Destroy)
+        .unwrap();
+    make_buf(&mut client).unwrap();
+    client.roundtrip().unwrap();
+
+    // Exceeding the buffer cap disconnects only this client with NO_MEMORY.
+    let refused = make_buf(&mut client).and_then(|_| client.roundtrip());
+    assert!(refused.is_err(), "the compositor took a buffer over the budget");
+    let error = client.error.clone().unwrap();
+    assert_eq!(error.code, wl_display::error::NO_MEMORY, "{error:?}");
+    assert!(error.message.contains("buffers"), "{error:?}");
+    compositor.shell().roundtrip().unwrap();
+}
+
 /// An export is a handle the compositor keeps for as long as the client
 /// holds it. One window may be exported again and again.
 #[test]

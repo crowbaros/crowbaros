@@ -64,6 +64,8 @@ pub const FORMATS: [(u32, u64); 2] = [(FOURCC_XRGB8888, MODIFIER_LINEAR), (FOURC
 const MAX_FORMATS: usize = 1 << 16;
 
 pub(crate) type ParamsId = u64;
+/// One renderable DRM fourcc and its supported format modifiers.
+pub(crate) type DmabufCaptureFormat = (u32, Vec<u64>);
 
 /// One plane a client added.
 pub(crate) struct Plane {
@@ -88,6 +90,9 @@ pub(crate) struct Dmabufs {
     table: Option<(OwnedFd, u32)>,
     /// What the table lists, in its order.
     formats: Vec<(u32, u64)>,
+    /// Renderable dma-buf `(fourcc, modifiers)` pairs advertised to
+    /// `ext_image_copy_capture_session_v1` clients when GPU rendering is active.
+    capture_formats: Vec<(u32, Vec<u64>)>,
     /// The `dev_t` of the device clients should allocate on.
     device: u64,
     /// The GPU that imports dma-bufs: the renderer's.
@@ -95,6 +100,12 @@ pub(crate) struct Dmabufs {
     /// For the tests, whose machines have no dma-bufs to make: memfds go to
     /// the GPU's import too.
     import_memfds: bool,
+}
+
+impl Dmabufs {
+    pub(crate) fn gpu_context(&self) -> Option<Gles> {
+        self.gpu.clone()
+    }
 }
 
 /// A buffer made from params: where its pixels are, and the first plane's
@@ -111,7 +122,7 @@ impl State {
     /// clients should allocate on, and buffers the CPU copies. The table still
     /// decides who sees it. Once offered, a second offer does nothing.
     pub fn offer_dmabuf(&mut self, device: u64) {
-        self.offer_dmabuf_with(device, FORMATS.to_vec(), None);
+        self.offer_dmabuf_with(device, FORMATS.to_vec(), Vec::new(), None);
     }
 
     /// Offers linux-dmabuf with the GPU's own import: every format and
@@ -120,17 +131,40 @@ impl State {
     /// textures belong to.
     pub fn offer_dmabuf_on_gpu(&mut self, device: u64, gles: Gles) {
         let mut formats = FORMATS.to_vec();
-        for format in gles.dmabuf_formats() {
+        let queried = gles.dmabuf_formats();
+        for format in &queried {
             let entry = (format.format, format.modifier);
             if !formats.contains(&entry) && formats.len() < MAX_FORMATS {
                 formats.push(entry);
             }
         }
-        crate::log::info!("linux-dmabuf imported by the GPU formats={}", formats.len());
-        self.offer_dmabuf_with(device, formats, Some(gles));
+        let mut capture_formats = Vec::new();
+        for fourcc in [FOURCC_ARGB8888, FOURCC_XRGB8888] {
+            let mut modifiers = Vec::new();
+            for format in &queried {
+                if format.format == fourcc && !format.external_only && !modifiers.contains(&format.modifier) {
+                    modifiers.push(format.modifier);
+                }
+            }
+            if !modifiers.is_empty() {
+                capture_formats.push((fourcc, modifiers));
+            }
+        }
+        crate::log::info!(
+            "linux-dmabuf imported by the GPU formats={} capture_formats={}",
+            formats.len(),
+            capture_formats.len()
+        );
+        self.offer_dmabuf_with(device, formats, capture_formats, Some(gles));
     }
 
-    fn offer_dmabuf_with(&mut self, device: u64, formats: Vec<(u32, u64)>, gpu: Option<Gles>) {
+    fn offer_dmabuf_with(
+        &mut self,
+        device: u64,
+        formats: Vec<(u32, u64)>,
+        capture_formats: Vec<(u32, Vec<u64>)>,
+        gpu: Option<Gles>,
+    ) {
         if self.dmabufs.table.is_some() {
             return;
         }
@@ -143,9 +177,30 @@ impl State {
         };
         self.dmabufs.table = Some(table);
         self.dmabufs.formats = formats;
+        self.dmabufs.capture_formats = capture_formats;
         self.dmabufs.device = device;
         self.dmabufs.gpu = gpu;
         self.add_global(&zwp_linux_dmabuf_v1::INFO, DMABUF_VERSION, GlobalKind::Dmabuf);
+    }
+
+    /// Device `dev_t` and renderable `(fourcc, modifiers)` list offered on
+    /// `ext_image_copy_capture_session_v1` when GPU dma-buf capture is active.
+    pub(crate) fn capture_dmabuf_constraints(&self) -> Option<(u64, &[DmabufCaptureFormat])> {
+        if self.dmabufs.gpu.is_none() || self.dmabufs.capture_formats.is_empty() {
+            return None;
+        }
+        Some((self.dmabufs.device, &self.dmabufs.capture_formats))
+    }
+
+    /// Whether `(fourcc, modifier)` is one of the renderable dma-buf capture
+    /// formats advertised to capture sessions.
+    pub(crate) fn is_renderable_capture_dmabuf(&self, fourcc: u32, modifier: u64) -> bool {
+        self.dmabufs.gpu.is_some()
+            && self
+                .dmabufs
+                .capture_formats
+                .iter()
+                .any(|(fmt, mods)| *fmt == fourcc && mods.contains(&modifier))
     }
 
     /// The GPU that imports dma-bufs, for a test's renderer to draw with.
@@ -290,7 +345,7 @@ impl State {
                 height,
                 format,
                 flags,
-            } => match self.make_dmabuf_buffer(object, params_id, width, height, format, flags)? {
+            } => match self.make_dmabuf_buffer(client_id, object, params_id, width, height, format, flags)? {
                 Some(made) => {
                     let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
                     let id = client.create_server_object(
@@ -313,7 +368,7 @@ impl State {
                 height,
                 format,
                 flags,
-            } => match self.make_dmabuf_buffer(object, params_id, width, height, format, flags)? {
+            } => match self.make_dmabuf_buffer(client_id, object, params_id, width, height, format, flags)? {
                 Some(made) => {
                     let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
                     client.create(
@@ -343,8 +398,10 @@ impl State {
     /// the GPU where it takes it, or else mapped for the CPU to copy. A
     /// protocol error for what the protocol forbids; `None` for a buffer
     /// that is valid but that the compositor cannot show.
+    #[allow(clippy::too_many_arguments)]
     fn make_dmabuf_buffer(
         &mut self,
+        client_id: ClientId,
         object: u32,
         params_id: ParamsId,
         width: i32,
@@ -353,6 +410,8 @@ impl State {
         flags: u32,
     ) -> Result<Option<Made>, ProtocolError> {
         let fail = |code, message: String| ProtocolError { object, code, message };
+        self.may_make_buffer(client_id)
+            .map_err(|over| fail(wl_display::error::NO_MEMORY, format!("no buffer: {over}")))?;
         let on_gpu = self.dmabufs.gpu.is_some();
         let params = self.dmabufs.params.get_mut(&params_id).expect("checked by the caller");
         if params.used {
@@ -416,7 +475,12 @@ impl State {
         if let Some(texture) = self.import_on_gpu(&planes, width, height, fourcc, modifier) {
             return Ok(Some(Made {
                 buffer: self.next_resource(),
-                source: Source::Gpu(Rc::new(texture)),
+                source: Source::Gpu {
+                    texture: Rc::new(texture),
+                    fourcc,
+                    modifier,
+                    capture_target: None,
+                },
                 offset: planes[0].offset,
                 stride: planes[0].stride,
             }));
