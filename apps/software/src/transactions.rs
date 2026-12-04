@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
+use crowbar_actions::{ErrorKind, root_helper, software};
 use std::{
     collections::HashMap,
     fs,
-    io::{self, Read, Write},
-    os::unix::net::UnixDatagram,
+    path::Path,
     process::{Command, Stdio},
-    time::Duration,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,89 +246,32 @@ pub fn preview(op: &Operation) -> Result<Preview, String> {
     summarize(&text, &installed_sizes(&db)?)
 }
 
-// This companion runs inside foot, as the person. sudo authenticates on the
-// terminal before we forward any output. XBPS owns the final, locked plan and
-// reads its own confirmation there. No code supplies a yes on stdin.
-pub fn terminal(args: &[String]) -> Result<i32, String> {
-    let op = match args {
-        [_, kind] if kind == "updates" => Operation::Updates,
-        [_, kind, name] if kind == "install" => Operation::Install(name.clone()),
-        [_, kind, name] if kind == "remove" => Operation::Remove(name.clone()),
-        _ => return Err("Invalid transaction arguments".into()),
-    };
-    let (tool, flags) = op.system_command(false)?;
-    let socket = UnixDatagram::unbound().map_err(|e| e.to_string())?;
-    socket.connect(&args[0]).map_err(|e| e.to_string())?;
-    let auth = Command::new("/usr/bin/sudo")
-        .arg("-v")
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !auth.success() {
-        let _ = socket.send(b"Authentication cancelled or refused.\n");
-        return Err("Authentication cancelled or refused.".into());
-    }
-    let (mut reader, writer) = io::pipe().map_err(|e| e.to_string())?;
-    let mut command = Command::new("/usr/bin/sudo");
-    command
-        .args(["-n", "--", "/usr/bin/stdbuf", "-oL", "-e0", tool])
-        .args(flags)
-        .stdout(writer.try_clone().map_err(|e| e.to_string())?)
-        .stderr(writer);
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
-    drop(command);
-    let mut buf = [0; 4096];
-    let mut tty = io::stdout().lock();
-    loop {
-        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        let _ = tty.write_all(&buf[..n]).and_then(|_| tty.flush());
-        let _ = socket.send(&buf[..n]);
-    }
-    Ok(child.wait().map_err(|e| e.to_string())?.code().unwrap_or(1))
+/// Executes a package transaction through `crowbar-actions` and Base's root
+/// helper behind Fulcrum's system ask (no password, no terminal), streaming
+/// live XBPS output directly into `progress`.
+pub fn execute(op: &Operation, progress: impl FnMut(&str)) -> Result<(), String> {
+    execute_at(&root_helper::default_socket_path(), op, progress)
 }
 
-pub fn execute(op: &Operation, mut progress: impl FnMut(&str)) -> Result<(), String> {
+/// Same as [`execute`] targeting an explicit root helper socket path (for tests).
+pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str)) -> Result<(), String> {
     op.command(false)?;
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let path = dir.path().join("output");
-    let socket = UnixDatagram::bind(&path).map_err(|e| e.to_string())?;
-    socket
-        .set_read_timeout(Some(Duration::from_millis(100)))
-        .map_err(|e| e.to_string())?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut term = Command::new("/usr/bin/foot");
-    term.args(["--title", "Packages transaction", "--"])
-        .arg(exe)
-        .arg("--transaction")
-        .arg(&path);
-    match op {
-        Operation::Install(n) => term.args(["install", n]),
-        Operation::Remove(n) => term.args(["remove", n]),
-        Operation::Updates => term.arg("updates"),
+    let res = match op {
+        Operation::Install(name) => software::install_at(socket, std::slice::from_ref(name), None, |_, chunk| {
+            progress(chunk);
+        }),
+        Operation::Remove(name) => software::remove_at(socket, std::slice::from_ref(name), |_, chunk| {
+            progress(chunk);
+        }),
+        Operation::Updates => software::update_at(socket, |_, chunk| {
+            progress(chunk);
+        }),
     };
-    let mut child = term
-        .spawn()
-        .map_err(|e| format!("Opening the transaction terminal: {e}"))?;
-    let mut buf = [0; 4096];
-    loop {
-        match socket.recv(&mut buf) {
-            Ok(n) => progress(&String::from_utf8_lossy(&buf[..n])),
-            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
-                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                    return if status.success() {
-                        Ok(())
-                    } else {
-                        Err(format!(
-                            "Transaction terminal exited with {status}. Check authentication and the output above."
-                        ))
-                    };
-                }
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    }
+    res.map(|_| ()).map_err(|err| match err.kind {
+        ErrorKind::PermissionDenied => err.message,
+        ErrorKind::Unavailable => format!("Root helper unavailable: {}", err.message),
+        _ => err.message,
+    })
 }
 
 #[cfg(test)]
@@ -394,5 +336,70 @@ mod tests {
             assert!(op.command(true).unwrap().1.contains(&"-n"));
             assert!(!op.command(false).unwrap().1.contains(&"-y"));
         }
+    }
+
+    #[test]
+    fn execute_at_calls_root_helper_and_streams_output_without_terminal() {
+        use crowbar_ipc::frames::{self, FramedStream};
+        use crowbar_ipc::root_helper::{
+            MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest,
+        };
+        use std::os::unix::net::UnixListener;
+        use std::path::PathBuf;
+        use std::time::{Duration, Instant};
+
+        let sock = PathBuf::from("/tmp").join(format!("cb-sw-exec-{}.sock", std::process::id()));
+        let _ = fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+            let hello = framed.read_frame_bytes_before(deadline).unwrap();
+            assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+            framed
+                .write_frame_before(&serde_json::json!({ "version": PROTOCOL_VERSION }), deadline)
+                .unwrap();
+            let req: RootRequest = framed.read_frame_before(deadline).unwrap();
+            assert_eq!(
+                req,
+                RootRequest::Act {
+                    act: RootAct::Action {
+                        thing: "software".into(),
+                        act: "install".into(),
+                        args: serde_json::json!({ "packages": ["tree"] }),
+                    },
+                    thread_id: None,
+                }
+            );
+            framed
+                .write_frame_before(
+                    &RootReply::Output {
+                        stream: OutputStream::Stdout,
+                        text: "Unpacking tree...\n".into(),
+                    },
+                    deadline,
+                )
+                .unwrap();
+            framed
+                .write_frame_before(
+                    &RootReply::Ok {
+                        result: serde_json::json!({
+                            "action": "install",
+                            "packages": ["tree"],
+                            "exit_code": 0
+                        }),
+                    },
+                    deadline,
+                )
+                .unwrap();
+        });
+
+        let mut log = String::new();
+        execute_at(&sock, &Operation::Install("tree".into()), |chunk| log.push_str(chunk)).unwrap();
+        server.join().unwrap();
+        let _ = fs::remove_file(&sock);
+        assert_eq!(log, "Unpacking tree...\n");
     }
 }

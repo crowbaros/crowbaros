@@ -443,11 +443,16 @@ impl Packages {
                         .flex_1()
                         .min_h_0(),
                     );
+                    let action_label = match &op {
+                        Operation::Install(_) => "Install",
+                        Operation::Remove(_) => "Remove",
+                        Operation::Updates => "Apply updates",
+                    };
                     body = body
-                        .child("Review the final list and confirm in the transaction terminal.")
+                        .child("Review the list above and confirm in the system ask.")
                         .child(self.workflow_button(
                             "continue".into(),
-                            "Continue to confirmation",
+                            action_label,
                             true,
                             w,
                             cx,
@@ -471,7 +476,7 @@ impl Packages {
                     ));
                 }
                 if matches!(page, Page::Executing) {
-                    body = body.child("Use the transaction terminal to authenticate and confirm.");
+                    body = body.child("Confirm in the system ask to run this transaction. Output streams below.");
                 }
                 let log = self.workflow.output.iter().collect::<String>();
                 body.child(
