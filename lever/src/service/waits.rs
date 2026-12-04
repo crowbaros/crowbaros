@@ -608,6 +608,39 @@ impl WaitCoordinator {
         self.turn_window_primed.contains(thread_id)
     }
 
+    fn on_thread_watcher_lost(&mut self, thread_id: &str) {
+        self.thread_watchers.remove(thread_id);
+        self.turn_window_primed.remove(thread_id);
+    }
+
+    /// Resolves an explicit-PID `ESRCH` race after `harvest_reaped_orphans` and
+    /// buffered lookup already ran: requires a captured `start_time` so an
+    /// already-delivered zombie reaped before `pidfd_open` cannot bypass
+    /// `(pid, start_time)` deduplication.
+    fn record_esrch_exit(
+        &mut self,
+        thread_id: &str,
+        pid: u32,
+        start_time: Option<u64>,
+        command: Option<String>,
+        matcher: &EventMatcher,
+    ) -> Result<Option<SequencedProcessEvent>, String> {
+        let Some(st) = start_time else {
+            return Err(format!("Process {pid} ended before Lever could verify its identity."));
+        };
+        self.record_process_exit(
+            thread_id,
+            pid,
+            Some(st),
+            command,
+            ProcessExitStatus {
+                exit_code: None,
+                signal: None,
+            },
+        );
+        Ok(self.find_buffered_process_match(thread_id, matcher))
+    }
+
     /// Drops per-thread watchers, buffers, and baselines when a thread is
     /// archived or deleted.
     pub(super) fn drop_thread(&mut self, thread_id: &str) {
@@ -902,11 +935,10 @@ impl Service {
     /// first `wait(on: "window_opened")` call are captured rather than absorbed
     /// into a late initial snapshot.
     pub(super) fn prime_turn_waits(&mut self, thread_id: &str) {
-        let primed = self
-            .ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_CONNECT_TIMEOUT)
-            .is_ok();
+        let _ = self.ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_CONNECT_TIMEOUT);
         self.drain_thread_watchers();
         self.harvest_reaped_orphans();
+        let primed = self.waits.thread_watchers.contains_key(thread_id);
         self.waits.on_turn_started(thread_id, primed);
     }
 
@@ -1355,6 +1387,11 @@ impl Service {
             EventMatcher::ProcessExited {
                 pid: Some(target_pid), ..
             } => {
+                // Capture `(start_time, command)` BEFORE membership validation
+                // so a zombie reaped right after membership succeeds still
+                // carries its verified identity into the `ESRCH` path.
+                let pre_start = sys::start_time(*target_pid);
+                let pre_cmd = sys::process_command(*target_pid);
                 if !self
                     .cgroups
                     .pid_belongs_to_thread(thread_id, *target_pid, harness_pid, &other_harnesses)
@@ -1368,8 +1405,8 @@ impl Service {
                         broadcasts,
                     };
                 }
-                let cmd = sys::process_command(*target_pid);
-                let proc_start = sys::start_time(*target_pid);
+                let proc_start = pre_start.or_else(|| sys::start_time(*target_pid));
+                let cmd = pre_cmd.or_else(|| sys::process_command(*target_pid));
                 match PidFd::open(*target_pid) {
                     Ok(pidfd) => {
                         if pidfd.has_exited() {
@@ -1411,12 +1448,6 @@ impl Service {
                     Err(err) if err.raw_os_error() == Some(libc::ESRCH) => {
                         // Exited in the race window between membership check and `pidfd_open`.
                         self.harvest_reaped_orphans();
-                        let status = ProcessExitStatus {
-                            exit_code: None,
-                            signal: None,
-                        };
-                        self.waits
-                            .record_process_exit(thread_id, *target_pid, proc_start, cmd, status);
                         if let Some(ev) = self.waits.find_buffered_process_match(thread_id, &spec.matcher) {
                             let payload = format_process_event_json(&ev);
                             let detail = format_event_act_detail(&payload);
@@ -1434,8 +1465,48 @@ impl Service {
                                 broadcasts,
                             };
                         }
-                        // Excluded by filter (e.g. `command`): fall through without
-                        // fabricating a match.
+                        match self
+                            .waits
+                            .record_esrch_exit(thread_id, *target_pid, proc_start, cmd, &spec.matcher)
+                        {
+                            Ok(Some(ev)) => {
+                                let payload = format_process_event_json(&ev);
+                                let detail = format_event_act_detail(&payload);
+                                let broadcasts = self.record_wait_act(
+                                    thread_id,
+                                    turn,
+                                    subagent_id.as_deref(),
+                                    &spec.matcher,
+                                    true,
+                                    &detail,
+                                );
+                                return RequestOutcome {
+                                    reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                                    subscribe: None,
+                                    broadcasts,
+                                };
+                            }
+                            Ok(None) => {
+                                // Excluded by filter (e.g. `command`) or already
+                                // delivered for `(target_pid, proc_start)`: fall
+                                // through to timeout without fabricating a match.
+                            }
+                            Err(msg) => {
+                                let broadcasts = self.record_wait_act(
+                                    thread_id,
+                                    turn,
+                                    subagent_id.as_deref(),
+                                    &spec.matcher,
+                                    false,
+                                    &msg,
+                                );
+                                return RequestOutcome {
+                                    reply: Some(mcp_result_json(false, msg, None)),
+                                    subscribe: None,
+                                    broadcasts,
+                                };
+                            }
+                        }
                     }
                     Err(err) => {
                         let msg = format!("Could not watch process {target_pid}: {err}");
@@ -1558,7 +1629,7 @@ impl Service {
             match result {
                 Some(Ok(events)) => self.waits.record_thread_window_events(&tid, events),
                 Some(Err(_)) => {
-                    self.waits.thread_watchers.remove(&tid);
+                    self.waits.on_thread_watcher_lost(&tid);
                 }
                 None => {}
             }
@@ -2281,5 +2352,29 @@ mod tests {
             .expect("unknown-to-known PID reuse must not be suppressed by consumed None entry");
         assert_eq!(reused.status.exit_code, Some(11));
         assert_eq!(reused.command.as_deref(), Some("reused"));
+
+        // S14: `record_esrch_exit` suppresses a re-observed `(pid, start_time)`
+        // that was already delivered, and reports an unverified-identity error
+        // when `start_time` is `None` instead of bypassing deduplication.
+        assert!(
+            coord
+                .record_esrch_exit("t-1", 202, Some(9999), Some("reused".to_string()), &match_pid_202)
+                .unwrap()
+                .is_none(),
+            "ESRCH carrying an already-delivered (pid, start_time) must not deliver twice"
+        );
+        let err = coord
+            .record_esrch_exit("t-1", 202, None, None, &match_pid_202)
+            .unwrap_err();
+        assert!(
+            err.contains("verify its identity"),
+            "ESRCH with no captured start_time must report an unverified exit: {err}"
+        );
+
+        // S6: Losing a thread watcher clears the turn's primed-baseline mark so
+        // any later rebind reports `baseline_incomplete` on timeout.
+        assert!(coord.is_window_baseline_primed("t-1"));
+        coord.on_thread_watcher_lost("t-1");
+        assert!(!coord.is_window_baseline_primed("t-1"));
     }
 }
