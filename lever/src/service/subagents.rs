@@ -1,8 +1,8 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
-use super::Service;
 use super::turns::WorkingSubagent;
 use super::wire::{Broadcast, Effects, UNFOLLOWED_MESSAGE, store_failed, subagent_event_json, unix_now};
+use super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::store::{SubagentPatch, SubagentRecord};
 use std::time::Instant;
@@ -32,11 +32,11 @@ impl Service {
         });
         if is_new
             && stop_asked.is_some()
-            && let Some(harness) = self.harness.as_mut()
+            && let Some(harness) = self.thread_harness_mut(thread_id)
         {
             harness.cancel_session(harness_subagent_id);
         }
-        self.idle_since = None;
+        self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
         self.turns.subagent_threads.insert(thread_id.to_string());
         self.turns.working_subagents.insert(
             record.id.clone(),
@@ -91,11 +91,11 @@ impl Service {
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) -> Option<(u64, SubagentRecord)> {
-        if self.turns.deleting(thread_id) {
+        if self.turns.deleting(thread_id) || self.turns.subagent_owned_by_other(thread_id, harness_subagent_id) {
             return None;
         }
         let turn = self.turn_for_subagent(thread_id, harness_subagent_id)?;
-        self.turns.harness_children.insert(harness_subagent_id.to_string());
+        self.turns.insert_harness_child(thread_id, harness_subagent_id);
         let patch = SubagentPatch {
             thread_id,
             turn_number: turn,
@@ -140,7 +140,7 @@ impl Service {
         from_launcher: bool,
         log: &mut Log,
     ) -> Effects {
-        if self.turns.deleting(thread_id) {
+        if self.turns.deleting(thread_id) || self.turns.subagent_owned_by_other(thread_id, harness_subagent_id) {
             return Effects::default();
         }
         // What the record said before, so an update that changes nothing,
@@ -154,7 +154,7 @@ impl Service {
         // harness last started, that the thread's session takes up again, is
         // named by its launcher alone: nothing it does or asks comes to
         // Lever, so it is not shown as working on.
-        let first_heard = self.turns.harness_children.insert(harness_subagent_id.to_string());
+        let first_heard = self.turns.insert_harness_child(thread_id, harness_subagent_id);
         let (state, error) = if from_launcher && first_heard && before.is_some() && state == Some("working") {
             // It may go on, and report to the thread's session as any does.
             self.turns.subagent_threads.insert(thread_id.to_string());
@@ -315,7 +315,10 @@ impl Service {
                 .stop_for_new_subagent(thread_id, harness_subagent_id, turn)
                 .is_some()
         {
-            self.kill_wanted = Some("a subagent went on under a Stop, and Lever could not record it");
+            self.request_kill_for_thread(
+                thread_id,
+                "a subagent went on under a Stop, and Lever could not record it",
+            );
         }
     }
 
@@ -400,7 +403,7 @@ impl Service {
 
     /// The working subagent of a thread that launched a nested one.
     pub(super) fn launcher(&self, thread_id: &str, harness_subagent_id: &str) -> Option<&WorkingSubagent> {
-        let launcher_sid = self.harness.as_ref()?.launcher_of(harness_subagent_id)?;
+        let launcher_sid = self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)?;
         self.turns
             .working_subagents
             .values()
@@ -416,12 +419,11 @@ impl Service {
         self.launcher(thread_id, harness_subagent_id)
             .map(|s| s.turn)
             .or_else(|| {
-                let launcher_sid = self.harness.as_ref()?.launcher_of(harness_subagent_id)?;
+                let launcher_sid = self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)?;
                 self.store.subagent_turn(thread_id, launcher_sid).ok().flatten()
             })
             .or_else(|| {
-                self.harness
-                    .as_ref()
+                self.thread_harness(thread_id)
                     .and_then(|h| h.retired_turn_of(harness_subagent_id))
             })
             .or_else(|| self.turn_for_update(thread_id))

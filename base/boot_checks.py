@@ -103,6 +103,7 @@ LEVER_PROGRAM = "/usr/local/bin/crowbar-lever"
 LEVER_SURFACE_SOCKET = "/run/crowbar-lever/surface"
 LEVER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-lever/person"
 LEVER_STATE = ".local/state/crowbaros/lever"
+LEVER_CGROUP = "/sys/fs/cgroup/crowbar-lever"
 # Starting idle memory limit for Lever, in MiB (issue #371 / #373).
 LEVER_MEMORY_MIB = 50
 # `{"version":1}` and `{"op":"status"}` as frames, in hexadecimal: 4-byte
@@ -257,6 +258,37 @@ def lever_restarted(out):
 def lever_is_small(out):
     """Whether the idle Lever holds less than `LEVER_MEMORY_MIB` MiB of RSS."""
     return out.strip().isdigit() and 0 < int(out) < LEVER_MEMORY_MIB * 1024
+
+
+def lever_cgroup_ready(out):
+    """Whether Lever runs in its delegated control group leaf and owns the
+    control group root, interface files, leaf, and `threads/` directory with
+    `cpu`, `memory`, and `pids` delegated (ADR 0050)."""
+    lines = labelled(out)
+    required_controllers = {"cpu", "memory", "pids"}
+    root_ctrls = set((only(lines, "root-controllers") or "").split())
+    threads_ctrls = set((only(lines, "threads-controllers") or "").split())
+    owners = {}
+    for entry in lines.get("owner", []):
+        parts = entry.split(" ", 1)
+        if len(parts) != 2:
+            return False
+        owners[parts[1]] = parts[0]
+    expected_paths = {
+        LEVER_CGROUP,
+        f"{LEVER_CGROUP}/cgroup.procs",
+        f"{LEVER_CGROUP}/cgroup.subtree_control",
+        f"{LEVER_CGROUP}/cgroup.threads",
+        f"{LEVER_CGROUP}/lever",
+        f"{LEVER_CGROUP}/lever/cgroup.procs",
+        f"{LEVER_CGROUP}/threads",
+    }
+    uid = str(image.PERSON_UID)
+    return (only(lines, "proc-cgroup") == "0::/crowbar-lever/lever"
+            and required_controllers <= root_ctrls
+            and required_controllers <= threads_ctrls
+            and set(owners) == expected_paths
+            and all(owner == uid for owner in owners.values()))
 
 
 def desktop_services_stay_up(out):
@@ -978,6 +1010,16 @@ CHECKS = [
      "tr '\\0' '\\n' < \"/proc/$p/environ\" | sed 's/^/env /'; "
      f"stat -c 'state %a %u %n' \"$h/{LEVER_STATE}\" \"$h/{LEVER_STATE}\"/*",
      lambda out: lever_runs_as_the_person(out)),
+    ("Lever's control group exists, delegates controllers, and is the person's",
+     LEVER_PID
+     + "p=$(pid); "
+     "echo \"proc-cgroup $(cat \"/proc/$p/cgroup\")\"; "
+     f"echo \"root-controllers $(cat {LEVER_CGROUP}/cgroup.controllers)\"; "
+     f"echo \"threads-controllers $(cat {LEVER_CGROUP}/threads/cgroup.controllers)\"; "
+     f"stat -c 'owner %u %n' {LEVER_CGROUP} {LEVER_CGROUP}/cgroup.procs "
+     f"{LEVER_CGROUP}/cgroup.subtree_control {LEVER_CGROUP}/cgroup.threads "
+     f"{LEVER_CGROUP}/lever {LEVER_CGROUP}/lever/cgroup.procs {LEVER_CGROUP}/threads",
+     lambda out: lever_cgroup_ready(out)),
     ("Lever's service starts it again after a kill, and its log records the restart",
      LEVER_PROBE + LEVER_PID + PERSON_IN_GUEST
      + "b=$(pid); kill -KILL \"$b\"; s=; "

@@ -37,8 +37,7 @@ impl Service {
             return error_outcome("invalid-answer", &format!("This request does not offer {answer}."));
         }
         let answered = self
-            .harness
-            .as_mut()
+            .thread_harness_mut(thread_id)
             .is_some_and(|h| h.answer_permission(handle, Some(answer)));
         if !answered {
             // The harness has it no longer: it is withdrawn, in the record too.
@@ -102,10 +101,10 @@ impl Service {
         ids.sort();
         let mut broadcasts = Vec::new();
         for id in ids {
-            if let Some(w) = self.turns.waiting.get(&id)
-                && let Some(harness) = self.harness.as_mut()
+            if let Some((tid, handle)) = self.turns.waiting.get(&id).map(|w| (w.thread_id.clone(), w.handle))
+                && let Some(harness) = self.thread_harness_mut(&tid)
             {
-                harness.answer_permission(w.handle, None);
+                harness.answer_permission(handle, None);
             }
             broadcasts.extend(self.end_request(&id, "withdrawn", None, log));
         }
@@ -142,6 +141,7 @@ impl Service {
             .filter(|active| active.stop_asked.is_some())
             .map(|active| active.turn);
         let stopping = self.turns.deleting(thread_id)
+            || harness_subagent_id.is_some_and(|cid| self.turns.subagent_owned_by_other(thread_id, cid))
             || match harness_subagent_id {
                 None => stopped_turn.is_some(),
                 Some(cid) => self
@@ -160,7 +160,7 @@ impl Service {
             self.turn_for_update(thread_id)
         };
         let Some(turn) = turn else {
-            if let Some(harness) = self.harness.as_mut() {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.answer_permission(handle, None);
             }
             return effects;
@@ -176,7 +176,7 @@ impl Service {
                     .get(thread_id)
                     .is_some_and(|active| active.turn == turn && active.stop_asked.is_some()))
         {
-            if let Some(harness) = self.harness.as_mut() {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.answer_permission(handle, None);
             }
             return effects;
@@ -185,7 +185,7 @@ impl Service {
             let Some((sub_turn, sub)) =
                 self.ensure_subagent(thread_id, child_sid, subagent_title, &mut effects.broadcasts, log)
             else {
-                if let Some(harness) = self.harness.as_mut() {
+                if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }
                 return effects;
@@ -200,7 +200,7 @@ impl Service {
                     .get(&sub.id)
                     .is_some_and(|s| s.stop_asked.is_some())
             {
-                if let Some(harness) = self.harness.as_mut() {
+                if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }
                 return effects;
@@ -292,7 +292,7 @@ impl Service {
             }
             Err(err) => {
                 self.could_not_save(thread_id, &err, log);
-                if let Some(harness) = self.harness.as_mut() {
+                if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }
             }

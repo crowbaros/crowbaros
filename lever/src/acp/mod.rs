@@ -27,7 +27,7 @@ pub use discovery::{AcpSessionDiscoverer, discoverer_for_harness};
 
 use crate::harness::{
     EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessFactory,
-    HarnessLaunchOptions,
+    HarnessLaunchOptions, HarnessSpawnError,
 };
 use crate::mcp::McpServerSpec;
 use crate::version::LEVER_VERSION;
@@ -52,7 +52,11 @@ use transport::AcpTransport;
 pub struct AcpHarnessFactory;
 
 impl HarnessFactory for AcpHarnessFactory {
-    fn spawn(&mut self, config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dyn Harness>, String> {
+    fn spawn(
+        &mut self,
+        config: &HarnessConfig,
+        options: HarnessLaunchOptions,
+    ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         Ok(Box::new(AcpHarness::spawn_with_options(config, options)?))
     }
 }
@@ -248,12 +252,18 @@ impl AcpHarness {
             HarnessLaunchOptions {
                 free_hosted_models,
                 mcp_server: None,
+                thread_id: None,
+                cgroup_dir: None,
             },
         )
+        .map_err(|e| e.to_string())
     }
 
     /// Spawns the configured ACP harness child with explicit [`HarnessLaunchOptions`].
-    pub fn spawn_with_options(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Self, String> {
+    pub fn spawn_with_options(
+        config: &HarnessConfig,
+        options: HarnessLaunchOptions,
+    ) -> Result<Self, HarnessSpawnError> {
         let dialect = dialect_for_config(config);
         Self::spawn_with_dialect(config, options, dialect)
     }
@@ -262,9 +272,17 @@ impl AcpHarness {
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
         dialect: Box<dyn AcpDialect>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HarnessSpawnError> {
+        let cgroup_dir = options.cgroup_dir.clone();
         let (env_set, env_remove) = dialect.prepare_spawn_env(config, options);
-        let transport = AcpTransport::spawn(&config.name, &config.program, &config.args, &env_set, &env_remove)?;
+        let transport = AcpTransport::spawn(
+            &config.name,
+            &config.program,
+            &config.args,
+            &env_set,
+            &env_remove,
+            cgroup_dir.as_deref(),
+        )?;
         let home = config
             .env
             .iter()
@@ -472,6 +490,10 @@ impl Harness for AcpHarness {
         Some(self.transport.pid())
     }
 
+    fn start_time(&self) -> Option<u64> {
+        Some(self.transport.started())
+    }
+
     fn stdout_fd(&self) -> Option<RawFd> {
         Some(self.transport.stdout_fd())
     }
@@ -505,8 +527,12 @@ impl Harness for AcpHarness {
         self.transport.fault()
     }
 
-    fn kill_tree(self: Box<Self>) {
-        self.transport.kill_tree();
+    fn has_exited(&mut self) -> bool {
+        self.transport.has_exited()
+    }
+
+    fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
+        self.transport.kill_tree(keep_pids);
     }
 
     fn stop(self: Box<Self>) {
@@ -535,6 +561,10 @@ impl Harness for AcpHarness {
 
     fn thread_for_session(&self, session_id: &str) -> Option<&str> {
         self.session_to_thread.get(session_id).map(String::as_str)
+    }
+
+    fn is_loading_session(&self, session_id: &str) -> bool {
+        self.loading_sessions.contains(session_id) || self.history_loads.contains_key(session_id)
     }
 
     fn is_subagent_session(&self, session_id: &str) -> bool {

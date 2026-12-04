@@ -1,10 +1,12 @@
 //! Non-blocking stdio JSON-RPC 2.0 transport and child-process lifecycle for ACP.
 
-use crate::sys;
+use crate::harness::HarnessSpawnError;
+use crate::sys::{self, SpawnHarnessError};
 use agent_client_protocol_schema::v1::{Error as AcpError, JsonRpcMessage, Notification, Request, RequestId, Response};
 use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,8 @@ pub(super) struct AcpTransport {
     next_id: i64,
     /// Why Lever is ending this harness, when the harness did not end itself.
     fault: Option<&'static str>,
+    /// Whether `child` has already been reaped via `try_wait`.
+    exited: bool,
 }
 
 impl AcpTransport {
@@ -44,23 +48,31 @@ impl AcpTransport {
         args: &[String],
         env_set: &[(String, String)],
         env_remove: &[&str],
-    ) -> Result<Self, String> {
-        let mut child = sys::spawn_harness(program, args, env_set, env_remove)
-            .map_err(|e| format!("could not start harness {name}: {e}"))?;
+        cgroup_dir: Option<&Path>,
+    ) -> Result<Self, HarnessSpawnError> {
+        let mut child =
+            sys::spawn_harness_in_cgroup(program, args, env_set, env_remove, cgroup_dir).map_err(|e| match e {
+                SpawnHarnessError::Cgroup(err) => HarnessSpawnError::Cgroup(err),
+                SpawnHarnessError::Spawn(err) => {
+                    HarnessSpawnError::Harness(format!("could not start harness {name}: {err}"))
+                }
+            })?;
         let stdin = child
             .stdin
             .take()
-            .ok_or_else(|| "harness child had no stdin pipe".to_string())?;
+            .ok_or_else(|| HarnessSpawnError::Harness("harness child had no stdin pipe".to_string()))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| "harness child had no stdout pipe".to_string())?;
+            .ok_or_else(|| HarnessSpawnError::Harness("harness child had no stdout pipe".to_string()))?;
         if let Err(e) = sys::set_nonblocking(stdin.as_raw_fd()).and_then(|()| sys::set_nonblocking(stdout.as_raw_fd()))
         {
             // The child is running and nothing will ever speak to it.
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("could not set the pipes of harness {name} nonblocking: {e}"));
+            return Err(HarnessSpawnError::Harness(format!(
+                "could not set the pipes of harness {name} nonblocking: {e}"
+            )));
         }
         let started = sys::start_time(child.id()).unwrap_or(0);
         Ok(Self {
@@ -73,11 +85,29 @@ impl AcpTransport {
             scanned: 0,
             next_id: 1,
             fault: None,
+            exited: false,
         })
+    }
+
+    /// Checks non-blockingly whether the harness child process itself has
+    /// exited, even if a surviving descendant still holds its stdout pipe open.
+    pub(super) fn has_exited(&mut self) -> bool {
+        if self.exited {
+            return true;
+        }
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            self.exited = true;
+            return true;
+        }
+        false
     }
 
     pub(super) fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    pub(super) fn started(&self) -> u64 {
+        self.started
     }
 
     pub(super) fn stdout_fd(&self) -> RawFd {
@@ -211,22 +241,26 @@ impl AcpTransport {
         self.scanned = self.read_buf.len();
     }
 
-    /// Ends the harness and every process under it at once.
-    pub(super) fn kill_tree(mut self) {
+    /// Ends the harness and every process under it at once without touching
+    /// PIDs in `keep_pids`.
+    pub(super) fn kill_tree(mut self, keep_pids: &[u32]) {
         self.stdin.take();
         let pid = self.child.id();
-        sys::kill_all_of_harness(pid, self.started);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        sys::kill_all_of_harness(pid, self.started, keep_pids);
+        if !self.exited {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.exited = true;
+        }
         // What it left behind ended too, and is Lever's to wait for. One
         // that is still there is ended again.
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            sys::reap_orphans(None);
-            if sys::live_of_harness(pid, self.started).is_empty() || Instant::now() >= deadline {
+            sys::reap_orphans(keep_pids);
+            if sys::live_of_harness(pid, self.started, keep_pids).is_empty() || Instant::now() >= deadline {
                 break;
             }
-            sys::kill_all_of_harness(pid, self.started);
+            sys::kill_all_of_harness(pid, self.started, keep_pids);
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -234,15 +268,21 @@ impl AcpTransport {
     /// Gracefully stops and reaps the harness child process.
     pub(super) fn stop(mut self) {
         self.stdin.take();
+        if self.exited {
+            return;
+        }
         if self.wait_exit(Duration::from_millis(200)) {
+            self.exited = true;
             return;
         }
         sys::signal_pid(self.child.id(), libc::SIGTERM);
         if self.wait_exit(Duration::from_millis(500)) {
+            self.exited = true;
             return;
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.exited = true;
     }
 
     fn wait_exit(&mut self, patience: Duration) -> bool {

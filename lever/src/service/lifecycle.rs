@@ -1,8 +1,8 @@
 //! Thread archive and delete lifecycle handlers.
 
-use super::Service;
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, store_failed, unix_now};
+use super::{HarnessKey, Service};
 use crate::log::{Event, Log};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -34,6 +34,11 @@ impl Service {
             if archived {
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
                 self.cleanup_thread_shares(thread);
+                // Archiving a thread ends its harness (if running) and every
+                // process in its control group / process group (ADR 0050).
+                let ended = self.end_thread_processes(thread, "on thread archive", log);
+                broadcasts.extend(ended.broadcasts);
+                self.pending_peer_replies.extend(ended.replies);
             }
             broadcasts.push(Broadcast {
                 thread_id: thread.into(),
@@ -68,11 +73,7 @@ impl Service {
         match self.store.retired_sessions_for_thread(thread) {
             Ok(retired) => {
                 for sid in retired {
-                    let owned_by_other = self
-                        .harness
-                        .as_ref()
-                        .and_then(|h| h.thread_for_session(&sid))
-                        .is_some_and(|owner| owner != thread);
+                    let owned_by_other = self.session_owned_by_other(thread, &sid);
                     if !owned_by_other && !sessions.iter().any(|t| t.session_id == sid) {
                         sessions.push_back(DeleteTarget {
                             session_id: sid,
@@ -87,11 +88,7 @@ impl Service {
             }
         }
         if let Some(session) = meta.harness_session_id.filter(|s| !s.is_empty()) {
-            let owned_by_other = self
-                .harness
-                .as_ref()
-                .and_then(|h| h.thread_for_session(&session))
-                .is_some_and(|owner| owner != thread);
+            let owned_by_other = self.session_owned_by_other(thread, &session);
             if !owned_by_other && !sessions.iter().any(|t| t.session_id == session) {
                 sessions.push_back(DeleteTarget {
                     session_id: session,
@@ -100,19 +97,27 @@ impl Service {
             }
         }
         if !sessions.is_empty() {
-            if self.harness.is_none()
-                && let Err(e) = self.start_harness(log)
-            {
+            // Reuse the thread's own running harness when present; otherwise
+            // ask the shared Probe harness so deleting an idle thread does not
+            // spin up a new thread cgroup/harness just for `session/delete`.
+            let thread_key = HarnessKey::Thread(thread.to_string());
+            let harness_key = if self.harnesses.contains_key(&thread_key) {
+                thread_key
+            } else {
+                HarnessKey::Probe
+            };
+            if let Err(e) = self.ensure_harness(harness_key.clone(), log) {
                 return error_outcome("harness-error", &e);
             }
             self.turns.pending_deletes.push(PendingDelete {
                 peer_id,
                 thread: thread.into(),
+                harness_key: harness_key.clone(),
                 remaining: sessions,
                 in_flight: None,
                 warning: None,
             });
-            let effects = self.dispatch_deletes(log);
+            let effects = self.dispatch_deletes_for(&harness_key, log);
             // An unsupported deletion finishes synchronously; otherwise the peer waits.
             return RequestOutcome {
                 reply: effects.replies.into_iter().next().map(|r| r.message),
@@ -120,10 +125,10 @@ impl Service {
                 broadcasts: effects.broadcasts,
             };
         }
-        self.delete_record(thread, None)
+        self.delete_record(thread, None, log)
     }
 
-    fn delete_record(&mut self, thread: &str, warning: Option<&str>) -> RequestOutcome {
+    fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
         if let Err(e) = self.store.delete_thread(thread, unix_now()) {
             return error_outcome("storage-error", &e);
         }
@@ -134,17 +139,23 @@ impl Service {
         self.turns.purge_desktop_context(thread);
         self.cleanup_thread_shares(thread);
         self.mcp.forget_thread(thread);
-        if let Some(h) = self.harness.as_mut() {
+        if let Some(h) = self.thread_harness_mut(thread) {
             h.forget_session(thread);
         }
+        // Ending a thread ends its harness (if still running) and every
+        // process in its control group / process group (ADR 0050).
+        let ended = self.end_thread_processes(thread, "on thread delete", log);
+        self.pending_peer_replies.extend(ended.replies);
         self.catalog.thread_commands.remove(thread);
+        let mut broadcasts = ended.broadcasts;
+        broadcasts.push(Broadcast {
+            thread_id: thread.into(),
+            message: json!({"event":"deleted", "thread":thread}),
+        });
         RequestOutcome {
             reply: Some(json!({"reply":"deleted", "thread":thread, "warning":warning})),
             subscribe: None,
-            broadcasts: vec![Broadcast {
-                thread_id: thread.into(),
-                message: json!({"event":"deleted", "thread":thread}),
-            }],
+            broadcasts,
         }
     }
 
@@ -158,6 +169,7 @@ impl Service {
         let Some(i) = self.turns.pending_deletes.iter().position(|p| p.thread == thread) else {
             return Effects::default();
         };
+        let harness_key = self.turns.pending_deletes[i].harness_key.clone();
         if result.is_ok() && warning.is_none() {
             if let Some(deleted) = self.turns.pending_deletes[i].in_flight.take()
                 && let Err(err) = self.store.mark_session_deleted(thread, &deleted.session_id, unix_now())
@@ -165,7 +177,7 @@ impl Service {
                 store_failed(log, &err);
                 let pending = self.turns.pending_deletes.remove(i);
                 let outcome = error_outcome("storage-error", &err);
-                self.refresh_idle_timer();
+                self.refresh_idle_timers();
                 return Effects {
                     broadcasts: outcome.broadcasts,
                     replies: vec![PeerReply {
@@ -176,7 +188,7 @@ impl Service {
                 };
             }
             if !self.turns.pending_deletes[i].remaining.is_empty() {
-                return self.dispatch_deletes(log);
+                return self.dispatch_deletes_for(&harness_key, log);
             }
         } else if result.is_err()
             && self.turns.pending_deletes[i]
@@ -194,11 +206,11 @@ impl Service {
             self.turns.pending_deletes[i].warning =
                 Some("Could not delete an earlier session on the harness; its copy may remain.".to_string());
             if !self.turns.pending_deletes[i].remaining.is_empty() {
-                return self.dispatch_deletes(log);
+                return self.dispatch_deletes_for(&harness_key, log);
             }
             let pending = self.turns.pending_deletes.remove(i);
-            let outcome = self.delete_record(thread, pending.warning.as_deref());
-            self.refresh_idle_timer();
+            let outcome = self.delete_record(thread, pending.warning.as_deref(), log);
+            self.refresh_idle_timers();
             return Effects {
                 broadcasts: outcome.broadcasts,
                 replies: vec![PeerReply {
@@ -211,10 +223,10 @@ impl Service {
         let pending = self.turns.pending_deletes.remove(i);
         let combined_warning = warning.or(pending.warning.as_deref());
         let outcome = match result {
-            Ok(()) => self.delete_record(thread, combined_warning),
+            Ok(()) => self.delete_record(thread, combined_warning, log),
             Err(e) => error_outcome("harness-error", &e),
         };
-        self.refresh_idle_timer();
+        self.refresh_idle_timers();
         Effects {
             broadcasts: outcome.broadcasts,
             replies: vec![PeerReply {
@@ -225,31 +237,47 @@ impl Service {
         }
     }
 
-    pub(super) fn dispatch_deletes(&mut self, log: &mut Log) -> Effects {
+    pub(super) fn dispatch_deletes_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
         let mut unsupported = Vec::new();
         let mut finished = Vec::new();
-        if let Some(h) = self.harness.as_mut().filter(|h| h.is_initialized()) {
-            for pending in &mut self.turns.pending_deletes {
-                if pending.in_flight.is_none() {
-                    let mut dispatched = false;
-                    while let Some(target) = pending.remaining.pop_front() {
-                        // Never delete a session ID that another thread now owns.
-                        if h.thread_for_session(&target.session_id)
+        let ready = self.harnesses.get(key).is_some_and(|s| s.harness.is_initialized());
+        if ready {
+            let mut to_send: Vec<(usize, String, String)> = Vec::new();
+            for (idx, pending) in self.turns.pending_deletes.iter_mut().enumerate() {
+                if pending.harness_key != *key || pending.in_flight.is_some() {
+                    continue;
+                }
+                let mut dispatched = false;
+                while let Some(target) = pending.remaining.pop_front() {
+                    // Never delete a session ID that another thread now owns.
+                    let owned_by_other = self.harnesses.values().any(|slot| {
+                        slot.harness
+                            .thread_for_session(&target.session_id)
                             .is_some_and(|owner| owner != pending.thread)
-                        {
-                            continue;
-                        }
-                        if !h.delete_session(&pending.thread, &target.session_id) {
-                            unsupported.push(pending.thread.clone());
-                        } else {
-                            pending.in_flight = Some(target);
-                        }
-                        dispatched = true;
-                        break;
+                    });
+                    if owned_by_other {
+                        continue;
                     }
-                    if !dispatched && pending.remaining.is_empty() {
-                        finished.push(pending.thread.clone());
+                    let sid = target.session_id.clone();
+                    pending.in_flight = Some(target);
+                    to_send.push((idx, pending.thread.clone(), sid));
+                    dispatched = true;
+                    break;
+                }
+                if !dispatched && pending.remaining.is_empty() {
+                    finished.push(pending.thread.clone());
+                }
+            }
+            for (idx, thread, sid) in to_send {
+                let sent = self
+                    .harnesses
+                    .get_mut(key)
+                    .is_some_and(|s| s.harness.delete_session(&thread, &sid));
+                if !sent {
+                    if let Some(pending) = self.turns.pending_deletes.get_mut(idx) {
+                        pending.in_flight = None;
                     }
+                    unsupported.push(thread);
                 }
             }
         }

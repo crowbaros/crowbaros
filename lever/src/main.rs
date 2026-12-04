@@ -4,13 +4,14 @@
 //! thread in the person's home.
 
 use crowbar_lever::acp::{self, AcpHarnessFactory};
+use crowbar_lever::cgroup::{CgroupManager, DEFAULT_CGROUP_DIR};
 use crowbar_lever::channel::{Channel, Peer};
 use crowbar_lever::harness::{HarnessConfig, HarnessDialect};
 use crowbar_lever::log::{Event, Log};
 use crowbar_lever::mcp;
 use crowbar_lever::service::{
     self, Broadcast, DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET,
-    Effects, PeerReply, Service, unix_now,
+    Effects, HarnessKey, PeerReply, Service, unix_now,
 };
 use crowbar_lever::store::Store;
 use crowbar_lever::sys::{self, SignalPipe};
@@ -36,6 +37,7 @@ const USAGE: &str = "usage: crowbar-lever \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
   [--fulcrum-socket <path>] \
+  [--cgroup-dir <path>] \
   [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-watch <dir>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>]] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>]";
 
@@ -46,6 +48,7 @@ struct Options {
     person_socket: PathBuf,
     person_uid: u32,
     fulcrum_socket: Option<PathBuf>,
+    cgroup_dir: PathBuf,
     harness: Option<HarnessConfig>,
     idle_timeout: Duration,
     stop_timeout: Duration,
@@ -61,6 +64,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
     let mut person_socket = None;
     let mut person_uid = None;
     let mut fulcrum_socket = None;
+    let mut cgroup_dir = None;
     let mut harness_program = None;
     let mut harness_name = None;
     let mut harness_dialect = None;
@@ -86,6 +90,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
             "--person-socket" if person_socket.is_none() => person_socket = Some(PathBuf::from(value)),
             "--person-uid" if person_uid.is_none() => person_uid = Some(value.parse::<u32>().ok()?),
             "--fulcrum-socket" if fulcrum_socket.is_none() => fulcrum_socket = Some(PathBuf::from(value)),
+            "--cgroup-dir" if cgroup_dir.is_none() => cgroup_dir = Some(PathBuf::from(value)),
             "--harness" if harness_program.is_none() => harness_program = Some(value.clone()),
             "--harness-name" if harness_name.is_none() => harness_name = Some(value.clone()),
             "--harness-dialect" if harness_dialect.is_none() => {
@@ -160,6 +165,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
         person_socket: person_socket?,
         person_uid: person_uid?,
         fulcrum_socket,
+        cgroup_dir: cgroup_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_CGROUP_DIR)),
         harness,
         idle_timeout: idle_timeout.unwrap_or(DEFAULT_IDLE_TIMEOUT),
         stop_timeout: stop_timeout.unwrap_or(DEFAULT_STOP_TIMEOUT),
@@ -606,6 +612,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     };
 
     crowbar_lever::service::sweep_stale_captures_dir();
+    let cgroups = CgroupManager::init(options.cgroup_dir, log);
     let discoverer = options.harness.as_ref().and_then(acp::discoverer_for_harness);
     let mut service = Service::new(
         store,
@@ -619,6 +626,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         options.wake_quiet,
         options.discovery_debounce,
     );
+    service.set_cgroups(cgroups);
     if let Some(timeout) = options.discovery_timeout {
         service.set_live_list_timeout(timeout);
     }
@@ -634,14 +642,18 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         deliver_replies(&woke.replies, &mut peers, &everyone, log);
         deliver_broadcasts(&woke.broadcasts, &mut peers, &everyone, log, &service);
 
-        let harness_stdout_fd = service.harness_stdout_fd();
-        let harness_stdin_fd = service.harness_stdin_fd();
+        let harness_fds = service.harness_poll_fds();
         let watcher_fd = service.watcher_fd();
         let discovery_fd = service.discovery_fd();
 
-        let mut pollfds = Vec::with_capacity(9 + peers.len());
+        let mut pollfds = Vec::with_capacity(10 + peers.len() + harness_fds.len() * 2);
         pollfds.push(libc::pollfd {
             fd: signals.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        pollfds.push(libc::pollfd {
+            fd: signals.chld_fd(),
             events: libc::POLLIN,
             revents: 0,
         });
@@ -660,6 +672,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             events: libc::POLLIN,
             revents: 0,
         });
+        let peer_start = pollfds.len();
         for peer in &peers {
             let mut events = 0;
             if peer.wants_read() {
@@ -675,24 +688,28 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             });
         }
         let existing_len = peers.len();
-        let stdout_idx = harness_stdout_fd.map(|fd| {
-            let i = pollfds.len();
-            pollfds.push(libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            });
-            i
-        });
-        let stdin_idx = harness_stdin_fd.map(|fd| {
-            let i = pollfds.len();
-            pollfds.push(libc::pollfd {
-                fd,
-                events: libc::POLLOUT,
-                revents: 0,
-            });
-            i
-        });
+        let mut harness_stdout: Vec<(HarnessKey, usize)> = Vec::new();
+        let mut harness_stdin: Vec<(HarnessKey, usize)> = Vec::new();
+        for hfd in harness_fds {
+            if let Some(fd) = hfd.stdout_fd {
+                let i = pollfds.len();
+                pollfds.push(libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                harness_stdout.push((hfd.key.clone(), i));
+            }
+            if let Some(fd) = hfd.stdin_fd {
+                let i = pollfds.len();
+                pollfds.push(libc::pollfd {
+                    fd,
+                    events: libc::POLLOUT,
+                    revents: 0,
+                });
+                harness_stdin.push((hfd.key, i));
+            }
+        }
         let watcher_idx = watcher_fd.map(|fd| {
             let i = pollfds.len();
             pollfds.push(libc::pollfd {
@@ -736,38 +753,41 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         {
             break sig;
         }
-
         if pollfds[1].revents & libc::POLLIN != 0 {
+            signals.drain_chld();
+        }
+
+        if pollfds[2].revents & libc::POLLIN != 0 {
             accept_pending(&person_listener, person_channel, &mut peers, &mut next_peer_id, log);
         }
-        if pollfds[2].revents & libc::POLLIN != 0 {
+        if pollfds[3].revents & libc::POLLIN != 0 {
             accept_pending(&surface_listener, surface_channel, &mut peers, &mut next_peer_id, log);
         }
-        if pollfds[3].revents & libc::POLLIN != 0 {
+        if pollfds[4].revents & libc::POLLIN != 0 {
             accept_pending(&tool_listener, tool_channel, &mut peers, &mut next_peer_id, log);
         }
 
         let mut keep = vec![true; peers.len()];
 
-        // The harness first, and what it said to who is watching, before any
+        // Harnesses first, and what they said to who is watching, before any
         // peer is heard: an update that is already here belongs to the turn
         // it came in, not to one a peer is about to begin, and a peer that
         // resumes a thread reads the record with that update in it once.
         let mut effects = Effects::default();
-        if let Some(i) = stdout_idx {
+        for (key, i) in harness_stdout {
             let revents = pollfds[i].revents;
             if revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-                let got = service.on_harness_readable(log);
+                let got = service.on_harness_readable_for(&key, log);
                 effects.broadcasts.extend(got.broadcasts);
                 effects.replies.extend(got.replies);
             }
         }
-        // Its input next, while this is still the harness that was polled: a
-        // peer below may have Lever start another.
-        if let Some(i) = stdin_idx {
+        // Their input next, while these are still the harnesses that were
+        // polled: a peer below may have Lever start another.
+        for (key, i) in harness_stdin {
             let revents = pollfds[i].revents;
             if revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0 {
-                let got = service.on_harness_writable(log);
+                let got = service.on_harness_writable_for(&key, log);
                 effects.broadcasts.extend(got.broadcasts);
                 effects.replies.extend(got.replies);
             }
@@ -788,11 +808,11 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         deliver_broadcasts(&effects.broadcasts, &mut peers, &keep, log, &service);
         let mut broadcasts: Vec<Broadcast> = Vec::new();
 
-        // Process existing peers (indices 4..4+existing_len), keeping newly
-        // accepted peers. What one peer's request has to tell who is
-        // watching is told before the next peer is heard, so a peer that
-        // resumes a thread is not then told of a turn its record has.
-        for (idx, pfd) in pollfds[4..4 + existing_len].iter().enumerate() {
+        // Process existing peers, keeping newly accepted peers. What one
+        // peer's request has to tell who is watching is told before the next
+        // peer is heard, so a peer that resumes a thread is not then told of a
+        // turn its record has.
+        for (idx, pfd) in pollfds[peer_start..peer_start + existing_len].iter().enumerate() {
             let revents = pfd.revents;
             let peer = &mut peers[idx];
             if !keep[idx] || (revents == 0 && !peer.is_held() && !peer.is_lost()) {
@@ -1071,5 +1091,40 @@ mod tests {
             .is_none()
         );
         assert!(parse_options(&base(&["--harness-dialect", "generic-acp"])).is_none());
+    }
+
+    #[test]
+    fn parse_options_handles_cgroup_dir_flag() {
+        let base = |extra: &[&str]| -> Vec<String> {
+            let mut args: Vec<String> = [
+                "--state",
+                "/tmp/s",
+                "--surface-socket",
+                "/tmp/surf",
+                "--shell-uid",
+                "1000",
+                "--person-socket",
+                "/tmp/pers",
+                "--person-uid",
+                "1001",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect();
+            args.extend(extra.iter().map(|s| (*s).to_string()));
+            args
+        };
+
+        let default_opts = parse_options(&base(&[])).unwrap();
+        assert_eq!(
+            default_opts.cgroup_dir,
+            PathBuf::from(crowbar_lever::cgroup::DEFAULT_CGROUP_DIR)
+        );
+
+        let custom = parse_options(&base(&["--cgroup-dir", "/tmp/my-cg"])).unwrap();
+        assert_eq!(custom.cgroup_dir, PathBuf::from("/tmp/my-cg"));
+
+        // Duplicate --cgroup-dir is rejected.
+        assert!(parse_options(&base(&["--cgroup-dir", "/tmp/a", "--cgroup-dir", "/tmp/b"])).is_none());
     }
 }

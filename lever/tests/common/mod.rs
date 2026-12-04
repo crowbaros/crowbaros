@@ -465,8 +465,15 @@ pub fn wait_until(what: &str, mut met: impl FnMut() -> bool) {
     }
 }
 
-/// Has the harness end at once, on a thread of its own, so the next turn
-/// starts a new harness process.
+/// Has `thread`'s harness end at once so the next turn on `thread` starts a
+/// new harness process.
+pub fn end_thread_harness(peer: &mut UnixStream, thread: &str) {
+    let (_, turn) = send(peer, Some(thread), "restart the harness");
+    let events = turn_events(peer, thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "interrupted", "{events:?}");
+}
+
+/// Has a new thread's harness end at once.
 pub fn end_the_harness(peer: &mut UnixStream) {
     let (thread, turn) = send(peer, None, "restart the harness");
     let events = turn_events(peer, &thread, turn);

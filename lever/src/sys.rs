@@ -2,6 +2,7 @@
 //! polling, file mode helpers, non-blocking pipes, random bytes, and child
 //! process death-with-parent.
 
+use std::collections::HashSet;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -13,6 +14,7 @@ use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static SIGNAL_PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
+static SIGNAL_CHLD_WRITE: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn handle_signal(sig: libc::c_int) {
     let fd = SIGNAL_PIPE_WRITE.load(Ordering::Relaxed);
@@ -30,27 +32,52 @@ extern "C" fn handle_signal(sig: libc::c_int) {
     }
 }
 
-/// Receives `SIGTERM` and `SIGINT` over a non-blocking pipe readable by `poll`.
+extern "C" fn handle_sigchld(_sig: libc::c_int) {
+    let fd = SIGNAL_CHLD_WRITE.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let byte = 1u8;
+        // SAFETY: `write` to a non-blocking pipe is async-signal-safe, and
+        // `errno` is preserved.
+        unsafe {
+            let errno = libc::__errno_location();
+            let saved = *errno;
+            let _ = libc::write(fd, (&raw const byte).cast(), 1);
+            *errno = saved;
+        }
+    }
+}
+
+/// Receives `SIGTERM`/`SIGINT` and `SIGCHLD` over separate non-blocking pipes
+/// readable by `poll`, so child exits never fill the stop-signal pipe and
+/// orphans are reaped as soon as they exit.
 pub struct SignalPipe {
     read: OwnedFd,
     _write: OwnedFd,
+    chld_read: OwnedFd,
+    _chld_write: OwnedFd,
+}
+
+fn nonblocking_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0 as RawFd; 2];
+    // SAFETY: `fds` is a valid two-element array for `pipe2`.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `pipe2` succeeded and gave us two owned descriptors.
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
 impl SignalPipe {
-    /// Installs signal handlers for `SIGTERM` and `SIGINT` and returns the
-    /// readable pipe end.
+    /// Installs signal handlers for `SIGTERM`, `SIGINT`, and `SIGCHLD` and
+    /// returns the readable pipe ends.
     pub fn install() -> io::Result<Self> {
-        let mut fds = [0 as RawFd; 2];
-        // SAFETY: `fds` is a valid two-element array for `pipe2`.
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `pipe2` succeeded and gave us two owned descriptors.
-        let read = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-        let write = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+        let (read, write) = nonblocking_pipe()?;
+        let (chld_read, chld_write) = nonblocking_pipe()?;
         SIGNAL_PIPE_WRITE.store(write.as_raw_fd(), Ordering::Release);
+        SIGNAL_CHLD_WRITE.store(chld_write.as_raw_fd(), Ordering::Release);
 
-        // SAFETY: `handle_signal` only performs an atomic load and `write(2)`.
+        // SAFETY: `handle_signal` and `handle_sigchld` only perform an atomic
+        // load and `write(2)`.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = handle_signal as *const () as libc::sighandler_t;
@@ -59,16 +86,36 @@ impl SignalPipe {
             for sig in [libc::SIGTERM, libc::SIGINT] {
                 if libc::sigaction(sig, &action, std::ptr::null_mut()) != 0 {
                     SIGNAL_PIPE_WRITE.store(-1, Ordering::Release);
+                    SIGNAL_CHLD_WRITE.store(-1, Ordering::Release);
                     return Err(io::Error::last_os_error());
                 }
             }
+            let mut chld_action: libc::sigaction = std::mem::zeroed();
+            chld_action.sa_sigaction = handle_sigchld as *const () as libc::sighandler_t;
+            libc::sigemptyset(&mut chld_action.sa_mask);
+            chld_action.sa_flags = libc::SA_NOCLDSTOP;
+            if libc::sigaction(libc::SIGCHLD, &chld_action, std::ptr::null_mut()) != 0 {
+                SIGNAL_PIPE_WRITE.store(-1, Ordering::Release);
+                SIGNAL_CHLD_WRITE.store(-1, Ordering::Release);
+                return Err(io::Error::last_os_error());
+            }
         }
 
-        Ok(Self { read, _write: write })
+        Ok(Self {
+            read,
+            _write: write,
+            chld_read,
+            _chld_write: chld_write,
+        })
     }
 
     pub fn fd(&self) -> RawFd {
         self.read.as_raw_fd()
+    }
+
+    /// Readable descriptor that wakes `poll(2)` whenever a child or orphan exits.
+    pub fn chld_fd(&self) -> RawFd {
+        self.chld_read.as_raw_fd()
     }
 
     /// Reads a pending signal number, if any arrived.
@@ -78,11 +125,28 @@ impl SignalPipe {
         let n = unsafe { libc::read(self.read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
         if n > 0 { Some(buf[0] as libc::c_int) } else { None }
     }
+
+    /// Drains pending `SIGCHLD` notifications. Returns `true` if any arrived.
+    pub fn drain_chld(&self) -> bool {
+        let mut got = false;
+        let mut buf = [0u8; 64];
+        loop {
+            // SAFETY: reading from an owned non-blocking pipe descriptor.
+            let n = unsafe { libc::read(self.chld_read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n > 0 {
+                got = true;
+            } else {
+                break;
+            }
+        }
+        got
+    }
 }
 
 impl Drop for SignalPipe {
     fn drop(&mut self) {
         SIGNAL_PIPE_WRITE.store(-1, Ordering::Release);
+        SIGNAL_CHLD_WRITE.store(-1, Ordering::Release);
     }
 }
 
@@ -200,6 +264,94 @@ pub fn random_hex(bytes: usize) -> String {
     hex
 }
 
+/// Error from spawning a harness process, distinguishing cgroup placement
+/// failures (where Lever logs and falls back to spawning without a cgroup) from
+/// errors starting the harness binary itself.
+#[derive(Debug)]
+pub enum SpawnHarnessError {
+    Cgroup(io::Error),
+    Spawn(io::Error),
+}
+
+/// Spawns a harness child with piped stdin/stdout and null stderr, in its own
+/// POSIX process group, optionally placed in `cgroup_dir` before `exec`, and
+/// arranged so the kernel sends `SIGTERM` to the child if Lever dies
+/// unexpectedly.
+pub fn spawn_harness_in_cgroup(
+    program: &str,
+    args: &[String],
+    env_set: &[(String, String)],
+    env_remove: &[&str],
+    cgroup_dir: Option<&Path>,
+) -> Result<Child, SpawnHarnessError> {
+    let cgroup_procs = match cgroup_dir {
+        Some(dir) => Some(crate::cgroup::open_procs_for_exec(dir).map_err(SpawnHarnessError::Cgroup)?),
+        None => None,
+    };
+    let cgroup_err_pipe = if cgroup_procs.is_some() {
+        Some(nonblocking_pipe().map_err(SpawnHarnessError::Cgroup)?)
+    } else {
+        None
+    };
+
+    let mut cmd = harness_command(program, args, env_set, env_remove);
+    // SAFETY: `getpid` cannot fail.
+    let parent_pid = unsafe { libc::getpid() };
+    let procs_fd = cgroup_procs.as_ref().map(AsRawFd::as_raw_fd);
+    let err_write_fd = cgroup_err_pipe.as_ref().map(|(_, w)| w.as_raw_fd());
+
+    // SAFETY: `prctl`, `getppid`, `_exit`, `setpgid`, `write`, and
+    // `__errno_location` are async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // Lever died before the kernel was asked to tell this child, so
+            // nothing will. The child still has Lever's own handler for
+            // `SIGTERM`, which only writes to a pipe, so raising the signal
+            // would end nothing: the child ends itself.
+            if libc::getppid() != parent_pid {
+                libc::_exit(128 + libc::SIGTERM);
+            }
+            if libc::setpgid(0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if let Some(fd) = procs_fd {
+                let bytes = b"0\n";
+                if libc::write(fd, bytes.as_ptr().cast(), bytes.len()) != bytes.len() as isize {
+                    let code = *libc::__errno_location();
+                    if let Some(ew) = err_write_fd {
+                        let raw = code.to_ne_bytes();
+                        let _ = libc::write(ew, raw.as_ptr().cast(), raw.len());
+                    }
+                    return Err(io::Error::from_raw_os_error(code));
+                }
+            }
+            Ok(())
+        });
+    }
+
+    let spawn_result = cmd.spawn();
+    drop(cgroup_procs);
+    match spawn_result {
+        Ok(child) => Ok(child),
+        Err(err) => {
+            if let Some((err_read, err_write)) = cgroup_err_pipe {
+                drop(err_write);
+                let mut buf = [0u8; 4];
+                // SAFETY: reading from an owned non-blocking pipe descriptor.
+                let n = unsafe { libc::read(err_read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                if n == 4 {
+                    let code = i32::from_ne_bytes(buf);
+                    return Err(SpawnHarnessError::Cgroup(io::Error::from_raw_os_error(code)));
+                }
+            }
+            Err(SpawnHarnessError::Spawn(err))
+        }
+    }
+}
+
 /// Spawns a harness child with piped stdin/stdout and null stderr, arranged
 /// so the kernel sends `SIGTERM` to the child if Lever dies unexpectedly.
 pub fn spawn_harness(
@@ -208,9 +360,9 @@ pub fn spawn_harness(
     env_set: &[(String, String)],
     env_remove: &[&str],
 ) -> io::Result<Child> {
-    let mut cmd = harness_command(program, args, env_set, env_remove);
-    die_with_lever(&mut cmd);
-    cmd.spawn()
+    spawn_harness_in_cgroup(program, args, env_set, env_remove, None).map_err(|err| match err {
+        SpawnHarnessError::Cgroup(e) | SpawnHarnessError::Spawn(e) => e,
+    })
 }
 
 /// A harness command with piped stdin and stdout and the given environment.
@@ -459,14 +611,14 @@ fn own_children() -> Vec<u32> {
     found
 }
 
-/// Waits for each child of Lever's that has ended, other than `keep`, whose
-/// end is its own to wait for. What a harness left behind comes to Lever,
-/// and is taken when it ends.
-pub fn reap_orphans(keep: Option<u32>) {
+/// Waits for each child of Lever's that has ended, other than PIDs in `keep`,
+/// whose end is their own to wait for. What a harness left behind comes to
+/// Lever, and is taken when it ends.
+pub fn reap_orphans(keep: &[u32]) {
     // Held while reaping, so a worker's child is known before it can be seen.
     let workers = worker_children();
     for pid in own_children() {
-        if Some(pid) == keep || workers.contains(&pid) {
+        if keep.contains(&pid) || workers.contains(&pid) {
             continue;
         }
         let mut status = 0;
@@ -490,48 +642,96 @@ fn process_state(pid: u32) -> Option<char> {
     stat_fields(pid)?.first()?.chars().next()
 }
 
+/// A process's POSIX process group ID, or `None` when it is gone.
+pub fn process_group(pid: u32) -> Option<u32> {
+    // The 5th field of `/proc/<pid>/stat`; the 3rd after `)` is index 2.
+    stat_fields(pid)?.get(2)?.parse().ok()
+}
+
 /// When a process started, in clock ticks since boot.
 pub fn start_time(pid: u32) -> Option<u64> {
     // The 22nd field of the stat; the 3rd after the command name is the 1st.
     stat_fields(pid)?.get(19)?.parse().ok()
 }
 
-/// Every process of a harness's that has not ended: the harness's own tree,
-/// and those that left it, which came to Lever as their subreaper. One of
-/// Lever's children that started before the harness is not its: an earlier
-/// harness left it, and it is not this one's to end.
-pub fn live_of_harness(harness: u32, started: u64) -> Vec<u32> {
-    let mut found = Vec::new();
-    // Held while Lever's children are read, so a worker's child started
-    // meanwhile is known before it can be seen.
-    let workers = worker_children();
-    for root in own_children() {
-        if workers.contains(&root) {
-            continue;
-        }
-        if root != harness && start_time(root).is_none_or(|t| t < started) {
-            continue;
-        }
-        found.push(root);
-        found.extend(descendants(root));
+/// Builds the set of PIDs belonging to workers or other active harnesses
+/// (including their descendants) that must never be killed when tearing down
+/// one harness.
+fn excluded_pids(target_harness: Option<u32>, keep_harnesses: &[u32], workers: &[u32]) -> HashSet<u32> {
+    let mut excluded = HashSet::new();
+    excluded.insert(std::process::id());
+    for &pid in workers {
+        excluded.insert(pid);
+        excluded.extend(descendants(pid));
     }
-    drop(workers);
-    found.retain(|&pid| !matches!(process_state(pid), None | Some('Z' | 'X')));
+    for &pid in keep_harnesses {
+        if Some(pid) == target_harness {
+            continue;
+        }
+        excluded.insert(pid);
+        excluded.extend(descendants(pid));
+    }
+    excluded
+}
+
+/// Live processes in POSIX process group `pgid` (started at or after `started`,
+/// or `pid == pgid`), plus their descendants, excluding `excluded`.
+fn live_in_process_group(pgid: u32, started: u64, excluded: &HashSet<u32>) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if excluded.contains(&pid) {
+            continue;
+        }
+        let Some(fields) = stat_fields(pid) else {
+            continue;
+        };
+        let state = fields.first().and_then(|s| s.chars().next());
+        if matches!(state, None | Some('Z' | 'X')) {
+            continue;
+        }
+        let pgrp = fields.get(2).and_then(|p| p.parse::<u32>().ok());
+        let proc_start = fields.get(19).and_then(|t| t.parse::<u64>().ok());
+        if pgrp == Some(pgid) && (pid == pgid || proc_start.is_some_and(|t| t >= started)) {
+            found.push(pid);
+            found.extend(descendants(pid));
+        }
+    }
+    found.retain(|pid| !excluded.contains(pid) && !matches!(process_state(*pid), None | Some('Z' | 'X')));
     found.sort_unstable();
     found.dedup();
     found
 }
 
-/// Ends every process of a harness's at once: each is held still first,
-/// and they are found again once each held one has stopped, until no
-/// process is new, so none starts another while the others end.
-pub fn kill_all_of_harness(harness: u32, started: u64) {
+/// Every process of a harness's that has not ended: the harness's own tree and
+/// every process in its POSIX process group (`pgid == harness`, including
+/// detached children reparented to Lever), excluding workers and other active
+/// harnesses.
+pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Vec<u32> {
+    let mut found = Vec::new();
+    // Snapshot worker PIDs without holding the mutex across `/proc` scans.
+    let workers: Vec<u32> = worker_children().clone();
+    let excluded = excluded_pids(Some(harness), keep_harnesses, &workers);
+    if !excluded.contains(&harness) && !matches!(process_state(harness), None | Some('Z' | 'X')) {
+        found.push(harness);
+        found.extend(descendants(harness));
+    }
+    found.extend(live_in_process_group(harness, started, &excluded));
+    found.retain(|pid| !excluded.contains(pid) && !matches!(process_state(*pid), None | Some('Z' | 'X')));
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>) {
     let mut held: Vec<u32> = Vec::new();
     for _ in 0..100 {
-        let new: Vec<u32> = live_of_harness(harness, started)
-            .into_iter()
-            .filter(|pid| !held.contains(pid))
-            .collect();
+        let new: Vec<u32> = find_live().into_iter().filter(|pid| !held.contains(pid)).collect();
         if new.is_empty() {
             break;
         }
@@ -553,6 +753,24 @@ pub fn kill_all_of_harness(harness: u32, started: u64) {
     for &pid in &held {
         signal_pid(pid, libc::SIGKILL);
     }
+}
+
+/// Ends every process of a harness's at once: each is held still first,
+/// and they are found again once each held one has stopped, until no
+/// process is new, so none starts another while the others end.
+pub fn kill_all_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) {
+    hold_and_kill(|| live_of_harness(harness, started, keep_harnesses));
+}
+
+/// Ends every remaining process in POSIX process group `pgid` (started at or
+/// after `started`), used as fallback teardown when control groups are
+/// unavailable.
+pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
+    hold_and_kill(|| {
+        let workers: Vec<u32> = worker_children().clone();
+        let excluded = excluded_pids(None, keep_harnesses, &workers);
+        live_in_process_group(pgid, started, &excluded)
+    });
 }
 
 /// Sends a signal to a child process.
@@ -579,8 +797,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(process_state(pid), Some('Z'));
-        reap_orphans(None);
-        assert!(!live_of_harness(u32::MAX, 0).contains(&pid));
+        reap_orphans(&[]);
+        assert!(!live_of_harness(u32::MAX, 0, &[]).contains(&pid));
         // Still its own to wait for, with its own exit status.
         let status = child.finish(Duration::from_secs(1)).unwrap();
         assert_eq!(status.code(), Some(7));
@@ -592,8 +810,50 @@ mod tests {
         cmd.arg("5");
         let mut child = WorkerChild::spawn(cmd).unwrap();
         let pid = child.child().id();
-        assert!(!live_of_harness(u32::MAX, 0).contains(&pid));
+        assert!(!live_of_harness(u32::MAX, 0, &[]).contains(&pid));
         child.finish(Duration::from_millis(10));
+    }
+
+    #[test]
+    fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
+        let mut child_a = spawn_harness("sh", &["-c".into(), "sleep 30 & wait".into()], &[], &[]).unwrap();
+        let mut child_b = spawn_harness("sh", &["-c".into(), "sleep 30 & wait".into()], &[], &[]).unwrap();
+        let pid_a = child_a.id();
+        let pid_b = child_b.id();
+        let start_a = start_time(pid_a).unwrap_or(0);
+        assert_eq!(process_group(pid_a), Some(pid_a));
+        assert_eq!(process_group(pid_b), Some(pid_b));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (descendants(pid_a).is_empty() || descendants(pid_b).is_empty()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let desc_a = descendants(pid_a);
+        let desc_b = descendants(pid_b);
+        assert!(!desc_a.is_empty());
+        assert!(!desc_b.is_empty());
+
+        kill_all_of_harness(pid_a, start_a, &[pid_b]);
+        let _ = child_a.wait();
+        for pid in desc_a {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !matches!(process_state(pid), None | Some('Z' | 'X')) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(matches!(process_state(pid), None | Some('Z' | 'X')));
+        }
+        assert!(
+            !matches!(process_state(pid_b), None | Some('Z' | 'X')),
+            "second harness must remain alive"
+        );
+        for &pid in &desc_b {
+            assert!(
+                !matches!(process_state(pid), None | Some('Z' | 'X')),
+                "second harness descendant {pid} must remain alive"
+            );
+        }
+        let start_b = start_time(pid_b).unwrap_or(0);
+        kill_all_of_harness(pid_b, start_b, &[]);
+        let _ = child_b.wait();
     }
 
     #[test]

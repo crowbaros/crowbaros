@@ -1,0 +1,407 @@
+//! Per-thread Linux control group (cgroup v2) lifecycle (ADR 0050).
+//!
+//! On Base, Lever's runit service prepares `/sys/fs/cgroup/crowbar-lever`
+//! while still root, hands it and its `lever/` leaf to the person's account,
+//! and moves Lever into `crowbar-lever/lever`. At startup Lever enables
+//! controllers on `crowbar-lever` and `crowbar-lever/threads` and then gives
+//! each thread its own `threads/<thread_id>` control group.
+//!
+//! When control groups are unavailable (for example on a kernel without cgroup
+//! v2 or when Lever was started outside a delegated subtree), Lever logs why
+//! and falls back to per-harness POSIX process groups so every thread still
+//! runs on a process of its own and ends cleanly.
+
+use crate::log::{Event, Log};
+use crate::sys;
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Default delegated cgroup v2 directory on Base.
+pub const DEFAULT_CGROUP_DIR: &str = "/sys/fs/cgroup/crowbar-lever";
+
+/// Controllers Lever asks its delegated subtree to offer to thread groups.
+const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
+
+/// Manages per-thread control groups under a delegated cgroup v2 root, with
+/// per-thread fallback POSIX process group tracking when cgroups cannot be used.
+pub struct CgroupManager {
+    root: Option<PathBuf>,
+    threads_dir: Option<PathBuf>,
+    /// Fallback `(pgid, start_time)` entries recorded per thread so archive,
+    /// delete, and unexpected exit still end every process of a thread when
+    /// control groups are unavailable.
+    fallback_groups: HashMap<String, Vec<(u32, u64)>>,
+}
+
+impl CgroupManager {
+    /// Disabled manager for in-process tests that do not spawn OS processes.
+    pub fn disabled() -> Self {
+        Self {
+            root: None,
+            threads_dir: None,
+            fallback_groups: HashMap::new(),
+        }
+    }
+
+    /// Initializes per-thread control groups under `root`.
+    ///
+    /// If `root` is absent, not a cgroup v2 directory, or not writable by this
+    /// account, logs the reason and returns a fallback manager so Lever still
+    /// runs each thread on a process of its own.
+    pub fn init(root: PathBuf, log: &mut Log) -> Self {
+        match prepare_root(&root) {
+            Ok(threads_dir) => Self {
+                root: Some(root),
+                threads_dir: Some(threads_dir),
+                fallback_groups: HashMap::new(),
+            },
+            Err(err) => {
+                let _ = log.write(
+                    Event::Error,
+                    &format!(
+                        "control group {} could not be prepared ({err}); running each thread on a process of its own without a control group",
+                        root.display()
+                    ),
+                );
+                Self::disabled()
+            }
+        }
+    }
+
+    /// Whether per-thread control groups are active.
+    pub fn is_enabled(&self) -> bool {
+        self.threads_dir.is_some()
+    }
+
+    /// The `threads/` directory under the delegated root, when active.
+    pub fn threads_dir(&self) -> Option<&Path> {
+        self.threads_dir.as_deref()
+    }
+
+    /// Path of `thread_id`'s control group directory, if control groups are
+    /// enabled and `thread_id` is a safe single path component.
+    pub fn thread_dir(&self, thread_id: &str) -> Option<PathBuf> {
+        if !is_safe_cgroup_name(thread_id) {
+            return None;
+        }
+        self.threads_dir.as_ref().map(|dir| dir.join(thread_id))
+    }
+
+    /// Ensures `threads/<thread_id>` exists and returns its path. On failure,
+    /// logs why and returns `None` so Lever still runs the thread on its own
+    /// process.
+    pub fn prepare_thread_group(&self, thread_id: &str, log: &mut Log) -> Option<PathBuf> {
+        let dir = self.thread_dir(thread_id)?;
+        if let Err(err) = create_cgroup_dir(&dir) {
+            let _ = log.write(
+                Event::Error,
+                &format!(
+                    "could not make control group {} ({err}); running thread {thread_id} without a control group",
+                    dir.display()
+                ),
+            );
+            return None;
+        }
+        Some(dir)
+    }
+
+    /// Logs that moving a newly spawned harness into `thread_id`'s control
+    /// group failed and cleans up the empty directory if possible.
+    pub fn note_spawn_placement_failed(&self, thread_id: &str, err: &io::Error, log: &mut Log) {
+        let path = self
+            .thread_dir(thread_id)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| thread_id.to_string());
+        let _ = log.write(
+            Event::Error,
+            &format!(
+                "could not place thread {thread_id} in control group {path} ({err}); running it on a process of its own without a control group"
+            ),
+        );
+        self.remove_if_empty(thread_id);
+    }
+
+    /// Records a harness's POSIX process group (`pgid == pid`) for fallback
+    /// teardown when control groups are unavailable.
+    pub fn record_fallback_process(&mut self, thread_id: &str, pid: u32, started: u64) {
+        let entries = self.fallback_groups.entry(thread_id.to_string()).or_default();
+        if !entries.iter().any(|&(p, s)| p == pid && s == started) {
+            entries.push((pid, started));
+        }
+    }
+
+    /// Removes `threads/<thread_id>` if it is empty (best-effort after a
+    /// graceful idle stop, leaving the group in place if a background process
+    /// of the thread still runs in it).
+    pub fn remove_if_empty(&self, thread_id: &str) {
+        if let Some(dir) = self.thread_dir(thread_id) {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+
+    /// Ends every process in `thread_id`'s control group (and any recorded
+    /// fallback POSIX process groups) and removes the control group directory.
+    /// Never signals any PID in `keep_pids` or Lever itself.
+    pub fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) {
+        if let Some(dir) = self.thread_dir(thread_id)
+            && dir.exists()
+        {
+            kill_cgroup_dir(&dir, keep_pids);
+            remove_cgroup_dir(&dir);
+        }
+        if let Some(groups) = self.fallback_groups.remove(thread_id) {
+            for (pgid, started) in groups {
+                sys::kill_process_group(pgid, started, keep_pids);
+            }
+            sys::reap_orphans(keep_pids);
+        }
+    }
+
+    /// The configured root directory, when active.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+}
+
+/// Validates that `name` is a safe single cgroup directory component.
+pub fn is_safe_cgroup_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Opens `<cgroup_dir>/cgroup.procs` for writing with `O_CLOEXEC`, ready for a
+/// forked child to write `"0\n"` before `exec`.
+pub fn open_procs_for_exec(cgroup_dir: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_CLOEXEC)
+        .open(cgroup_dir.join("cgroup.procs"))
+}
+
+fn prepare_root(root: &Path) -> io::Result<PathBuf> {
+    let meta = fs::metadata(root)?;
+    if !meta.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory"));
+    }
+    if !root.join("cgroup.procs").exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "missing cgroup.procs (not a cgroup v2 directory)",
+        ));
+    }
+    enable_controllers(root);
+    let threads_dir = root.join("threads");
+    create_cgroup_dir(&threads_dir)?;
+    enable_controllers(&threads_dir);
+    // Verify we can actually create and remove a child group under `threads/`.
+    let probe = threads_dir.join(format!(".probe-{}", std::process::id()));
+    create_cgroup_dir(&probe)?;
+    let _ = fs::remove_dir(&probe);
+    Ok(threads_dir)
+}
+
+fn create_cgroup_dir(dir: &Path) -> io::Result<()> {
+    match fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            if fs::metadata(dir)?.is_dir() {
+                Ok(())
+            } else {
+                Err(io::Error::new(io::ErrorKind::AlreadyExists, "path is not a directory"))
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Enables each available controller from `CONTROLLERS` on `dir/cgroup.subtree_control`.
+/// Best-effort: cgroup membership and `cgroup.kill` work even when a controller
+/// is not delegated by the host kernel.
+fn enable_controllers(dir: &Path) {
+    let Ok(available) = fs::read_to_string(dir.join("cgroup.controllers")) else {
+        return;
+    };
+    let offered: Vec<&str> = available.split_whitespace().collect();
+    let mut to_enable = Vec::new();
+    for ctrl in CONTROLLERS {
+        if offered.contains(&ctrl) {
+            to_enable.push(ctrl);
+        }
+    }
+    if to_enable.is_empty() {
+        return;
+    }
+    let subtree = dir.join("cgroup.subtree_control");
+    let combined = to_enable.iter().map(|c| format!("+{c}")).collect::<Vec<_>>().join(" ");
+    if write_cgroup_file(&subtree, &format!("{combined}\n")).is_ok() {
+        return;
+    }
+    for ctrl in to_enable {
+        let _ = write_cgroup_file(&subtree, &format!("+{ctrl}\n"));
+    }
+}
+
+fn write_cgroup_file(path: &Path, content: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    file.write_all(content.as_bytes())
+}
+
+fn kill_cgroup_dir(dir: &Path, keep_pids: &[u32]) {
+    let kill_path = dir.join("cgroup.kill");
+    let used_cgroup_kill = write_cgroup_file(&kill_path, "1\n").is_ok();
+    if !used_cgroup_kill {
+        kill_cgroup_procs_fallback(dir, keep_pids);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        sys::reap_orphans(keep_pids);
+        if cgroup_is_empty(dir) || Instant::now() >= deadline {
+            break;
+        }
+        if used_cgroup_kill {
+            let _ = write_cgroup_file(&kill_path, "1\n");
+        } else {
+            kill_cgroup_procs_fallback(dir, keep_pids);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn kill_cgroup_procs_fallback(dir: &Path, keep_pids: &[u32]) {
+    let self_pid = std::process::id();
+    let freeze_path = dir.join("cgroup.freeze");
+    let froze = write_cgroup_file(&freeze_path, "1\n").is_ok();
+    if let Ok(procs) = fs::read_to_string(dir.join("cgroup.procs")) {
+        for line in procs.lines() {
+            if let Ok(pid) = line.trim().parse::<u32>()
+                && pid != self_pid
+                && !keep_pids.contains(&pid)
+            {
+                sys::signal_pid(pid, libc::SIGKILL);
+            }
+        }
+    }
+    if froze {
+        let _ = write_cgroup_file(&freeze_path, "0\n");
+    }
+}
+
+fn cgroup_is_empty(dir: &Path) -> bool {
+    if let Ok(events) = fs::read_to_string(dir.join("cgroup.events")) {
+        for line in events.lines() {
+            if let Some(val) = line.strip_prefix("populated ") {
+                return val.trim() == "0";
+            }
+        }
+    }
+    match fs::read_to_string(dir.join("cgroup.procs")) {
+        Ok(procs) => procs.trim().is_empty(),
+        Err(_) => true,
+    }
+}
+
+fn remove_cgroup_dir(dir: &Path) {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match fs::remove_dir(dir) {
+            Ok(()) => return,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => return,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("cl-cg-{}-{name}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn missing_cgroup_root_logs_error_and_falls_back() {
+        let dir = temp_dir("missing");
+        let log_path = dir.join("lever.log");
+        let mut log = Log::open(log_path.clone()).unwrap();
+        let missing = dir.join("no-such-cgroup");
+
+        let mgr = CgroupManager::init(missing.clone(), &mut log);
+        assert!(!mgr.is_enabled());
+        assert!(mgr.prepare_thread_group("t-abc", &mut log).is_none());
+
+        let logged = fs::read_to_string(&log_path).unwrap();
+        assert!(logged.contains("error:"), "{logged}");
+        assert!(logged.contains(&missing.display().to_string()), "{logged}");
+        assert!(logged.contains("without a control group"), "{logged}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn simulated_cgroup_root_prepares_threads_enables_controllers_and_kills() {
+        let dir = temp_dir("sim");
+        let log_path = dir.join("lever.log");
+        let mut log = Log::open(log_path.clone()).unwrap();
+        let root = dir.join("crowbar-lever");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("cgroup.procs"), "").unwrap();
+        fs::write(root.join("cgroup.controllers"), "cpu memory pids\n").unwrap();
+        fs::write(root.join("cgroup.subtree_control"), "").unwrap();
+
+        let mut mgr = CgroupManager::init(root.clone(), &mut log);
+        assert!(mgr.is_enabled());
+        assert_eq!(
+            fs::read_to_string(root.join("cgroup.subtree_control")).unwrap(),
+            "+cpu +memory +pids\n"
+        );
+        assert!(root.join("threads").is_dir());
+
+        // Safe thread ID creates threads/<id>; traversal names are rejected.
+        assert!(mgr.prepare_thread_group("../escape", &mut log).is_none());
+        let tdir = mgr.prepare_thread_group("t-1234567890ab", &mut log).unwrap();
+        assert_eq!(tdir, root.join("threads/t-1234567890ab"));
+        assert!(tdir.is_dir());
+
+        // Write simulated cgroup.kill and cgroup.events files and kill the group.
+        fs::write(tdir.join("cgroup.kill"), "").unwrap();
+        fs::write(tdir.join("cgroup.events"), "populated 0\n").unwrap();
+        mgr.kill_thread_group("t-1234567890ab", &[]);
+        assert_eq!(fs::read_to_string(tdir.join("cgroup.kill")).unwrap(), "1\n");
+
+        // On a plain directory `remove_dir` won't remove non-empty simulated files;
+        // clean them up and verify `remove_if_empty` removes the empty directory.
+        fs::remove_file(tdir.join("cgroup.kill")).unwrap();
+        fs::remove_file(tdir.join("cgroup.events")).unwrap();
+        mgr.remove_if_empty("t-1234567890ab");
+        assert!(!tdir.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_cgroup_name_rejects_paths_and_empty_strings() {
+        assert!(is_safe_cgroup_name("t-0123456789ab"));
+        assert!(is_safe_cgroup_name("thread_1"));
+        assert!(!is_safe_cgroup_name(""));
+        assert!(!is_safe_cgroup_name("."));
+        assert!(!is_safe_cgroup_name(".."));
+        assert!(!is_safe_cgroup_name("a/b"));
+        assert!(!is_safe_cgroup_name("../x"));
+    }
+}

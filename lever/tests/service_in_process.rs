@@ -627,6 +627,8 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
         },
     );
     handle.set_session_mode("s-deep", "ask-first");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
     handle.push_event(HarnessEvent::SessionReady {
         thread_id: tid.clone(),
         session_id: "s-deep".into(),
@@ -1979,15 +1981,7 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
     // Terminal (`is_person = true`) thread gets NO ambient push, yet CAN call `desktop_context` via MCP!
     let term_out = svc.handle_request(2, true, false, &json!({ "op": "send", "text": "from cli" }), &mut log);
     let term_tid = term_out.reply.unwrap()["thread"].as_str().unwrap().to_string();
-    handle.set_session_mode("s-term", "ask-first");
-    handle.push_event(HarnessEvent::SessionReady {
-        thread_id: term_tid.clone(),
-        session_id: "s-term".into(),
-        afresh: false,
-        catalog: None,
-        current_model: None,
-    });
-    svc.on_harness_readable(&mut log);
+    drive_init_and_session(&mut svc, &handle, &mut log, &term_tid, "s-term", "ask-first");
     let term_prompt = handle
         .take_calls()
         .into_iter()
@@ -1999,6 +1993,13 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
     assert!(term_prompt.is_none(), "terminal send must carry no ambient context");
 
     let term_servers = handle.mcp_servers_for(&term_tid);
+    let term_auth = term_servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_AUTH)
+        .unwrap()
+        .1
+        .clone();
     let term_session_tok = term_servers[0]
         .env
         .iter()
@@ -2012,7 +2013,7 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
         true,
         &json!({
             "op": "mcp-call",
-            "auth": auth,
+            "auth": term_auth,
             "session": term_session_tok,
             "tool": "desktop_context",
             "arguments": {}
@@ -3623,15 +3624,7 @@ fn clipboard_png_uses_native_image_block_when_supported_or_volatile_0600_file_ot
         .as_str()
         .unwrap()
         .to_string();
-    handle2.set_session_mode("s-noimg-ttl", "ask-first");
-    handle2.push_event(HarnessEvent::SessionReady {
-        thread_id: tid3.clone(),
-        session_id: "s-noimg-ttl".into(),
-        afresh: false,
-        catalog: None,
-        current_model: None,
-    });
-    svc2.on_harness_readable(&mut log2);
+    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid3, "s-noimg-ttl", "ask-first");
     let ctx3 = handle2
         .take_calls()
         .into_iter()
@@ -3937,15 +3930,7 @@ fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares()
     // Start a plain thread 2; reject share_thread on an existing thread.
     let send2 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t2 turn 1" }), &mut log);
     let t2 = send2.reply.unwrap()["thread"].as_str().unwrap().to_string();
-    handle.set_session_mode("ses-q-2", "ask-first");
-    handle.push_event(HarnessEvent::SessionReady {
-        thread_id: t2.clone(),
-        session_id: "ses-q-2".into(),
-        afresh: false,
-        current_model: None,
-        catalog: None,
-    });
-    svc.on_harness_readable(&mut log);
+    drive_init_and_session(&mut svc, &handle, &mut log, &t2, "ses-q-2", "ask-first");
 
     let hijack_existing = svc.handle_request(
         1,
@@ -5406,12 +5391,17 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     );
     let tid2 = send_arch.reply.unwrap()["thread"].as_str().unwrap().to_string();
 
-    // Archive BEFORE harness initialization / session setup completes!
+    // Archive BEFORE harness initialization / session setup completes: Lever ends
+    // the thread's harness immediately and clears buffered share images so no
+    // late fallback PNG is written.
     let arch_out = svc2.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid2 }), &mut log2);
     assert_eq!(arch_out.reply.unwrap()["reply"], "archived");
-
-    // Now finish harness setup so prompt dispatch runs.
-    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "ses-arch-1", "ask-first");
+    assert_eq!(
+        svc2.handle_request(1, false, false, &json!({ "op": "status" }), &mut log2)
+            .reply
+            .unwrap()["harness_started"],
+        false
+    );
     let prompt_calls = handle2.take_calls();
     let saw_saved_path = prompt_calls.iter().any(|c| match c {
         RecordedCall::SendPrompt { context, .. } => context.as_deref().is_some_and(|ctx| ctx.contains("saved at ")),
@@ -5423,7 +5413,8 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     );
 
     // Also verify archiving while a steer carrying an attached image is in flight
-    // clears its buffered share image so an untaken steer never re-queues or writes it.
+    // ends the thread's harness and clears its buffered share image so an untaken
+    // steer never re-queues or writes it.
     let _ = svc2.handle_request(
         1,
         false,
@@ -5431,6 +5422,15 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         &json!({ "op": "archive", "thread": tid2, "archived": false }),
         &mut log2,
     );
+    let _ = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid2, "text": "work again" }),
+        &mut log2,
+    );
+    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "ses-arch-2", "ask-first");
+    let _ = handle2.take_calls();
     fulcrum2.grant_visual(&tid2, "window", "0x1", "once");
     let steer_out = svc2.handle_request(
         1,
@@ -5459,7 +5459,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         taken: Err("declined".into()),
     });
     svc2.on_harness_readable(&mut log2);
-    finish_turn(&mut svc2, &handle2, &mut log2, &tid2, 1);
     let after_calls = handle2.take_calls();
     let saw_late_steer_file = after_calls.iter().any(|c| match c {
         RecordedCall::SendPrompt { context, .. } => context.as_deref().is_some_and(|ctx| ctx.contains("saved at ")),

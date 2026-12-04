@@ -338,6 +338,7 @@ fn generic_acp_dialect_injects_no_opencode_env_or_extensions() {
         HarnessLaunchOptions {
             free_hosted_models: false,
             mcp_server: Some(spec.clone()),
+            ..HarnessLaunchOptions::default()
         },
     );
     let oc_cfg: Value =
@@ -416,7 +417,7 @@ fn wrapper_launcher_gets_opencode_dialect_consistently_across_launch_and_discove
         .spawn(&cat_wrapper, HarnessLaunchOptions::default())
         .expect("spawn via production factory");
     assert!(harness.capabilities().holds_prompt_during_subagent_request);
-    harness.kill_tree();
+    harness.kill_tree(&[]);
 }
 
 #[test]
@@ -1018,7 +1019,7 @@ fn late_update_for_known_child_does_not_stamp_retired_turn() {
     );
     assert_eq!(harness.retired_turn_of("ses-child-t2"), Some(2));
 
-    Box::new(harness).kill_tree();
+    Box::new(harness).kill_tree(&[]);
 }
 
 #[test]
@@ -1064,7 +1065,7 @@ fn render_unknown_update_skips_whitespace_trims_redacts_and_uses_stable_fallback
         "ran [redacted] in [redacted] 42"
     );
 
-    Box::new(harness).kill_tree();
+    Box::new(harness).kill_tree(&[]);
 }
 
 #[test]
@@ -1146,7 +1147,7 @@ fn generic_acp_dialect_maps_canonical_modes_and_declines_steer_cleanly() {
         "generic harness that stays in full-access must fail ask-first cleanly: {events:?}"
     );
 
-    Box::new(harness).kill_tree();
+    Box::new(harness).kill_tree(&[]);
 }
 
 #[test]
@@ -1190,7 +1191,7 @@ fn child_update_with_unknown_type_still_registers_child_and_retired_turn() {
         "failed in [redacted]"
     );
 
-    Box::new(harness).kill_tree();
+    Box::new(harness).kill_tree(&[]);
 }
 
 #[test]
@@ -1424,5 +1425,5 @@ fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
         )),
         "reusing a prior share call ID for an ordinary tool must preserve its completion output: {events:?}"
     );
-    Box::new(harness).kill_tree();
+    Box::new(harness).kill_tree(&[]);
 }

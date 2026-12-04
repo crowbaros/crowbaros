@@ -176,7 +176,9 @@ service runs the shell, that PipeWire and WirePlumber answer `wpctl status` as t
 that `org.bluez` answers on system D-Bus, that `mpv` links cleanly and handles default video and audio MIME types, that the compositor answers the unlock helper's
 `lock`, that Lever answers version 1 and `status` on its surface and person
 sockets for the shell and the person alone, runs as the person in the
-launcher's app environment with its state theirs alone, restarts after a kill
+launcher's app environment with its state theirs alone, owns its delegated
+control group at `/sys/fs/cgroup/crowbar-lever` with `cpu`, `memory`, and
+`pids` delegated for per-thread harnesses, restarts after a kill
 with a restart entry in its log, and stays under 50 MiB idle, that the
 person's session bus answers them at `/run/user/1003/bus` as the launcher
 started it, in the apps' environment, comes back from the same launcher after

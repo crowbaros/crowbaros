@@ -308,13 +308,13 @@ fn one_request_streams_answer_acts_and_unknown_updates_cleanly() {
 fn an_act_in_the_middle_of_a_line_adds_nothing_to_a_piped_answer_and_ends_the_line_on_a_terminal() {
     let lab = Lab::with_script(json!({
         "turns": [
-            { "steps": [
+            { "match": "Hello?", "steps": [
                 { "kind": "text", "text": "Hel" },
                 { "kind": "act", "id": "acp-call-1", "title": "Look", "status": "completed" },
                 { "kind": "unknown", "update": { "sessionUpdate": "vendor_progress", "summary": "Halfway" } },
                 { "kind": "text", "text": "lo." }
             ] },
-            { "steps": [
+            { "match": "Hello again?", "steps": [
                 { "kind": "text", "text": "Hel" },
                 { "kind": "act", "id": "acp-call-2", "title": "Look", "status": "completed" },
                 { "kind": "text", "text": "lo." }

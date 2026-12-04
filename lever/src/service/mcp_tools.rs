@@ -1,10 +1,10 @@
 //! MCP tool socket auth/session tokens and project-folder actions
 //! (`list-dirs`, `make-project`, and `mcp-call`).
 
-use super::Service;
 use super::shares::PendingInputOp;
 use super::turns::TurnDispatch;
 use super::wire::{Broadcast, RequestOutcome, default_cwd, error_outcome, store_failed, unix_now};
+use super::{HarnessKey, Service};
 use crate::fulcrum;
 use crate::log::Log;
 use crate::mcp::{self, McpServerSpec};
@@ -12,7 +12,7 @@ use crate::project;
 use crate::store::ThreadMeta;
 use crate::sys;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 pub(super) struct McpTools {
@@ -21,9 +21,9 @@ pub(super) struct McpTools {
     self_exe: PathBuf,
     /// Private Unix socket served to `crowbar-lever mcp-bridge` subprocesses.
     tool_socket: PathBuf,
-    /// Harness-lifetime authentication token given to MCP bridges spawned by
-    /// the current harness process.
-    auth: String,
+    /// Per-harness authentication tokens given to MCP bridges spawned by each
+    /// thread's harness process.
+    harness_auth: BTreeMap<HarnessKey, String>,
     /// Maps each opaque per-session MCP token to its owning Lever thread ID.
     sessions: HashMap<String, String>,
 }
@@ -34,47 +34,48 @@ impl McpTools {
         Self {
             self_exe,
             tool_socket,
-            auth: String::new(),
+            harness_auth: BTreeMap::new(),
             sessions: HashMap::new(),
         }
     }
 
-    pub(super) fn reset_for_harness(&mut self) {
-        self.auth = sys::random_hex(16);
-        self.sessions.clear();
+    /// Registers a per-harness MCP auth token for `key` and returns the
+    /// spawn-time shared MCP server spec (for thread harnesses; `Probe` needs
+    /// no MCP server).
+    pub(super) fn register_harness(&mut self, key: &HarnessKey) -> Option<McpServerSpec> {
+        let HarnessKey::Thread(tid) = key else {
+            return None;
+        };
+        let auth = sys::random_hex(16);
+        self.sessions.retain(|_, owner| owner != tid);
+        self.harness_auth.insert(key.clone(), auth.clone());
+        Some(McpServerSpec::crowbar(
+            self.self_exe.clone(),
+            &self.tool_socket,
+            &auth,
+            "",
+        ))
     }
 
-    pub(super) fn clear(&mut self) {
-        self.auth.clear();
-        self.sessions.clear();
+    pub(super) fn remove_harness(&mut self, key: &HarnessKey) {
+        self.harness_auth.remove(key);
+        if let HarnessKey::Thread(tid) = key {
+            self.forget_thread(tid);
+        }
     }
 
     pub(super) fn forget_thread(&mut self, thread_id: &str) {
         self.sessions.retain(|_, tid| tid != thread_id);
     }
 
-    /// Builds a harness-wide shared MCP server specification (without a single
-    /// thread's session token; the harness supplies per-session identity via
-    /// `_meta`). Used for spawn-time configuration on harnesses such as OpenCode.
-    pub(super) fn shared_server(&self) -> Option<McpServerSpec> {
-        if self.auth.is_empty() {
-            return None;
-        }
-        Some(McpServerSpec::crowbar(
-            self.self_exe.clone(),
-            &self.tool_socket,
-            &self.auth,
-            "",
-        ))
-    }
-
     /// Builds the harness-agnostic MCP server configuration for `thread_id`,
-    /// minting a per-session token bound to `thread_id` while keeping the
-    /// harness-lifetime auth secret in the bridge's environment.
+    /// minting a per-session token bound to `thread_id` while keeping that
+    /// thread's harness-lifetime auth secret in the bridge's environment.
     pub(super) fn servers_for_thread(&mut self, thread_id: &str) -> Vec<McpServerSpec> {
-        if self.auth.is_empty() {
+        let key = HarnessKey::Thread(thread_id.to_string());
+        let Some(auth) = self.harness_auth.get(&key).cloned() else {
             return Vec::new();
-        }
+        };
         let session_token = self
             .sessions
             .iter()
@@ -86,16 +87,22 @@ impl McpTools {
                 tok
             });
         let exe = self.self_exe.clone();
-        vec![McpServerSpec::crowbar(
-            exe,
-            &self.tool_socket,
-            &self.auth,
-            &session_token,
-        )]
+        vec![McpServerSpec::crowbar(exe, &self.tool_socket, &auth, &session_token)]
     }
 
-    pub(super) fn authenticate(&self, auth: &str) -> bool {
-        !self.auth.is_empty() && constant_time_eq(auth.as_bytes(), self.auth.as_bytes())
+    /// Authenticates `auth` in constant time across active harness tokens and
+    /// returns the owning [`HarnessKey`].
+    pub(super) fn authenticate(&self, auth: &str) -> Option<HarnessKey> {
+        if auth.is_empty() {
+            return None;
+        }
+        let mut matched: Option<HarnessKey> = None;
+        for (key, expected) in &self.harness_auth {
+            if !expected.is_empty() && constant_time_eq(auth.as_bytes(), expected.as_bytes()) {
+                matched = Some(key.clone());
+            }
+        }
+        matched
     }
 
     pub(super) fn thread_for_session_token(&self, token: &str) -> Option<&str> {
@@ -257,9 +264,9 @@ impl Service {
             return mcp_error("Invalid MCP tool request.");
         };
         let auth = obj.get("auth").and_then(Value::as_str).unwrap_or("");
-        if !self.mcp.authenticate(auth) {
+        let Some(HarnessKey::Thread(owner_tid)) = self.mcp.authenticate(auth) else {
             return mcp_error("MCP bridge authentication failed.");
-        }
+        };
         let session = obj.get("session").and_then(Value::as_str).unwrap_or("");
         let meta_session = obj
             .get("meta_session")
@@ -271,7 +278,7 @@ impl Service {
         let arguments = obj.get("arguments").unwrap_or(&Value::Null);
 
         let (thread_id, caller_session_id, is_subagent) = if let Some(sid) = meta_session {
-            let Some(harness) = self.harness.as_ref() else {
+            let Some(harness) = self.thread_harness(&owner_tid) else {
                 return mcp_error("No active harness session for this tool call.");
             };
             let is_subagent = harness.is_subagent_session(sid);
@@ -279,10 +286,13 @@ impl Service {
                 self.turns
                     .working_subagents
                     .values()
-                    .find(|s| s.harness_session_id == sid)
+                    .find(|s| s.thread_id == owner_tid && s.harness_session_id == sid)
                     .map(|s| s.thread_id.clone())
             } else {
-                harness.thread_for_session(sid).map(str::to_string)
+                harness
+                    .thread_for_session(sid)
+                    .filter(|&tid| tid == owner_tid)
+                    .map(str::to_string)
             };
             match tid {
                 Some(tid) => (tid, Some(sid.to_string()), is_subagent),
@@ -290,15 +300,14 @@ impl Service {
             }
         } else {
             match self.mcp.thread_for_session_token(session) {
-                Some(tid) => {
+                Some(tid) if tid == owner_tid => {
                     let sid = self
-                        .harness
-                        .as_ref()
+                        .thread_harness(tid)
                         .and_then(|h| h.session_for_thread(tid))
                         .map(str::to_string);
                     (tid.to_string(), sid, false)
                 }
-                None => return mcp_error("Could not identify the calling thread for this tool call."),
+                _ => return mcp_error("Could not identify the calling thread for this tool call."),
             }
         };
 
@@ -587,8 +596,7 @@ impl Service {
 
         let has_prior = meta.latest_turn.is_some();
         let old_session = meta.harness_session_id.clone().filter(|s| !s.is_empty()).or_else(|| {
-            self.harness
-                .as_ref()
+            self.thread_harness(thread_id)
                 .and_then(|h| h.session_for_thread(thread_id))
                 .map(str::to_string)
         });
@@ -619,7 +627,7 @@ impl Service {
                 .insert(thread_id.to_string(), retired_turn);
         } else {
             self.turns.pending_session_resets.remove(thread_id);
-            if let Some(harness) = self.harness.as_mut() {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.detach_session(thread_id, retired_turn);
             }
             self.turns.forget_desktop_context(thread_id);
@@ -648,7 +656,7 @@ impl Service {
             return false;
         }
         let retired_turn = self.turns.pending_session_resets.remove(thread_id).flatten();
-        if let Some(harness) = self.harness.as_mut() {
+        if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.detach_session(thread_id, retired_turn);
         }
         self.turns.forget_desktop_context(thread_id);
