@@ -55,6 +55,9 @@ struct FakeFulcrumState {
     /// stops calling `accept()` while `pause_thread_accept` is set.
     small_thread_backlog: bool,
     pause_thread_accept: bool,
+    /// When true, a thread socket's accept queue is full before Lever is told
+    /// the socket's path, so Lever's first connection to it finds no room.
+    fill_new_thread_queues: bool,
     thread_socket_paths: HashMap<String, PathBuf>,
     stop: bool,
 }
@@ -110,6 +113,7 @@ impl FakeFulcrum {
             stall_thread_handshake: false,
             stalled_handshakes: 0,
             small_thread_backlog: false,
+            fill_new_thread_queues: false,
             pause_thread_accept: false,
             thread_socket_paths: HashMap::new(),
             stop: false,
@@ -206,6 +210,15 @@ impl FakeFulcrum {
 
     fn set_pause_thread_accept(&self, paused: bool) {
         self.state.lock().unwrap().pause_thread_accept = paused;
+    }
+
+    /// Every thread socket made from now on takes no connection: it has a
+    /// backlog of one, nothing accepts on it, and its queue is already full.
+    fn set_new_thread_sockets_take_no_connection(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.small_thread_backlog = true;
+        state.pause_thread_accept = true;
+        state.fill_new_thread_queues = true;
     }
 
     fn thread_socket_path(&self, thread_id: &str) -> PathBuf {
@@ -342,6 +355,8 @@ fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state: Arc<Mutex<
     let mut sent_windows: HashMap<String, FakeWindow> = HashMap::new();
     let mut thread_workers: Vec<JoinHandle<()>> = Vec::new();
     let mut next_sock_num: u64 = 1;
+    // Held open so a thread socket's accept queue stays full.
+    let mut filled_queues: Vec<std::os::fd::OwnedFd> = Vec::new();
 
     while !state.lock().unwrap().stop {
         match conn.fill() {
@@ -427,6 +442,9 @@ fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state: Arc<Mutex<
                                 l.set_nonblocking(true).unwrap();
                                 l
                             };
+                            if state.lock().unwrap().fill_new_thread_queues {
+                                filled_queues.extend(fill_unix_accept_queue(&sock_path));
+                            }
                             state
                                 .lock()
                                 .unwrap()
@@ -1101,6 +1119,30 @@ fn stop_ends_an_in_progress_wait_immediately() {
     fulcrum.wait_thread_watcher_bound(&tid);
     std::thread::sleep(Duration::from_millis(50));
 
+    // While the wait is in progress the thread's record shows it, so the
+    // person can see what the thread waits for before it ends.
+    let waiting = resume(&mut admin, &tid);
+    let waits_in_progress: Vec<Value> = waiting["turns"][0]["acts"]
+        .as_array()
+        .expect("acts array")
+        .iter()
+        .filter(|a| a["kind"] == "wait")
+        .cloned()
+        .collect();
+    assert_eq!(
+        waits_in_progress.len(),
+        1,
+        "a wait in progress must show as one act: {waiting}"
+    );
+    assert_eq!(waits_in_progress[0]["state"], "working", "{waiting}");
+    assert!(
+        waits_in_progress[0]["title"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Waiting for window to open"),
+        "{waiting}"
+    );
+
     let stop_started = Instant::now();
     assert_eq!(
         ask_lever(&mut admin, json!({ "op": "stop", "thread": tid })),
@@ -1118,10 +1160,24 @@ fn stop_ends_an_in_progress_wait_immediately() {
     let rec = resume(&mut peer, &tid);
     assert_eq!(rec["turns"][0]["state"], "stopped");
     let acts = rec["turns"][0]["acts"].as_array().expect("acts array");
+    let waits: Vec<&Value> = acts.iter().filter(|a| a["kind"] == "wait").collect();
+    assert_eq!(
+        waits.len(),
+        1,
+        "the wait's act ends with it, and no second act is made: {acts:?}"
+    );
+    assert_eq!(waits[0]["id"], waits_in_progress[0]["id"], "{acts:?}");
+    assert_eq!(waits[0]["state"], "failed", "{acts:?}");
     assert!(
-        acts.iter()
-            .any(|a| a["state"] == "failed" && a["detail"].as_str().unwrap_or("").contains("stopped")),
+        waits[0]["detail"].as_str().unwrap_or("").contains("stopped"),
         "expected stopped wait act in record, got: {acts:?}"
+    );
+    assert!(
+        waits[0]["title"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Waited for window to open"),
+        "{acts:?}"
     );
 
     lever.kill_and_wait();
@@ -1647,6 +1703,45 @@ fn stop_preempts_draw_wait_while_thread_socket_accept_queue_is_full() {
         stop_started.elapsed() < Duration::from_secs(2),
         "Stop must preempt a draw wait even when the thread socket accept queue is full, took {:?}",
         stop_started.elapsed()
+    );
+
+    lever.kill_and_wait();
+}
+
+#[test]
+fn a_turn_starts_while_the_threads_socket_takes_no_connection() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
+    // Lever connects its context watcher to the thread's socket before it
+    // dispatches the turn. A connection that waited for room in the socket's
+    // accept queue would hold Lever's loop, and every thread with it.
+    fulcrum.set_new_thread_sockets_take_no_connection();
+
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                {
+                    "match": "no-room",
+                    "steps": [{ "kind": "text", "text": "ready" }]
+                }
+            ]
+        }),
+    );
+
+    let mut lever = start_lever_with_fulcrum(&dir.0, &script, Some(&fulcrum.socket));
+    let mut peer = handshake(&lever.person);
+
+    let started = Instant::now();
+    let (tid, turn) = send(&mut peer, None, "no-room");
+    let events = turn_events(&mut peer, &tid, turn);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert_eq!(text_of(&events), "ready");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the turn must not wait on the thread's socket, took {:?}",
+        started.elapsed()
     );
 
     lever.kill_and_wait();

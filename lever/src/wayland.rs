@@ -1080,6 +1080,10 @@ impl FulcrumWaylandManager {
     }
 }
 
+/// How long a context watcher waits before it tries again to connect to a
+/// thread socket whose accept queue is full.
+const CONTEXT_CONNECT_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+
 /// Non-blocking `crowbar_agent_context_v1` watcher connected to one thread's
 /// dedicated Fulcrum Wayland socket. Only receives desktop context events for
 /// windows that Fulcrum makes visible to that thread (never the Agent's
@@ -1097,8 +1101,22 @@ impl ThreadContextWatcher {
     /// `timeout`.
     pub fn connect(socket_path: &Path, timeout: Duration) -> Result<Self, String> {
         let deadline = Instant::now() + timeout;
-        let mut raw = RawWayland::connect(socket_path, deadline)
-            .map_err(|e| format!("Could not connect to thread Wayland socket: {e}"))?;
+        // Lever's loop makes this connection, so it never waits for room in
+        // the socket's accept queue beyond `timeout`: a Fulcrum that takes no
+        // connection would otherwise hold every thread, and Stop with them.
+        let mut raw = loop {
+            match RawWayland::connect_nonblocking(socket_path, deadline) {
+                Ok(raw) => break raw,
+                Err(WireError::Connection(ConnectionError::Io(ref err)))
+                    if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(
+                        CONTEXT_CONNECT_RETRY_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                }
+                Err(e) => return Err(format!("Could not connect to thread Wayland socket: {e}")),
+            }
+        };
         let sync_id = raw.alloc_id();
         raw.send(
             DISPLAY_ID,

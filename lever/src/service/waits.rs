@@ -146,6 +146,11 @@ impl EventMatcher {
         }
     }
 
+    /// The act's title while the wait is in progress.
+    fn act_title_in_progress(&self) -> String {
+        self.act_title().replacen("Waited", "Waiting", 1)
+    }
+
     fn act_title(&self) -> String {
         match self {
             Self::WindowOpened { id, app_id, title } => {
@@ -454,6 +459,9 @@ struct ActiveWait {
     /// Last time Lever scanned the thread's control group / process group for
     /// newly spawned processes (only used for unfiltered `process_exited` waits).
     last_process_scan: Instant,
+    /// The act that shows this wait in the thread's record while it is in
+    /// progress. The same act takes the wait's outcome when it ends.
+    act_call_id: String,
 }
 
 impl ActiveWait {
@@ -1547,6 +1555,8 @@ impl Service {
                     broadcasts,
                 };
             }
+            let (act_call_id, broadcasts) =
+                self.record_wait_in_progress(thread_id, turn, subagent_id.as_deref(), &spec.matcher);
             self.waits.active.push(ActiveWait {
                 peer_id,
                 thread_id: thread_id.to_string(),
@@ -1558,11 +1568,12 @@ impl Service {
                 baseline_incomplete,
                 watched_pids: Vec::new(),
                 last_process_scan: Instant::now(),
+                act_call_id,
             });
             return RequestOutcome {
                 reply: None,
                 subscribe: None,
-                broadcasts: Vec::new(),
+                broadcasts,
             };
         }
 
@@ -1748,6 +1759,8 @@ impl Service {
                 self.waits.follow_processes(thread_id, harness_pid, &pids);
             }
         }
+        let (act_call_id, broadcasts) =
+            self.record_wait_in_progress(thread_id, turn, subagent_id.as_deref(), &spec.matcher);
         self.waits.active.push(ActiveWait {
             peer_id,
             thread_id: thread_id.to_string(),
@@ -1759,11 +1772,12 @@ impl Service {
             baseline_incomplete: false,
             watched_pids,
             last_process_scan: Instant::now(),
+            act_call_id,
         });
         RequestOutcome {
             reply: None,
             subscribe: None,
-            broadcasts: Vec::new(),
+            broadcasts,
         }
     }
 
@@ -2011,14 +2025,7 @@ impl Service {
             };
             if let Some(payload) = matched_payload {
                 let detail = format_event_act_detail(&payload);
-                effects.broadcasts.extend(self.record_wait_act(
-                    &wait.thread_id,
-                    wait.turn,
-                    wait.subagent_id.as_deref(),
-                    &wait.matcher,
-                    true,
-                    &detail,
-                ));
+                effects.broadcasts.extend(self.record_wait_ended(&wait, true, &detail));
                 effects.replies.push(PeerReply {
                     peer_id: wait.peer_id,
                     message: mcp_result_json(true, payload.to_string(), None),
@@ -2026,14 +2033,7 @@ impl Service {
                 });
             } else if wait.matcher.is_window() && !self.waits.thread_watchers.contains_key(&wait.thread_id) {
                 let msg = "Window events are not available right now: Fulcrum closed this thread's context watcher.";
-                effects.broadcasts.extend(self.record_wait_act(
-                    &wait.thread_id,
-                    wait.turn,
-                    wait.subagent_id.as_deref(),
-                    &wait.matcher,
-                    false,
-                    msg,
-                ));
+                effects.broadcasts.extend(self.record_wait_ended(&wait, false, msg));
                 effects.replies.push(PeerReply {
                     peer_id: wait.peer_id,
                     message: mcp_result_json(false, msg.to_string(), None),
@@ -2043,14 +2043,7 @@ impl Service {
                 let waited_ms = wait.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 let payload = format_timeout_json(&wait.matcher, waited_ms, wait.baseline_incomplete);
                 let detail = format_event_act_detail(&payload);
-                effects.broadcasts.extend(self.record_wait_act(
-                    &wait.thread_id,
-                    wait.turn,
-                    wait.subagent_id.as_deref(),
-                    &wait.matcher,
-                    true,
-                    &detail,
-                ));
+                effects.broadcasts.extend(self.record_wait_ended(&wait, true, &detail));
                 effects.replies.push(PeerReply {
                     peer_id: wait.peer_id,
                     message: mcp_result_json(true, payload.to_string(), None),
@@ -2100,14 +2093,7 @@ impl Service {
         let mut kept = Vec::with_capacity(active.len());
         for wait in active {
             if pred(&wait.thread_id, wait.turn, wait.peer_id) {
-                broadcasts.extend(self.record_wait_act(
-                    &wait.thread_id,
-                    wait.turn,
-                    wait.subagent_id.as_deref(),
-                    &wait.matcher,
-                    false,
-                    reason,
-                ));
+                broadcasts.extend(self.record_wait_ended(&wait, false, reason));
                 if reply_to_peer(wait.peer_id) {
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: wait.peer_id,
@@ -2203,6 +2189,7 @@ impl Service {
         effects
     }
 
+    /// Records a wait that ended at once, as one finished act.
     fn record_wait_act(
         &mut self,
         thread_id: &str,
@@ -2212,18 +2199,76 @@ impl Service {
         ok: bool,
         detail: &str,
     ) -> Vec<Broadcast> {
-        let title = matcher.act_title();
         let call_id = format!("wait-{}", sys::random_hex(6));
         let state = if ok { "done" } else { "failed" };
+        self.upsert_wait_act(
+            thread_id,
+            turn,
+            subagent_id,
+            &call_id,
+            &matcher.act_title(),
+            state,
+            Some(detail),
+        )
+    }
+
+    /// Records a wait that Lever has parked as an act that works, so the
+    /// thread's record shows what it waits for until the wait ends
+    /// (ADR 0052). Returns the act's call ID for [`Self::record_wait_ended`].
+    fn record_wait_in_progress(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<&str>,
+        matcher: &EventMatcher,
+    ) -> (String, Vec<Broadcast>) {
+        let call_id = format!("wait-{}", sys::random_hex(6));
+        let broadcasts = self.upsert_wait_act(
+            thread_id,
+            turn,
+            subagent_id,
+            &call_id,
+            &matcher.act_title_in_progress(),
+            "working",
+            None,
+        );
+        (call_id, broadcasts)
+    }
+
+    /// Ends the act [`Self::record_wait_in_progress`] made for `wait`.
+    fn record_wait_ended(&mut self, wait: &ActiveWait, ok: bool, detail: &str) -> Vec<Broadcast> {
+        let state = if ok { "done" } else { "failed" };
+        self.upsert_wait_act(
+            &wait.thread_id,
+            wait.turn,
+            wait.subagent_id.as_deref(),
+            &wait.act_call_id,
+            &wait.matcher.act_title(),
+            state,
+            Some(detail),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upsert_wait_act(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<&str>,
+        call_id: &str,
+        title: &str,
+        state: &str,
+        detail: Option<&str>,
+    ) -> Vec<Broadcast> {
         if let Some(sub_id) = subagent_id {
             let patch = SubagentActPatch {
                 subagent_id: sub_id,
                 thread_id,
-                harness_call_id: &call_id,
+                harness_call_id: call_id,
                 kind: Some("wait"),
-                title: Some(&title),
+                title: Some(title),
                 state: Some(state),
-                detail: Some(detail),
+                detail,
                 replace_detail: true,
             };
             return match self.store.upsert_subagent_act(&patch, unix_now()) {
@@ -2237,12 +2282,12 @@ impl Service {
         let patch = ActPatch {
             thread_id,
             turn_number: turn,
-            harness_call_id: &call_id,
+            harness_call_id: call_id,
             is_new: true,
             kind: Some("wait"),
-            title: Some(&title),
+            title: Some(title),
             state: Some(state),
-            detail: Some(detail),
+            detail,
             replace_detail: true,
         };
         match self.store.upsert_act(&patch, unix_now()) {

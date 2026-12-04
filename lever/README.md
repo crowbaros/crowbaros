@@ -458,7 +458,10 @@ ACP today:
   and 8 active waits per thread), return `{ "matched": false, "timed_out": true, ... }`
   when the time runs out, end immediately with an error when Stop (`stop` or
   `stop-all`) or turn completion ends the turn, and remain allowed by default
-  in Ask first (`crowbar_wait`) because waiting changes nothing. Captures and input tools continue
+  in Ask first (`crowbar_wait`) because waiting changes nothing. A wait for a
+  window to open or close, or for a process to end, is an act of its turn that
+  shows as `working` while the wait is in progress and takes the wait's outcome
+  when it ends, so the person sees what the thread waits for. Captures and input tools continue
   working on a shared window after the person switches to another workspace
   (Fulcrum progresses the hidden window off screen at full speed while still
   refusing while locked). Every input tool requires a
