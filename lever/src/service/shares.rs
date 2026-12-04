@@ -716,16 +716,19 @@ impl Service {
     }
 
     /// Confirms the desktop did not lock while clipboard or selection bytes
-    /// were streaming over pipe descriptors, discarding any drained bytes if
-    /// it locked mid-read.
+    /// were streaming over pipe descriptors, failing closed and discarding any
+    /// drained bytes if the desktop locked or lock state cannot be verified.
     fn ensure_unlocked_after_read(&mut self) -> Result<(), FulcrumError> {
-        let Some(mgr) = self.fulcrum_wayland.as_mut() else {
-            return Ok(());
-        };
-        if mgr.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT).is_some_and(|s| s.locked) {
-            return Err(FulcrumError::Locked);
+        if self.fulcrum_wayland.is_none() {
+            return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         }
-        Ok(())
+        match self.fetch_fulcrum_snapshot() {
+            Some(snap) if snap.locked => Err(FulcrumError::Locked),
+            Some(_) => Ok(()),
+            None => Err(FulcrumError::Unavailable(
+                "Could not verify desktop lock state with Fulcrum.".to_string(),
+            )),
+        }
     }
 
     fn read_share_from_fulcrum(

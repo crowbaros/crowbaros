@@ -3224,6 +3224,8 @@ struct ShareFulcrumState {
     agent_clipboard_thread: Option<String>,
     /// When true, transitions `locked` to true right after sending clipboard pipe fds.
     lock_on_clipboard_read: bool,
+    /// When true, drops the manager connection on the next `crowbar_agent_context_v1.refresh`.
+    drop_on_next_refresh: bool,
 }
 
 struct FakeShareFulcrum {
@@ -4103,10 +4105,12 @@ impl FakeShareFulcrum {
             input_requests: Vec::new(),
             agent_clipboard_thread: None,
             lock_on_clipboard_read: false,
+            drop_on_next_refresh: false,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let st_wl = Arc::clone(&state);
         let stop_wl = Arc::clone(&stop);
+        let wl_sock_path = wl_sock.clone();
         let wl_thread = std::thread::spawn(move || {
             let mut next_sock = 0u32;
             let mut active_listeners: std::collections::HashMap<
@@ -4246,6 +4250,16 @@ impl FakeShareFulcrum {
                                 if let Ok(crowbar_agent_context_v1::Request::Refresh) =
                                     crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut reader)
                                 {
+                                    let should_drop = {
+                                        let mut g = st_wl.lock().unwrap();
+                                        let drop = g.drop_on_next_refresh;
+                                        g.drop_on_next_refresh = false;
+                                        drop
+                                    };
+                                    if should_drop {
+                                        let _ = std::fs::remove_file(&wl_sock_path);
+                                        break;
+                                    }
                                     let snap = st_wl.lock().unwrap().snapshot.clone();
                                     emit_fake_context_snapshot(
                                         &mut conn,
@@ -10428,6 +10442,36 @@ fn clipboard_read_discards_bytes_if_desktop_locks_mid_read_and_wait_defaults_to_
     assert!(
         !text.contains("hello from clipboard"),
         "drained clipboard bytes must be discarded on mid-read lock: {text}"
+    );
+
+    // 3. If the post-read lock check itself fails (e.g. Fulcrum disconnects or
+    //    times out mid-read), Lever must fail closed and discard drained bytes.
+    {
+        let mut g = fulcrum.state.lock().unwrap();
+        g.locked = false;
+        g.snapshot["locked"] = json!(false);
+        g.lock_on_clipboard_read = false;
+        g.drop_on_next_refresh = true;
+    }
+    let fail_closed = svc.handle_request(
+        903,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    let fc_reply = fail_closed.reply.unwrap();
+    assert_eq!(fc_reply["ok"], false, "{fc_reply:?}");
+    let fc_text = fc_reply["text"].as_str().unwrap();
+    assert!(
+        !fc_text.contains("hello from clipboard"),
+        "drained clipboard bytes must be discarded when lock-state verification fails: {fc_text}"
     );
 
     svc.shutdown(&mut log).unwrap();

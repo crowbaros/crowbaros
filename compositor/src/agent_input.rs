@@ -116,6 +116,11 @@ pub(crate) struct AgentThread {
     pub(crate) pointer_window: Option<SurfaceId>,
     pub(crate) pointer_pos: Option<(i32, i32)>,
     pub(crate) drag_press: Option<(SurfaceId, u32)>,
+    /// Pointer buttons currently pressed by `pointer_button(pressed)` on a
+    /// window (`(toplevel_window, evdev_button)`), so cancellation paths
+    /// (`stop_all_agent_input`, `end_turn`, revocation, lock, step-in) always
+    /// synthesize the matching `wl_pointer.button(RELEASED)`.
+    pub(crate) held_buttons: Vec<(SurfaceId, u32)>,
     pub(crate) active_drag: Option<crate::drag::AgentDrag>,
     pub(crate) keyboard: Option<Keyboard>,
     pub(crate) clipboard: Option<SourceId>,
@@ -969,11 +974,16 @@ impl State {
     }
 
     /// Forgets which processes the person's held buttons went to, when a move
-    /// or resize takes them over.
+    /// or resize takes them over, and reschedules the hold expiry timer so
+    /// `hold(window, 0)` still fires promptly on an idle desktop.
     pub(crate) fn forget_human_button_presses(&mut self) {
+        let before = self.agent_input.human_presses.len();
         self.agent_input
             .human_presses
             .retain(|input, _| !matches!(input, HumanInput::Button(_)));
+        if self.agent_input.human_presses.len() < before {
+            self.schedule_human_hold_timer();
+        }
     }
 
     /// Holds all Agent input across every thread and window immediately while
@@ -991,6 +1001,16 @@ impl State {
             .collect();
         for thread in drag_threads {
             self.cancel_agent_drag(&thread);
+        }
+        let button_threads: Vec<String> = self
+            .agent_input
+            .threads
+            .iter()
+            .filter(|(_, st)| !st.held_buttons.is_empty())
+            .map(|(t, _)| t.clone())
+            .collect();
+        for thread in button_threads {
+            self.release_held_agent_buttons(&thread, None);
         }
         for st in self.agent_input.threads.values_mut() {
             st.drag_press = None;
@@ -1070,6 +1090,7 @@ impl State {
             if st.drag_press.is_some_and(|(orig, _)| orig == surface) {
                 st.drag_press = None;
             }
+            st.held_buttons.retain(|(win, _)| *win != surface);
         }
         if changed && was_shown {
             self.queue_redraw_all();
@@ -1242,6 +1263,7 @@ impl State {
         for surface in owned {
             self.release_window_ownership(surface);
         }
+        self.release_held_agent_buttons(thread, None);
         let kb_clients: Vec<ClientId> = self
             .agent_input
             .client_keyboard_focus
@@ -1365,6 +1387,16 @@ impl State {
             .collect();
         for thread in drag_threads {
             self.cancel_agent_drag(&thread);
+        }
+        let button_threads: Vec<String> = self
+            .agent_input
+            .threads
+            .iter()
+            .filter(|(_, st)| !st.held_buttons.is_empty())
+            .map(|(t, _)| t.clone())
+            .collect();
+        for thread in button_threads {
+            self.release_held_agent_buttons(&thread, None);
         }
         for st in self.agent_input.threads.values_mut() {
             st.drag_press = None;
@@ -1514,6 +1546,32 @@ impl State {
         }
     }
 
+    /// Releases any pointer buttons currently held down by `thread` (from
+    /// `pointer_button(pressed)`), optionally filtered to a single window, so
+    /// cancellation paths never leave a target app with a stuck button.
+    fn release_held_agent_buttons(&mut self, thread: &str, window_filter: Option<SurfaceId>) {
+        let buttons: Vec<(SurfaceId, u32)> = {
+            let Some(st) = self.agent_input.threads.get_mut(thread) else {
+                return;
+            };
+            let mut released = Vec::new();
+            st.held_buttons.retain(|&(win, btn)| {
+                if window_filter.is_none_or(|target| target == win) {
+                    released.push((win, btn));
+                    false
+                } else {
+                    true
+                }
+            });
+            released
+        };
+        for (win, button) in buttons {
+            if let Some(client_id) = self.surfaces.get(&win).map(|s| s.client) {
+                self.send_agent_pointer_button(thread, client_id, button, false);
+            }
+        }
+    }
+
     fn release_window_ownership(&mut self, surface: SurfaceId) {
         let Some(thread) = self.agent_input.window_owner.remove(&surface) else {
             return;
@@ -1526,6 +1584,7 @@ impl State {
         {
             self.cancel_agent_drag(&thread);
         }
+        self.release_held_agent_buttons(&thread, Some(surface));
         let clear_press = self
             .agent_input
             .threads
@@ -2853,10 +2912,15 @@ impl State {
             let serial = self.send_agent_pointer_button(thread, target.client_id, button, true);
             if let Some(st) = self.agent_input.threads.get_mut(thread) {
                 st.drag_press = Some((hit_surface, serial));
+                if !st.held_buttons.contains(&(target.surface, button)) {
+                    st.held_buttons.push((target.surface, button));
+                }
             }
         } else {
             if let Some(st) = self.agent_input.threads.get_mut(thread) {
                 st.drag_press = None;
+                st.held_buttons
+                    .retain(|&(win, btn)| !(win == target.surface && btn == button));
             }
             let had_dnd = self
                 .agent_input

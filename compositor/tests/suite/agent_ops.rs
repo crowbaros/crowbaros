@@ -999,3 +999,124 @@ fn human_hold_past_quiet_period_does_not_busy_spin_and_mid_hold_bind_clears_on_e
         late_client.events
     );
 }
+
+/// A pointer button pressed by `crowbar_agent_ops_v1.pointer_button(pressed)`
+/// without an app-level DnD must receive a synthesized `wl_pointer.button(released)`
+/// on `stop_agent`, `end_turn`, `lock`, and `revoke_share` so target apps never
+/// stay stuck holding an Agent-originated button.
+#[test]
+fn held_pointer_button_is_released_on_stop_end_turn_revoke_and_lock() {
+    use crowbar_agent_ops_v1::button;
+    use fulcrum_wire::protocol::wayland::wl_pointer;
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let _win = app
+        .open_toplevel("BtnReleaseWin", "foot", (300, 200), 0xff22_4466)
+        .unwrap();
+
+    let thread_sock = harness.lever.create_thread_socket("t-btn").unwrap();
+    let mut client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
+    let win_id = client.context.window_by_title("BtnReleaseWin").unwrap().id.clone();
+
+    let _drawer = setup_drawer(&compositor, &mut shell_control);
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-btn","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    drop(_drawer);
+
+    let take_button_events = |app: &mut crowbar_probe::Client| -> Vec<(u32, u32)> {
+        app.roundtrip().unwrap();
+        app.take_pointer_events()
+            .unwrap()
+            .into_iter()
+            .filter_map(|ev| match (ev.name, ev.args.as_slice()) {
+                ("button", [_, _, Arg::Uint(btn), Arg::Uint(state)]) => Some((*btn, *state)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // 1. Global stop releases held LEFT button (272).
+    assert!(client.pointer_button(&win_id, button::LEFT, true, 0).unwrap().is_done());
+    assert_eq!(
+        take_button_events(&mut app),
+        vec![(272, wl_pointer::button_state::PRESSED)]
+    );
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"stop_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        take_button_events(&mut app),
+        vec![(272, wl_pointer::button_state::RELEASED)]
+    );
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+
+    // 2. `end_turn` releases held RIGHT button (273).
+    assert!(
+        client
+            .pointer_button(&win_id, button::RIGHT, true, 0)
+            .unwrap()
+            .is_done()
+    );
+    assert_eq!(
+        take_button_events(&mut app),
+        vec![(273, wl_pointer::button_state::PRESSED)]
+    );
+    harness.lever.end_turn("t-btn").unwrap();
+    assert_eq!(
+        take_button_events(&mut app),
+        vec![(273, wl_pointer::button_state::RELEASED)]
+    );
+
+    // 3. Desktop lock releases held LEFT button (272).
+    assert!(client.pointer_button(&win_id, button::LEFT, true, 0).unwrap().is_done());
+    assert_eq!(
+        take_button_events(&mut app),
+        vec![(272, wl_pointer::button_state::PRESSED)]
+    );
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        take_button_events(&mut app),
+        vec![(272, wl_pointer::button_state::RELEASED)]
+    );
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+
+    // 4. Share revocation releases held MIDDLE button (274).
+    assert!(
+        client
+            .pointer_button(&win_id, button::MIDDLE, true, 0)
+            .unwrap()
+            .is_done()
+    );
+    assert_eq!(
+        take_button_events(&mut app),
+        vec![(274, wl_pointer::button_state::PRESSED)]
+    );
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"revoke_share","thread":"t-btn","kind":"use_window"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        take_button_events(&mut app),
+        vec![(274, wl_pointer::button_state::RELEASED)]
+    );
+}
