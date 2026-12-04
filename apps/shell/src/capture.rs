@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+//! Select pixels from the same frozen output the screenshot overlay shows.
+
+use image::{ExtendedColorType, GenericImageView, ImageEncoder, ImageResult, RgbaImage, codecs::png::PngEncoder};
+
+/// Positions are in logical pixels relative to this output's top-left corner.
+#[derive(Clone, Copy, Debug)]
+pub enum Selection {
+    Region {
+        start: (f64, f64),
+        end: (f64, f64),
+    },
+    Window {
+        top_left: (f64, f64),
+        bottom_right: (f64, f64),
+    },
+    Display,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A single capture in display orientation, taken before opening the overlay.
+pub struct FrozenOutput {
+    frame: RgbaImage,
+    logical_size: (f64, f64),
+}
+
+impl FrozenOutput {
+    pub fn new(frame: RgbaImage, logical_size: (f64, f64)) -> Option<Self> {
+        let (w, h) = logical_size;
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && frame.width() > 0 && frame.height() > 0)
+            .then_some(Self { frame, logical_size })
+    }
+
+    /// Shared by the live dimension label and final crop. Include partially
+    /// selected edge pixels, but a click alone selects no region.
+    pub fn pixel_rect(&self, selection: Selection) -> Option<PixelRect> {
+        let (w, h) = self.frame.dimensions();
+        let (start, end) = match selection {
+            Selection::Region { start, end } => (start, end),
+            Selection::Window { top_left, bottom_right } => (top_left, bottom_right),
+            Selection::Display => {
+                return Some(PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                });
+            }
+        };
+        let (x, width) = pixel_span(start.0, end.0, self.logical_size.0, w)?;
+        let (y, height) = pixel_span(start.1, end.1, self.logical_size.1, h)?;
+        Some(PixelRect { x, y, width, height })
+    }
+
+    /// Encode once so the clipboard and saved file can use identical bytes.
+    pub fn png(&self, selection: Selection) -> ImageResult<Option<Vec<u8>>> {
+        let Some(rect) = self.pixel_rect(selection) else {
+            return Ok(None);
+        };
+        let mut png = Vec::new();
+        let encoder = PngEncoder::new(&mut png);
+        if (rect.width, rect.height) == self.frame.dimensions() {
+            encoder.write_image(self.frame.as_raw(), rect.width, rect.height, ExtendedColorType::Rgba8)?;
+        } else {
+            let crop = self.frame.view(rect.x, rect.y, rect.width, rect.height).to_image();
+            encoder.write_image(crop.as_raw(), rect.width, rect.height, ExtendedColorType::Rgba8)?;
+        }
+        Ok(Some(png))
+    }
+}
+
+fn pixel_span(a: f64, b: f64, logical_extent: f64, pixels: u32) -> Option<(u32, u32)> {
+    if !a.is_finite() || !b.is_finite() {
+        return None;
+    }
+    let lo = a.min(b).clamp(0.0, logical_extent);
+    let hi = a.max(b).clamp(0.0, logical_extent);
+    if lo == hi {
+        return None;
+    }
+    let scale = f64::from(pixels) / logical_extent;
+    let start = (lo * scale).floor() as u32;
+    let end = ((hi * scale).ceil() as u32).min(pixels);
+    (start < end).then(|| (start, end - start))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageFormat, Rgba};
+
+    fn output() -> FrozenOutput {
+        let frame = RgbaImage::from_fn(12, 8, |x, y| Rgba([x as u8, y as u8, 42, 255]));
+        FrozenOutput::new(frame, (8.0, 4.0)).unwrap()
+    }
+
+    fn decoded(selection: Selection) -> RgbaImage {
+        let png = output().png(selection).unwrap().unwrap();
+        image::load_from_memory_with_format(&png, ImageFormat::Png)
+            .unwrap()
+            .into_rgba8()
+    }
+
+    #[test]
+    fn reversed_region_is_clipped_and_rounded_outward_at_fractional_scale() {
+        let selection = Selection::Region {
+            start: (4.25, 3.1),
+            end: (-2.0, 1.25),
+        };
+        assert_eq!(
+            output().pixel_rect(selection),
+            Some(PixelRect {
+                x: 0,
+                y: 2,
+                width: 7,
+                height: 5
+            })
+        );
+        let crop = decoded(selection);
+        assert_eq!(crop.dimensions(), (7, 5));
+        assert_eq!(crop.get_pixel(6, 4).0, [6, 6, 42, 255]);
+    }
+
+    #[test]
+    fn window_at_display_edge_only_includes_visible_pixels() {
+        let crop = decoded(Selection::Window {
+            top_left: (6.0, -1.0),
+            bottom_right: (12.0, 2.0),
+        });
+        assert_eq!(crop.dimensions(), (3, 4));
+        assert_eq!(crop.get_pixel(0, 0).0, [9, 0, 42, 255]);
+        assert_eq!(crop.get_pixel(2, 3).0, [11, 3, 42, 255]);
+    }
+
+    #[test]
+    fn display_preserves_every_pixel() {
+        assert_eq!(decoded(Selection::Display), output().frame);
+    }
+
+    #[test]
+    fn empty_offscreen_and_invalid_regions_produce_no_png() {
+        for (start, end) in [
+            ((1.1, 1.0), (1.1, 2.0)),
+            ((9.0, 4.0), (12.0, 5.0)),
+            ((f64::NAN, 0.0), (1.0, 1.0)),
+        ] {
+            assert!(output().png(Selection::Region { start, end }).unwrap().is_none());
+        }
+    }
+}
