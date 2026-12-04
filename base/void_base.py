@@ -6,9 +6,9 @@ namespaces. Downloads are shared with the earlier lab in ~/.cache/crowbaros/void
 the roots, the build, the disk, VM runtime files, and boot logs live in
 <repo>/.lab/base.
 
-The desktop (Fulcrum, the shell, Files, and Studio Settings) is built and
-tested in a Void build root of its own, so it links Void's own libraries, and
-goes into the image with its runit services from desktop/.
+The desktop (Fulcrum, the shell, Files, and Studio Settings) is built in a
+Void build root of its own, so it links Void's own libraries, and goes into
+the image with its runit services from desktop/.
 
     void_base.py build [--force] [--lab-account]
                                    install the Void roots, build the desktop, and write the boot disk

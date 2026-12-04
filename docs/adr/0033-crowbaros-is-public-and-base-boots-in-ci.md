@@ -1,6 +1,6 @@
 # CrowbarOS is public, and Base boots in CI on every pull request and on main
 
-**Status:** accepted on November 19, 2026, by Jim Martin and Jason Alexander. Proposed on November 19 by Jim Martin.
+**Status:** accepted on November 19, 2026, by Jim Martin and Jason Alexander. Proposed on November 19 by Jim Martin. [ADR 0055](0055-base-boots-in-ci-on-main-alone.md), accepted on December 4, 2026, amends it: Base boots on `main` alone, not on pull requests.
 
 Two of us merge to `main` many times a day, and our pull requests keep running into each other. The checks that take longest boot a VM, and [AGENTS.md](../../AGENTS.md) has us run them on our own machines. By the time a run finishes, the other person has often merged to `main`, and the one who ran it starts over. On November 19, Jason merged #243 and #244 while #245 was in its checks, and #244 changed `base/`'s package list.
 

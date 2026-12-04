@@ -115,7 +115,7 @@ def binaries():
 
 
 def compile_desktop(force):
-    """Build and test the desktop in the Void build root, against Void's libraries.
+    """Build the desktop in the Void build root, against Void's libraries.
 
     The host's Cargo registry and git checkouts are bound in, so the build runs
     offline from the crates the lockfiles name. The build root and the target

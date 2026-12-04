@@ -155,8 +155,8 @@ it. The whole reply is at most 4 MiB. What does not fit is left out, and
 
 ## Build and test
 
-Base's build builds and tests it in its Void build root with the compositor
-and the apps. On a host with Rust and libxcrypt:
+Base's build builds it in its Void build root with the compositor and the
+apps, and CI runs its tests. On a host with Rust and libxcrypt:
 
 ```sh
 cargo test --locked

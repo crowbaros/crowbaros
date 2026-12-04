@@ -56,25 +56,23 @@ sides hold.
   a change needs, and `CI passed` passes when they all do. `CI passed` is the
   one check `main`'s ruleset requires. A change to docs alone runs only those
   two. Run the jobs' commands before you push code.
-- CI runs a `Lever` job for any change to `lever/`, `libs/crowbar-ipc/`, or
-  `compositor/wire/`: `cargo fmt --check`,
-  `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked`
-  in `lever/`. `CI passed` needs it.
-- CI runs a `crowbar-install` job for any change to `crowbar-install/`: the
-  same three commands in `crowbar-install/`. `CI passed` needs it.
-- CI runs an `Actions library (libs/crowbar-actions)` job on every code change:
-  `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and
-  `cargo test --locked` in `libs/crowbar-actions/`. `CI passed` needs it.
-- CI's `Interface` job runs `cargo fmt --check` and
-  `cargo clippy --locked --all-targets -- -D warnings` before the tests for
-  every project in its matrix. A project added there must pass both.
-- CI boots Base. Its `Base boots` job runs `base/void_base.py check` on
-  GitHub's runner, with KVM, for any change to `base/`, `compositor/`,
-  `lever/`, `crowbar-install/`, `libs/`, `apps/shell/`, `apps/files/`, `apps/editor/`, `apps/monitor/`, `apps/viewer/`, `apps/calc/`, `apps/software/`, `apps/theme-studio/`, or `apps/studio-settings/`. Its logs are the run's
-  `base-boot-logs` artifact. Run the check yourself when you want to see a boot
-  before you push; you need not report it. GitHub does not support a VM inside
-  its runners, so if the job stops working, run the check yourself, show its
-  `.lab/base/boot-<time>.log`, and open an issue.
+- On every code change, CI runs `cargo fmt --check`,
+  `cargo clippy --locked --all-targets --all-features -- -D warnings`, and
+  `cargo test --locked --all-features` for each Rust project: the `Rust`
+  matrix for Lever, crowbar-install, Base's services, and the libraries
+  without GPUI, and the `Interface` matrix for the GPUI apps and their
+  libraries. A project added to either must pass all three. The compositor
+  has its own `Compositor` job.
+- CI boots Base on `main` alone, never on a pull request
+  ([ADR 0055](docs/adr/0055-base-boots-in-ci-on-main-alone.md)). Its
+  `Base boots` job runs `base/void_base.py check` on GitHub's runner, with
+  KVM, after a merge that changes `base/`, `compositor/`, `lever/`,
+  `crowbar-install/`, `libs/`, or an app Base ships, and as each week starts.
+  Its logs are the run's `base-boot-logs` artifact. A boot that fails on
+  `main` is fixed first, as above. Run the check yourself when you want to see
+  a boot before you push; you need not report it. GitHub does not support a VM
+  inside its runners, so if the job stops working, run the check yourself,
+  show its `.lab/base/boot-<time>.log`, and open an issue.
 - A bug fix comes with a test that fails without the fix.
 - CI cannot draw a window or run the graphical guest, so these checks are
   yours to run and report in the pull request:

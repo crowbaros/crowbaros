@@ -63,7 +63,7 @@ lab/void/compositor_check.py
 ```
 
 `compositor_check.py` builds Base's image with `base/void_base.py build
---lab-account` (which builds and tests Fulcrum from `compositor/`,
+--lab-account` (which builds Fulcrum from `compositor/`,
 [ADR 0031](../../docs/adr/0031-the-compositor-is-built-in-this-repository-again.md),
 in Base's Void build root), boots a copy under UEFI, stops Base's boot-time
 desktop services, and starts Fulcrum directly on virtual terminal 2 with
