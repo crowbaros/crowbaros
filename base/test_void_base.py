@@ -898,6 +898,8 @@ class RootHelperChecks(unittest.TestCase):
         result = subprocess.run(['sh', '-n', str(run_script)], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = run_script.read_text()
+        self.assertIn('umask 077', text)
+        self.assertIn('chmod 0600 /var/log/crowbar-root-helper.log', text)
         self.assertIn('/usr/local/bin/crowbar-root-helper', text)
         self.assertIn(boot_checks.ROOT_HELPER_SOCKET, text)
         self.assertIn(boot_checks.LEVER_CGROUP, text)

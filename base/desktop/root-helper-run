@@ -1,5 +1,8 @@
 #!/bin/sh
 set -eu
+umask 077
+touch /var/log/crowbar-root-helper.log
+chmod 0600 /var/log/crowbar-root-helper.log
 exec >>/var/log/crowbar-root-helper.log 2>&1
 PERSON_UID=1003
 PERSON_GID=$(getent passwd "$PERSON_UID" | cut -d: -f4)

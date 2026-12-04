@@ -47,18 +47,42 @@ pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
     peer_cred(socket).map(|cred| cred.uid)
 }
 
-/// Linux `SO_PEERPIDFD` socket option (added in Linux 6.5, generic socket.h value 77).
-#[cfg(target_os = "linux")]
-const SO_PEERPIDFD: libc::c_int = 77;
+/// Linux `SO_PEERPIDFD` socket option (added in Linux 6.5, `asm-generic/socket.h` value 77).
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86",
+        target_arch = "arm"
+    )
+))]
+const SO_PEERPIDFD: Option<libc::c_int> = Some(77);
+
+#[cfg(all(
+    target_os = "linux",
+    not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86",
+        target_arch = "arm"
+    ))
+))]
+const SO_PEERPIDFD: Option<libc::c_int> = None;
 
 /// Opens a pidfd referring to the peer connected to a Unix domain socket
 /// (`SO_PEERPIDFD`, Linux 6.5+).
 ///
-/// Returns `Ok(None)` on kernels that do not support `SO_PEERPIDFD`
-/// (`ENOPROTOOPT` / `EOPNOTSUPP`), allowing callers to fall back to `SO_PEERCRED`
-/// PID lookup.
+/// Returns `Ok(None)` on kernels or architectures where `SO_PEERPIDFD` is not
+/// available (`ENOPROTOOPT` / `EOPNOTSUPP`), allowing callers to fall back to
+/// `SO_PEERCRED` PID lookup.
 #[cfg(target_os = "linux")]
 pub fn peer_pidfd(socket: &impl AsRawFd) -> io::Result<Option<OwnedFd>> {
+    let Some(optname) = SO_PEERPIDFD else {
+        return Ok(None);
+    };
     let mut raw_fd: libc::c_int = -1;
     let mut len = size_of::<libc::c_int>() as libc::socklen_t;
     // SAFETY: `raw_fd` and `len` describe a valid writable `c_int` buffer for
@@ -67,7 +91,7 @@ pub fn peer_pidfd(socket: &impl AsRawFd) -> io::Result<Option<OwnedFd>> {
         libc::getsockopt(
             socket.as_raw_fd(),
             libc::SOL_SOCKET,
-            SO_PEERPIDFD,
+            optname,
             (&raw mut raw_fd).cast(),
             &mut len,
         )
@@ -79,10 +103,10 @@ pub fn peer_pidfd(socket: &impl AsRawFd) -> io::Result<Option<OwnedFd>> {
         }
         return Err(err);
     }
-    if raw_fd < 0 {
+    if len as usize != size_of::<libc::c_int>() || raw_fd < 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "SO_PEERPIDFD returned a negative file descriptor",
+            "SO_PEERPIDFD returned an invalid file descriptor",
         ));
     }
     // SAFETY: `raw_fd` was freshly created by `SO_PEERPIDFD` and belongs to us.

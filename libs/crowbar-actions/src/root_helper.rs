@@ -40,10 +40,17 @@ fn map_error_code(code: RootErrorCode) -> ErrorKind {
 }
 
 fn map_frame_error(err: FrameError, stage: &str) -> ActionError {
+    let pre_handshake = matches!(stage, "connect" | "handshake");
     match err {
-        FrameError::Closed => ActionError::permission_denied(format!(
-            "The root helper refused or closed the connection during {stage}."
-        )),
+        FrameError::Closed => {
+            if pre_handshake {
+                ActionError::permission_denied(format!(
+                    "The root helper refused or closed the connection during {stage}."
+                ))
+            } else {
+                ActionError::unavailable(format!("The root helper disconnected during {stage}."))
+            }
+        }
         FrameError::TimedOut => {
             ActionError::unavailable(format!("Timed out waiting for the root helper during {stage}."))
         }
@@ -61,9 +68,15 @@ fn map_frame_error(err: FrameError, stage: &str) -> ActionError {
             io::ErrorKind::PermissionDenied => {
                 ActionError::permission_denied(format!("Permission denied connecting to the root helper: {e}"))
             }
-            io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => ActionError::permission_denied(format!(
-                "The root helper refused or closed the connection during {stage}."
-            )),
+            io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => {
+                if pre_handshake {
+                    ActionError::permission_denied(format!(
+                        "The root helper refused or closed the connection during {stage}."
+                    ))
+                } else {
+                    ActionError::unavailable(format!("The root helper disconnected during {stage}: {e}"))
+                }
+            }
             _ => ActionError::io(format!("Root helper I/O error during {stage}: {e}")),
         },
     }

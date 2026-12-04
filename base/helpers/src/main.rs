@@ -1,6 +1,6 @@
-//! Base's desktop helpers, one binary for the unlock helper, snapshots, the
-//! launcher, the shell's connection to the compositor, and Ctrl+Alt+Del. See
-//! README.md.
+//! Base's desktop helpers, one binary for the unlock helper, the root helper,
+//! snapshots, the launcher, the shell's connection to the compositor, and
+//! Ctrl+Alt+Del. See README.md.
 //!
 //! `unsafe` code lives in `sys` and in `crypt`, libcrypt's binding, alone.
 #![deny(unsafe_code)]

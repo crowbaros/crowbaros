@@ -47,9 +47,16 @@ fn inventory() -> Result<Inventory, String> {
 
 fn inventory_with(list: impl FnOnce() -> Result<Inventory, crowbar_actions::ActionError>) -> Result<Inventory, String> {
     list().map_err(|err| match err.kind {
-        crowbar_actions::ErrorKind::Unavailable => "Snapshot inventory is unavailable.".into(),
+        crowbar_actions::ErrorKind::Conflict => {
+            "Another snapshot operation is in progress. Refresh to try again.".into()
+        }
         crowbar_actions::ErrorKind::CorruptState => "Base returned an unreadable snapshot inventory.".into(),
-        _ => "Base could not verify the snapshot store and permanent home. Refresh to try again.".into(),
+        crowbar_actions::ErrorKind::PermissionDenied => "Snapshot inventory access was refused.".into(),
+        crowbar_actions::ErrorKind::Unavailable if err.message.contains("permanent home") => {
+            "Base could not verify the snapshot store and permanent home. Refresh to try again.".into()
+        }
+        crowbar_actions::ErrorKind::Unavailable => "Snapshot inventory is unavailable.".into(),
+        _ => "Could not read the snapshot inventory. Refresh to try again.".into(),
     })
 }
 
@@ -240,13 +247,23 @@ mod tests {
             "Snapshot inventory is unavailable."
         );
         assert_eq!(
+            inventory_with(|| Err(crowbar_actions::ActionError::unavailable(
+                "Cannot verify the permanent home and the empty system mountpoint"
+            )))
+            .unwrap_err(),
+            "Base could not verify the snapshot store and permanent home. Refresh to try again."
+        );
+        assert_eq!(
             inventory_with(|| Err(crowbar_actions::ActionError::corrupt_state("bad json"))).unwrap_err(),
             "Base returned an unreadable snapshot inventory."
         );
-        assert!(
-            inventory_with(|| Err(crowbar_actions::ActionError::conflict("busy")))
-                .unwrap_err()
-                .contains("verify the snapshot store")
+        assert_eq!(
+            inventory_with(|| Err(crowbar_actions::ActionError::conflict("busy"))).unwrap_err(),
+            "Another snapshot operation is in progress. Refresh to try again."
+        );
+        assert_eq!(
+            inventory_with(|| Err(crowbar_actions::ActionError::permission_denied("refused"))).unwrap_err(),
+            "Snapshot inventory access was refused."
         );
     }
 }

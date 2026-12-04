@@ -146,6 +146,24 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::PermissionDenied);
         server.join().unwrap();
 
+        // Helper closes AFTER completing handshake (e.g. crash/restart) -> Unavailable, not PermissionDenied.
+        let sock = TempSocket::new("drop-after-handshake");
+        let listener = UnixListener::bind(&sock.0).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+            let _ = framed.read_frame_bytes_before(deadline).unwrap();
+            framed
+                .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+                .unwrap();
+            let _: RootRequest = framed.read_frame_before(deadline).unwrap();
+            // Drop without sending reply.
+        });
+        let err = list_at(&sock.0).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Unavailable);
+        server.join().unwrap();
+
         // Helper returns structured Conflict -> Conflict.
         let sock = TempSocket::new("conflict");
         let listener = UnixListener::bind(&sock.0).unwrap();

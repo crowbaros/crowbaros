@@ -64,7 +64,8 @@ are settled here:
        check (`thread_id` optional).
      - `{"op":"act","act":<RootAct>,"thread_id":"..."}` — one act: either a
        typed OS action `{"kind":"action","thing":"...","act":"...","args":{...}}`
-       or an explicit command `{"kind":"command","argv":[...],"cwd":"..."}`.
+       or an explicit command `{"kind":"command","argv":[...],"cwd":"..."}`
+       (UTF-8 `argv` and working directory; never a shell string).
      - `{"op":"batch","acts":[<RootAct>, ...],"thread_id":"..."}` — an ordered
        list of acts behind one ask.
    - **Helper -> client (`RootReply`, tagged by `"reply"`, unknown fields rejected):**
@@ -75,9 +76,15 @@ are settled here:
        aligned with `crowbar-actions` (`invalid-input`, `conflict`,
        `unavailable`, `permission-denied`, `corrupt-state`, `io-error`,
        `internal`).
-   - **First-slice policy:** only `status` and read-only `snapshots list` run
-     (with no ask). Every system-changing action, explicit command, or batch is
-     refused with `permission-denied` and a reason.
+   - **First-slice policy and evolution:** only `status` and read-only
+     `snapshots list` run (with no ask), using a shared flock so concurrent
+     listings do not conflict with each other while conflicting with writes.
+     Every system-changing action, explicit command, or batch is refused with
+     `permission-denied` and a reason. Later slices (#565–#568) will share
+     typed root action argument structs via `crowbar-ipc`, extend the framed
+     protocol for streaming output, batch failure indices, and zeroized
+     off-desktop password prompts, and determine console/SSH context from the
+     peer itself rather than from request fields.
 
 The launcher also serves Viewer's fixed `wallpaper.rgba` preference through
 `wallpaper_info` (revision and dimensions) and `wallpaper_data` (pixels for

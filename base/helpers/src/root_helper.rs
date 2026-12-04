@@ -191,22 +191,25 @@ pub fn attribute_caller(
     threads_dir_exists: bool,
     tagged_thread_id: Option<&str>,
 ) -> Result<CallerIdentity, String> {
-    let valid_tag = match tagged_thread_id {
-        None | Some("") => None,
-        Some(tid) if is_valid_thread_cgroup_name(tid) => Some(tid),
-        Some(_) => return Err("Invalid thread_id in root helper request.".into()),
+    let parse_tag = || -> Result<Option<&str>, String> {
+        match tagged_thread_id {
+            None | Some("") => Ok(None),
+            Some(tid) if is_valid_thread_cgroup_name(tid) => Ok(Some(tid)),
+            Some(_) => Err("Invalid thread_id in root helper request.".into()),
+        }
     };
 
     match cgroup {
+        // Control group always wins over any tag (even an invalid or disagreeing one).
         CgroupCaller::Thread(tid) => Ok(CallerIdentity::Thread { thread_id: tid.clone() }),
-        CgroupCaller::Lever => Ok(match valid_tag {
+        CgroupCaller::Lever => Ok(match parse_tag()? {
             Some(tid) => CallerIdentity::Thread {
                 thread_id: tid.to_string(),
             },
             None => CallerIdentity::Person,
         }),
         CgroupCaller::Other => {
-            if !threads_dir_exists && let Some(tid) = valid_tag {
+            if !threads_dir_exists && let Some(tid) = parse_tag()? {
                 return Ok(CallerIdentity::Thread {
                     thread_id: tid.to_string(),
                 });
@@ -247,7 +250,7 @@ pub fn handle_request(
                             message: "Action 'snapshots list' takes no arguments.".into(),
                         },
                         "act:snapshots.list".to_string(),
-                        "invalid_input".to_string(),
+                        "error:invalid-input".to_string(),
                     );
                 }
                 match backend.list_snapshots() {
@@ -255,7 +258,7 @@ pub fn handle_request(
                     Err((code, message)) => (
                         RootReply::Error { code, message },
                         "act:snapshots.list".to_string(),
-                        format!("error:{code:?}").to_lowercase(),
+                        format!("error:{}", code.as_str()),
                     ),
                 }
             }
@@ -384,7 +387,7 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
                 pid: cred.pid,
                 caller: None,
                 op: "parse".to_string(),
-                outcome: "error:invalid_input".to_string(),
+                outcome: "error:invalid-input".to_string(),
             });
             let _ = framed.write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);
             return;
@@ -482,8 +485,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         sys::account_by_uid(cfg.person_uid),
         &format!("for person UID {}", cfg.person_uid),
     )?;
-    let owner = if sys::uid() == 0 { 0 } else { sys::uid() };
-    let listener = sys::listen_as(&cfg.socket, owner, person.gid).map_err(|e| e.to_string())?;
+    let listener = sys::listen_as(&cfg.socket, sys::uid(), person.gid).map_err(|e| e.to_string())?;
     let backend: Arc<dyn Backend> = Arc::new(SystemBackend {
         cgroup_dir: cfg.cgroup_dir,
         lever_subtree: cfg.lever_subtree,
@@ -496,6 +498,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
     );
     loop {
         let Ok((stream, _)) = listener.accept() else {
+            // Brief pause avoids spinning a core on persistent errors such as EMFILE.
+            std::thread::sleep(Duration::from_millis(50));
             continue;
         };
         let cred = match peer_cred(&stream) {
@@ -848,7 +852,8 @@ mod tests {
             }
         );
 
-        // 5. Invalid thread_id tags are rejected with InvalidInput.
+        // 5. Invalid thread_id tags are rejected when consulted (Lever leaf or fallback),
+        //    while ignored when cgroup attribution already decides (thread cgroup or person outside Lever).
         let bad_tag = exchange_pair(
             person_cred,
             PERSON_UID,
@@ -865,6 +870,40 @@ mod tests {
                 ..
             }
         ));
+        let bad_tag_in_thread = exchange_pair(
+            person_cred,
+            PERSON_UID,
+            &thread_backend,
+            RootRequest::Status {
+                thread_id: Some("../escape".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            bad_tag_in_thread,
+            RootReply::Status {
+                version: PROTOCOL_VERSION,
+                caller: CallerIdentity::Thread {
+                    thread_id: "t-0123456789ab".into()
+                },
+            }
+        );
+        let bad_tag_as_person = exchange_pair(
+            person_cred,
+            PERSON_UID,
+            &person_backend,
+            RootRequest::Status {
+                thread_id: Some("../escape".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            bad_tag_as_person,
+            RootReply::Status {
+                version: PROTOCOL_VERSION,
+                caller: CallerIdentity::Person,
+            }
+        );
     }
 
     #[test]

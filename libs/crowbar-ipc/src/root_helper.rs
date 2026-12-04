@@ -128,6 +128,21 @@ pub enum RootErrorCode {
     Internal,
 }
 
+impl RootErrorCode {
+    /// Stable kebab-case identifier matching JSON serialization and audit logs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidInput => "invalid-input",
+            Self::Conflict => "conflict",
+            Self::Unavailable => "unavailable",
+            Self::PermissionDenied => "permission-denied",
+            Self::CorruptState => "corrupt-state",
+            Self::IoError => "io-error",
+            Self::Internal => "internal",
+        }
+    }
+}
+
 /// Root helper -> client reply frame sent after the version-1 handshake.
 ///
 /// Terminal replies (`status`, `ok`, `error`) end the exchange. Future slices
