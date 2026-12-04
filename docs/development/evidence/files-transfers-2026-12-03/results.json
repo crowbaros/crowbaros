@@ -1,0 +1,37 @@
+[
+  {
+    "name": "Files moved both external cuts and preserved the occupied name",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "second paste kept replacement",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "another Wayland app received exactly the selected file URIs",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "drag between Files windows preserved both originals",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "Files moved both items from an external cut selection",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "dragging the selection between Files windows preserved both originals",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "a spent cut left replacement files at both original paths",
+    "passed": true,
+    "detail": ""
+  }
+]
