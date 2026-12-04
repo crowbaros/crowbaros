@@ -141,6 +141,59 @@ impl LauncherClient {
         Ok(reply)
     }
 
+    pub fn save_screenshot(&self, png: &[u8]) -> Result<String> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::os::unix::net::UnixStream;
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let Some(path) = &self.socket else {
+            let home = std::env::var_os("HOME").context("No home directory")?;
+            return Ok(crowbar_fs::screenshot::save(
+                Path::new(&home),
+                &stamp,
+                png.len() as u64,
+                &mut &png[..],
+            )?);
+        };
+        let mut socket = UnixStream::connect(path)?;
+        socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+        writeln!(
+            socket,
+            "{}",
+            json!({"op":"save_screenshot","stamp":stamp,"bytes":png.len()})
+        )?;
+        socket.write_all(png)?;
+        let mut line = String::new();
+        BufReader::new(socket)
+            .take(DEFAULT_MAX_REPLY_BYTES as u64)
+            .read_line(&mut line)?;
+        let reply: Value = serde_json::from_str(&line)?;
+        if reply["ok"] != true {
+            bail!("Could not save screenshot: {}", reply["error"]);
+        }
+        Ok(reply["name"]
+            .as_str()
+            .filter(|s| crowbar_fs::screenshot::valid_filename(s))
+            .context("Invalid screenshot filename")?
+            .to_owned())
+    }
+
+    pub fn open_screenshot(&self, name: &str) -> Result<()> {
+        if !crowbar_fs::screenshot::valid_filename(name) {
+            bail!("Invalid screenshot filename");
+        }
+        if self.is_configured() {
+            self.request(json!({"op":"open_screenshot","name":name}))?;
+        } else {
+            let home = std::env::var_os("HOME").context("No home directory")?;
+            Command::new("gio")
+                .arg("open")
+                .arg(Path::new(&home).join("Pictures/Screenshots").join(name))
+                .spawn()?;
+        }
+        Ok(())
+    }
+
     /// Reads the person's saved appearance preferences through the launcher
     /// socket on Base, or from `$XDG_CONFIG_HOME/crowbaros/appearance.json`
     /// in same-user development sessions.

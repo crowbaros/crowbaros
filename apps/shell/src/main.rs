@@ -20,6 +20,7 @@ mod markdown;
 mod notifications;
 mod picker_history;
 mod quick_settings;
+mod screenshot;
 mod slash;
 mod symbols;
 mod ui;
@@ -75,6 +76,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
             }
             Event::Picker(kind) => clipboard_picker::toggle(model.clone(), kind, cx),
+            Event::Screenshot => screenshot::start(model, cx),
             Event::Toggle => launcher::toggle(model.clone(), cx),
             Event::Summon(summon) => {
                 drawer::summoned(model, summon, cx);

@@ -383,6 +383,8 @@ adds shell-only messages on the existing control channel:
 
 | Request or event | Meaning |
 | --- | --- |
+| `{"event":"screenshot"}` | The person pressed Print or Super+Shift+S on the unlocked desktop |
+| `{"op":"prepare_screenshot"}` | Reply `screenshot` names the pointer’s output, its logical width and height, scale in 120ths, and window rectangles in front-to-back order. Each rectangle is an output-local `[x,y,width,height]`. Pins the next `crowbaros-capture` layer to this output. Refused while locked |
 | `{"op":"clipboard_start"}` | Opt this shell connection into capture. Replies `ok`. Disconnect clears history and stops capture |
 | `{"op":"clipboard_history"}` | Replies `{"reply":"clipboard_history","items":["newest text"]}`; empty while locked |
 | `{"op":"clipboard_clear"}` | Clears history and cancels the pending read; replies `ok` |

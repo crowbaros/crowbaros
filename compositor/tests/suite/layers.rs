@@ -449,3 +449,35 @@ fn an_exclusive_overlay_precedes_a_top_layer_and_defers_new_window_focus() {
     assert_eq!(top.take_keys().unwrap(), [Leave]);
     assert_eq!(app.take_keys().unwrap(), [Enter { keys: vec![] }]);
 }
+
+#[test]
+fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
+    let compositor = Compositor::start();
+    compositor.with(|state| {
+        let number = state.add_output("TEST-2", (900, 600), 60_000);
+        state.set_output_scale(number, 150).unwrap();
+    });
+    let mut control = common::control::Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    compositor.pointer(1300, 30);
+    let reply = control.ask(r#"{"op":"prepare_screenshot"}"#);
+    assert!(
+        reply.contains(r#""output":"TEST-2","width":720,"height":480,"scale_120":150"#),
+        "{reply}"
+    );
+    compositor.pointer(0, 0);
+    let overlay = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-capture",
+                layer: OVERLAY,
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                size: (0, 0),
+                exclusive_zone: -1,
+                keyboard: EXCLUSIVE,
+            },
+            0xff123456,
+        )
+        .unwrap();
+    assert_eq!(overlay.size, (720, 480));
+}

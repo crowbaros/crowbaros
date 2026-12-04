@@ -7,8 +7,13 @@ pub const MAX_REQUEST: usize = 4096;
 
 /// One request line of at most `max` bytes, ended by a newline.
 pub fn read_line(stream: &mut impl Read, max: usize) -> Result<Vec<u8>, String> {
+    read_buffered_line(&mut BufReader::new(stream), max)
+}
+
+pub fn read_buffered_line(stream: &mut impl BufRead, max: usize) -> Result<Vec<u8>, String> {
     let mut line = Vec::new();
-    BufReader::new(stream.take(max as u64 + 1))
+    stream
+        .take(max as u64 + 1)
         .read_until(b'\n', &mut line)
         .map_err(|e| e.to_string())?;
     if line.len() > max || !line.ends_with(b"\n") {
