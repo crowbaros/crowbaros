@@ -1076,6 +1076,11 @@ impl Service {
             |w| w.thread_id == thread_id && w.turn == turn,
             "The turn ended before the share request was answered.",
         );
+        self.cancel_terminal_reads(
+            |r| r.thread_id == thread_id && r.turn == turn,
+            "The turn ended before the terminal read finished.",
+            true,
+        );
         match outcome {
             TurnOutcome::Done => {
                 broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));

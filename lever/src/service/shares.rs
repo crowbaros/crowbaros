@@ -91,6 +91,10 @@ pub(super) enum PendingInputOp {
         width: i32,
         height: i32,
     },
+    ReadTerminal {
+        id: String,
+        scope: String,
+    },
 }
 
 impl PendingInputOp {
@@ -102,7 +106,8 @@ impl PendingInputOp {
             | Self::Type { id, .. }
             | Self::Key { id, .. }
             | Self::Wait { id, .. }
-            | Self::Zoom { id, .. } => id,
+            | Self::Zoom { id, .. }
+            | Self::ReadTerminal { id, .. } => id,
         }
     }
 
@@ -208,7 +213,7 @@ pub(super) fn parse_send_shares(value: &Value) -> Result<Vec<SendShare>, Request
     Ok(shares)
 }
 
-fn mcp_result_json(ok: bool, text: String, image: Option<McpImageBlock>) -> Value {
+pub(super) fn mcp_result_json(ok: bool, text: String, image: Option<McpImageBlock>) -> Value {
     to_wire(&WireReply::McpResult { ok, text, image })
 }
 
@@ -894,7 +899,12 @@ impl Service {
         }
     }
 
-    fn resolve_share_request_label(&mut self, thread_id: &str, kind: &str, target: Option<&str>) -> Option<String> {
+    pub(super) fn resolve_share_request_label(
+        &mut self,
+        thread_id: &str,
+        kind: &str,
+        target: Option<&str>,
+    ) -> Option<String> {
         let target = target?;
         match kind {
             "display" | "use_display" => Some(target.to_string()),
@@ -1170,7 +1180,7 @@ impl Service {
                         "id": id,
                     })
                 }
-                PendingInputOp::Zoom { .. } => unreachable!(),
+                PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. } => unreachable!(),
             };
             let (wait_ms, capture) = match op {
                 PendingInputOp::Click { wait_ms, capture, .. }
@@ -1179,7 +1189,7 @@ impl Service {
                 | PendingInputOp::Type { wait_ms, capture, .. }
                 | PendingInputOp::Key { wait_ms, capture, .. }
                 | PendingInputOp::Wait { wait_ms, capture, .. } => (*wait_ms, *capture),
-                PendingInputOp::Zoom { .. } => (None, false),
+                PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. } => (None, false),
             };
             if let Some(ms) = wait_ms {
                 req["wait_ms"] = json!(ms);
@@ -1191,7 +1201,10 @@ impl Service {
                 PendingInputOp::Type { text, .. } => ((text.chars().count() as u64).saturating_mul(30)).min(12_000),
                 PendingInputOp::Drag { .. } => 1_200,
                 PendingInputOp::Click { .. } | PendingInputOp::Scroll { .. } => 800,
-                PendingInputOp::Key { .. } | PendingInputOp::Wait { .. } | PendingInputOp::Zoom { .. } => 0,
+                PendingInputOp::Key { .. }
+                | PendingInputOp::Wait { .. }
+                | PendingInputOp::Zoom { .. }
+                | PendingInputOp::ReadTerminal { .. } => 0,
             };
             let timeout = Duration::from_millis(wait_ms.unwrap_or(500) + pacing_budget_ms + 4000);
             (req, timeout)
@@ -1471,7 +1484,7 @@ impl Service {
             };
             let mut broadcasts = Vec::new();
             if let Some(op) = input_op.as_ref()
-                && !matches!(op, PendingInputOp::Zoom { .. })
+                && !matches!(op, PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. })
             {
                 broadcasts.extend(self.record_input_act(
                     thread_id,
@@ -1503,6 +1516,9 @@ impl Service {
         }
 
         if let Some(op) = input_op {
+            if let PendingInputOp::ReadTerminal { id, scope } = op {
+                return self.handle_answer_share_read_terminal(request_id, thread_id, answer, &id, &scope);
+            }
             let exec_result = if answer == "once" {
                 match self.execute_input_op(thread_id, &op, Some(request_id)) {
                     Err(FulcrumError::NotShared) => self.execute_input_op(thread_id, &op, None),
@@ -1704,7 +1720,7 @@ impl Service {
         for id in ids {
             if let Some(mut waiting) = self.turns.waiting_shares.remove(&id) {
                 if let Some(op) = waiting.input_op.as_ref()
-                    && !matches!(op, PendingInputOp::Zoom { .. })
+                    && !matches!(op, PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. })
                 {
                     broadcasts.extend(self.record_input_act(
                         &waiting.thread_id,
@@ -2079,6 +2095,7 @@ fn describe_input_done(op: &PendingInputOp, drawn: bool) -> String {
             }
         }
         PendingInputOp::Zoom { id, .. } => format!("Zoomed window {id}."),
+        PendingInputOp::ReadTerminal { id, .. } => format!("Read terminal window {id}."),
     }
 }
 
@@ -2107,6 +2124,7 @@ fn format_input_act_record(op: &PendingInputOp, win_label: &str, error_text: Opt
         PendingInputOp::Key { key, .. } => format!("Pressed {key} in {win_label}"),
         PendingInputOp::Wait { .. } => format!("Waited for {win_label}"),
         PendingInputOp::Zoom { .. } => format!("Zoomed {win_label}"),
+        PendingInputOp::ReadTerminal { .. } => format!("Read terminal {win_label}"),
     };
     let detail = match (op, error_text) {
         (PendingInputOp::Type { text, .. }, None) => Some(text.clone()),
@@ -2118,7 +2136,7 @@ fn format_input_act_record(op: &PendingInputOp, win_label: &str, error_text: Opt
     (title, detail)
 }
 
-fn format_input_refusal(err: &FulcrumError, kind: &str, surface_attached: bool) -> String {
+pub(super) fn format_input_refusal(err: &FulcrumError, kind: &str, surface_attached: bool) -> String {
     match err {
         FulcrumError::NotShared => {
             if surface_attached {

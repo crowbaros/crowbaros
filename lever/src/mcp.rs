@@ -51,6 +51,8 @@ pub const TOOL_KEY: &str = "key";
 pub const TOOL_WAIT: &str = "wait";
 /// The Fulcrum-guarded MCP tool that captures a cropped zoomed region of a shared window.
 pub const TOOL_ZOOM: &str = "zoom";
+/// The Fulcrum-guarded MCP tool that reads a shared `foot` terminal window as plain text.
+pub const TOOL_READ_TERMINAL: &str = "read_terminal";
 
 /// Environment variable holding Lever's private tool Unix socket path.
 pub const ENV_MCP_SOCKET: &str = "CROWBAR_MCP_SOCKET";
@@ -452,6 +454,32 @@ pub fn tool_definitions() -> Value {
                 "idempotentHint": true,
                 "openWorldHint": false
             }
+        },
+        {
+            "name": TOOL_READ_TERMINAL,
+            "description": "Read a shared foot terminal window as exact plain UTF-8 text (up to 64 KiB), returning either the visible screen ('visible', default) or the full scrollback plus visible lines ('scrollback', truncated to the most recent 64 KiB if larger). Requires a live use share for the foot window (or its display); if not yet shared for use, pauses on an inline share card in the Agent's surface. Refuses windows that are not foot (use capture for other apps). While a full-screen program is active in foot, 'visible' works and 'scrollback' is unavailable.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Window ID of an open foot window from desktop_context (for example '0x5'), never a display name."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["visible", "scrollback"],
+                        "description": "Which part of the terminal to read: 'visible' (default, currently visible rows) or 'scrollback' (full scrollback and visible rows)."
+                    }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }
     ])
 }
@@ -795,7 +823,7 @@ fn call_lever_tool_inner(
     // waiting-share timeout so an orphaned call can never hang the bridge.
     if matches!(
         tool,
-        TOOL_READ_CLIPBOARD | TOOL_READ_SELECTION | TOOL_CAPTURE_WINDOW | TOOL_CAPTURE_DISPLAY
+        TOOL_READ_CLIPBOARD | TOOL_READ_SELECTION | TOOL_CAPTURE_WINDOW | TOOL_CAPTURE_DISPLAY | TOOL_READ_TERMINAL
     ) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(210)));
     }

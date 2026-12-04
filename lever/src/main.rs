@@ -898,6 +898,17 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
+    if args.first().map(String::as_str) == Some("foot-pipe") {
+        let Some(scope) = (args.len() == 2).then(|| args[1].as_str()) else {
+            eprintln!("usage: crowbar-lever foot-pipe <visible|scrollback>");
+            return ExitCode::from(2);
+        };
+        if let Err(err) = crowbar_lever::terminal_pipe::run_foot_pipe(scope) {
+            eprintln!("crowbar-lever foot-pipe: {err}");
+            return ExitCode::from(1);
+        }
+        return ExitCode::SUCCESS;
+    }
     let Some(options) = parse_options(&args) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);

@@ -39,6 +39,7 @@ impl Service {
                 }
                 broadcasts.extend(self.drop_queued(thread, None, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
+                self.cancel_terminal_reads(|r| r.thread_id == thread, "This thread was archived.", true);
                 self.cleanup_thread_shares(thread);
                 // Archiving a thread ends its harness (if running) and every
                 // process in its control group / process group (ADR 0050).
@@ -60,6 +61,7 @@ impl Service {
         if self.thread_busy(thread)
             || self.turns.has_working_subagent(thread)
             || self.turns.has_waiting_request(thread)
+            || self.terminal_reads.has_work_for_thread(thread)
             || self.turns.has_pending_steer(thread)
             || meta.working_turn.is_some()
             || self.journal.has_unsaved_for_thread(thread)

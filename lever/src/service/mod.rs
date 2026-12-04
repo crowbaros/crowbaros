@@ -13,6 +13,7 @@ mod queue;
 mod requests;
 mod shares;
 mod subagents;
+mod terminal;
 mod turns;
 mod wire;
 
@@ -165,6 +166,8 @@ pub struct Service {
     capture_runtime_override: Option<PathBuf>,
     /// Maximum wait before an unanswered inline Share card expires.
     share_request_timeout: Duration,
+    /// Serialized in-flight `foot` terminal read and bounded wait queue (#529).
+    terminal_reads: terminal::TerminalReadTracker,
 }
 
 impl Service {
@@ -210,6 +213,7 @@ impl Service {
             capture_ttl: shares::CAPTURE_TTL,
             capture_runtime_override: None,
             share_request_timeout: shares::SHARE_REQUEST_TIMEOUT,
+            terminal_reads: terminal::TerminalReadTracker::default(),
         }
     }
 
@@ -367,6 +371,9 @@ impl Service {
 
     pub(super) fn slot_has_active_work(&self, key: &HarnessKey) -> bool {
         self.turns.has_active_work_for(key)
+            || key
+                .thread_id()
+                .is_some_and(|tid| self.terminal_reads.has_work_for_thread(tid))
             || self.catalog.has_active_work_for(key)
             || self.discovery.has_active_work_for(key)
             || self.harnesses.get(key).is_some_and(|s| s.harness.probing_models())
@@ -443,6 +450,7 @@ impl Service {
             .min();
         let discovery = self.discovery.next_wait(Instant::now());
         let share_timeout = self.next_share_request_timeout();
+        let terminal_timeout = self.terminal_reads.next_timeout();
         let capture_expiry = self.next_capture_expiry();
         let fulcrum_reconnect = self.next_fulcrum_reconnect();
         match [
@@ -452,6 +460,7 @@ impl Service {
             quiet,
             discovery,
             share_timeout,
+            terminal_timeout,
             capture_expiry,
             fulcrum_reconnect,
         ]
@@ -509,7 +518,13 @@ impl Service {
         self.save_endings();
         self.sweep_expired_captures();
         let expired_shares = self.expire_waiting_shares();
+        let expired_terminal = self.expire_terminal_reads();
+        effects
+            .broadcasts
+            .extend(std::mem::take(&mut self.pending_peer_broadcasts));
+        effects.replies.extend(std::mem::take(&mut self.pending_peer_replies));
         effects.broadcasts.extend(expired_shares);
+        effects.broadcasts.extend(expired_terminal);
         effects.broadcasts.extend(self.send_held_prompts(log));
         // A turn the harness began that it has said nothing in since the
         // person stopped it, with nothing of it still working, has stopped:
@@ -540,6 +555,7 @@ impl Service {
                         .waiting_shares
                         .values()
                         .any(|w| &w.thread_id == *tid && w.turn == t.turn)
+                    && !self.terminal_reads.has_work_for_turn(tid, t.turn)
                     && !self
                         .turns
                         .working_subagents
@@ -647,6 +663,7 @@ impl Service {
         let was_surface = self.surface_peers.remove(&peer_id);
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
         self.pending_peer_broadcasts.extend(withdrawn);
+        self.cancel_terminal_reads(|r| r.peer_id == peer_id, "The tool connection closed.", false);
         if was_surface && self.surface_peers.is_empty() && !self.turns.waiting_shares.is_empty() {
             let no_surface = self.withdraw_waiting_shares(
                 |_| true,
@@ -977,6 +994,7 @@ impl Service {
         self.catalog.modes_in_flight.retain(|(t, _)| t != tid);
         let mut broadcasts = self.withdraw_requests(|w| w.thread_id == tid, log);
         broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == tid, why));
+        self.cancel_terminal_reads(|r| r.thread_id == tid, why, true);
         replies.extend(self.take_peer_replies());
 
         // What this thread's harness had yet to say it took waits behind it.
