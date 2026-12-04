@@ -606,3 +606,279 @@ fn super_w_asks_the_window_to_close_with_another_modifier_held_too() {
         );
     }
 }
+
+/// The width and height of a toplevel's last `xdg_toplevel.configure`.
+fn last_configure_size(client: &mut Client, window: &Toplevel) -> (i32, i32) {
+    client.roundtrip().unwrap();
+    let event = client
+        .events
+        .iter()
+        .rev()
+        .find(|event| event.object == window.toplevel && event.name == "configure")
+        .expect("a configure");
+    match event.args.as_slice() {
+        [fulcrum_wire::Arg::Int(width), fulcrum_wire::Arg::Int(height), _] => (*width, *height),
+        other => panic!("unexpected configure args: {other:?}"),
+    }
+}
+
+/// Opens a top bar reserving `height` pixels along the top edge.
+fn open_top_bar(shell: &mut Client, height: u32) {
+    shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-bar",
+                layer: 2,
+                anchor: TOP | LEFT | RIGHT,
+                size: (0, height),
+                exclusive_zone: height as i32,
+                keyboard: 0,
+            },
+            0xff10_1820,
+        )
+        .unwrap();
+}
+
+/// Asserts that `rect`, together with its outer compositor frame, lies
+/// completely inside `usable`.
+fn assert_inside_usable(rect: crowbar_compositor::geometry::Rect, usable: crowbar_compositor::geometry::Rect) {
+    let frame = crowbar_compositor::FRAME_WIDTH;
+    assert!(
+        rect.x - frame >= usable.x
+            && rect.y - frame >= usable.y
+            && rect.x + rect.width + frame <= usable.x + usable.width
+            && rect.y + rect.height + frame <= usable.y + usable.height,
+        "window {rect:?} (with frame {frame}) escaped usable area {usable:?}"
+    );
+}
+
+#[test]
+fn a_new_window_whose_offset_would_cross_an_edge_opens_fully_inside_the_usable_area() {
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    open_top_bar(&mut shell, 44);
+    let usable = compositor.with(|state| state.usable_area(state.outputs()[0].number));
+    let frame = crowbar_compositor::FRAME_WIDTH;
+
+    let mut app = client(&compositor);
+    // Open several windows so the cascade offset pushes the next window well
+    // past the top-left corner of the usable area.
+    for i in 0..5 {
+        app.open_toplevel(&format!("w{i}"), "test.cascade", (100, 60), RED)
+            .unwrap();
+    }
+    // At the 6th cascade step (48 + 32 * 5 = 208), a 1150x650 window would
+    // reach x = 1358 (> 1280) and y = 902 (> 800) without clamping.
+    app.open_toplevel("picker", "test.picker", (1150, 650), BLUE).unwrap();
+
+    let rects = compositor.with(|state| state.window_rects());
+    let picker = *rects.last().unwrap();
+    assert_inside_usable(picker, usable);
+    assert_eq!(
+        picker,
+        crowbar_compositor::geometry::Rect::new(
+            usable.x + usable.width - frame - 1150,
+            usable.y + usable.height - frame - 650,
+            1150,
+            650,
+        )
+    );
+}
+
+#[test]
+fn a_dialog_whose_parent_is_near_an_edge_opens_fully_inside_the_usable_area() {
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    open_top_bar(&mut shell, 44);
+    let usable = compositor.with(|state| state.usable_area(state.outputs()[0].number));
+
+    let mut app = client(&compositor);
+    let parent = app.open_toplevel("parent", "test.parent", (200, 120), RED).unwrap();
+
+    // Drag the parent near the bottom-right edge of the display.
+    let start = compositor.with(|state| state.window_rects()[0]);
+    compositor.pointer(start.x + 10, start.y + 10);
+    compositor.key(KEY_SUPER, true);
+    compositor.with(|state| state.pointer_button(0x110, true, 0));
+    compositor.pointer(usable.width - 40, usable.y + usable.height - 40);
+    compositor.with(|state| state.pointer_button(0x110, false, 0));
+    compositor.key(KEY_SUPER, false);
+
+    // Centering a 500x400 dialog over the parent would cross both the right
+    // and bottom edges.
+    app.open_toplevel_then("dialog", "test.dialog", (500, 400), BLUE, |client, window| {
+        client.request(
+            window.toplevel,
+            xdg_toplevel::Request::SetParent {
+                parent: Some(ObjectId(parent.toplevel)),
+            },
+        )
+    })
+    .unwrap();
+
+    let dialog = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_inside_usable(dialog, usable);
+}
+
+#[test]
+fn a_new_window_larger_than_the_usable_area_opens_at_its_top_left_and_is_sized_to_fit() {
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    open_top_bar(&mut shell, 44);
+    let usable = compositor.with(|state| state.usable_area(state.outputs()[0].number));
+    let frame = crowbar_compositor::FRAME_WIDTH;
+    let fit_w = usable.width - 2 * frame;
+    let fit_h = usable.height - 2 * frame;
+
+    let mut app = client(&compositor);
+    // Larger on both axes: placed at the top-left of the usable area (inside
+    // its frame) and configured to fit.
+    let both = app.open_toplevel("both", "test.both", (1400, 900), RED).unwrap();
+    let bounds = app
+        .take_event(both.toplevel, "configure_bounds")
+        .expect("configure_bounds was not sent");
+    assert!(
+        matches!(
+            bounds.args.as_slice(),
+            [fulcrum_wire::Arg::Int(w), fulcrum_wire::Arg::Int(h)] if *w == fit_w && *h == fit_h
+        ),
+        "unexpected configure_bounds: {bounds:?}"
+    );
+    assert_eq!(last_configure_size(&mut app, &both), (fit_w, fit_h));
+    app.redraw(&both, (1400, 900), RED).unwrap();
+    let both_rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_eq!(
+        both_rect,
+        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame, fit_w, fit_h)
+    );
+    assert_inside_usable(both_rect, usable);
+
+    // Taller only: pinned to the top edge of the usable area and sized to fit
+    // vertically while keeping its width.
+    let tall = app.open_toplevel("tall", "test.tall", (500, 900), GREEN).unwrap();
+    assert_eq!(last_configure_size(&mut app, &tall), (500, fit_h));
+    app.redraw(&tall, (500, 900), GREEN).unwrap();
+    let tall_rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_eq!(tall_rect.y, usable.y + frame);
+    assert_eq!((tall_rect.width, tall_rect.height), (500, fit_h));
+    assert_inside_usable(tall_rect, usable);
+
+    // Wider only: pinned to the left edge of the usable area and sized to fit
+    // horizontally while keeping its height.
+    let wide = app.open_toplevel("wide", "test.wide", (1400, 300), BLUE).unwrap();
+    assert_eq!(last_configure_size(&mut app, &wide), (fit_w, 300));
+    app.redraw(&wide, (1400, 300), BLUE).unwrap();
+    let wide_rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_eq!(wide_rect.x, usable.x + frame);
+    assert_eq!((wide_rect.width, wide_rect.height), (fit_w, 300));
+    assert_inside_usable(wide_rect, usable);
+
+    // An oversized dialog whose parent does not have focus is still placed at
+    // the top-left of the usable area and configured to fit.
+    let unfocused_parent = both;
+    let dialog = app
+        .open_toplevel_then("big-dialog", "test.dialog", (1400, 900), RED, |client, window| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetParent {
+                    parent: Some(ObjectId(unfocused_parent.toplevel)),
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(last_configure_size(&mut app, &dialog), (fit_w, fit_h));
+    app.redraw(&dialog, (1400, 900), RED).unwrap();
+    let dialog_rect = compositor.with(|state| {
+        state
+            .window_requests()
+            .into_iter()
+            .zip(state.window_rects())
+            .find(|(req, _)| req.title == "big-dialog")
+            .unwrap()
+            .1
+    });
+    assert_eq!(
+        dialog_rect,
+        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame, fit_w, fit_h)
+    );
+}
+
+#[test]
+fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal() {
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    open_top_bar(&mut shell, 44);
+    let usable = compositor.with(|state| state.usable_area(state.outputs()[0].number));
+    let frame = crowbar_compositor::FRAME_WIDTH;
+    let fit_h = usable.height - 2 * frame;
+
+    let mut app = client(&compositor);
+
+    // Minimum width larger than usable area, minimum height smaller: shrink
+    // width down to min_width (not below it) and fit height to the usable area.
+    let partial_min = app
+        .open_toplevel_then("partial-min", "test.min", (1500, 900), RED, |client, window| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetMinSize {
+                    width: 1350,
+                    height: 300,
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(last_configure_size(&mut app, &partial_min), (1350, fit_h));
+    let rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_eq!((rect.x, rect.y), (usable.x + frame, usable.y + frame));
+
+    // Minimum larger than usable area on both axes and already at its minimum:
+    // kept at the top-left of the usable area and not asked to shrink below
+    // its minimum.
+    let fixed_large = app
+        .open_toplevel_then("fixed-large", "test.min", (1400, 900), GREEN, |client, window| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetMinSize {
+                    width: 1400,
+                    height: 900,
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(last_configure_size(&mut app, &fixed_large), (0, 0));
+    let rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_eq!(
+        rect,
+        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame, 1400, 900)
+    );
+
+    // Maximum size smaller than usable area: the fitted configure honours
+    // max_size instead of exceeding it.
+    let capped_max = app
+        .open_toplevel_then("capped-max", "test.max", (1400, 900), BLUE, |client, window| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetMaxSize {
+                    width: 1000,
+                    height: 600,
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(last_configure_size(&mut app, &capped_max), (1000, 600));
+
+    // A client that refuses the resize configure stays anchored at the
+    // top-left of the usable area and remains served.
+    let stubborn = app
+        .open_toplevel("stubborn", "test.stubborn", (1400, 900), RED)
+        .unwrap();
+    let buffer = app.shm_buffer((1400, 900), RED).unwrap();
+    app.show(stubborn.surface, Some(&buffer)).unwrap();
+    app.roundtrip().unwrap();
+    assert!(app.error.is_none());
+    let rect = compositor.with(|state| *state.window_rects().last().unwrap());
+    assert_eq!(
+        rect,
+        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame, 1400, 900)
+    );
+}

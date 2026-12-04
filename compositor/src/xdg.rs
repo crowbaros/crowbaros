@@ -676,6 +676,14 @@ impl State {
                 _ => mode,
             }
         };
+        let bounds = if matches!(
+            self.xdg.get(&surface).map(|xdg| xdg.role),
+            Some(XdgRole::Toplevel { .. })
+        ) {
+            self.configure_bounds(surface, pending_mode)
+        } else {
+            (0, 0)
+        };
         let xdg = self.xdg_mut(surface);
         xdg.sent.push(serial);
         let (client, object, role) = (xdg.client, xdg.object, xdg.role);
@@ -711,6 +719,15 @@ impl State {
                 }
                 if resizing {
                     state(state::RESIZING);
+                }
+                if version >= 4 {
+                    client.send(
+                        toplevel,
+                        xdg_toplevel::Event::ConfigureBounds {
+                            width: bounds.0,
+                            height: bounds.1,
+                        },
+                    );
                 }
                 if version >= 5 {
                     // What a client may ask the window manager for.

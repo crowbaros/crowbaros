@@ -126,10 +126,7 @@ impl State {
                 _ => Mode::Floating,
             },
         };
-        let output = match window {
-            Some(_) => self.output_of_window(surface),
-            None => self.output_for_new_window(),
-        };
+        let output = self.output_for_toplevel(surface);
         if let Some(rect) = output.and_then(|output| self.mode_rect(output, mode)) {
             return (rect.width, rect.height);
         }

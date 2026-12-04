@@ -130,6 +130,43 @@ impl State {
             .map(|output| output.number)
     }
 
+    /// The output a toplevel is on, or will open on: its current output if
+    /// mapped, else its mapped parent's output, else the output the pointer is
+    /// on.
+    pub(crate) fn output_for_toplevel(&self, surface: SurfaceId) -> Option<u64> {
+        if self.windows.iter().any(|window| window.surface == surface) {
+            return self.output_of_window(surface);
+        }
+        self.parent_output(surface).or_else(|| self.output_for_new_window())
+    }
+
+    /// The rectangle inside an output's usable area that leaves room for a
+    /// floating window's frame on every side.
+    pub(crate) fn placement_bounds(&self, output: u64) -> Rect {
+        let area = self.usable_area(output);
+        let frame = crate::scene::FRAME_WIDTH;
+        Rect::new(
+            area.x + frame,
+            area.y + frame,
+            (area.width - 2 * frame).max(1),
+            (area.height - 2 * frame).max(1),
+        )
+    }
+
+    /// The recommended window geometry bounds for `xdg_toplevel.configure_bounds`.
+    pub(crate) fn configure_bounds(&self, surface: SurfaceId, mode: crate::modes::Mode) -> (i32, i32) {
+        let Some(output) = self.output_for_toplevel(surface) else {
+            return (0, 0);
+        };
+        if mode == crate::modes::Mode::Fullscreen {
+            return self
+                .mode_rect(output, mode)
+                .map_or((0, 0), |rect| (rect.width, rect.height));
+        }
+        let bounds = self.placement_bounds(output);
+        (bounds.width, bounds.height)
+    }
+
     /// A configured xdg surface committed its first buffer.
     pub(crate) fn map_xdg(&mut self, surface: SurfaceId) {
         let role = self.xdg[&surface].role;
@@ -143,6 +180,8 @@ impl State {
                 return;
             };
             let workspace = over.map_or(self.workspace, |(_, _, workspace)| workspace);
+            let bounds = self.placement_bounds(output);
+            let size = self.window_geometry(surface);
             let location = match over {
                 Some((_, location, _)) => location,
                 None => {
@@ -153,22 +192,10 @@ impl State {
                         .filter(|window| window.workspace == self.workspace)
                         .count();
                     let step = 32 * (showing as i32 % 8);
-                    (area.x + NEW_WINDOW_OFFSET.0 + step, area.y + NEW_WINDOW_OFFSET.1 + step)
+                    let desired = (area.x + NEW_WINDOW_OFFSET.0 + step, area.y + NEW_WINDOW_OFFSET.1 + step);
+                    clamp_location(desired, (size.width, size.height), bounds)
                 }
             };
-            self.windows.push(Window {
-                surface,
-                location,
-                workspace,
-                mode: crate::modes::Mode::Floating,
-                floating: None,
-                restore: None,
-                fitted: None,
-                requested: None,
-                attention: false,
-            });
-            // A parent that maps again goes back under its dialogs' feet.
-            self.lift_children(surface);
             // What the client asked for before it mapped.
             let requests = &self.xdg[&surface].toplevel;
             let mode = if requests.fullscreen {
@@ -178,6 +205,24 @@ impl State {
             } else {
                 crate::modes::Mode::Floating
             };
+            let restore = if mode == crate::modes::Mode::Floating {
+                self.fit_new_window_size(surface, bounds)
+            } else {
+                None
+            };
+            self.windows.push(Window {
+                surface,
+                location,
+                workspace,
+                mode: crate::modes::Mode::Floating,
+                floating: None,
+                restore,
+                fitted: None,
+                requested: None,
+                attention: false,
+            });
+            // A parent that maps again goes back under its dialogs' feet.
+            self.lift_children(surface);
             if let Some(rect) = self.mode_rect(output, mode)
                 && let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface)
             {
@@ -197,6 +242,13 @@ impl State {
         self.update_outputs_of(surface);
         self.queue_redraw_for(surface);
         self.focus_new_window(surface);
+        if self
+            .windows
+            .iter()
+            .any(|window| window.surface == surface && window.restore.is_some())
+        {
+            self.configure(surface);
+        }
         self.window_shown(surface);
         // A new window that did not get the keyboard wants attention until
         // it has it.
@@ -204,6 +256,39 @@ impl State {
         if let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) {
             window.attention = !focused;
         }
+    }
+
+    /// The output a dialog's mapped parent is centred on, or `None` if it has
+    /// no mapped parent.
+    fn parent_output(&self, surface: SurfaceId) -> Option<u64> {
+        let parent = self.xdg.get(&surface)?.toplevel.parent?;
+        let parent = self.windows.iter().find(|window| window.surface == parent)?;
+        let over = self.window_rect(parent);
+        let (center_x, center_y) = (over.x + over.width / 2, over.y + over.height / 2);
+        self.outputs
+            .iter()
+            .find(|output| output.rect().contains(center_x, center_y))
+            .or_else(|| self.outputs.first())
+            .map(|output| output.number)
+    }
+
+    /// If a newly mapped floating window is larger than `bounds`, returns the
+    /// size to ask its client for, respecting its min/max size hints. Returns
+    /// `None` if it already fits or its hints prevent shrinking further.
+    fn fit_new_window_size(&self, surface: SurfaceId, bounds: Rect) -> Option<(i32, i32)> {
+        let size = self.window_geometry(surface);
+        if size.width <= bounds.width && size.height <= bounds.height {
+            return None;
+        }
+        let (min, max) = self
+            .xdg
+            .get(&surface)
+            .map_or(((0, 0), (0, 0)), |xdg| (xdg.toplevel.min_size, xdg.toplevel.max_size));
+        let target = (
+            fit_axis(size.width, bounds.width, min.0, max.0),
+            fit_axis(size.height, bounds.height, min.1, max.1),
+        );
+        (target != (size.width, size.height)).then_some(target)
     }
 
     /// Where a dialog opens: on its parent's workspace, which need not be
@@ -221,22 +306,11 @@ impl State {
             .find(|output| output.rect().contains(center_x, center_y))
             .or_else(|| self.outputs.first())?
             .number;
-        // The frame is drawn outside the window, and stays in the area too.
-        let frame = crate::scene::FRAME_WIDTH;
-        let area = self.usable_area(output);
-        let area = crate::geometry::Rect::new(
-            area.x + frame,
-            area.y + frame,
-            area.width - 2 * frame,
-            area.height - 2 * frame,
-        );
+        let bounds = self.placement_bounds(output);
         let size = self.window_geometry(surface);
-        let x = center_x - size.width / 2;
-        let y = center_y - size.height / 2;
-        // A dialog larger than the area keeps its top-left corner in it.
-        let x = x.min(area.x + area.width - size.width).max(area.x);
-        let y = y.min(area.y + area.height - size.height).max(area.y);
-        Some((output, (x, y), parent.workspace))
+        let desired = (center_x - size.width / 2, center_y - size.height / 2);
+        let location = clamp_location(desired, (size.width, size.height), bounds);
+        Some((output, location, parent.workspace))
     }
 
     /// Moves every window that has `parent` among its ancestors to just
@@ -528,6 +602,25 @@ impl State {
         }
         at
     }
+}
+
+/// Keeps a window of `size` inside `bounds`. On an axis where the window is
+/// larger than `bounds`, it is pinned to the top or left edge of `bounds`.
+fn clamp_location(desired: (i32, i32), size: (i32, i32), bounds: Rect) -> (i32, i32) {
+    let x = desired.0.min(bounds.x + bounds.width - size.0).max(bounds.x);
+    let y = desired.1.min(bounds.y + bounds.height - size.1).max(bounds.y);
+    (x, y)
+}
+
+/// Shrinks `dim` to `limit` when it overflows, honouring the client's `min`
+/// and `max` hints and never growing a dimension that already fits or exceeds
+/// `dim`.
+fn fit_axis(dim: i32, limit: i32, min: i32, max: i32) -> i32 {
+    if dim <= limit {
+        return dim;
+    }
+    let fitted = if max > 0 { limit.min(max) } else { limit };
+    fitted.max(min).max(1).min(dim)
 }
 
 pub(crate) fn intersects(a: &Rect, b: &Rect) -> bool {
