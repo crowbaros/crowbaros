@@ -77,7 +77,7 @@ impl InputSettings {
                 self.schema_version, INPUT_SCHEMA_VERSION
             )));
         }
-        validate_layout(&self.layout)?;
+        validate_layout_syntax(&self.layout)?;
         validate_repeat_rate(self.repeat_rate)?;
         validate_repeat_delay(self.repeat_delay)?;
         validate_pointer_speed(self.pointer_speed)?;
@@ -85,7 +85,9 @@ impl InputSettings {
     }
 }
 
-pub fn validate_layout(layout: &str) -> Result<(), ActionError> {
+/// Validates XKB layout identifier syntax (matching Fulcrum's `configure_input`
+/// parser) without consulting the local `evdev.lst` registry.
+pub fn validate_layout_syntax(layout: &str) -> Result<(), ActionError> {
     if layout.is_empty()
         || layout.len() > MAX_LAYOUT_LEN
         || !layout
@@ -96,6 +98,14 @@ pub fn validate_layout(layout: &str) -> Result<(), ActionError> {
             "Invalid keyboard layout '{layout}': must be 1 to {MAX_LAYOUT_LEN} lowercase ASCII letters, digits, '-' or '_'."
         )));
     }
+    Ok(())
+}
+
+/// Validates layout syntax and checks that the layout exists in the installed
+/// XKB `! layout` registry (used for new offline layout requests when Fulcrum
+/// is not available to compile the keymap).
+pub fn validate_layout(layout: &str) -> Result<(), ActionError> {
+    validate_layout_syntax(layout)?;
     if !is_known_xkb_layout(layout) {
         return Err(ActionError::invalid_input(format!(
             "Unknown keyboard layout '{layout}': not listed in installed XKB layouts."
@@ -217,15 +227,35 @@ where
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputSetArgs {
-    #[serde(default, deserialize_with = "deserialize_some")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub layout: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_some")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub repeat_rate: Option<i32>,
-    #[serde(default, deserialize_with = "deserialize_some")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub repeat_delay: Option<i32>,
-    #[serde(default, deserialize_with = "deserialize_some")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub pointer_speed: Option<i32>,
-    #[serde(default, deserialize_with = "deserialize_some")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub natural_scroll: Option<bool>,
 }
 
@@ -245,7 +275,7 @@ impl InputSetArgs {
             ));
         }
         if let Some(layout) = &self.layout {
-            validate_layout(layout)?;
+            validate_layout_syntax(layout)?;
         }
         if let Some(rate) = self.repeat_rate {
             validate_repeat_rate(rate)?;
@@ -412,6 +442,14 @@ pub fn set_with(paths: &InputPaths, args: &InputSetArgs, bridge: &dyn FulcrumBri
         Err(FulcrumError::NotConfigured(_)) => None,
         Err(err) => return Err(err.into_action_error()),
     };
+
+    // When offline (no live Fulcrum bridge to compile the XKB keymap), check any
+    // newly requested layout against the local XKB registry before staging.
+    if previous_live.is_none()
+        && let Some(layout) = &args.layout
+    {
+        validate_layout(layout)?;
+    }
 
     let mut next = previous_live.clone().or(saved).unwrap_or_default();
     if let Some(layout) = &args.layout {
@@ -656,10 +694,6 @@ mod tests {
                 ..Default::default()
             },
             InputSetArgs {
-                layout: Some("definitely-not-a-layout".into()),
-                ..Default::default()
-            },
-            InputSetArgs {
                 layout: Some("a".repeat(33)),
                 ..Default::default()
             },
@@ -693,6 +727,64 @@ mod tests {
             assert_eq!(fs::read(fx.paths.input_path()).unwrap(), before_bytes);
             assert_eq!(*bridge.state.lock().unwrap(), before_live);
         }
+
+        // Unknown XKB layout is refused offline before writing disk.
+        let offline = FakeBridge::offline();
+        let err = set_with(
+            &fx.paths,
+            &InputSetArgs {
+                layout: Some("definitely-not-a-layout".into()),
+                ..Default::default()
+            },
+            &offline,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert_eq!(fs::read(fx.paths.input_path()).unwrap(), before_bytes);
+    }
+
+    #[test]
+    fn saved_or_live_non_preset_layout_still_reads_and_can_be_replaced() {
+        let fx = Fixture::new("non-preset-layout");
+        // Write a valid-syntax layout not in the 8 built-in UI presets.
+        let saved = InputSettings {
+            layout: "custom_layout".into(),
+            ..InputSettings::default()
+        };
+        fs::create_dir_all(fx.paths.config_dir()).unwrap();
+        fs::write(fx.paths.input_path(), serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+
+        // Reading saved file and replacing it with a valid layout must both succeed.
+        let offline = FakeBridge::offline();
+        assert_eq!(get_with(&fx.paths, &offline).unwrap().layout, "custom_layout");
+        let replaced = set_with(
+            &fx.paths,
+            &InputSetArgs {
+                layout: Some("us".into()),
+                ..Default::default()
+            },
+            &offline,
+        )
+        .unwrap();
+        assert_eq!(replaced.layout, "us");
+
+        // Live Fulcrum bridge reporting a non-preset layout is also accepted on get and set.
+        let live = FakeBridge::live(InputSettings {
+            layout: "custom_layout".into(),
+            ..InputSettings::default()
+        });
+        assert_eq!(get_with(&fx.paths, &live).unwrap().layout, "custom_layout");
+        let updated = set_with(
+            &fx.paths,
+            &InputSetArgs {
+                layout: Some("custom_layout".into()),
+                ..Default::default()
+            },
+            &live,
+        )
+        .unwrap();
+        assert_eq!(updated.layout, "custom_layout");
+        assert!(updated.live);
     }
 
     #[test]
@@ -769,7 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_null_field_is_rejected_by_deserializer() {
+    fn explicit_null_field_is_rejected_by_deserializer_and_partial_roundtrips() {
         for raw in [
             r#"{"layout":null,"pointer_speed":3}"#,
             r#"{"repeat_rate":null,"pointer_speed":3}"#,
@@ -782,5 +874,14 @@ mod tests {
                 "explicit null must be rejected: {raw}"
             );
         }
+
+        let one_field = InputSetArgs {
+            pointer_speed: Some(3),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&one_field).unwrap();
+        assert_eq!(encoded, serde_json::json!({"pointer_speed": 3}));
+        let decoded: InputSetArgs = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, one_field);
     }
 }

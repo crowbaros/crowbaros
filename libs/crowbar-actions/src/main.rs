@@ -361,7 +361,7 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
                 match flag {
                     "--layout" => {
                         let val = take_val(&mut i)?;
-                        input::validate_layout(&val)?;
+                        input::validate_layout_syntax(&val)?;
                         map.insert("layout".to_string(), Value::from(val));
                     }
                     "--repeat-rate" => {

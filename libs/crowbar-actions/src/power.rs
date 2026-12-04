@@ -157,9 +157,17 @@ where
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PowerSetArgs {
-    #[serde(default, deserialize_with = "deserialize_some")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub lock_after_secs: Option<u32>,
-    #[serde(default, deserialize_with = "deserialize_some")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub suspend_after_secs: Option<u32>,
 }
 
@@ -611,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_null_field_is_rejected_by_deserializer() {
+    fn explicit_null_field_is_rejected_by_deserializer_and_partial_roundtrips() {
         for raw in [
             r#"{"lock_after_secs":null,"suspend_after_secs":600}"#,
             r#"{"suspend_after_secs":null,"lock_after_secs":300}"#,
@@ -621,5 +629,14 @@ mod tests {
                 "explicit null must be rejected: {raw}"
             );
         }
+
+        let one_field = PowerSetArgs {
+            lock_after_secs: Some(600),
+            suspend_after_secs: None,
+        };
+        let encoded = serde_json::to_value(&one_field).unwrap();
+        assert_eq!(encoded, serde_json::json!({"lock_after_secs": 600}));
+        let decoded: PowerSetArgs = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, one_field);
     }
 }

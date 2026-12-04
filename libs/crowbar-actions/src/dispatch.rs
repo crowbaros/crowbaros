@@ -337,6 +337,15 @@ mod tests {
         let (_, after_input) = run_json("input", "get", json!({}), &paths).unwrap();
         assert_eq!(after_input["repeat_rate"], 50);
 
+        // One-field typed struct serialized to JSON round-trips through dispatch without null errors.
+        let one_input = serde_json::to_value(InputSetArgs {
+            pointer_speed: Some(4),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, out) = run_json("input", "set", one_input, &paths).unwrap();
+        assert_eq!(out["pointer_speed"], 4);
+
         // Power get & set round-trip and bad value rejection.
         let (id, out) = run_json("power", "get", json!({}), &paths).unwrap();
         assert_eq!(id, ActionId::PowerGet);
@@ -355,10 +364,19 @@ mod tests {
         assert_eq!(out["suspend_after_secs"], 3600);
         assert!(format_human(id, &out).contains("suspend-after: 1 hour (3600s)"));
 
+        let one_power = serde_json::to_value(PowerSetArgs {
+            lock_after_secs: Some(600),
+            suspend_after_secs: None,
+        })
+        .unwrap();
+        let (_, out) = run_json("power", "set", one_power, &paths).unwrap();
+        assert_eq!(out["lock_after_secs"], 600);
+        assert_eq!(out["suspend_after_secs"], 3600);
+
         let err = run_json("power", "set", json!({"lock_after_secs": 99999}), &paths).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput);
         let (_, after_power) = run_json("power", "get", json!({}), &paths).unwrap();
-        assert_eq!(after_power["lock_after_secs"], 900);
+        assert_eq!(after_power["lock_after_secs"], 600);
 
         let err = run_json("appearance", "set", json!({"theme": "neon"}), &paths).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput);

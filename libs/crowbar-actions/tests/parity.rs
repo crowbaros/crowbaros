@@ -66,24 +66,33 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
             ("apps/studio-settings/src/main.rs", &["AppearanceWatcher"]),
         ],
-        forbidden_writes: &[(
-            &["apps/studio-settings/src"],
-            &[
-                "appearance.json",
-                "appearance.lock",
-                "appearance_path(",
-                "custom_wallpaper_path(",
-                "current-theme.json",
-                "theme.ini",
-                "colors.css",
-                "wallpaper.raw",
-                "wallpaper::FILE_NAME",
-                "apply_theme(",
-                "sync_theme_store",
-                "ThemeStore::for_user",
-                "ThemeStore::new",
-            ],
-        )],
+        forbidden_writes: &[
+            (
+                ALL_DESKTOP_SURFACES,
+                &[
+                    "appearance_path(",
+                    "AppearancePaths::appearance_path",
+                    "custom_wallpaper_path(",
+                    "AppearancePaths::custom_wallpaper_path",
+                ],
+            ),
+            (
+                &["apps/studio-settings/src"],
+                &[
+                    "appearance.json",
+                    "appearance.lock",
+                    "current-theme.json",
+                    "theme.ini",
+                    "colors.css",
+                    "wallpaper.raw",
+                    "wallpaper::FILE_NAME",
+                    "apply_theme(",
+                    "sync_theme_store",
+                    "ThemeStore::for_user",
+                    "ThemeStore::new",
+                ],
+            ),
+        ],
         forbidden_files: &["apps/studio-settings/src/settings.rs"],
     },
     ParityRule {
@@ -96,7 +105,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
         forbidden_writes: &[
             (
                 ALL_DESKTOP_SURFACES,
-                &["input.json", "input.lock", "input_path(", "InputPaths::input_path"],
+                &[
+                    "input.json",
+                    "input.lock",
+                    "input_path(",
+                    "InputPaths::input_path",
+                    "lock_path(",
+                    "InputPaths::lock_path",
+                ],
             ),
             (
                 &["apps/studio-settings/src"],
@@ -105,7 +121,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "\"configure_input\"",
                     "load_input_config",
                     "configure_input",
-                    "lock_path(",
                 ],
             ),
         ],
@@ -121,7 +136,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
         forbidden_writes: &[
             (
                 ALL_DESKTOP_SURFACES,
-                &["power.json", "power.lock", "power_path(", "PowerPaths::power_path"],
+                &[
+                    "power.json",
+                    "power.lock",
+                    "power_path(",
+                    "PowerPaths::power_path",
+                    "lock_path(",
+                    "PowerPaths::lock_path",
+                ],
             ),
             (
                 &["apps/studio-settings/src"],
@@ -130,7 +152,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "\"configure_power\"",
                     "load_power_config",
                     "configure_power",
-                    "lock_path(",
                 ],
             ),
         ],
@@ -553,6 +574,35 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
     assert!(
         power_accessor_violations.iter().any(|v| v.contains("power_path(")),
         "Power parity rule must fail when power.rs writes via power_path(): {power_accessor_violations:?}"
+    );
+
+    // Regression 3: Another desktop app (Monitor) writes via AppearancePaths::appearance_path()
+    // or InputPaths::lock_path().
+    fs::write(
+        fake_root.join("apps/studio-settings/src/pages/appearance.rs"),
+        "use crowbar_actions::appearance;\n",
+    )
+    .unwrap();
+    fs::write(
+        fake_root.join("apps/studio-settings/src/main.rs"),
+        "use crowbar_actions::watch::{AppearanceWatcher, InputWatcher, PowerWatcher};\n",
+    )
+    .unwrap();
+    fs::write(
+        fake_root.join("apps/monitor/src/main.rs"),
+        "use crowbar_actions::appearance::AppearancePaths;\npub fn rogue(p: &AppearancePaths) { let _ = std::fs::write(p.appearance_path(), \"{}\"); }\n",
+    )
+    .unwrap();
+    let appearance_rule = COVERED_SURFACES
+        .iter()
+        .find(|r| r.actions.contains(&ActionId::AppearanceSet))
+        .unwrap();
+    let monitor_violations = check_rule_against(&fake_root, appearance_rule);
+    assert!(
+        monitor_violations
+            .iter()
+            .any(|v| v.contains("apps/monitor/src/main.rs") && v.contains("appearance_path(")),
+        "Appearance parity rule must fail when Monitor writes via appearance_path(): {monitor_violations:?}"
     );
 
     let _ = fs::remove_dir_all(&fake_root);
