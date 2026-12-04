@@ -787,7 +787,7 @@ impl Service {
             .ok_or_else(|| "No harness is available.".to_string())?
             .clone();
         let free_hosted_models = self.free_hosted_models();
-        let _ = self.actions.refresh();
+        self.refresh_actions();
         let thread_id = key.thread_id().map(str::to_string);
         let cgroup_dir = thread_id
             .as_deref()
