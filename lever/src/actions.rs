@@ -862,6 +862,27 @@ printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${
             "{logged}"
         );
 
+        // When `open_procs_for_exec` succeeds but `pre_exec`'s `write(2)` fails
+        // (simulated with a symlink to `/dev/full`, which fails with `ENOSPC`),
+        // the `err_pipe` propagates `SpawnHarnessError::Cgroup` and `invoke`
+        // logs the OS error and falls back cleanly while still passing
+        // `CROWBAR_THREAD_ID`.
+        if Path::new("/dev/full").exists() {
+            let full_cg = dir.join("threads/t-gamma789");
+            fs::create_dir_all(&full_cg).unwrap();
+            std::os::unix::fs::symlink("/dev/full", full_cg.join("cgroup.procs")).unwrap();
+
+            let (ok, out) = catalog.invoke(action, &json!({}), "t-gamma789", Some(&full_cg), Some(&mut log));
+            assert!(ok, "{out}");
+            let parsed: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(parsed["thread"], "t-gamma789");
+            let logged = fs::read_to_string(&log_path).unwrap();
+            assert!(
+                logged.contains("could not place crowbar for thread t-gamma789 in control group"),
+                "{logged}"
+            );
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 

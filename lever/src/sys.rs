@@ -360,8 +360,14 @@ fn spawn_command_with_cgroup(mut cmd: Command, cgroup: Option<PreparedCgroup>) -
             if let Some((err_read, err_write)) = err_pipe {
                 drop(err_write);
                 let mut buf = [0u8; 4];
-                // SAFETY: reading from an owned non-blocking pipe descriptor.
-                let n = unsafe { libc::read(err_read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                let n = loop {
+                    // SAFETY: reading from an owned non-blocking pipe descriptor.
+                    let rc = unsafe { libc::read(err_read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                    if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break rc;
+                };
                 if n == 4 {
                     let code = i32::from_ne_bytes(buf);
                     return Err(SpawnHarnessError::Cgroup(io::Error::from_raw_os_error(code)));

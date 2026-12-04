@@ -73,14 +73,24 @@ conventions:
      `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`) before `exec` when
      thread control groups are active.
    - Lever sets `CROWBAR_THREAD_ID=<thread_id>` in the child's environment
-     (stripping it for `crowbar describe` and thread-less probe harnesses).
-   When `crowbar` calls the root helper for a `needs_root` action, the root
-   helper attributes the caller primarily from its Linux control group
-   (`threads/<thread_id>` via `SO_PEERCRED` PID), and `crowbar` passes
-   `CROWBAR_THREAD_ID` as Lever's thread tag so attribution still holds when
-   thread control groups are unavailable. A caller outside Lever's thread
-   control groups with `CROWBAR_THREAD_ID` unset is treated as the person's own
-   program (desktop app, terminal, console, or SSH).
+     (stripping it for `crowbar describe`, thread-less probe harnesses, and
+     one-shot session discovery commands).
+   When `crowbar` calls the root helper for a `needs_root` action, `crowbar`
+   forwards a non-empty `CROWBAR_THREAD_ID` (treating empty as unset) as
+   Lever's thread tag, and the root helper attributes the caller as follows:
+   - **Control group first:** read the peer's Linux control group (preferring
+     `SO_PEERPIDFD`, or `SO_PEERCRED` PID, against `/proc/<pid>/cgroup`). If
+     the peer is in `<cgroup-dir>/threads/<thread_id>`, attribute the act to
+     that `<thread_id>` — if `CROWBAR_THREAD_ID` disagrees, the control group
+     wins.
+   - **Fallback tag:** if the peer is not in a `threads/<thread_id>` group,
+     honor a non-empty `CROWBAR_THREAD_ID` tag only when the peer is in
+     Lever's own control group (`<cgroup-dir>/lever`) or when
+     `<cgroup-dir>/threads` does not exist (thread control groups unavailable).
+   - **Person's own program:** any caller outside Lever's control groups while
+     `<cgroup-dir>/threads` exists — or any caller with no thread control group
+     and `CROWBAR_THREAD_ID` unset/empty — is treated as the person's own
+     program (desktop app, terminal, console, or SSH).
 5. **How a program with a setting on screen learns that it changed.**
    `crowbar_actions::watch` provides an event-driven Linux `inotify` watcher
    (`DirFileWatcher` and `AppearanceWatcher`) with automatic ancestor directory

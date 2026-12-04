@@ -521,7 +521,7 @@ while [ "$#" -gt 0 ]; do
   esac
   shift || true
 done
-CG=$(awk -F: '$1=="0"{{print $3}}' /proc/self/cgroup 2>/dev/null || true)
+CG=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null || true)
 TID="${{CROWBAR_THREAD_ID:-UNSET}}"
 MCP_LEAK="${{CROWBAR_MCP_SOCKET:-}}${{CROWBAR_MCP_AUTH:-}}${{CROWBAR_MCP_SESSION:-}}${{CROWBAR_MCP_META_SESSION_KEY:-}}"
 printf '%s %s thread=%s cgroup=%s leak=%s\n' "$THING" "$ACT" "$TID" "$CG" "${{MCP_LEAK:-NONE}}" >> "{calls}"
@@ -1092,4 +1092,123 @@ fn crowbar_tool_call_runs_in_threads_real_cgroup_v2_when_delegated() {
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn subagent_os_action_mcp_call_passes_owning_threads_id() {
+    use common::fake_harness::FakeHarnessHandle;
+    use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig, HarnessDialect, HarnessEvent};
+    use crowbar_lever::log::Log;
+    use crowbar_lever::service::{
+        DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Service, unix_now,
+    };
+    use crowbar_lever::store::Store;
+
+    let dir = TempDir::new();
+    let crowbar_bin = dir.0.join("crowbar");
+    let describe_log = dir.0.join("describe-env.log");
+    let call_log = dir.0.join("calls.log");
+    write_four_kind_crowbar(&crowbar_bin, &describe_log, &call_log);
+
+    let db_path = dir.0.join("lever.db");
+    let log_path = dir.0.join("lever.log");
+    let tool_sock = dir.0.join("tool.sock");
+    let store = Store::open(&db_path, unix_now()).unwrap();
+    let mut log = Log::open(log_path).unwrap();
+    let handle = FakeHarnessHandle::new(HarnessCapabilities {
+        supports_modes: true,
+        supports_steering: true,
+        supports_list_sessions: true,
+        supports_load_session: true,
+        supports_delete_session: true,
+        supports_prompt_images: false,
+        holds_prompt_during_subagent_request: true,
+    });
+    let cfg = HarnessConfig {
+        id: "fake".into(),
+        name: "Fake".into(),
+        program: "fake-harness".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::GenericAcp),
+    };
+    let mut svc = Service::new(
+        store,
+        Some(cfg),
+        Box::new(handle.factory()),
+        None,
+        None,
+        tool_sock,
+        DEFAULT_IDLE_TIMEOUT,
+        DEFAULT_STOP_TIMEOUT,
+        DEFAULT_WAKE_QUIET,
+        DEFAULT_DISCOVERY_DEBOUNCE,
+    );
+    svc.set_crowbar_bin_for_test(crowbar_bin);
+
+    let sent = svc.handle_request(1, true, false, &json!({ "op": "send", "text": "hello" }), &mut log);
+    let tid = sent.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    handle.set_session_mode("s-parent", "ask-first");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-parent".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    svc.on_harness_readable(&mut log);
+
+    let servers = handle.mcp_servers_for(&tid);
+    let auth = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_AUTH)
+        .unwrap()
+        .1
+        .clone();
+    let session_tok = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_SESSION)
+        .unwrap()
+        .1
+        .clone();
+
+    // Register a live subagent owned by `tid`.
+    handle.register_subagent("s-sub", None);
+    handle.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: tid.clone(),
+        harness_subagent_id: "s-sub".into(),
+        title: Some("Helper".into()),
+        state: Some("working".into()),
+        error: None,
+        from_launcher: false,
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Subagent calls a `needs_root` OS action via `_meta`: crowbar must receive
+    // the owning parent thread's ID, not the subagent's session ID.
+    let sub_call = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "meta_session": "s-sub",
+            "tool": "software_install",
+            "arguments": { "name": "ripgrep" }
+        }),
+        &mut log,
+    );
+    let reply = sub_call.reply.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    let out: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(out["action"], "software_install");
+    assert_eq!(out["thread"], tid);
+    assert_eq!(out["leak"], "NONE");
 }

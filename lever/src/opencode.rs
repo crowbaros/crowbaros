@@ -628,8 +628,8 @@ pub fn opencode_config_content_with_mcp(
 
 /// Builds a sanitized environment for one-shot OpenCode discovery/export
 /// commands: never enables free hosted Models, never contacts
-/// `models.opencode.ai`, disables self-update, and removes `PWD` so
-/// `.current_dir(...)` is honored.
+/// `models.opencode.ai`, disables self-update, strips `CROWBAR_THREAD_ID`, and
+/// removes `PWD` so `.current_dir(...)` is honored.
 pub fn build_discovery_env(config: &HarnessConfig) -> (Vec<(String, String)>, Vec<&'static str>) {
     let existing_config = config
         .env
@@ -646,6 +646,7 @@ pub fn build_discovery_env(config: &HarnessConfig) -> (Vec<(String, String)>, Ve
                 && k != "OPENCODE_DISABLE_FREE_MODELS"
                 && k != "OPENCODE_DISABLE_MODELS_FETCH"
                 && k != "PWD"
+                && k != crate::actions::ENV_THREAD_ID
         })
         .cloned()
         .collect();
@@ -661,7 +662,7 @@ pub fn build_discovery_env(config: &HarnessConfig) -> (Vec<(String, String)>, Ve
     ));
     env_set.push(("OPENCODE_DISABLE_FREE_MODELS".to_string(), "1".to_string()));
     env_set.push(("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "1".to_string()));
-    (env_set, vec!["PWD"])
+    (env_set, vec!["PWD", crate::actions::ENV_THREAD_ID])
 }
 
 /// Computes the watch specs for OpenCode's database and configured extra watch paths.
@@ -2026,5 +2027,27 @@ mod tests {
             out_wild["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"]["crowbar_software_install"],
             json!({ "*": "deny" })
         );
+    }
+
+    #[test]
+    fn build_discovery_env_strips_crowbar_thread_id() {
+        let config = HarnessConfig {
+            id: "opencode".into(),
+            name: "OpenCode".into(),
+            program: "opencode".into(),
+            args: vec!["acp".into()],
+            env: vec![
+                ("KEEP".into(), "1".into()),
+                (crate::actions::ENV_THREAD_ID.into(), "t-stale".into()),
+                ("PWD".into(), "/tmp".into()),
+            ],
+            watch_paths: Vec::new(),
+            dialect: None,
+        };
+        let (env_set, env_remove) = build_discovery_env(&config);
+        assert!(env_set.iter().any(|(k, v)| k == "KEEP" && v == "1"));
+        assert!(!env_set.iter().any(|(k, _)| k == crate::actions::ENV_THREAD_ID));
+        assert!(env_remove.contains(&crate::actions::ENV_THREAD_ID));
+        assert!(env_remove.contains(&"PWD"));
     }
 }

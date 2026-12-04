@@ -408,11 +408,16 @@ ACP today:
   the `crowbar` child into `<cgroup-dir>/threads/<thread_id>` before `exec`
   when thread control groups are active (logging and falling back to
   `CROWBAR_THREAD_ID` alone if control-group placement fails). Lever strips
-  `CROWBAR_THREAD_ID` when running `crowbar describe` and strips its internal
+  `CROWBAR_THREAD_ID` when running `crowbar describe`, thread-less probe
+  harnesses, and one-shot discovery commands, and strips its internal
   `CROWBAR_MCP_*` bridge variables from every `crowbar` invocation. A thread's
   harness process also runs in `<cgroup-dir>/threads/<thread_id>` with
   `CROWBAR_THREAD_ID=<thread_id>` set, so `crowbar` run from a harness shell
-  carries the same identity. Read-only actions (`mutates: false`) and
+  carries the same identity; the root helper takes the `threads/<thread_id>`
+  control group as authoritative whenever present and honors a non-empty
+  `CROWBAR_THREAD_ID` tag only from `<cgroup-dir>/lever` or when
+  `<cgroup-dir>/threads` is absent (see
+  [`libs/crowbar-actions/README.md`](../libs/crowbar-actions/README.md)). Read-only actions (`mutates: false`) and
   root-gated actions (`needs_root: true`, both read-only and mutating — gated
   by Fulcrum's ask via the root helper per ADR 0054 so the harness does not
   double-prompt) are allowed by default in Ask first (and its General subagent)
