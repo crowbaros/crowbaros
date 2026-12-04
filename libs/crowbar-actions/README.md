@@ -22,6 +22,23 @@ conventions:
    - Appearance actions:
      - `appearance get` (`mutates: false`, `needs_root: false`)
      - `appearance set` (`mutates: true`, `needs_root: false`)
+   - Input actions:
+     - `input get` (`mutates: false`, `needs_root: false`) — reads keyboard
+       layout, key repeat rate/delay, pointer speed, and natural scrolling live
+       from Fulcrum's settings bridge (`CROWBAR_DISPLAY_SOCKET`) when available,
+       or from `$XDG_CONFIG_HOME/crowbaros/input.json`.
+     - `input set` (`mutates: true`, `needs_root: false`) — validates inputs
+       strictly against Fulcrum's bounds, applies live via Fulcrum's settings
+       bridge when configured, and saves `input.json` atomically under
+       `input.lock`.
+   - Power actions:
+     - `power get` (`mutates: false`, `needs_root: false`) — reads idle screen
+       lock and suspend timers live from Fulcrum's settings bridge when
+       available, or from `$XDG_CONFIG_HOME/crowbaros/power.json`.
+     - `power set` (`mutates: true`, `needs_root: false`) — validates
+       `lock_after_secs` (`0..=7200`) and `suspend_after_secs` (`0..=14400`),
+       applies live via Fulcrum's settings bridge when configured, and saves
+       `power.json` atomically under `power.lock`.
    - Snapshot actions:
      - `snapshots list` (`mutates: false`, `needs_root: true`) — lists read-only
        Btrfs system snapshots and any pending rollback through Base's root
@@ -29,9 +46,9 @@ conventions:
        `CROWBAR_ROOT_HELPER_SOCKET` for tests) with no password and no ask.
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
-     (for example `appearance_get`, `appearance_set`, `snapshots_list`; OpenCode
-     prefixes the server name as `crowbar_appearance_get`,
-     `crowbar_appearance_set`, and `crowbar_snapshots_list`).
+     (for example `appearance_get`, `appearance_set`, `input_get`, `input_set`,
+     `power_get`, `power_set`, `snapshots_list`; OpenCode prefixes the server
+     name as `crowbar_appearance_get`, `crowbar_input_set`, and so on).
 3. **Description format (`crowbar describe`).** `crowbar describe` prints a
    versioned JSON catalog (`schema_version: 1`) to stdout:
 
@@ -99,12 +116,62 @@ conventions:
      program (desktop app, terminal, console, or SSH).
 5. **How a program with a setting on screen learns that it changed.**
    `crowbar_actions::watch` provides an event-driven Linux `inotify` watcher
-   (`DirFileWatcher` and `AppearanceWatcher`) with automatic ancestor directory
-   promotion (for fresh accounts whose config folder does not exist yet) and a
-   fixed 60 ms coalescing window from the first event (so paired atomic renames
-   such as `appearance.json` + `current-theme.json` trigger one reload).
-   Programs do not need to be told by the caller, and idle windows do no
-   polling.
+   (`DirFileWatcher`, `AppearanceWatcher`, `InputWatcher`, and `PowerWatcher`)
+   with automatic ancestor directory promotion (for fresh accounts whose config
+   folder does not exist yet) and a fixed 60 ms coalescing window from the first
+   event (so paired atomic renames such as `appearance.json` +
+   `current-theme.json` trigger one reload). Programs do not need to be told by
+   the caller, and idle windows do no polling.
+
+## Input and power files and Fulcrum's settings bridge
+
+`input get|set` and `power get|set` are the single reader and writer of
+`$XDG_CONFIG_HOME/crowbaros/input.json` and
+`$XDG_CONFIG_HOME/crowbaros/power.json` (schema 1, mode `0600`, written
+atomically under `input.lock` / `power.lock`).
+
+- Every argument is validated against Fulcrum's accepted bounds before taking
+  any lock or writing any file (`layout`: 1–32 lowercase ASCII letters, digits,
+  `-` or `_`; `repeat_rate`: `10..=80`; `repeat_delay`: `150..=1000`;
+  `pointer_speed`: `-10..=10`; `lock_after_secs`: `0..=7200`;
+  `suspend_after_secs`: `0..=14400`). Bad values fail with `invalid-input`
+  (exit `2`) and leave both files and Fulcrum untouched.
+- Live application goes through Fulcrum's bounded settings bridge
+  (`CROWBAR_DISPLAY_SOCKET`, falling back to `/run/crowbar-displays/socket`
+  only when the variable is unset and that socket is live; setting
+  `CROWBAR_DISPLAY_SOCKET=""` forces offline mode). Changes are staged in a
+  private temp file before calling Fulcrum, and Fulcrum is restored if the
+  atomic rename fails.
+
+## Parity test (extending for new pages and apps)
+
+[`tests/parity.rs`](tests/parity.rs) enforces [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)
+across Studio Settings (`apps/studio-settings`), Software (`apps/software`),
+Monitor (`apps/monitor`), and the shell (`apps/shell`): no covered surface may
+write a setting file or run a system command with code of its own where an
+action exists.
+
+One table — `COVERED_SURFACES` in [`tests/parity.rs`](tests/parity.rs) — lists
+every covered page or app and the actions that own it. `every_action_id_is_covered_by_a_parity_rule`
+fails if any variant in `ActionId::ALL` has no entry in `COVERED_SURFACES`.
+
+When a later slice moves another page or app onto `crowbar-actions` (displays,
+default apps, sound, network, Bluetooth, apps, windows/workspaces, services,
+or software):
+
+1. Add the new `ActionId` variants to `src/describe.rs`, `src/dispatch.rs`, and
+   `src/main.rs`.
+2. Append one `ParityRule` entry to `COVERED_SURFACES` in `tests/parity.rs`:
+   - `surface`: the page or app name;
+   - `actions`: the new `ActionId` slice;
+   - `required_calls`: the production source file(s) and `crowbar_actions::...`
+     call/watcher token(s) that must remain present;
+   - `forbidden_writes`: `(scan_paths, forbidden_tokens)` pairs naming the
+     setting filenames, lockfiles, bridge op names, or external commands that
+     must not appear in production Rust code (`#[cfg(test)]` modules and
+     comments are stripped automatically);
+   - `forbidden_files`: any deleted legacy module paths that must not return.
+3. Run `cargo test --locked --test parity` in `libs/crowbar-actions/`.
 
 ## Appearance files and reduced motion
 

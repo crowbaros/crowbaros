@@ -4,30 +4,84 @@
 use crate::appearance::{self, Appearance, AppearanceGetArgs, AppearancePaths, AppearanceSetArgs};
 use crate::describe::ActionId;
 use crate::error::ActionError;
+use crate::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
+use crate::input::{self, Input, InputGetArgs, InputPaths, InputSetArgs};
+use crate::power::{self, Power, PowerGetArgs, PowerPaths, PowerSetArgs};
 use crate::root_helper;
 use crate::snapshots::{self, SnapshotInventory, SnapshotsListArgs};
 use serde_json::Value;
 use std::path::Path;
 
+/// Runtime environment injected into [`run_json_in`].
+pub struct DispatchContext<'a> {
+    pub appearance_paths: Option<&'a AppearancePaths>,
+    pub input_paths: Option<&'a InputPaths>,
+    pub power_paths: Option<&'a PowerPaths>,
+    pub fulcrum: &'a dyn FulcrumBridge,
+    pub root_helper_socket: &'a Path,
+}
+
 /// Execute a named OS action from a JSON arguments object and return its typed
-/// JSON answer using the default root helper socket.
+/// JSON answer using the default root helper socket and an offline Fulcrum
+/// bridge rooted in `paths.config_dir()`.
 pub fn run_json(
     thing: &str,
     act: &str,
     args: Value,
     paths: &AppearancePaths,
 ) -> Result<(ActionId, Value), ActionError> {
-    run_json_with(thing, act, args, Some(paths), &root_helper::default_socket_path())
+    let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
+    let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
+    let fulcrum = SocketFulcrumBridge::disabled();
+    let socket = root_helper::default_socket_path();
+    run_json_in(
+        thing,
+        act,
+        args,
+        &DispatchContext {
+            appearance_paths: Some(paths),
+            input_paths: Some(&input_paths),
+            power_paths: Some(&power_paths),
+            fulcrum: &fulcrum,
+            root_helper_socket: &socket,
+        },
+    )
 }
 
 /// Execute a named OS action from a JSON arguments object using optional
-/// appearance paths and an explicit root helper socket path.
+/// appearance paths, the environment's Fulcrum bridge, and an explicit root
+/// helper socket path.
 pub fn run_json_with(
     thing: &str,
     act: &str,
     args: Value,
     paths: Option<&AppearancePaths>,
     root_helper_socket: &Path,
+) -> Result<(ActionId, Value), ActionError> {
+    let input_paths = paths.map(|p| InputPaths::in_dir(p.config_dir().to_path_buf()));
+    let power_paths = paths.map(|p| PowerPaths::in_dir(p.config_dir().to_path_buf()));
+    let fulcrum = SocketFulcrumBridge::from_env();
+    run_json_in(
+        thing,
+        act,
+        args,
+        &DispatchContext {
+            appearance_paths: paths,
+            input_paths: input_paths.as_ref(),
+            power_paths: power_paths.as_ref(),
+            fulcrum: &fulcrum,
+            root_helper_socket,
+        },
+    )
+}
+
+/// Execute a named OS action from a JSON arguments object inside an explicit
+/// [`DispatchContext`].
+pub fn run_json_in(
+    thing: &str,
+    act: &str,
+    args: Value,
+    ctx: &DispatchContext<'_>,
 ) -> Result<(ActionId, Value), ActionError> {
     let Some(id) = ActionId::from_parts(thing, act) else {
         return Err(ActionError::invalid_input(format!(
@@ -43,14 +97,18 @@ pub fn run_json_with(
     };
     let value = match id {
         ActionId::AppearanceGet => {
-            let paths = paths.ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))?;
+            let paths = ctx
+                .appearance_paths
+                .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))?;
             let _: AppearanceGetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance get: {e}")))?;
             let result = appearance::get(paths)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::AppearanceSet => {
-            let paths = paths.ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))?;
+            let paths = ctx
+                .appearance_paths
+                .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))?;
             let parsed: AppearanceSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance set: {e}")))?;
             let result = appearance::set_with_motion(paths, &parsed, &appearance::NoAnimations)?;
@@ -70,10 +128,46 @@ pub fn run_json_with(
             }
             value
         }
+        ActionId::InputGet => {
+            let paths = ctx
+                .input_paths
+                .ok_or_else(|| ActionError::unavailable("Input configuration paths are unavailable."))?;
+            let _: InputGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for input get: {e}")))?;
+            let result = input::get_with(paths, ctx.fulcrum)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::InputSet => {
+            let paths = ctx
+                .input_paths
+                .ok_or_else(|| ActionError::unavailable("Input configuration paths are unavailable."))?;
+            let parsed: InputSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for input set: {e}")))?;
+            let result = input::set_with(paths, &parsed, ctx.fulcrum)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::PowerGet => {
+            let paths = ctx
+                .power_paths
+                .ok_or_else(|| ActionError::unavailable("Power configuration paths are unavailable."))?;
+            let _: PowerGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for power get: {e}")))?;
+            let result = power::get_with(paths, ctx.fulcrum)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::PowerSet => {
+            let paths = ctx
+                .power_paths
+                .ok_or_else(|| ActionError::unavailable("Power configuration paths are unavailable."))?;
+            let parsed: PowerSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for power set: {e}")))?;
+            let result = power::set_with(paths, &parsed, ctx.fulcrum)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
         ActionId::SnapshotsList => {
             let _: SnapshotsListArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for snapshots list: {e}")))?;
-            let result = snapshots::list_at(root_helper_socket)?;
+            let result = snapshots::list_at(ctx.root_helper_socket)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
     };
@@ -100,6 +194,41 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     }
                 }
                 lines.join("\n")
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::InputGet | ActionId::InputSet => {
+            if let Ok(cfg) = serde_json::from_value::<Input>(output.clone()) {
+                [
+                    format!("layout: {}", cfg.layout),
+                    format!("repeat-rate: {} keys/s", cfg.repeat_rate),
+                    format!("repeat-delay: {} ms", cfg.repeat_delay),
+                    format!("pointer-speed: {:+}", cfg.pointer_speed),
+                    format!("natural-scroll: {}", cfg.natural_scroll),
+                    format!("live: {}", cfg.live),
+                ]
+                .join("\n")
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::PowerGet | ActionId::PowerSet => {
+            if let Ok(cfg) = serde_json::from_value::<Power>(output.clone()) {
+                [
+                    format!(
+                        "lock-after: {} ({}s)",
+                        power::format_timeout(cfg.lock_after_secs),
+                        cfg.lock_after_secs
+                    ),
+                    format!(
+                        "suspend-after: {} ({}s)",
+                        power::format_timeout(cfg.suspend_after_secs),
+                        cfg.suspend_after_secs
+                    ),
+                    format!("live: {}", cfg.live),
+                ]
+                .join("\n")
             } else {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
@@ -183,9 +312,74 @@ mod tests {
         assert_eq!(out["theme"], "warm-paper");
         assert_eq!(out["studio"], true);
 
+        // Input get & set round-trip and bad value rejection.
+        let (id, out) = run_json("input", "get", json!({}), &paths).unwrap();
+        assert_eq!(id, ActionId::InputGet);
+        assert_eq!(out["layout"], "us");
+        assert!(format_human(id, &out).contains("layout: us"));
+
+        let (id, out) = run_json(
+            "input",
+            "set",
+            json!({"layout": "gb", "repeat_rate": 50, "pointer_speed": -3, "natural_scroll": true}),
+            &paths,
+        )
+        .unwrap();
+        assert_eq!(id, ActionId::InputSet);
+        assert_eq!(out["layout"], "gb");
+        assert_eq!(out["repeat_rate"], 50);
+        assert_eq!(out["pointer_speed"], -3);
+        assert_eq!(out["natural_scroll"], true);
+        assert!(format_human(id, &out).contains("pointer-speed: -3"));
+
+        let err = run_json("input", "set", json!({"repeat_rate": 500}), &paths).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        let (_, after_input) = run_json("input", "get", json!({}), &paths).unwrap();
+        assert_eq!(after_input["repeat_rate"], 50);
+
+        // One-field typed struct serialized to JSON round-trips through dispatch without null errors.
+        let one_input = serde_json::to_value(InputSetArgs {
+            pointer_speed: Some(4),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, out) = run_json("input", "set", one_input, &paths).unwrap();
+        assert_eq!(out["pointer_speed"], 4);
+
+        // Power get & set round-trip and bad value rejection.
+        let (id, out) = run_json("power", "get", json!({}), &paths).unwrap();
+        assert_eq!(id, ActionId::PowerGet);
+        assert_eq!(out["lock_after_secs"], 300);
+        assert!(format_human(id, &out).contains("lock-after: 5 minutes (300s)"));
+
+        let (id, out) = run_json(
+            "power",
+            "set",
+            json!({"lock_after_secs": 900, "suspend_after_secs": 3600}),
+            &paths,
+        )
+        .unwrap();
+        assert_eq!(id, ActionId::PowerSet);
+        assert_eq!(out["lock_after_secs"], 900);
+        assert_eq!(out["suspend_after_secs"], 3600);
+        assert!(format_human(id, &out).contains("suspend-after: 1 hour (3600s)"));
+
+        let one_power = serde_json::to_value(PowerSetArgs {
+            lock_after_secs: Some(600),
+            suspend_after_secs: None,
+        })
+        .unwrap();
+        let (_, out) = run_json("power", "set", one_power, &paths).unwrap();
+        assert_eq!(out["lock_after_secs"], 600);
+        assert_eq!(out["suspend_after_secs"], 3600);
+
+        let err = run_json("power", "set", json!({"lock_after_secs": 99999}), &paths).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        let (_, after_power) = run_json("power", "get", json!({}), &paths).unwrap();
+        assert_eq!(after_power["lock_after_secs"], 600);
+
         let err = run_json("appearance", "set", json!({"theme": "neon"}), &paths).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput);
-        // Bad value changed nothing.
         let (_, after) = run_json("appearance", "get", json!({}), &paths).unwrap();
         assert_eq!(after["theme"], "warm-paper");
 

@@ -760,9 +760,7 @@ impl SettingsPage for DisplaysPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fulcrum::{FulcrumControl, FulcrumError};
-    use crate::input_config::InputSettings;
-    use crate::power_config::PowerSettings;
+    use crate::fulcrum::FulcrumControl;
     use std::sync::Mutex;
 
     struct FakeFulcrum {
@@ -797,22 +795,6 @@ mod tests {
                 }
             }
             Ok(applied)
-        }
-
-        fn load_input_config(&self) -> Result<InputSettings, FulcrumError> {
-            Err(FulcrumError::NotConfigured("unused".into()))
-        }
-
-        fn configure_input(&self, _: &InputSettings) -> Result<(), FulcrumError> {
-            Err(FulcrumError::NotConfigured("unused".into()))
-        }
-
-        fn load_power_config(&self) -> Result<PowerSettings, FulcrumError> {
-            Err(FulcrumError::NotConfigured("unused".into()))
-        }
-
-        fn configure_power(&self, _: &PowerSettings) -> Result<(), FulcrumError> {
-            Err(FulcrumError::NotConfigured("unused".into()))
         }
     }
 

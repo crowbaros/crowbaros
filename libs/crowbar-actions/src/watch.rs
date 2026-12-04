@@ -8,6 +8,8 @@
 
 use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences};
 use crate::error::ActionError;
+use crate::input::{self, InputPaths, InputSettings};
+use crate::power::{self, PowerPaths, PowerSettings};
 use crowbar_theme::ActiveTheme;
 use std::ffi::CString;
 use std::io;
@@ -254,14 +256,14 @@ impl AppearanceSnapshot {
     }
 }
 
-/// Handle keeping a spawned appearance watcher thread alive. Dropping the
-/// handle wakes and joins the background watcher cleanly.
-pub struct AppearanceWatchHandle {
+/// Handle keeping a spawned settings watcher thread alive. Dropping the handle
+/// wakes and joins the background watcher cleanly.
+pub struct WatchHandle {
     stop_write: Option<OwnedFd>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Drop for AppearanceWatchHandle {
+impl Drop for WatchHandle {
     fn drop(&mut self) {
         if let Some(fd) = self.stop_write.take() {
             let byte = [1u8];
@@ -276,12 +278,119 @@ impl Drop for AppearanceWatchHandle {
     }
 }
 
+/// Alias retained for callers of [`AppearanceWatcher::spawn`] and [`AppearanceWatcher::spawn_with`].
+pub type AppearanceWatchHandle = WatchHandle;
+
+/// Shared trait for file-backed setting watchers that block in `poll(2)` on a
+/// [`DirFileWatcher`] and emit typed snapshots when the observed state changes.
+trait SnapshotWatcher: Send + 'static {
+    type Snapshot: Clone + Send + 'static;
+
+    fn watcher_mut(&mut self) -> &mut DirFileWatcher;
+    fn capture_if_changed(&mut self) -> Option<Self::Snapshot>;
+}
+
+fn wait_change_generic<W: SnapshotWatcher>(instance: &mut W, timeout: Duration) -> Option<W::Snapshot> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let wait_ms = remaining.as_millis().min(i32::MAX as u128) as libc::c_int;
+        let mut pfd = libc::pollfd {
+            fd: instance.watcher_mut().fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: polling a single valid stack `pollfd`.
+        let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+        if rc < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return None;
+        }
+        if rc == 0 {
+            return None;
+        }
+        if pfd.revents & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP) != 0 {
+            return None;
+        }
+        if pfd.revents & libc::POLLIN == 0 {
+            continue;
+        }
+        if !instance.watcher_mut().drain_changed() {
+            continue;
+        }
+        // Brief coalescing window so paired writes collapse into one snapshot.
+        let settle_until = Instant::now() + COALESCE_WINDOW;
+        while let Some(rem) = settle_until.checked_duration_since(Instant::now()) {
+            let ms = rem.as_millis().min(i32::MAX as u128) as libc::c_int;
+            if ms == 0 {
+                break;
+            }
+            let mut settle_pfd = libc::pollfd {
+                fd: instance.watcher_mut().fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: polling a single valid stack `pollfd`.
+            let r = unsafe { libc::poll(&mut settle_pfd, 1, ms) };
+            if r > 0 {
+                let _ = instance.watcher_mut().drain_changed();
+            } else {
+                break;
+            }
+        }
+        if let Some(next) = instance.capture_if_changed() {
+            return Some(next);
+        }
+    }
+}
+
+fn spawn_watcher<W, F>(thread_name: &str, mut instance: W, on_change: F) -> Result<WatchHandle, ActionError>
+where
+    W: SnapshotWatcher,
+    F: FnMut(W::Snapshot) -> bool + Send + 'static,
+{
+    let (stop_read, stop_write) = make_pipe()?;
+    let thread = thread::Builder::new()
+        .name(thread_name.into())
+        .spawn(move || {
+            run_watch_loop(&mut instance, stop_read, on_change);
+        })
+        .map_err(|e| ActionError::io(format!("Could not spawn {thread_name} thread: {e}")))?;
+    Ok(WatchHandle {
+        stop_write: Some(stop_write),
+        thread: Some(thread),
+    })
+}
+
 /// Event-driven watcher for the person's appearance files (`appearance.json`,
 /// `current-theme.json`, and `wallpaper.raw`).
 pub struct AppearanceWatcher {
     paths: AppearancePaths,
     watcher: DirFileWatcher,
     last: AppearanceSnapshot,
+}
+
+impl SnapshotWatcher for AppearanceWatcher {
+    type Snapshot = AppearanceSnapshot;
+
+    fn watcher_mut(&mut self) -> &mut DirFileWatcher {
+        &mut self.watcher
+    }
+
+    fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
+        let next = AppearanceSnapshot::capture(&self.paths);
+        if !next.matches_observed(&self.last) {
+            self.last = next.clone();
+            Some(next)
+        } else {
+            None
+        }
+    }
 }
 
 impl AppearanceWatcher {
@@ -321,80 +430,152 @@ impl AppearanceWatcher {
     where
         F: FnMut(AppearanceSnapshot) -> bool + Send + 'static,
     {
-        let mut instance = Self::new(paths)?;
-        let (stop_read, stop_write) = make_pipe()?;
-        let thread = thread::Builder::new()
-            .name("crowbar-appearance-watch".into())
-            .spawn(move || {
-                run_watch_loop(&mut instance, stop_read, on_change);
-            })
-            .map_err(|e| ActionError::io(format!("Could not spawn appearance watcher thread: {e}")))?;
-        Ok(AppearanceWatchHandle {
-            stop_write: Some(stop_write),
-            thread: Some(thread),
-        })
+        spawn_watcher("crowbar-appearance-watch", Self::new(paths)?, on_change)
     }
 
     /// Block until an appearance change occurs or `timeout` elapses.
     pub fn wait_change(&mut self, timeout: Duration) -> Option<AppearanceSnapshot> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return None;
-            }
-            let wait_ms = remaining.as_millis().min(i32::MAX as u128) as libc::c_int;
-            let mut pfd = libc::pollfd {
-                fd: self.watcher.fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: polling a single valid stack `pollfd`.
-            let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
-            if rc < 0 {
-                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return None;
-            }
-            if rc == 0 {
-                return None;
-            }
-            if pfd.revents & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP) != 0 {
-                return None;
-            }
-            if pfd.revents & libc::POLLIN == 0 {
-                continue;
-            }
-            if !self.watcher.drain_changed() {
-                continue;
-            }
-            // Brief coalescing window so paired writes collapse into one snapshot.
-            let settle_until = Instant::now() + COALESCE_WINDOW;
-            while let Some(rem) = settle_until.checked_duration_since(Instant::now()) {
-                let ms = rem.as_millis().min(i32::MAX as u128) as libc::c_int;
-                if ms == 0 {
-                    break;
-                }
-                let mut settle_pfd = libc::pollfd {
-                    fd: self.watcher.fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: polling a single valid stack `pollfd`.
-                let r = unsafe { libc::poll(&mut settle_pfd, 1, ms) };
-                if r > 0 {
-                    let _ = self.watcher.drain_changed();
-                } else {
-                    break;
-                }
-            }
-            let next = AppearanceSnapshot::capture(&self.paths);
-            if !next.matches_observed(&self.last) {
-                self.last = next.clone();
-                return Some(next);
-            }
+        wait_change_generic(self, timeout)
+    }
+}
+
+/// Snapshot emitted by [`InputWatcher`] when `input.json` changes on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputSnapshot {
+    /// Raw schema-1 `input.json` settings (`Ok(None)` when absent), or `Err` if invalid.
+    pub settings: Result<Option<InputSettings>, ActionError>,
+}
+
+impl InputSnapshot {
+    fn capture(paths: &InputPaths) -> Self {
+        Self {
+            settings: input::load_saved(paths),
         }
+    }
+}
+
+/// Event-driven watcher for `$XDG_CONFIG_HOME/crowbaros/input.json`.
+pub struct InputWatcher {
+    paths: InputPaths,
+    watcher: DirFileWatcher,
+    last: InputSnapshot,
+}
+
+impl SnapshotWatcher for InputWatcher {
+    type Snapshot = InputSnapshot;
+
+    fn watcher_mut(&mut self) -> &mut DirFileWatcher {
+        &mut self.watcher
+    }
+
+    fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
+        let next = InputSnapshot::capture(&self.paths);
+        if next != self.last {
+            self.last = next.clone();
+            Some(next)
+        } else {
+            None
+        }
+    }
+}
+
+impl InputWatcher {
+    pub fn new(paths: InputPaths) -> Result<Self, ActionError> {
+        let watcher = DirFileWatcher::new(paths.config_dir().to_path_buf(), vec!["input.json".to_string()])
+            .map_err(|e| ActionError::io(format!("Could not start input watcher: {e}")))?;
+        let last = InputSnapshot::capture(&paths);
+        Ok(Self { paths, watcher, last })
+    }
+
+    pub fn for_user() -> Result<Self, ActionError> {
+        Self::new(InputPaths::for_user()?)
+    }
+
+    pub fn spawn(paths: InputPaths) -> Result<(WatchHandle, mpsc::Receiver<InputSnapshot>), ActionError> {
+        let (tx, rx) = mpsc::channel();
+        let handle = Self::spawn_with(paths, move |snapshot| tx.send(snapshot).is_ok())?;
+        Ok((handle, rx))
+    }
+
+    pub fn spawn_with<F>(paths: InputPaths, on_change: F) -> Result<WatchHandle, ActionError>
+    where
+        F: FnMut(InputSnapshot) -> bool + Send + 'static,
+    {
+        spawn_watcher("crowbar-input-watch", Self::new(paths)?, on_change)
+    }
+
+    pub fn wait_change(&mut self, timeout: Duration) -> Option<InputSnapshot> {
+        wait_change_generic(self, timeout)
+    }
+}
+
+/// Snapshot emitted by [`PowerWatcher`] when `power.json` changes on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerSnapshot {
+    /// Raw schema-1 `power.json` settings (`Ok(None)` when absent), or `Err` if invalid.
+    pub settings: Result<Option<PowerSettings>, ActionError>,
+}
+
+impl PowerSnapshot {
+    fn capture(paths: &PowerPaths) -> Self {
+        Self {
+            settings: power::load_saved(paths),
+        }
+    }
+}
+
+/// Event-driven watcher for `$XDG_CONFIG_HOME/crowbaros/power.json`.
+pub struct PowerWatcher {
+    paths: PowerPaths,
+    watcher: DirFileWatcher,
+    last: PowerSnapshot,
+}
+
+impl SnapshotWatcher for PowerWatcher {
+    type Snapshot = PowerSnapshot;
+
+    fn watcher_mut(&mut self) -> &mut DirFileWatcher {
+        &mut self.watcher
+    }
+
+    fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
+        let next = PowerSnapshot::capture(&self.paths);
+        if next != self.last {
+            self.last = next.clone();
+            Some(next)
+        } else {
+            None
+        }
+    }
+}
+
+impl PowerWatcher {
+    pub fn new(paths: PowerPaths) -> Result<Self, ActionError> {
+        let watcher = DirFileWatcher::new(paths.config_dir().to_path_buf(), vec!["power.json".to_string()])
+            .map_err(|e| ActionError::io(format!("Could not start power watcher: {e}")))?;
+        let last = PowerSnapshot::capture(&paths);
+        Ok(Self { paths, watcher, last })
+    }
+
+    pub fn for_user() -> Result<Self, ActionError> {
+        Self::new(PowerPaths::for_user()?)
+    }
+
+    pub fn spawn(paths: PowerPaths) -> Result<(WatchHandle, mpsc::Receiver<PowerSnapshot>), ActionError> {
+        let (tx, rx) = mpsc::channel();
+        let handle = Self::spawn_with(paths, move |snapshot| tx.send(snapshot).is_ok())?;
+        Ok((handle, rx))
+    }
+
+    pub fn spawn_with<F>(paths: PowerPaths, on_change: F) -> Result<WatchHandle, ActionError>
+    where
+        F: FnMut(PowerSnapshot) -> bool + Send + 'static,
+    {
+        spawn_watcher("crowbar-power-watch", Self::new(paths)?, on_change)
+    }
+
+    pub fn wait_change(&mut self, timeout: Duration) -> Option<PowerSnapshot> {
+        wait_change_generic(self, timeout)
     }
 }
 
@@ -412,9 +593,10 @@ fn make_pipe() -> Result<(OwnedFd, OwnedFd), ActionError> {
     unsafe { Ok((OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))) }
 }
 
-fn run_watch_loop<F>(instance: &mut AppearanceWatcher, stop_read: OwnedFd, mut on_change: F)
+fn run_watch_loop<W, F>(instance: &mut W, stop_read: OwnedFd, mut on_change: F)
 where
-    F: FnMut(AppearanceSnapshot) -> bool,
+    W: SnapshotWatcher,
+    F: FnMut(W::Snapshot) -> bool,
 {
     loop {
         let mut pfds = [
@@ -424,7 +606,7 @@ where
                 revents: 0,
             },
             libc::pollfd {
-                fd: instance.watcher.fd(),
+                fd: instance.watcher_mut().fd(),
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -447,7 +629,7 @@ where
         if pfds[1].revents & libc::POLLIN == 0 {
             continue;
         }
-        if !instance.watcher.drain_changed() {
+        if !instance.watcher_mut().drain_changed() {
             continue;
         }
         // Coalesce paired file writes while still waking immediately on stop.
@@ -464,7 +646,7 @@ where
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: instance.watcher.fd(),
+                    fd: instance.watcher_mut().fd(),
                     events: libc::POLLIN,
                     revents: 0,
                 },
@@ -481,15 +663,13 @@ where
                 return;
             }
             if settle_pfds[1].revents & libc::POLLIN != 0 {
-                let _ = instance.watcher.drain_changed();
+                let _ = instance.watcher_mut().drain_changed();
             }
         }
-        let next = AppearanceSnapshot::capture(&instance.paths);
-        if !next.matches_observed(&instance.last) {
-            instance.last = next.clone();
-            if !on_change(next) {
-                break;
-            }
+        if let Some(next) = instance.capture_if_changed()
+            && !on_change(next)
+        {
+            break;
         }
     }
 }
@@ -599,6 +779,64 @@ mod tests {
             .expect("watcher must observe writes inside replacement directory");
         assert_eq!(snap.appearance.unwrap().theme, Theme::WarmPaper);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn input_and_power_watchers_detect_initial_creation_and_updates() {
+        use crate::fulcrum::SocketFulcrumBridge;
+        use crate::input::{self, InputSetArgs};
+        use crate::power::{self, PowerSetArgs};
+
+        let (root, app_paths) = temp_paths("input-power");
+        let input_paths = InputPaths::in_dir(app_paths.config_dir().to_path_buf());
+        let power_paths = PowerPaths::in_dir(app_paths.config_dir().to_path_buf());
+        let offline = SocketFulcrumBridge::disabled();
+
+        let (input_handle, input_rx) = InputWatcher::spawn(input_paths.clone()).unwrap();
+        let (power_handle, power_rx) = PowerWatcher::spawn(power_paths.clone()).unwrap();
+
+        input::set_with(
+            &input_paths,
+            &InputSetArgs {
+                layout: Some("gb".into()),
+                natural_scroll: Some(true),
+                ..Default::default()
+            },
+            &offline,
+        )
+        .unwrap();
+
+        let is = input_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("input watcher should report first write")
+            .settings
+            .unwrap()
+            .unwrap();
+        assert_eq!(is.layout, "gb");
+        assert!(is.natural_scroll);
+
+        power::set_with(
+            &power_paths,
+            &PowerSetArgs {
+                lock_after_secs: Some(900),
+                suspend_after_secs: Some(3600),
+            },
+            &offline,
+        )
+        .unwrap();
+
+        let ps = power_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("power watcher should report first write")
+            .settings
+            .unwrap()
+            .unwrap();
+        assert_eq!(ps.lock_after_secs, 900);
+        assert_eq!(ps.suspend_after_secs, 3600);
+
+        drop(input_handle);
+        drop(power_handle);
         let _ = fs::remove_dir_all(&root);
     }
 }

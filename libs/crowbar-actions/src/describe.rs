@@ -2,6 +2,11 @@
 //! Machine-readable action catalog served by `crowbar describe`.
 
 use crate::appearance::{Theme, Wallpaper};
+use crate::input::{
+    MAX_LAYOUT_LEN, POINTER_SPEED_MAX, POINTER_SPEED_MIN, REPEAT_DELAY_MAX, REPEAT_DELAY_MIN, REPEAT_RATE_MAX,
+    REPEAT_RATE_MIN,
+};
+use crate::power::{LOCK_AFTER_MAX_SECS, SUSPEND_AFTER_MAX_SECS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -17,36 +22,54 @@ pub const DESCRIPTION_SCHEMA_VERSION: u32 = 1;
 pub enum ActionId {
     AppearanceGet,
     AppearanceSet,
+    InputGet,
+    InputSet,
+    PowerGet,
+    PowerSet,
     SnapshotsList,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 3;
+    pub const COUNT: usize = 7;
 
     /// Every action offered by this crate, in canonical display order.
-    pub const ALL: &'static [Self] = &[Self::AppearanceGet, Self::AppearanceSet, Self::SnapshotsList];
+    pub const ALL: &'static [Self] = &[
+        Self::AppearanceGet,
+        Self::AppearanceSet,
+        Self::InputGet,
+        Self::InputSet,
+        Self::PowerGet,
+        Self::PowerSet,
+        Self::SnapshotsList,
+    ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
     pub const fn index(self) -> usize {
         match self {
             Self::AppearanceGet => 0,
             Self::AppearanceSet => 1,
-            Self::SnapshotsList => 2,
+            Self::InputGet => 2,
+            Self::InputSet => 3,
+            Self::PowerGet => 4,
+            Self::PowerSet => 5,
+            Self::SnapshotsList => 6,
         }
     }
 
     pub const fn thing(self) -> &'static str {
         match self {
             Self::AppearanceGet | Self::AppearanceSet => "appearance",
+            Self::InputGet | Self::InputSet => "input",
+            Self::PowerGet | Self::PowerSet => "power",
             Self::SnapshotsList => "snapshots",
         }
     }
 
     pub const fn act(self) -> &'static str {
         match self {
-            Self::AppearanceGet => "get",
-            Self::AppearanceSet => "set",
+            Self::AppearanceGet | Self::InputGet | Self::PowerGet => "get",
+            Self::AppearanceSet | Self::InputSet | Self::PowerSet => "set",
             Self::SnapshotsList => "list",
         }
     }
@@ -135,6 +158,75 @@ fn appearance_set_output_schema() -> Value {
     schema
 }
 
+fn input_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "layout": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_LAYOUT_LEN,
+                "pattern": "^[a-z0-9_-]+$",
+                "description": "Active XKB keyboard layout code (for example 'us', 'gb', 'de', 'fr', 'es', 'ca', 'se', 'jp')."
+            },
+            "repeat_rate": {
+                "type": "integer",
+                "minimum": REPEAT_RATE_MIN,
+                "maximum": REPEAT_RATE_MAX,
+                "description": "Key repeat rate in keys per second."
+            },
+            "repeat_delay": {
+                "type": "integer",
+                "minimum": REPEAT_DELAY_MIN,
+                "maximum": REPEAT_DELAY_MAX,
+                "description": "Delay before key repeat starts, in milliseconds."
+            },
+            "pointer_speed": {
+                "type": "integer",
+                "minimum": POINTER_SPEED_MIN,
+                "maximum": POINTER_SPEED_MAX,
+                "description": "Pointer speed offset from -10 (slowest) to 10 (fastest)."
+            },
+            "natural_scroll": {
+                "type": "boolean",
+                "description": "Whether scrolling tracks finger movement instead of scrollbar direction."
+            },
+            "live": {
+                "type": "boolean",
+                "description": "Whether these values were read from or applied live to Fulcrum's settings bridge."
+            }
+        },
+        "required": ["layout", "repeat_rate", "repeat_delay", "pointer_speed", "natural_scroll", "live"],
+        "additionalProperties": false
+    })
+}
+
+fn power_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "lock_after_secs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": LOCK_AFTER_MAX_SECS,
+                "description": "Seconds of inactivity before locking the desktop (0 disables automatic lock)."
+            },
+            "suspend_after_secs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": SUSPEND_AFTER_MAX_SECS,
+                "description": "Seconds of inactivity before suspending the machine (0 disables automatic suspend)."
+            },
+            "live": {
+                "type": "boolean",
+                "description": "Whether these timers were read from or applied live to Fulcrum's settings bridge."
+            }
+        },
+        "required": ["lock_after_secs", "suspend_after_secs", "live"],
+        "additionalProperties": false
+    })
+}
+
 /// Returns the descriptor for a single [`ActionId`].
 pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
     match id {
@@ -185,6 +277,107 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                 "additionalProperties": false
             }),
             output_schema: appearance_set_output_schema(),
+        },
+        ActionId::InputGet => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Read the person's keyboard and pointer settings.".to_string(),
+            description: "Read the person's current keyboard layout, key repeat rate and delay, pointer speed, and natural scrolling setting, live from Fulcrum's settings bridge when available or from input.json.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: input_output_schema(),
+        },
+        ActionId::InputSet => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Change the person's keyboard and pointer settings.".to_string(),
+            description: "Change one or more input settings (layout, repeat_rate, repeat_delay, pointer_speed, natural_scroll). Unspecified fields keep their current values. Applies live through Fulcrum's settings bridge when available and saves input.json atomically.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "layout": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_LAYOUT_LEN,
+                        "pattern": "^[a-z0-9_-]+$",
+                        "description": "XKB keyboard layout code (for example 'us', 'gb', 'de', 'fr', 'es', 'ca', 'se', 'jp')."
+                    },
+                    "repeat_rate": {
+                        "type": "integer",
+                        "minimum": REPEAT_RATE_MIN,
+                        "maximum": REPEAT_RATE_MAX,
+                        "description": "Key repeat rate in keys per second (10 to 80)."
+                    },
+                    "repeat_delay": {
+                        "type": "integer",
+                        "minimum": REPEAT_DELAY_MIN,
+                        "maximum": REPEAT_DELAY_MAX,
+                        "description": "Delay before key repeat starts, in milliseconds (150 to 1000)."
+                    },
+                    "pointer_speed": {
+                        "type": "integer",
+                        "minimum": POINTER_SPEED_MIN,
+                        "maximum": POINTER_SPEED_MAX,
+                        "description": "Pointer speed offset (-10 to 10)."
+                    },
+                    "natural_scroll": {
+                        "type": "boolean",
+                        "description": "Enable or disable natural scrolling."
+                    }
+                },
+                "minProperties": 1,
+                "additionalProperties": false
+            }),
+            output_schema: input_output_schema(),
+        },
+        ActionId::PowerGet => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Read the person's idle lock and suspend timers.".to_string(),
+            description: "Read when the desktop automatically locks and when the machine automatically suspends on inactivity, live from Fulcrum's settings bridge when available or from power.json.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: power_output_schema(),
+        },
+        ActionId::PowerSet => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Change the person's idle lock and suspend timers.".to_string(),
+            description: "Change when the desktop automatically locks (lock_after_secs, 0 to 7200) and/or when the machine automatically suspends (suspend_after_secs, 0 to 14400). Use 0 to disable a timer. Applies live through Fulcrum's settings bridge when available and saves power.json atomically.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "lock_after_secs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": LOCK_AFTER_MAX_SECS,
+                        "description": "Seconds of inactivity before locking the desktop (0 to 7200; 0 disables)."
+                    },
+                    "suspend_after_secs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": SUSPEND_AFTER_MAX_SECS,
+                        "description": "Seconds of inactivity before suspending the machine (0 to 14400; 0 disables)."
+                    }
+                },
+                "minProperties": 1,
+                "additionalProperties": false
+            }),
+            output_schema: power_output_schema(),
         },
         ActionId::SnapshotsList => ActionDescriptor {
             thing: id.thing().to_string(),
@@ -302,6 +495,22 @@ mod tests {
         let set = descriptor_for(ActionId::AppearanceSet);
         assert!(set.mutates);
         assert!(!set.needs_root);
+
+        let input_get = descriptor_for(ActionId::InputGet);
+        assert!(!input_get.mutates);
+        assert!(!input_get.needs_root);
+
+        let input_set = descriptor_for(ActionId::InputSet);
+        assert!(input_set.mutates);
+        assert!(!input_set.needs_root);
+
+        let power_get = descriptor_for(ActionId::PowerGet);
+        assert!(!power_get.mutates);
+        assert!(!power_get.needs_root);
+
+        let power_set = descriptor_for(ActionId::PowerSet);
+        assert!(power_set.mutates);
+        assert!(!power_set.needs_root);
 
         let list = descriptor_for(ActionId::SnapshotsList);
         assert!(!list.mutates);

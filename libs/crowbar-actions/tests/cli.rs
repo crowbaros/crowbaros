@@ -37,6 +37,7 @@ impl TempHome {
             .env_clear()
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", &self.xdg_config)
+            .env("CROWBAR_DISPLAY_SOCKET", "")
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -61,6 +62,14 @@ impl TempHome {
 
     fn current_theme_json(&self) -> PathBuf {
         self.xdg_config.join("crowbaros/current-theme.json")
+    }
+
+    fn input_json(&self) -> PathBuf {
+        self.xdg_config.join("crowbaros/input.json")
+    }
+
+    fn power_json(&self) -> PathBuf {
+        self.xdg_config.join("crowbaros/power.json")
     }
 }
 
@@ -380,4 +389,280 @@ fn snapshots_list_calls_root_helper_forwards_thread_id_and_maps_errors() {
         extra.status.code(),
         Some(i32::from(ErrorKind::InvalidInput.exit_code()))
     );
+}
+
+#[test]
+fn input_and_power_get_set_work_offline_reject_bad_values_and_preserve_files() {
+    let home = TempHome::new("input-power-offline");
+
+    // Defaults for a person.
+    let in_human = home.run(&["input", "get"], None);
+    assert!(in_human.status.success());
+    let in_text = String::from_utf8(in_human.stdout).unwrap();
+    assert!(in_text.contains("layout: us"), "{in_text}");
+    assert!(in_text.contains("repeat-rate: 25 keys/s"), "{in_text}");
+    assert!(in_text.contains("repeat-delay: 200 ms"), "{in_text}");
+    assert!(in_text.contains("natural-scroll: false"), "{in_text}");
+
+    let pw_human = home.run(&["power", "get"], None);
+    assert!(pw_human.status.success());
+    let pw_text = String::from_utf8(pw_human.stdout).unwrap();
+    assert!(pw_text.contains("lock-after: 5 minutes (300s)"), "{pw_text}");
+    assert!(pw_text.contains("suspend-after: Never (0s)"), "{pw_text}");
+
+    // Set input with CLI flags including negative pointer speed.
+    let set_in = home.run(
+        &[
+            "input",
+            "set",
+            "--layout",
+            "de",
+            "--repeat-rate",
+            "50",
+            "--repeat-delay",
+            "300",
+            "--pointer-speed",
+            "-6",
+            "--natural-scroll",
+            "true",
+            "--json",
+        ],
+        None,
+    );
+    assert!(
+        set_in.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&set_in.stderr)
+    );
+    let in_val: Value = serde_json::from_slice(&set_in.stdout).unwrap();
+    assert_eq!(in_val["layout"], "de");
+    assert_eq!(in_val["repeat_rate"], 50);
+    assert_eq!(in_val["repeat_delay"], 300);
+    assert_eq!(in_val["pointer_speed"], -6);
+    assert_eq!(in_val["natural_scroll"], true);
+    assert_eq!(in_val["live"], false);
+    assert!(home.input_json().is_file());
+
+    // Inline negative value `--pointer-speed=-3` also parses cleanly.
+    let set_in_inline = home.run(&["input", "set", "--pointer-speed=-3", "--json"], None);
+    assert!(set_in_inline.status.success());
+    let in_val2: Value = serde_json::from_slice(&set_in_inline.stdout).unwrap();
+    assert_eq!(in_val2["pointer_speed"], -3);
+    assert_eq!(in_val2["layout"], "de");
+
+    // Set power via --input - (Lever path).
+    let set_pw = home.run(
+        &["power", "set", "--json", "--input", "-"],
+        Some(r#"{"lock_after_secs":900,"suspend_after_secs":3600}"#),
+    );
+    assert!(
+        set_pw.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&set_pw.stderr)
+    );
+    let pw_val: Value = serde_json::from_slice(&set_pw.stdout).unwrap();
+    assert_eq!(pw_val["lock_after_secs"], 900);
+    assert_eq!(pw_val["suspend_after_secs"], 3600);
+    assert_eq!(pw_val["live"], false);
+    assert!(home.power_json().is_file());
+
+    let before_input = fs::read(home.input_json()).unwrap();
+    let before_power = fs::read(home.power_json()).unwrap();
+
+    // Bad input and power values (including unknown XKB layouts and explicit JSON nulls)
+    // exit 2 (invalid-input) and change neither file.
+    for args in [
+        vec!["input", "set", "--layout", "BAD!", "--json"],
+        vec!["input", "set", "--layout", "definitely-not-a-layout", "--json"],
+        vec!["input", "set", "--repeat-rate", "5", "--json"],
+        vec!["input", "set", "--repeat-delay", "2000", "--json"],
+        vec!["input", "set", "--pointer-speed", "99", "--json"],
+        vec!["input", "set", "--json", "--input", "{}"],
+        vec![
+            "input",
+            "set",
+            "--json",
+            "--input",
+            r#"{"repeat_rate":null,"pointer_speed":3}"#,
+        ],
+        vec!["power", "set", "--lock-after-secs", "99999", "--json"],
+        vec!["power", "set", "--suspend-after-secs", "20000", "--json"],
+        vec!["power", "set", "--lock-after-secs", "-5", "--json"],
+        vec!["power", "set", "--json", "--input", "{}"],
+        vec![
+            "power",
+            "set",
+            "--json",
+            "--input",
+            r#"{"lock_after_secs":null,"suspend_after_secs":600}"#,
+        ],
+    ] {
+        let out = home.run(&args, None);
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(ErrorKind::InvalidInput.exit_code())),
+            "args={args:?} stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let err_json: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err_json["error"]["kind"], "invalid-input");
+        assert_eq!(fs::read(home.input_json()).unwrap(), before_input);
+        assert_eq!(fs::read(home.power_json()).unwrap(), before_power);
+    }
+
+    // Corrupt files exit 6 (corrupt-state) and stay untouched.
+    fs::write(home.input_json(), b"{bad").unwrap();
+    let corrupt_in = home.run(&["input", "get", "--json"], None);
+    assert_eq!(
+        corrupt_in.status.code(),
+        Some(i32::from(ErrorKind::CorruptState.exit_code()))
+    );
+    assert_eq!(fs::read(home.input_json()).unwrap(), b"{bad");
+
+    fs::write(home.power_json(), b"{bad").unwrap();
+    let corrupt_pw = home.run(&["power", "get", "--json"], None);
+    assert_eq!(
+        corrupt_pw.status.code(),
+        Some(i32::from(ErrorKind::CorruptState.exit_code()))
+    );
+    assert_eq!(fs::read(home.power_json()).unwrap(), b"{bad");
+}
+
+#[test]
+fn input_and_power_apply_live_through_fulcrum_settings_bridge() {
+    use crowbar_actions::fulcrum::SOCKET_ENV;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+
+    let home = TempHome::new("input-power-live");
+    let sock_path = PathBuf::from("/tmp").join(format!(
+        "cb-cli-bridge-{}-{}.sock",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_file(&sock_path);
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    // Serve: input get, input set (probe + configure), power get, power set (probe + configure).
+    let server = std::thread::spawn(move || {
+        let mut input_state = serde_json::json!({
+            "reply": "input_config",
+            "layout": "us",
+            "repeat_rate": 25,
+            "repeat_delay": 200,
+            "pointer_speed": 0,
+            "natural_scroll": false
+        });
+        let mut power_state = serde_json::json!({
+            "reply": "power_config",
+            "lock_after_secs": 300,
+            "suspend_after_secs": 0
+        });
+        let mut ops = Vec::new();
+        for _ in 0..6 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let req: Value = serde_json::from_str(line.trim_end()).unwrap();
+            let op = req["op"].as_str().unwrap_or("").to_string();
+            ops.push(op.clone());
+            let reply = match op.as_str() {
+                "input_config" => input_state.clone(),
+                "configure_input" => {
+                    for k in [
+                        "layout",
+                        "repeat_rate",
+                        "repeat_delay",
+                        "pointer_speed",
+                        "natural_scroll",
+                    ] {
+                        if let Some(v) = req.get(k) {
+                            input_state[k] = v.clone();
+                        }
+                    }
+                    serde_json::json!({ "reply": "ok" })
+                }
+                "power_config" => power_state.clone(),
+                "configure_power" => {
+                    for k in ["lock_after_secs", "suspend_after_secs"] {
+                        if let Some(v) = req.get(k) {
+                            power_state[k] = v.clone();
+                        }
+                    }
+                    serde_json::json!({ "reply": "ok" })
+                }
+                _ => serde_json::json!({ "reply": "error", "message": "unknown op" }),
+            };
+            stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+        }
+        ops
+    });
+
+    let sock_str = sock_path.to_str().unwrap();
+
+    let in_get = home.run_with_env(&["input", "get", "--json"], None, &[(SOCKET_ENV, sock_str)]);
+    assert!(in_get.status.success());
+    let val: Value = serde_json::from_slice(&in_get.stdout).unwrap();
+    assert_eq!(val["live"], true);
+    assert_eq!(val["layout"], "us");
+
+    let in_set = home.run_with_env(
+        &["input", "set", "--layout", "gb", "--natural-scroll", "true", "--json"],
+        None,
+        &[(SOCKET_ENV, sock_str)],
+    );
+    assert!(
+        in_set.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&in_set.stderr)
+    );
+    let val: Value = serde_json::from_slice(&in_set.stdout).unwrap();
+    assert_eq!(val["live"], true);
+    assert_eq!(val["layout"], "gb");
+    assert_eq!(val["natural_scroll"], true);
+
+    let pw_get = home.run_with_env(&["power", "get", "--json"], None, &[(SOCKET_ENV, sock_str)]);
+    assert!(pw_get.status.success());
+    let val: Value = serde_json::from_slice(&pw_get.stdout).unwrap();
+    assert_eq!(val["live"], true);
+    assert_eq!(val["lock_after_secs"], 300);
+
+    let pw_set = home.run_with_env(
+        &[
+            "power",
+            "set",
+            "--lock-after-secs",
+            "600",
+            "--suspend-after-secs",
+            "1800",
+            "--json",
+        ],
+        None,
+        &[(SOCKET_ENV, sock_str)],
+    );
+    assert!(
+        pw_set.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&pw_set.stderr)
+    );
+    let val: Value = serde_json::from_slice(&pw_set.stdout).unwrap();
+    assert_eq!(val["live"], true);
+    assert_eq!(val["lock_after_secs"], 600);
+    assert_eq!(val["suspend_after_secs"], 1800);
+
+    let ops = server.join().unwrap();
+    assert_eq!(
+        ops,
+        vec![
+            "input_config",
+            "input_config",
+            "configure_input",
+            "power_config",
+            "power_config",
+            "configure_power",
+        ]
+    );
+    let _ = fs::remove_file(&sock_path);
 }

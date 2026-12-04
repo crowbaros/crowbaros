@@ -863,8 +863,8 @@ def crowbar_install_refuses_root(out):
 def crowbar_describes_its_actions(out):
     """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
     `crowbar describe` prints a valid schema-1 catalog containing the
-    appearance and snapshot listing actions with their types and
-    mutation/root flags."""
+    appearance, input, power, and snapshot listing actions with their types
+    and mutation/root flags."""
     first, sep, body = out.partition("\n")
     if first.strip() != "path /usr/local/bin/crowbar" or not sep:
         return False
@@ -882,25 +882,27 @@ def crowbar_describes_its_actions(out):
         for a in actions
         if isinstance(a, dict)
     }
-    get_act = by_name.get(("appearance", "get"))
-    set_act = by_name.get(("appearance", "set"))
-    snap_list = by_name.get(("snapshots", "list"))
-    if not get_act or not set_act or not snap_list:
-        return False
-    return (
-        get_act.get("mutates") is False
-        and get_act.get("needs_root") is False
-        and isinstance(get_act.get("input_schema"), dict)
-        and isinstance(get_act.get("output_schema"), dict)
-        and set_act.get("mutates") is True
-        and set_act.get("needs_root") is False
-        and isinstance(set_act.get("input_schema"), dict)
-        and isinstance(set_act.get("output_schema"), dict)
-        and snap_list.get("mutates") is False
-        and snap_list.get("needs_root") is True
-        and isinstance(snap_list.get("input_schema"), dict)
-        and isinstance(snap_list.get("output_schema"), dict)
-    )
+    expected = [
+        (("appearance", "get"), False, False),
+        (("appearance", "set"), True, False),
+        (("input", "get"), False, False),
+        (("input", "set"), True, False),
+        (("power", "get"), False, False),
+        (("power", "set"), True, False),
+        (("snapshots", "list"), False, True),
+    ]
+    for key, mutates, needs_root in expected:
+        entry = by_name.get(key)
+        if not entry:
+            return False
+        if (
+            entry.get("mutates") is not mutates
+            or entry.get("needs_root") is not needs_root
+            or not isinstance(entry.get("input_schema"), dict)
+            or not isinstance(entry.get("output_schema"), dict)
+        ):
+            return False
+    return True
 
 
 ROOT_HELPER_SOCKET = "/run/crowbar-root-helper/socket"
