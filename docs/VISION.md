@@ -108,9 +108,11 @@ Nothing else is installed.
    What the OS guards is not the harness's to ask about. Before the Agent
    acts as root, in any mode, CrowbarOS makes it show what it will do and
    wait for the person's yes. A yes comes from the person's own hand, and the
-   compositor can tell it apart from input an app or the Agent made. One
-   switch for the whole machine, YOLO mode, lets acts as root through without
-   an ask, and only a yes turns it on.
+   compositor can tell it apart from input an app or the Agent made. A person
+   may give one thread a root allowance, or turn on one switch for the whole
+   machine, YOLO mode, to let acts as root through without an ask; only a yes
+   turns either on
+   ([ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).
    A person can take a thread back to before any of its turns. Lever keeps
    the thread's project as it was before each one
    ([ADR 0051](adr/0051-a-thread-tries-a-change-on-a-copy-and-its-project-is-kept-before-each-turn.md)).
@@ -179,7 +181,8 @@ Milestone 6 starts with a harness process and a Wayland socket for each
 thread, and the Agent's ops on that socket. Beside them go two parts of
 Milestone 4: one action end to end, with the library, the `crowbar` command,
 a tool Lever makes from it, and Studio Settings' appearance page calling it;
-and the record for the ask, the yes, YOLO mode, and the root helper. From
+and the record for the ask, the yes, YOLO mode, and the root helper
+([ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)). From
 then on, a feature of the shell or an app uses an action where one exists.
 The rest of Milestone 6 follows.
 

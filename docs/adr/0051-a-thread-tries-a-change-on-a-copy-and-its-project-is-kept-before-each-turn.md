@@ -1,6 +1,6 @@
 # A thread tries a change on a copy, and its project is kept before each turn
 
-**Status:** accepted on December 3, 2026, by Jim Martin. It follows from [ADR 0048](0048-the-agent-is-a-user-of-the-os-in-its-own-right.md), and it settles the vision's question of how a thread is taken back.
+**Status:** accepted on December 3, 2026, by Jim Martin. It follows from [ADR 0048](0048-the-agent-is-a-user-of-the-os-in-its-own-right.md), and it settles the vision's question of how a thread is taken back. [ADR 0054](0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md) adds a per-thread root allowance alongside system copies, changing the option turned down below.
 
 The Agent cannot try. A change to the system is made for real or not at all, behind an ask each time. The vision says a person can take a thread back to before any of its turns, and nothing is built that does it.
 

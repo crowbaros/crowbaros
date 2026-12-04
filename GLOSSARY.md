@@ -132,7 +132,7 @@ A share that gives the Agent the use of one of the person's windows, or of every
 _Avoid_: Control, remote control, takeover
 
 **Allowance**:
-A share that lasts for one thread: the Agent may take the clipboard, primary selection, or captures of the pinned window or display again without asking, or go on using it. It ends with the thread, when the person switches it off, when a pinned window closes, or when Fulcrum, Lever, or the machine restarts, and nothing of the person's is taken or used while the desktop is locked. Each take shows in the mark, in an outline the compositor draws around what was captured, and in the thread. A window in use keeps its outline for as long as the Agent's pointer is at work in it. A window or display the Agent is watching, frame after frame, keeps its outline for as long as it watches.
+A standing allowance that lasts for one thread: either a share — letting the Agent take the clipboard, primary selection, or captures of the pinned window or display again without asking, or go on using it — or a root allowance, turned on only by a yes, letting that thread act as root without per-act asks. A share allowance ends with the thread, when the person switches it off, when a pinned window closes, or when Fulcrum, Lever, or the machine restarts, and nothing of the person's is taken or used while the desktop is locked. A root allowance ends with the thread, when the person switches it off, or when Fulcrum, Lever, or the machine restarts, continues while the desktop is locked, and shows in the thread's header and in the mark. Each take shows in the mark, in an outline the compositor draws around what was captured, and in the thread. A window in use keeps its outline for as long as the Agent's pointer is at work in it. A window or display the Agent is watching, frame after frame, keeps its outline for as long as it watches.
 _Avoid_: Permission, consent
 
 **Tree**:
@@ -175,21 +175,21 @@ A harness's own question to the person before an act, by the rules of the thread
 _Avoid_: Approval, permission prompt
 
 **Ask**:
-The Agent's request for a yes to an act CrowbarOS guards, an act as root on the real system first among them, shown by the compositor over the Agent's surface with the exact act it will carry out. The act waits, through a restart if need be, until the person answers. One yes answers one ask. An ask never brings the surface up; the mark shows that one is waiting.
+A request for a yes to an act CrowbarOS guards — an act as root on the real system, an ordered list of them, a thread's root allowance, or turning YOLO mode on — drawn by the compositor itself with the exact act it will carry out. A thread's ask draws over the Agent's surface, waits through a restart, never brings the surface up, and shows in the mark; the person's own act as root on the desktop draws at once as a centered overlay. One yes answers one ask. What the Agent types into a shell under a use share raises no ask.
 _Avoid_: Prompt, approval, confirmation dialog
 
 **Yes**:
-The person's answer that lets an ask's act run: the confirm chord, or a click on the ask's button that the compositor saw come from a real pointer. It counts only after the ask has been shown, unchanged and uncovered, for half a second. Escape or the ask's other button is a no.
+The person's answer that lets an ask's act run: the confirm chord, or a click on the ask's Yes button that the compositor saw come from a real pointer. It counts only after the ask — and, for a scrolling ask, its end — has been shown, unchanged and uncovered, for half a second. Escape or the ask's No button is a no. Nothing an app or the Agent's pointer does counts.
 _Avoid_: Approval, consent
 
 **Confirm chord**:
-Ctrl+Alt+Enter. The compositor takes it before any app hears it. It answers the ask that is showing, and with none showing it does nothing.
+Ctrl+Alt+Enter. The compositor takes it before any app hears it. It answers the ask that is showing once ready, and with none showing it does nothing.
 
 **YOLO mode**:
-A switch for the whole machine, apart from any thread's mode. While it is on nothing raises an ask: the Agent may act as root, and may take the clipboard and captures and use any app's window without a share. Each take and each use still shows as it does under an allowance, and nothing of the person's is taken or used while the desktop is locked. Only a yes turns it on. It ends when the person switches it off, or when the compositor or the machine restarts.
+A switch for the whole machine in the Agent's surface header, apart from any thread's mode. While it is on nothing raises an ask: the Agent may act as root, and may take the clipboard and captures and use any app's window without a share. Each take and each use still shows as it does under an allowance, and a persistent YOLO state shows in the mark and over fullscreen windows with one-click off. Only a yes turns it on; turning it off needs none. It ends when the person switches it off, or when the compositor or the machine restarts. While the desktop is locked, captures, the clipboard, and use of the person's windows are refused, while acts as root continue.
 
 **Root helper**:
-The Base service that carries out the Agent's acts as root: a command, or installing and removing packages. It acts only on the compositor's word, which is the person's yes to that exact act or YOLO mode being on. Lever's word is not enough.
+The Base service that carries out acts as root for the person's account: typed OS actions, explicit commands, or an ordered list of them, plus read-only root queries with no ask. On the desktop it acts only on the compositor's word: the person's yes to that exact act, a live root allowance for that thread, or YOLO mode being on. Lever's word is never enough. Off the desktop — at a text console, over SSH, or when the compositor is absent — a non-thread caller authenticates with the person's password instead.
 
 **Agent's home**:
 The folder in the person's home that holds what the person has given the Agent: their instructions, its skills, and its tool servers, sorted by where they apply. That is everywhere, one machine, one harness, or one project. It is the same on every machine of the fleet.
