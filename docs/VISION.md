@@ -184,7 +184,8 @@ a tool Lever makes from it, and Studio Settings' appearance page calling it;
 and the record for the ask, the yes, YOLO mode, and the root helper
 ([ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)). From
 then on, a feature of the shell or an app uses an action where one exists.
-The rest of Milestone 6 follows.
+The rest of Milestone 6 follows, and beside it the root helper and the ask,
+since every act as root, and YOLO mode for the use share, wait on them.
 
 The substrate vision's security architecture, with its broker, gate, labels,
 and compartments, is not part of this plan. It stays in the archive. If the
