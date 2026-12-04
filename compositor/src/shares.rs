@@ -756,10 +756,11 @@ impl State {
         }
     }
 
-    /// Returns whether a capture outline is currently active (for tests).
+    /// Returns whether a capture outline is currently active (for tests),
+    /// either from a recent single capture or from a live capture stream.
     #[doc(hidden)]
     pub fn has_active_capture_outline(&self) -> bool {
-        !self.shares.capture_outlines.is_empty()
+        !self.shares.capture_outlines.is_empty() || self.has_open_capture_stream()
     }
 
     /// Clears all shares and allowances when Lever's agent socket disconnects or is replaced.

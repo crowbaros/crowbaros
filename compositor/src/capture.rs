@@ -498,6 +498,9 @@ impl State {
                 self.captures.force_reconcile = true;
                 if let Some((w, h)) = initial_size {
                     self.send_session_constraints(client_id, session.0, w as u32, h as u32);
+                    if self.capture_source_outline_visible(source_kind) {
+                        self.queue_redraw_all();
+                    }
                 } else if let Some(client) = self.clients.get_mut(&client_id) {
                     client.send(session.0, ext_image_copy_capture_session_v1::Event::Stopped);
                 }
@@ -910,7 +913,9 @@ impl State {
 
         let scene = match source {
             CaptureSourceKind::Output(number) => self.display_capture_scene_native(number, paint_cursors),
-            CaptureSourceKind::Window(surface) => self.window_capture_scene_native(surface).map(|(s, _)| s),
+            CaptureSourceKind::Window(surface) => {
+                self.window_capture_scene_native(surface, paint_cursors).map(|(s, _)| s)
+            }
             CaptureSourceKind::Closed => None,
         };
         let Some(scene) = scene else {
@@ -1098,10 +1103,61 @@ impl State {
         }
     }
 
+    fn capture_source_outline_target(&self, source: CaptureSourceKind) -> Option<CaptureOutlineTarget> {
+        match source {
+            CaptureSourceKind::Window(surface) => Some(CaptureOutlineTarget::Window(surface)),
+            CaptureSourceKind::Output(number) => self
+                .outputs
+                .iter()
+                .find(|o| o.number == number)
+                .map(|o| CaptureOutlineTarget::Display(o.name.clone())),
+            CaptureSourceKind::Closed => None,
+        }
+    }
+
+    fn capture_source_outline_visible(&self, source: CaptureSourceKind) -> bool {
+        match source {
+            CaptureSourceKind::Output(_) => !self.locked(),
+            CaptureSourceKind::Window(surface) => !self.locked() && self.window_is_shown(surface),
+            CaptureSourceKind::Closed => false,
+        }
+    }
+
+    /// Targets that currently have a live, non-stopped capture stream open
+    /// (ADR 0047: a watched window or display keeps its outline while the
+    /// stream is open).
+    pub(crate) fn open_capture_stream_targets(&self) -> Vec<CaptureOutlineTarget> {
+        if self.locked() {
+            return Vec::new();
+        }
+        let mut targets = Vec::new();
+        for session in self.captures.sessions.values() {
+            if !session.session_alive || session.stopped {
+                continue;
+            }
+            if let Some(target) = self.capture_source_outline_target(session.source)
+                && !targets.contains(&target)
+            {
+                targets.push(target);
+            }
+        }
+        targets
+    }
+
+    pub(crate) fn has_open_capture_stream(&self) -> bool {
+        !self.locked()
+            && self
+                .captures
+                .sessions
+                .values()
+                .any(|s| s.session_alive && !s.stopped && !matches!(s.source, CaptureSourceKind::Closed))
+    }
+
     fn stop_capture_session(&mut self, session_id: CaptureSessionId) {
         let mut notify_session = None;
         let mut fail_pending = None;
         let mut cancel_timer = None;
+        let mut redraw_source = None;
         if let Some(s) = self.captures.sessions.get_mut(&session_id) {
             if let Some((frame_object, _)) = s.pending_frame.take() {
                 fail_pending = Some((s.client, frame_object));
@@ -1111,6 +1167,7 @@ impl State {
                 s.stopped = true;
                 if s.session_alive {
                     notify_session = Some((s.client, s.object));
+                    redraw_source = Some(s.source);
                 }
             }
         }
@@ -1131,6 +1188,11 @@ impl State {
             && let Some(client) = self.clients.get_mut(&client_id)
         {
             client.send(object, ext_image_copy_capture_session_v1::Event::Stopped);
+        }
+        if let Some(source) = redraw_source
+            && self.capture_source_outline_visible(source)
+        {
+            self.queue_redraw_all();
         }
     }
 
@@ -1541,7 +1603,11 @@ impl State {
 
     pub(crate) fn forget_capture_session_object(&mut self, session_id: CaptureSessionId) {
         let mut cancel_timer = None;
+        let mut redraw_source = None;
         if let Some(session) = self.captures.sessions.get_mut(&session_id) {
+            if session.session_alive && !session.stopped {
+                redraw_source = Some(session.source);
+            }
             session.session_alive = false;
             if session.active_frame.is_none() {
                 cancel_timer = session.pace_timer.take();
@@ -1550,6 +1616,11 @@ impl State {
         }
         if let Some(timer) = cancel_timer {
             self.event_loop.cancel_timer(timer);
+        }
+        if let Some(source) = redraw_source
+            && self.capture_source_outline_visible(source)
+        {
+            self.queue_redraw_all();
         }
     }
 
@@ -1574,6 +1645,13 @@ impl State {
 
     /// Cleans up all capture and foreign toplevel state held by `client_id`.
     pub(crate) fn forget_client_captures(&mut self, client_id: ClientId) {
+        let redraw_sources: Vec<CaptureSourceKind> = self
+            .captures
+            .sessions
+            .values()
+            .filter(|s| s.client == client_id && s.session_alive && !s.stopped)
+            .map(|s| s.source)
+            .collect();
         let timers: Vec<TimerId> = self
             .captures
             .sessions
@@ -1590,5 +1668,11 @@ impl State {
         self.captures.frames.retain(|_, f| f.client != client_id);
         self.captures.sessions.retain(|_, s| s.client != client_id);
         self.captures.cursor_sessions.retain(|_, s| s.client != client_id);
+        if redraw_sources
+            .into_iter()
+            .any(|source| self.capture_source_outline_visible(source))
+        {
+            self.queue_redraw_all();
+        }
     }
 }

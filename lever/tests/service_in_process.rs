@@ -8447,7 +8447,13 @@ fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_fli
         &mut log,
     );
     assert!(send_in_flight.reply.is_none(), "send waits for off-loop capture");
-    let stop_out = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
+    let stop_out = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "stop", "thread": tid, "turn": 1 }),
+        &mut log,
+    );
     assert_eq!(stop_out.reply.unwrap()["reply"], "ok");
     let cancel_eff = wait_capture(&mut svc, &mut log);
     let send_cancel_reply = cancel_eff

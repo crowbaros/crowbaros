@@ -331,6 +331,7 @@ pub struct FulcrumWaylandManager {
     socket_path: PathBuf,
     conn: Option<ManagerConn>,
     last_connect_attempt: Option<Instant>,
+    reconnect_generation: u64,
 }
 
 #[derive(Debug)]
@@ -356,7 +357,16 @@ impl FulcrumWaylandManager {
             socket_path,
             conn: None,
             last_connect_attempt: None,
+            reconnect_generation: 0,
         }
+    }
+
+    /// Monotonically increases whenever Lever establishes or drops a manager
+    /// connection to Fulcrum (e.g. after Fulcrum restarts), so Lever can mark
+    /// running per-thread harnesses stale and respawn them with fresh
+    /// `WAYLAND_DISPLAY` sockets.
+    pub fn reconnect_generation(&self) -> u64 {
+        self.reconnect_generation
     }
 
     pub fn raw_fd(&self) -> Option<RawFd> {
@@ -382,9 +392,15 @@ impl FulcrumWaylandManager {
         }
     }
 
+    fn drop_connection(&mut self) {
+        if self.conn.take().is_some() {
+            self.reconnect_generation = self.reconnect_generation.wrapping_add(1);
+        }
+    }
+
     fn drop_if_peer_closed(&mut self) -> bool {
         if self.conn.as_ref().is_some_and(|c| c.raw.is_peer_closed()) {
-            self.conn = None;
+            self.drop_connection();
             self.last_connect_attempt = None;
             true
         } else {
@@ -443,6 +459,7 @@ impl FulcrumWaylandManager {
                 threads: HashMap::new(),
                 ephemeral: HashMap::new(),
             });
+            self.reconnect_generation = self.reconnect_generation.wrapping_add(1);
         }
         Ok(self.conn.as_mut().expect("manager conn initialized"))
     }
@@ -549,7 +566,7 @@ impl FulcrumWaylandManager {
                 // Retry once after dropping a stale/broken connection (e.g. Fulcrum restarted).
                 // Never drop `self.conn` on a protocol refusal or timeout, because dropping the
                 // manager connection closes every active thread's socket on Fulcrum.
-                self.conn = None;
+                self.drop_connection();
                 self.ensure_thread_socket_once(thread_id, deadline).map_err(|_| err)
             }
             Err(err) => Err(err.into_message()),
@@ -595,7 +612,7 @@ impl FulcrumWaylandManager {
             .send(sock.object_id, crowbar_thread_socket_v1::Request::Destroy, deadline)
             .is_err()
         {
-            self.conn = None;
+            self.drop_connection();
         }
     }
 
@@ -608,7 +625,7 @@ impl FulcrumWaylandManager {
         match self.create_ephemeral_socket_once(key, deadline) {
             Ok(res) => Ok(res),
             Err(SocketCreateError::Transport(err)) if had_conn && Instant::now() < deadline => {
-                self.conn = None;
+                self.drop_connection();
                 self.create_ephemeral_socket_once(key, deadline).map_err(|_| err)
             }
             Err(err) => Err(err.into_message()),
@@ -644,7 +661,7 @@ impl FulcrumWaylandManager {
             .send(object_id, crowbar_thread_socket_v1::Request::Destroy, deadline)
             .is_err()
         {
-            self.conn = None;
+            self.drop_connection();
         }
     }
 
@@ -1474,6 +1491,25 @@ fn classify_capture_refusal(target: &CaptureTarget, snapshot: Option<&DesktopCon
     FulcrumError::NotShared
 }
 
+/// Maximum capture edge in Fulcrum (`compositor/src/scene.rs:MAX_CAPTURE_EDGE`).
+const MAX_FULCRUM_CAPTURE_EDGE: u64 = 4096;
+
+/// Mirrors Fulcrum's `window_capture_pixel_size` to check whether a pre-capture
+/// snapshot's logical window rect still matches the actual captured frame size.
+fn expected_window_capture_pixel_size(logical_w: u32, logical_h: u32, scale_120: u32) -> (u32, u32) {
+    let scale = u64::from(scale_120.max(1));
+    let pix_w = ((u64::from(logical_w) * scale + 60) / 120).max(1);
+    let pix_h = ((u64::from(logical_h) * scale + 60) / 120).max(1);
+    let longest = pix_w.max(pix_h);
+    if longest <= MAX_FULCRUM_CAPTURE_EDGE {
+        (pix_w as u32, pix_h as u32)
+    } else {
+        let w = ((pix_w * MAX_FULCRUM_CAPTURE_EDGE) / longest).max(1);
+        let h = ((pix_h * MAX_FULCRUM_CAPTURE_EDGE) / longest).max(1);
+        (w as u32, h as u32)
+    }
+}
+
 fn run_capture_spec(spec: &CaptureSpec) -> Result<CapturePayload, FulcrumError> {
     let raw = match capture_frame_on_socket(&spec.socket_path, &spec.target, spec.timeout) {
         Ok(frame) => frame,
@@ -1524,17 +1560,26 @@ fn run_capture_spec(spec: &CaptureSpec) -> Result<CapturePayload, FulcrumError> 
                         .and_then(|ctx| ctx.displays.iter().find(|d| d.name == dname))
                 })
                 .map(|d| u32::try_from(d.scale).unwrap_or(120))
+                .filter(|&s| s > 0)
                 .unwrap_or(120);
-            let logical_width = snap_win
+            let snap_dims = snap_win
                 .and_then(|w| w.rect.as_ref())
-                .and_then(|r| u32::try_from(r.width).ok())
-                .filter(|&v| v > 0)
-                .or(Some(raw.width));
-            let logical_height = snap_win
-                .and_then(|w| w.rect.as_ref())
-                .and_then(|r| u32::try_from(r.height).ok())
-                .filter(|&v| v > 0)
-                .or(Some(raw.height));
+                .and_then(|r| Some((u32::try_from(r.width).ok()?, u32::try_from(r.height).ok()?)))
+                .filter(|&(w, h)| w > 0 && h > 0);
+            // Only reuse pre-capture snapshot logical dimensions when they match
+            // the captured frame's native pixel dimensions; if the window resized
+            // between the snapshot and the Wayland capture, derive logical
+            // dimensions from the captured frame so input coordinate mapping stays
+            // aligned with the delivered image.
+            let (logical_width, logical_height) = match snap_dims {
+                Some((sw, sh)) if expected_window_capture_pixel_size(sw, sh, scale) == (raw.width, raw.height) => {
+                    (Some(sw), Some(sh))
+                }
+                _ => (
+                    Some(((u64::from(raw.width) * 120 + u64::from(scale) / 2) / u64::from(scale)).max(1) as u32),
+                    Some(((u64::from(raw.height) * 120 + u64::from(scale) / 2) / u64::from(scale)).max(1) as u32),
+                ),
+            };
             let app_id = raw
                 .app_id
                 .filter(|s| !s.is_empty())
@@ -2214,6 +2259,83 @@ mod tests {
             1,
             "Lever must destroy timed-out crowbar_thread_socket_v1 object to avoid leaking slots"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expected_window_capture_pixel_size_matches_fulcrum_and_detects_resize() {
+        assert_eq!(expected_window_capture_pixel_size(800, 600, 120), (800, 600));
+        assert_eq!(expected_window_capture_pixel_size(800, 600, 180), (1200, 900));
+        assert_ne!(expected_window_capture_pixel_size(800, 600, 180), (600, 450));
+        // Capped at MAX_FULCRUM_CAPTURE_EDGE (4096) preserving aspect ratio.
+        assert_eq!(expected_window_capture_pixel_size(4000, 2000, 240), (4096, 2048));
+    }
+
+    #[test]
+    fn reconnect_generation_advances_on_connect_and_drop() {
+        let dir = std::env::temp_dir().join(format!(
+            "lever-wl-gen-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mgr_path = dir.join("mgr");
+        let listener = std::os::unix::net::UnixListener::bind(&mgr_path).unwrap();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut conn = Connection::new(stream).unwrap();
+                let mut reg_id = 0u32;
+                while let Some(msg) = next_msg(&mut conn) {
+                    let mut reader = ArgReader::new(&msg.body, conn.fds());
+                    let obj = msg.header.object;
+                    if obj == 1 {
+                        if let Ok(req) = wl_display::Request::decode(msg.header.opcode, &mut reader) {
+                            match req {
+                                wl_display::Request::Sync { callback } => {
+                                    send_msg(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 0 });
+                                }
+                                wl_display::Request::GetRegistry { registry } => {
+                                    reg_id = registry.0;
+                                    send_msg(
+                                        &mut conn,
+                                        reg_id,
+                                        wl_registry::Event::Global {
+                                            name: 1,
+                                            interface: crowbar_agent_manager_v1::NAME.to_string(),
+                                            version: 1,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    } else if obj == reg_id
+                        && let Ok(wl_registry::Request::Bind { .. }) =
+                            wl_registry::Request::decode(msg.header.opcode, &mut reader)
+                    {
+                        // Drop the connection right after bind to simulate Fulcrum restart.
+                        break;
+                    }
+                }
+            }
+        });
+
+        let mut mgr = FulcrumWaylandManager::new(mgr_path);
+        assert_eq!(mgr.reconnect_generation(), 0);
+        mgr.try_connect(Duration::from_secs(2));
+        let gen1 = mgr.reconnect_generation();
+        assert!(gen1 > 0, "initial connect must advance reconnect_generation");
+
+        // Wait briefly for server to close stream, then reconnect.
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(mgr.reconnect_if_needed(Duration::from_secs(2), Duration::ZERO, true));
+        assert!(
+            mgr.reconnect_generation() > gen1,
+            "reconnecting after Fulcrum restart must advance reconnect_generation"
+        );
+        mgr.shutdown();
+        server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

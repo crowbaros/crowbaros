@@ -1024,3 +1024,74 @@ fn two_concurrent_parked_sessions_each_receive_exactly_one_ready_without_reentra
     client.raw.send(buf_b, wl_buffer::Request::Destroy).unwrap();
     client.raw.send(pool_b, wl_shm_pool::Request::Destroy).unwrap();
 }
+
+#[test]
+fn open_capture_stream_keeps_standing_outline_and_paint_cursors_draws_person_cursor_on_window_capture() {
+    use fulcrum_wire::protocol::ext_image_copy_capture_v1::ext_image_copy_capture_manager_v1;
+
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+    let mut app = compositor.app();
+    let _win = app
+        .open_toplevel("Streamed", "org.crowbaros.Streamed", (200, 160), 0xff11_3377)
+        .unwrap();
+    app.roundtrip().unwrap();
+
+    let mut lever = compositor.lever_wayland();
+    let sock = lever.create_thread_socket("t-stream-outline").unwrap();
+    let _drawer = open_drawer(&compositor, &mut control);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = window_ids(&snap).into_iter().next().expect("window id");
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-stream-outline","kind":"window","scope":"allowance","target":"{win_id}"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    assert!(
+        !compositor.with(|s| s.has_active_capture_outline()),
+        "no capture outline before a stream opens"
+    );
+
+    // 1. Opening a capture session keeps a standing outline without taking any
+    //    frame (ADR 0047), and closing the session removes it immediately.
+    let mut client = ThreadWayland::connect(&sock.path).unwrap();
+    let sess = client.open_window_session(&win_id).unwrap();
+    client.roundtrip().unwrap();
+    assert!(
+        compositor.with(|s| s.has_active_capture_outline()),
+        "open capture stream must keep the standing capture outline active"
+    );
+    client.close_session(&sess).unwrap();
+    client.roundtrip().unwrap();
+    assert!(
+        !compositor.with(|s| s.has_active_capture_outline()),
+        "closing the capture stream must clear its standing outline immediately"
+    );
+
+    // 2. Honoring PAINT_CURSORS on a window capture composites the person's
+    //    pointer when over the window, while options=0 omits it.
+    compositor.pointer(120, 100);
+    let mut sess_no_cursor = client.open_window_session_with_options(&win_id, 0).unwrap();
+    let frame_no_cursor = client.take_frame(&mut sess_no_cursor).expect("capture without cursor");
+    client.close_session(&sess_no_cursor).unwrap();
+
+    let mut sess_with_cursor = client
+        .open_window_session_with_options(&win_id, ext_image_copy_capture_manager_v1::options::PAINT_CURSORS)
+        .unwrap();
+    let frame_with_cursor = client
+        .take_frame(&mut sess_with_cursor)
+        .expect("capture with PAINT_CURSORS");
+    client.close_session(&sess_with_cursor).unwrap();
+
+    assert_ne!(
+        frame_no_cursor.pixels, frame_with_cursor.pixels,
+        "PAINT_CURSORS must composite the person's cursor into a window capture"
+    );
+}

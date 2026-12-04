@@ -612,6 +612,14 @@ impl ThreadWayland {
     }
 
     pub fn open_window_session(&mut self, window_id: &str) -> Result<OpenCaptureSession, CaptureFailure> {
+        self.open_window_session_with_options(window_id, 0)
+    }
+
+    pub fn open_window_session_with_options(
+        &mut self,
+        window_id: &str,
+        options: u32,
+    ) -> Result<OpenCaptureSession, CaptureFailure> {
         self.roundtrip()?;
         let Some(handle_id) = self.toplevel_by_id(window_id).map(|t| t.object_id) else {
             return Err(CaptureFailure::NotListed);
@@ -624,7 +632,7 @@ impl ThreadWayland {
                 toplevel_handle: ObjectId(handle_id),
             },
         )?;
-        self.open_session_for_source(source_id, 0)
+        self.open_session_for_source(source_id, options)
     }
 
     pub fn open_display_session(&mut self, output_name: &str) -> Result<OpenCaptureSession, CaptureFailure> {

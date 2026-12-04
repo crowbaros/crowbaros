@@ -137,6 +137,7 @@ pub struct Service {
     harness_config: Option<HarnessConfig>,
     fulcrum: Option<FulcrumClient>,
     fulcrum_wayland: Option<FulcrumWaylandManager>,
+    fulcrum_wayland_gen: u64,
     captures: CaptureCoordinator,
     harnesses: BTreeMap<HarnessKey, ManagedHarness>,
     harness_factory: Box<dyn HarnessFactory>,
@@ -198,6 +199,7 @@ impl Service {
             harness_config,
             fulcrum,
             fulcrum_wayland: None,
+            fulcrum_wayland_gen: 0,
             captures: CaptureCoordinator::default(),
             harnesses: BTreeMap::new(),
             harness_factory,
@@ -236,8 +238,30 @@ impl Service {
     pub fn set_fulcrum_wayland_socket(&mut self, path: PathBuf) {
         let mut mgr = FulcrumWaylandManager::new(path);
         mgr.try_connect(fulcrum::SNAPSHOT_TIMEOUT);
+        self.fulcrum_wayland_gen = mgr.reconnect_generation();
         self.fulcrum_wayland = Some(mgr);
         let _ = self.captures.ensure_worker();
+    }
+
+    /// Marks running per-thread harnesses stale whenever Fulcrum's Wayland
+    /// manager connection dropped or reconnected (e.g. Fulcrum restarted), so
+    /// harnesses pick up fresh `WAYLAND_DISPLAY` sockets once idle.
+    pub(super) fn sync_fulcrum_wayland_generation(&mut self) {
+        let Some(gen_now) = self
+            .fulcrum_wayland
+            .as_ref()
+            .map(FulcrumWaylandManager::reconnect_generation)
+        else {
+            return;
+        };
+        if gen_now != self.fulcrum_wayland_gen {
+            self.fulcrum_wayland_gen = gen_now;
+            for (key, slot) in &mut self.harnesses {
+                if matches!(key, HarnessKey::Thread(_)) {
+                    slot.env_stale = true;
+                }
+            }
+        }
     }
 
     /// Overrides volatile capture TTL and inline Share timeout (for tests).
@@ -444,6 +468,7 @@ impl Service {
         if let Some(mgr) = self.fulcrum_wayland.as_mut() {
             mgr.reconnect_if_needed(FULCRUM_RECONNECT_TIMEOUT, FULCRUM_RECONNECT_INTERVAL, force);
         }
+        self.sync_fulcrum_wayland_generation();
     }
 
     fn next_fulcrum_reconnect(&self) -> Option<Duration> {
@@ -873,6 +898,7 @@ impl Service {
                 }
             }
         });
+        self.sync_fulcrum_wayland_generation();
         let mcp_server = self.mcp.register_harness(&key, self.actions.permission_specs());
 
         let spawn_opts = HarnessLaunchOptions {

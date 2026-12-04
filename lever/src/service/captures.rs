@@ -225,11 +225,13 @@ impl Service {
                 "Fulcrum's Wayland socket is not configured.".to_string(),
             ));
         };
-        let primary = mgr
+        let primary_res = mgr
             .ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT)
-            .map_err(FulcrumError::Unavailable)?;
+            .map_err(FulcrumError::Unavailable);
         let mut ephemeral = Vec::new();
-        let alias_path = if let Some(alias_key) = alias.filter(|a| *a != thread_id) {
+        let alias_path = if primary_res.is_ok()
+            && let Some(alias_key) = alias.filter(|a| *a != thread_id)
+        {
             match mgr.create_ephemeral_socket(alias_key, fulcrum::SNAPSHOT_TIMEOUT) {
                 Ok((id, path)) => {
                     ephemeral.push(id);
@@ -240,6 +242,8 @@ impl Service {
         } else {
             None
         };
+        self.sync_fulcrum_wayland_generation();
+        let primary = primary_res?;
         Ok((primary, alias_path, ephemeral))
     }
 
@@ -249,6 +253,7 @@ impl Service {
                 mgr.destroy_ephemeral_socket(id);
             }
         }
+        self.sync_fulcrum_wayland_generation();
     }
 
     fn fetch_capture_snapshot(&mut self) -> Option<DesktopContext> {
@@ -784,12 +789,13 @@ impl Service {
         for share in &visual_shares {
             let fulcrum_key = share.share_thread.as_deref().unwrap_or(&thread_id);
             let sock_path = if fulcrum_key == thread_id && thread_exists {
-                match self
+                let res = self
                     .fulcrum_wayland
                     .as_mut()
                     .unwrap()
-                    .ensure_thread_socket(&thread_id, fulcrum::SNAPSHOT_TIMEOUT)
-                {
+                    .ensure_thread_socket(&thread_id, fulcrum::SNAPSHOT_TIMEOUT);
+                self.sync_fulcrum_wayland_generation();
+                match res {
                     Ok(p) => p,
                     Err(e) => {
                         self.release_ephemeral_sockets(&ephemeral);
@@ -797,12 +803,13 @@ impl Service {
                     }
                 }
             } else {
-                match self
+                let res = self
                     .fulcrum_wayland
                     .as_mut()
                     .unwrap()
-                    .create_ephemeral_socket(fulcrum_key, fulcrum::SNAPSHOT_TIMEOUT)
-                {
+                    .create_ephemeral_socket(fulcrum_key, fulcrum::SNAPSHOT_TIMEOUT);
+                self.sync_fulcrum_wayland_generation();
+                match res {
                     Ok((id, p)) => {
                         ephemeral.push(id);
                         p

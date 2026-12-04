@@ -212,10 +212,19 @@ impl State {
                 );
             }
         }
-        // Draw every active capture outline above OVERLAY layers and popups so
-        // an open Agent drawer can never conceal a take's visual indicator.
-        for outline in &self.shares.capture_outlines {
-            match &outline.target {
+        // Draw every active capture outline (transient single-capture flashes
+        // plus standing outlines for open capture streams per ADR 0047) above
+        // OVERLAY layers and popups so an open Agent drawer can never conceal
+        // a take's visual indicator.
+        let mut outline_targets: Vec<crate::shares::CaptureOutlineTarget> =
+            self.shares.capture_outlines.iter().map(|o| o.target.clone()).collect();
+        for target in self.open_capture_stream_targets() {
+            if !outline_targets.contains(&target) {
+                outline_targets.push(target);
+            }
+        }
+        for target in &outline_targets {
+            match target {
                 crate::shares::CaptureOutlineTarget::Window(surface) => {
                     if let Some(window) = showing.iter().find(|w| w.surface == *surface) {
                         let rect = self.window_rect(window);
@@ -400,7 +409,7 @@ impl State {
     /// Offscreen scene for capturing a single non-Agent window (its surface
     /// tree and mapped popups) at its native pixel resolution (ADR 0047).
     /// Returns the pixel scene and its `scale_120`.
-    pub(crate) fn window_capture_scene_native(&self, surface: SurfaceId) -> Option<(Scene, u32)> {
+    pub(crate) fn window_capture_scene_native(&self, surface: SurfaceId, paint_cursors: bool) -> Option<(Scene, u32)> {
         if self.locked() || self.is_agent_window(surface) {
             return None;
         }
@@ -428,6 +437,9 @@ impl State {
                     0,
                 );
             }
+        }
+        if paint_cursors && window.workspace == self.workspace {
+            elements.extend(self.window_cursor_elements(rect));
         }
         let scale_120 = self
             .output_of_window(surface)
