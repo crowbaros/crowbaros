@@ -79,10 +79,13 @@ picks the session up again via `session/load`.
 
 Each thread's harness is spawned into its own Linux v2 control group
 `<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is
-`/sys/fs/cgroup/crowbar-lever`) and its own POSIX process group (`setpgid`), so
+`/sys/fs/cgroup/crowbar-lever`) and its own POSIX process group (`setpgid`),
+with `CROWBAR_THREAD_ID=<thread_id>` in its environment (removed on thread-less
+probe harnesses), so
 every process that harness starts — and every process those start — stays in
-that thread's control group (unless it deliberately moves itself within the
-person's delegated subtree; control groups here are accounting and lifecycle,
+that thread's control group and carries its thread ID (unless it deliberately
+moves itself within the person's delegated subtree or clears the variable;
+control groups here are accounting and lifecycle,
 not a boundary against the person's own account). Where the control group
 cannot be prepared or entered, Lever logs why and still runs each thread on a
 harness process and POSIX process group of its own. Archiving a thread,
@@ -391,13 +394,31 @@ ACP today:
   ([ADR 0049](../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md),
   [`libs/crowbar-actions`](../libs/crowbar-actions/README.md)), exposing each OS
   action `<thing> <act>` as `<thing>_<act>` on the same `crowbar` MCP server and
-  running it via `crowbar <thing> <act> --json --input -` (currently run
+  running it via `crowbar <thing> <act> --json --input -` from Lever's service
+  process (currently run
   synchronously with a 10 s timeout for fast settings actions; moving action
   execution off Lever's poll loop is planned before slow actions such as
-  software install or snapshots land). Read-only actions (`mutates: false`) and
-  root-gated actions (`needs_root: true`, gated by Fulcrum's ask via the root
-  helper per ADR 0054) are allowed by default in Ask first, while non-root
-  mutating actions are judged by the thread's mode. Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
+  software install or snapshots land). Because Lever's own service process runs
+  in `<cgroup-dir>/lever` rather than inside a thread's control group, Lever
+  passes the calling thread's ID to every `crowbar` tool invocation in two ways
+  so the root helper ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md))
+  always attributes the act to that thread (and never mistakes it for the
+  person's own program): Lever sets `CROWBAR_THREAD_ID=<thread_id>` in the
+  child's environment (for subagent calls, the owning thread's ID) and places
+  the `crowbar` child into `<cgroup-dir>/threads/<thread_id>` before `exec`
+  when thread control groups are active (logging and falling back to
+  `CROWBAR_THREAD_ID` alone if control-group placement fails). Lever strips
+  `CROWBAR_THREAD_ID` when running `crowbar describe` and strips its internal
+  `CROWBAR_MCP_*` bridge variables from every `crowbar` invocation. A thread's
+  harness process also runs in `<cgroup-dir>/threads/<thread_id>` with
+  `CROWBAR_THREAD_ID=<thread_id>` set, so `crowbar` run from a harness shell
+  carries the same identity. Read-only actions (`mutates: false`) and
+  root-gated actions (`needs_root: true`, both read-only and mutating — gated
+  by Fulcrum's ask via the root helper per ADR 0054 so the harness does not
+  double-prompt) are allowed by default in Ask first (and its General subagent)
+  unless the person's own OpenCode rules override them, while non-root
+  mutating actions (`mutates: true`, `needs_root: false`) remain `ask` in Ask
+  first. Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
   fetched once from Fulcrum on send — including when a message is queued or
   steered, so one-shot shares stay bound to send time — wrapping UTF-8 text in
   escaped untrusted fences and delivering validated PNGs (downscaled by Fulcrum

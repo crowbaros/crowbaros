@@ -197,10 +197,13 @@ fn matches_wildcard(input: &str, pattern: &str) -> bool {
 }
 
 /// The Ask first agent's `permission`: it asks before a command, an edit, or
-/// mutating Lever MCP tools (`crowbar_*`, `crowbar_make_project`), and allows
-/// read-only `crowbar_desktop_context` by default, except where the person's
-/// own rules say otherwise. Concrete tool keys are emitted after `crowbar_*`
-/// so explicit rules and per-tool defaults take precedence over `crowbar_*`.
+/// non-root mutating Lever MCP tools (`crowbar_*`, `crowbar_make_project`, and
+/// generated OS actions with `mutates && !needs_root`), and allows read-only
+/// tools, Fulcrum-guarded share/input tools, and `needs_root` OS actions
+/// (which Fulcrum guards via the root helper per ADR 0054) by default, except
+/// where the person's own rules say otherwise. Concrete tool keys are emitted
+/// after `crowbar_*` so explicit rules and per-tool defaults take precedence
+/// over `crowbar_*`.
 #[cfg(test)]
 pub fn ask_first_permission(documents: &[Value]) -> Value {
     ask_first_permission_for_with_actions(documents, ASK_FIRST_AGENT, &[])
@@ -1921,40 +1924,106 @@ mod tests {
             "",
         )
         .with_action_permissions(vec![
+            // 1. Read-only, no root.
             crate::actions::ActionPermission {
                 tool_name: "appearance_get".to_string(),
                 mutates: false,
                 needs_root: false,
             },
+            // 2. Non-root mutating.
             crate::actions::ActionPermission {
                 tool_name: "appearance_set".to_string(),
                 mutates: true,
                 needs_root: false,
             },
+            // 3. Read-only needing root (root helper runs with no ask).
+            crate::actions::ActionPermission {
+                tool_name: "snapshots_list".to_string(),
+                mutates: false,
+                needs_root: true,
+            },
+            // 4. Mutating needing root (Fulcrum draws the single ask via root helper).
             crate::actions::ActionPermission {
                 tool_name: "software_install".to_string(),
                 mutates: true,
                 needs_root: true,
             },
         ]);
-        let out: Value =
-            serde_json::from_str(&opencode_config_content_with_mcp(None, &[], Some(&spec))).expect("valid JSON");
+        let first_pass = opencode_config_content_with_mcp(None, &[], Some(&spec));
+        let out: Value = serde_json::from_str(&first_pass).expect("valid JSON");
         let perm = &out["agent"][ASK_FIRST_AGENT]["permission"];
         assert_eq!(perm["crowbar_appearance_get"], json!({ "*": "allow" }));
         assert_eq!(perm["crowbar_appearance_set"], json!({ "*": "ask" }));
+        assert_eq!(perm["crowbar_snapshots_list"], json!({ "*": "allow" }));
         assert_eq!(perm["crowbar_software_install"], json!({ "*": "allow" }));
+
+        // Concrete action keys follow `crowbar_*` so last-match-wins picks them.
+        let top_keys: Vec<&String> = perm.as_object().unwrap().keys().collect();
+        let star_pos = top_keys.iter().position(|k| k.as_str() == "crowbar_*").unwrap();
+        for tool in [
+            "crowbar_appearance_get",
+            "crowbar_appearance_set",
+            "crowbar_snapshots_list",
+            "crowbar_software_install",
+        ] {
+            let pos = top_keys.iter().position(|k| k.as_str() == tool).unwrap();
+            assert!(pos > star_pos, "{tool} must follow crowbar_*");
+        }
 
         let sub_perm = &out["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"];
         assert_eq!(sub_perm["crowbar_appearance_get"], json!({ "*": "allow" }));
         assert_eq!(sub_perm["crowbar_appearance_set"], json!({ "*": "ask" }));
+        assert_eq!(sub_perm["crowbar_snapshots_list"], json!({ "*": "allow" }));
         assert_eq!(sub_perm["crowbar_software_install"], json!({ "*": "allow" }));
 
-        // Person's explicit deny still overrides the default allow on read-only actions.
-        let person = [json!({ "permission": { "crowbar_appearance_get": "deny" } })];
-        let out_deny: Value =
+        // Re-running config generation on its own output stays idempotent.
+        let second_pass = opencode_config_content_with_mcp(Some(&first_pass), &[], Some(&spec));
+        let out_second: Value = serde_json::from_str(&second_pass).expect("valid JSON");
+        assert_eq!(out_second["agent"][ASK_FIRST_AGENT]["permission"], *perm);
+
+        // Person's explicit rules override default allows on read-only and root
+        // actions, while non-root mutating actions stay `ask` under blanket allow
+        // and `deny` under explicit deny.
+        let person = [json!({
+            "permission": {
+                "crowbar_appearance_get": "deny",
+                "crowbar_appearance_set": "allow",
+                "crowbar_snapshots_list": "ask",
+                "crowbar_software_install": "deny"
+            }
+        })];
+        let out_override: Value =
             serde_json::from_str(&opencode_config_content_with_mcp(None, &person, Some(&spec))).expect("valid JSON");
+        let p_override = &out_override["agent"][ASK_FIRST_AGENT]["permission"];
+        assert_eq!(p_override["crowbar_appearance_get"], json!({ "*": "deny" }));
+        assert_eq!(p_override["crowbar_appearance_set"], json!({ "*": "ask" }));
+        assert_eq!(p_override["crowbar_snapshots_list"], json!({ "*": "ask" }));
+        assert_eq!(p_override["crowbar_software_install"], json!({ "*": "deny" }));
+
+        // Wildcard `crowbar_*` deny and per-agent overrides apply as expected.
+        let person_wildcard = [json!({
+            "permission": { "crowbar_*": "deny" },
+            "agent": {
+                ASK_FIRST_AGENT: {
+                    "permission": {
+                        "crowbar_software_install": "ask"
+                    }
+                }
+            }
+        })];
+        let out_wild: Value =
+            serde_json::from_str(&opencode_config_content_with_mcp(None, &person_wildcard, Some(&spec)))
+                .expect("valid JSON");
         assert_eq!(
-            out_deny["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_appearance_get"],
+            out_wild["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_snapshots_list"],
+            json!({ "*": "deny" })
+        );
+        assert_eq!(
+            out_wild["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_software_install"],
+            json!({ "*": "ask" })
+        );
+        assert_eq!(
+            out_wild["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"]["crowbar_software_install"],
             json!({ "*": "deny" })
         );
     }

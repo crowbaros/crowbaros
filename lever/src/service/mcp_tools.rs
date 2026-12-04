@@ -619,7 +619,10 @@ impl Service {
                 } else if let Err(msg) = require_active_main_turn("This turn was stopped.") {
                     return mcp_error(&msg);
                 }
-                let (ok, text) = self.actions.invoke(&action, arguments);
+                let cgroup_dir = self.cgroups.prepare_thread_group(&thread_id, log);
+                let (ok, text) = self
+                    .actions
+                    .invoke(&action, arguments, &thread_id, cgroup_dir.as_deref(), Some(log));
                 RequestOutcome {
                     reply: Some(json!({
                         "reply": "mcp-result",

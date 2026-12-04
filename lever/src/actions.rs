@@ -7,7 +7,9 @@
 //! definition for the `crowbar` server, and supplies read-only vs. mutating
 //! metadata for OpenCode's `ask-first` permission rules.
 
+use crate::log::{Event, Log};
 use crate::mcp;
+use crate::sys::{SpawnHarnessError, WorkerChild};
 use crate::watcher::{StoreWatcher, WatchSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,6 +23,11 @@ use std::time::{Duration, Instant};
 
 /// Environment variable overriding the `crowbar` command path (useful for tests).
 pub const ENV_CROWBAR_BIN: &str = "CROWBAR_BIN";
+
+/// Environment variable carrying the calling Lever thread ID to `crowbar`
+/// (and to each thread's harness process) so the root helper (ADR 0054) can
+/// attribute acts to that thread alongside its control group.
+pub const ENV_THREAD_ID: &str = "CROWBAR_THREAD_ID";
 
 /// Default installed location of `crowbar` on Base.
 pub const DEFAULT_CROWBAR_BIN: &str = "/usr/local/bin/crowbar";
@@ -201,13 +208,18 @@ pub fn resolve_crowbar_bin() -> Option<PathBuf> {
     Some(default)
 }
 
-/// Runs `program` with `args` and optional stdin via [`crate::sys::WorkerChild`]
-/// (so Lever's orphan reaper and harness process-tree tracking never interfere
-/// with it), collecting bounded stdout and stderr within `timeout`.
+/// Runs `program` with `args` and optional stdin via [`WorkerChild`] (so
+/// Lever's orphan reaper and harness process-tree tracking never interfere with
+/// it), setting [`ENV_THREAD_ID`] and placing the child in `cgroup_dir` when
+/// invoked for a thread, and collecting bounded stdout and stderr within
+/// `timeout`.
 fn run_bounded(
     program: &Path,
     args: &[&str],
     stdin_bytes: Option<&[u8]>,
+    thread_id: Option<&str>,
+    cgroup_dir: Option<&Path>,
+    mut log: Option<&mut Log>,
     timeout: Duration,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     let build_cmd = || {
@@ -222,6 +234,11 @@ fn run_bounded(
         ] {
             cmd.env_remove(key);
         }
+        if let Some(tid) = thread_id {
+            cmd.env(ENV_THREAD_ID, tid);
+        } else {
+            cmd.env_remove(ENV_THREAD_ID);
+        }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         if stdin_bytes.is_some() {
             cmd.stdin(Stdio::piped());
@@ -233,14 +250,30 @@ fn run_bounded(
 
     let mut worker = {
         let mut attempt = 0;
+        let mut active_cgroup = cgroup_dir;
         loop {
-            match crate::sys::WorkerChild::spawn(build_cmd()) {
+            match WorkerChild::spawn_in_cgroup(build_cmd(), active_cgroup) {
                 Ok(child) => break child,
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 5 => {
+                Err(SpawnHarnessError::Cgroup(err)) => {
+                    if let (Some(log), Some(dir)) = (log.as_deref_mut(), active_cgroup) {
+                        let who = thread_id.unwrap_or("unknown");
+                        let _ = log.write(
+                            Event::Error,
+                            &format!(
+                                "could not place crowbar for thread {who} in control group {} ({err}); running without control group placement",
+                                dir.display()
+                            ),
+                        );
+                    }
+                    active_cgroup = None;
+                }
+                Err(SpawnHarnessError::Spawn(e))
+                    if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 5 =>
+                {
                     attempt += 1;
                     std::thread::sleep(Duration::from_millis(15));
                 }
-                Err(e) => return Err(format!("Could not start crowbar: {e}")),
+                Err(SpawnHarnessError::Spawn(e)) => return Err(format!("Could not start crowbar: {e}")),
             }
         }
     };
@@ -416,7 +449,7 @@ impl ActionCatalog {
             return Ok(changed);
         }
 
-        let (code, stdout, stderr) = run_bounded(bin, &["describe"], None, DESCRIBE_TIMEOUT)?;
+        let (code, stdout, stderr) = run_bounded(bin, &["describe"], None, None, None, None, DESCRIBE_TIMEOUT)?;
         if code != 0 {
             let err_text = String::from_utf8_lossy(&stderr).trim().to_string();
             return Err(format!("crowbar describe exited with status {code}: {err_text}"));
@@ -428,11 +461,24 @@ impl ActionCatalog {
         Ok(changed)
     }
 
-    /// Invokes one discovered OS action via `crowbar <thing> <act> --json --input -`.
-    pub fn invoke(&self, action: &ActionTool, arguments: &Value) -> (bool, String) {
+    /// Invokes one discovered OS action via `crowbar <thing> <act> --json --input -`
+    /// on behalf of `thread_id`, setting [`ENV_THREAD_ID`] and placing the child
+    /// into `cgroup_dir` when available so the root helper (ADR 0054) attributes
+    /// the act to that thread.
+    pub fn invoke(
+        &self,
+        action: &ActionTool,
+        arguments: &Value,
+        thread_id: &str,
+        cgroup_dir: Option<&Path>,
+        log: Option<&mut Log>,
+    ) -> (bool, String) {
         let Some(bin) = self.binary.as_ref() else {
             return (false, "The crowbar command is not configured.".to_string());
         };
+        if thread_id.is_empty() {
+            return (false, "Missing calling thread ID for action invocation.".to_string());
+        }
         let payload = match arguments {
             Value::Null => json!({}),
             Value::Object(_) => arguments.clone(),
@@ -446,6 +492,9 @@ impl ActionCatalog {
             bin,
             &[&action.thing, &action.act, "--json", "--input", "-"],
             Some(&bytes),
+            Some(thread_id),
+            cgroup_dir,
+            log,
             INVOKE_TIMEOUT,
         ) {
             Ok((0, stdout, _)) => {
@@ -686,18 +735,132 @@ exit 1
 
         let catalog = ActionCatalog::new(Some(bin));
         let json_action = catalog.get("demo_jsonerr").unwrap();
-        let (ok, msg) = catalog.invoke(json_action, &json!({}));
+        let (ok, msg) = catalog.invoke(json_action, &json!({}), "t-test1", None, None);
         assert!(!ok);
         assert_eq!(msg, "invalid-input: bad theme");
 
-        let (ok, msg) = catalog.invoke(json_action, &json!(["not-an-object"]));
+        let (ok, msg) = catalog.invoke(json_action, &json!(["not-an-object"]), "t-test1", None, None);
         assert!(!ok);
         assert!(msg.contains("must be a JSON object"), "{msg}");
 
+        let (ok, msg) = catalog.invoke(json_action, &json!({}), "", None, None);
+        assert!(!ok);
+        assert!(msg.contains("Missing calling thread ID"), "{msg}");
+
         let plain_action = catalog.get("demo_plainerr").unwrap();
-        let (ok, msg) = catalog.invoke(plain_action, &Value::Null);
+        let (ok, msg) = catalog.invoke(plain_action, &Value::Null, "t-test1", None, None);
         assert!(!ok);
         assert_eq!(msg, "plain failure line");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_all_four_action_kinds_into_permission_specs() {
+        let doc = json!({
+            "schema_version": 1,
+            "actions": [
+                {
+                    "thing": "appearance",
+                    "act": "get",
+                    "mutates": false,
+                    "needs_root": false,
+                    "input_schema": { "type": "object" }
+                },
+                {
+                    "thing": "appearance",
+                    "act": "set",
+                    "mutates": true,
+                    "needs_root": false,
+                    "input_schema": { "type": "object" }
+                },
+                {
+                    "thing": "snapshots",
+                    "act": "list",
+                    "mutates": false,
+                    "needs_root": true,
+                    "input_schema": { "type": "object" }
+                },
+                {
+                    "thing": "software",
+                    "act": "install",
+                    "mutates": true,
+                    "needs_root": true,
+                    "input_schema": { "type": "object" }
+                }
+            ]
+        });
+        let tools = parse_description(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(tools.len(), 4);
+        assert_eq!(
+            tools
+                .iter()
+                .map(|t| (t.tool_name.as_str(), t.mutates, t.needs_root))
+                .collect::<Vec<_>>(),
+            vec![
+                ("appearance_get", false, false),
+                ("appearance_set", true, false),
+                ("snapshots_list", false, true),
+                ("software_install", true, true),
+            ]
+        );
+        // Annotations reflect `mutates` independently of `needs_root`.
+        assert_eq!(tools[2].to_mcp_tool_json()["annotations"]["readOnlyHint"], true);
+        assert_eq!(tools[2].to_mcp_tool_json()["annotations"]["destructiveHint"], false);
+        assert_eq!(tools[3].to_mcp_tool_json()["annotations"]["readOnlyHint"], false);
+        assert_eq!(tools[3].to_mcp_tool_json()["annotations"]["destructiveHint"], true);
+    }
+
+    #[test]
+    fn invoke_passes_thread_id_and_places_child_in_cgroup_with_graceful_fallback() {
+        let dir = temp_dir("thread-id-cgroup");
+        let bin = dir.join("crowbar");
+        let describe_env = dir.join("describe-thread.txt");
+        let body = format!(
+            r#"#!/bin/sh
+if [ "$1" = describe ]; then
+  printf '%s' "${{CROWBAR_THREAD_ID:-UNSET}}" > "{desc_env}"
+  echo '{{"schema_version":1,"actions":[{{"thing":"snapshots","act":"list","mutates":false,"needs_root":true,"input_schema":{{"type":"object"}}}}]}}'
+  exit 0
+fi
+printf '{{"thread":"%s","mcp_auth":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${{CROWBAR_MCP_AUTH:-UNSET}}"
+"#,
+            desc_env = describe_env.display()
+        );
+        fs::write(&bin, body).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let catalog = ActionCatalog::new(Some(bin));
+        assert_eq!(fs::read_to_string(&describe_env).unwrap(), "UNSET");
+        let action = catalog.get("snapshots_list").unwrap();
+
+        // Simulated cgroup directory with writable `cgroup.procs` receives `"0\n"`.
+        let cg_dir = dir.join("threads/t-alpha123");
+        fs::create_dir_all(&cg_dir).unwrap();
+        let procs_path = cg_dir.join("cgroup.procs");
+        fs::write(&procs_path, "").unwrap();
+
+        let log_path = dir.join("lever.log");
+        let mut log = Log::open(log_path.clone()).unwrap();
+        let (ok, out) = catalog.invoke(action, &json!({}), "t-alpha123", Some(&cg_dir), Some(&mut log));
+        assert!(ok, "{out}");
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["thread"], "t-alpha123");
+        assert_eq!(parsed["mcp_auth"], "UNSET");
+        assert_eq!(fs::read_to_string(&procs_path).unwrap(), "0\n");
+
+        // When `cgroup.procs` is missing/unwritable, invoke logs the error and
+        // falls back cleanly while still passing `CROWBAR_THREAD_ID`.
+        let missing_cg = dir.join("no-such-cgroup");
+        let (ok, out) = catalog.invoke(action, &json!({}), "t-beta456", Some(&missing_cg), Some(&mut log));
+        assert!(ok, "{out}");
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["thread"], "t-beta456");
+        let logged = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            logged.contains("could not place crowbar for thread t-beta456 in control group"),
+            "{logged}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -710,6 +873,9 @@ exit 1
             Path::new("/bin/sh"),
             &["-c", "sleep 5"],
             Some(&large_stdin),
+            None,
+            None,
+            None,
             Duration::from_millis(150),
         )
         .unwrap_err();
@@ -722,6 +888,9 @@ exit 1
         let err = run_bounded(
             Path::new("/bin/sh"),
             &["-c", "dd if=/dev/zero bs=1024 count=300 2>/dev/null | tr '\\0' 'a'"],
+            None,
+            None,
+            None,
             None,
             Duration::from_secs(3),
         )
