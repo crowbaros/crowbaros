@@ -528,9 +528,6 @@ pub(super) struct WaitCoordinator {
     /// Threads whose `followed` may hold a process that ended unseen, because
     /// the kernel dropped events. The next look at the thread puts it right.
     followed_stale: HashSet<String>,
-    /// Orphans Lever waited for since it last read `proc_events` dry. Their
-    /// exits are recorded already, so the kernel's word of them is passed over.
-    reaped_since_proc_read: HashSet<u32>,
     /// Active in-turn event waits parked awaiting an event, timeout, or Stop.
     active: Vec<ActiveWait>,
     /// Active in-turn `window_drawn` waits parked awaiting Fulcrum or Stop.
@@ -710,9 +707,6 @@ impl WaitCoordinator {
         if batch.lost {
             self.followed_stale.extend(self.followed.keys().cloned());
         }
-        if batch.drained {
-            self.reaped_since_proc_read.clear();
-        }
     }
 
     fn apply_proc_event(&mut self, event: ProcEvent) {
@@ -724,6 +718,11 @@ impl WaitCoordinator {
         };
         match event {
             ProcEvent::Fork { parent, child } => {
+                // A process ID given out again is no longer the process that
+                // was followed, whichever thread that was for.
+                for processes in self.followed.values_mut() {
+                    processes.remove(&child);
+                }
                 let Some(thread_id) = thread_of(&self.followed, parent) else {
                     return;
                 };
@@ -750,44 +749,56 @@ impl WaitCoordinator {
                 let Some(thread_id) = thread_of(&self.followed, pid) else {
                     return;
                 };
-                let Some(process) = self.followed.get_mut(&thread_id).and_then(|p| p.remove(&pid)) else {
+                let Some(process) = self.followed.get(&thread_id).and_then(|p| p.get(&pid)) else {
                     return;
                 };
-                if process.harness || self.reaped_since_proc_read.contains(&pid) {
-                    return;
-                }
+                let harness = process.harness;
                 // What is left of an ended process still names its command.
-                let command = sys::process_command(pid).or(process.command);
+                let command = sys::process_command(pid).or_else(|| process.command.clone());
                 let start_time = process.start_time.or_else(|| sys::start_time(pid));
-                if is_mcp_bridge_process(pid, command.as_deref()) {
-                    return;
-                }
                 // A process whose first thread ended is over only when the
-                // rest are: a pidfd says when, and with what status.
-                if sys::has_other_threads(pid) {
-                    let mut watched = false;
-                    for wait in self.active.iter_mut().filter(|wait| {
-                        wait.thread_id == thread_id
-                            && wait.matcher.is_unfiltered_process()
-                            && wait.watched_pids.len() < MAX_PIDFDS_PER_WAIT
-                    }) {
-                        if wait.watched_pids.iter().any(|wp| wp.pidfd.pid() == pid) {
-                            watched = true;
-                        } else if let Ok(pidfd) = PidFd::open(pid) {
-                            watched = true;
-                            wait.watched_pids.push(WatchedPid {
+                // rest are, and until then what they fork is the thread's. A
+                // pidfd says when it is over, and with what status.
+                if !harness && !is_mcp_bridge_process(pid, command.as_deref()) && sys::has_other_threads(pid) {
+                    let mut gone = false;
+                    for wait in self
+                        .active
+                        .iter_mut()
+                        .filter(|wait| wait.thread_id == thread_id && wait.matcher.is_unfiltered_process())
+                    {
+                        if wait.watched_pids.iter().any(|wp| wp.pidfd.pid() == pid)
+                            || wait.watched_pids.len() >= MAX_PIDFDS_PER_WAIT
+                        {
+                            continue;
+                        }
+                        match PidFd::open(pid) {
+                            Ok(pidfd) => wait.watched_pids.push(WatchedPid {
                                 pidfd,
                                 start_time,
                                 command: command.clone(),
-                            });
+                            }),
+                            Err(err) if err.raw_os_error() == Some(libc::ESRCH) => {
+                                gone = true;
+                                break;
+                            }
+                            Err(_) => {}
                         }
                     }
-                    if watched {
+                    if !gone {
                         return;
                     }
                 }
-                self.record_process_exit(&thread_id, pid, start_time, command, status);
+                self.stop_following_process(&thread_id, pid);
+                if !harness && !is_mcp_bridge_process(pid, command.as_deref()) {
+                    self.record_process_exit(&thread_id, pid, start_time, command, status);
+                }
             }
+        }
+    }
+
+    fn stop_following_process(&mut self, thread_id: &str, pid: u32) {
+        if let Some(processes) = self.followed.get_mut(thread_id) {
+            processes.remove(&pid);
         }
     }
 
@@ -804,7 +815,6 @@ impl WaitCoordinator {
         if self.followed.is_empty() {
             self.proc_events = None;
             self.followed_stale.clear();
-            self.reaped_since_proc_read.clear();
         }
     }
 
@@ -1781,6 +1791,11 @@ impl Service {
     /// Reaps orphaned descendants via `waitpid(WNOHANG)` and records every exit
     /// that belongs to a thread's control group / process group.
     pub(super) fn harvest_reaped_orphans(&mut self) {
+        // The kernel's process events are read first, so the fork of an
+        // orphan is read while `/proc` still tells when it started. That
+        // start time is what keeps its exit, which both this and the kernel
+        // report, in either order, from being recorded twice.
+        self.waits.read_proc_events();
         let keep = self.active_harness_pids(None);
         let reaped = sys::reap_orphans_with_info(&keep);
         for orphan in reaped {
@@ -1789,9 +1804,6 @@ impl Service {
     }
 
     fn record_reaped_orphan(&mut self, orphan: ReapedOrphan) {
-        if self.waits.proc_events.is_some() {
-            self.waits.reaped_since_proc_read.insert(orphan.pid);
-        }
         if is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
             return;
         }
@@ -1886,7 +1898,6 @@ impl Service {
             self.waits.stop_following_idle_threads();
             return effects;
         }
-        self.waits.read_proc_events();
 
         // Check `pidfd` readiness across active process waits and rescan for
         // newly spawned processes in unfiltered process waits.
@@ -1925,6 +1936,7 @@ impl Service {
             }
         }
         for exit in newly_exited {
+            self.waits.stop_following_process(&exit.thread_id, exit.pid);
             self.waits
                 .record_process_exit(&exit.thread_id, exit.pid, exit.start_time, exit.command, exit.status);
         }
@@ -2573,16 +2585,15 @@ mod tests {
     #[test]
     fn kernel_process_events_record_exits_of_a_threads_processes_and_of_no_others() {
         let mut coord = WaitCoordinator::default();
-        let (harness, parent, child, grandchild, of_harness, other, reaped) = (
+        let (harness, parent, child, grandchild, of_harness, other) = (
             NO_SUCH_PID,
             NO_SUCH_PID + 1,
             NO_SUCH_PID + 2,
             NO_SUCH_PID + 3,
             NO_SUCH_PID + 4,
             NO_SUCH_PID + 5,
-            NO_SUCH_PID + 6,
         );
-        coord.follow_processes("t-1", Some(harness), &[parent, reaped]);
+        coord.follow_processes("t-1", Some(harness), &[parent]);
         let exit = |pid: u32, code: i32| ProcEvent::Exit {
             pid,
             status: ProcessExitStatus {
@@ -2605,13 +2616,10 @@ mod tests {
             parent: NO_SUCH_PID + 100,
             child: other,
         });
-        // An orphan Lever waited for is recorded by that, not by the kernel's word.
-        coord.reaped_since_proc_read.insert(reaped);
         for event in [
             exit(grandchild, 7),
             exit(other, 1),
             exit(harness, 2),
-            exit(reaped, 3),
             exit(of_harness, 4),
             exit(child, 5),
         ] {
@@ -2637,6 +2645,14 @@ mod tests {
         // A process that ended is followed no longer, so its ID, used again
         // by a process that is not the thread's, records nothing.
         coord.apply_proc_event(exit(grandchild, 9));
+        assert_eq!(coord.process_events["t-1"].len(), 3);
+        // So does the ID of a process whose exit was never read, once a
+        // process that is not the thread's is forked with it.
+        coord.apply_proc_event(ProcEvent::Fork {
+            parent: NO_SUCH_PID + 100,
+            child: parent,
+        });
+        coord.apply_proc_event(exit(parent, 9));
         assert_eq!(coord.process_events["t-1"].len(), 3);
 
         // With no wait parked, nothing is followed.

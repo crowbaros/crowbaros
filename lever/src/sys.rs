@@ -928,8 +928,6 @@ pub struct ProcEventBatch {
     pub events: Vec<ProcEvent>,
     /// The kernel dropped events because Lever read too slowly.
     pub lost: bool,
-    /// Nothing more waited when the read ended.
-    pub drained: bool,
 }
 
 const CN_IDX_PROC: u32 = 1;
@@ -1046,10 +1044,8 @@ impl ProcEvents {
                         continue;
                     }
                     Some(libc::EINTR) => continue,
-                    _ => {
-                        batch.drained = true;
-                        return batch;
-                    }
+                    // Nothing more waits.
+                    _ => return batch,
                 }
             }
             // Only the kernel's own messages count: its port ID is 0.
