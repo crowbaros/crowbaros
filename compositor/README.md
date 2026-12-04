@@ -87,9 +87,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   any display, given no input from the person, on no output, and without the
   person's keyboard. When the Agent captures or uses a shared window on a
   hidden workspace (ADR 0046), Fulcrum progresses that workspace off screen
-  without waking physical displays—answering frame callbacks and presentation
+  without waking physical displays, answering frame callbacks and presentation
   feedback at 60 Hz while driven, keeping output membership until the turn or
-  wait ends, and nudging pending callbacks once on a read-only capture—so
+  wait ends, and nudging pending callbacks once on a read-only capture, so
   still-idle hidden workspaces draw nothing and never spin. Every chord with
   Super belongs to the compositor and never reaches a client: Super+1 to 9 show
   a workspace, and Super+Shift+1 to 9 move the window with the keyboard there.
@@ -332,7 +332,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"unlock"}` | Unlocks the desktop. Refused where an unlock authority listens |
 | `{"op":"outputs"}` | Lists each display with its modes. Its reply: `{"reply":"outputs","outputs":[{"name":"HDMI-A-1","identity":"DEL DELL U2723QE ABC1234","width":3840,"height":2160,"refresh":60000,"x":0,"y":0,"scale":150,"modes":[{"width":3840,"height":2160,"refresh":60000}]}]}`. `refresh` is in millihertz and `scale` in 120ths, as fractional scale counts |
 | `{"op":"configure_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":120}` | Sets what it names of a display's mode, place, and scale, and keeps the display's placement for its monitor (`src/layout.rs`). A field it leaves out stays as it is |
-| `{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once","token":"..."}` | Grants a thread Share (`"once"`, optionally bound to `"token"`) or Allowance (`"allowance"`) for `"clipboard"`, `"window"` (with `"target":"0x..."`), `"display"` (with `"target":"HDMI-A-1"`), `"use_window"` (with `"target":"0x..."`), or `"use_display"` (with `"target":"HDMI-A-1"`). Accepted only while unlocked, with the Agent's surface mapped, and within 5 seconds of real human pointer or keyboard input on the Agent's surface (`src/shares.rs`, ADR 0044, ADR 0046) |
+| `{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once","token":"..."}` | Grants a thread Share (`"once"`, optionally bound to `"token"`) or Allowance (`"allowance"`) for `"clipboard"`, `"window"` (with `"target":"0x..."`), `"display"` (with `"target":"HDMI-A-1"`), `"use_window"` (with `"target":"0x..."`), or `"use_display"` (with `"target":"HDMI-A-1"`, pinned to the workspace showing when granted). Accepted only while unlocked, with the Agent's surface mapped, and within 5 seconds of real human pointer or keyboard input on the Agent's surface (`src/shares.rs`, ADR 0044, ADR 0046) |
 | `{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"...","visual_kind":"window","visual_target":"0x2","visual_scope":"allowance","visual_token":"...","use_kind":"use_window","use_target":"0x2","use_scope":"once","use_token":"..."}` | Atomically grants clipboard, visual (`"window"` / `"display"`), and/or use (`"use_window"` / `"use_display"`) Shares for one `thread` from a single real human press on the Agent's surface (`src/shares.rs`, ADR 0044, ADR 0046) |
 | `{"op":"revoke_share","thread":"t-1","kind":"clipboard","token":"..."}` | Revokes a matching Share/Allowance for a thread (all Shares/Allowances for that thread when `"kind"` is omitted, or only the single matching one-shot `"token"` when `"token"` is given) |
 | `{"op":"bind_share","from":"pending:1","thread":"t-1"}` | Moves a human-verified new-thread pending Share/Allowance onto the thread's real ID once Lever creates it |

@@ -583,7 +583,7 @@ impl State {
             return;
         };
         if source == InputSource::Human {
-            if pressed && !SUPER.contains(&key) {
+            if pressed && !SUPER.contains(&key) && !super_held {
                 self.note_human_window_press(focus, Some(HumanInput::Key(key)));
             }
             self.ensure_human_keyboard_focus(focus);

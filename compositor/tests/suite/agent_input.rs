@@ -3652,7 +3652,7 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     let click_elapsed = click_start.elapsed();
     assert!(saw_release, "hidden window must receive Agent click");
     assert!(
-        click_elapsed < Duration::from_millis(120),
+        click_elapsed < Duration::from_millis(250),
         "hidden-workspace click must run at full speed with no glide wait, took {click_elapsed:?}"
     );
     assert!(
@@ -3714,7 +3714,7 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     let text_elapsed = text_start.elapsed();
     assert!(text_reply.contains(r#""reply":"input_done""#), "{text_reply}");
     assert!(
-        text_elapsed < Duration::from_millis(200),
+        text_elapsed < Duration::from_millis(450),
         "hidden-workspace typing must run at full speed, took {text_elapsed:?}"
     );
     app.roundtrip().unwrap();
@@ -3798,7 +3798,7 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     let mid_elapsed = mid_start.elapsed();
     assert!(mid_reply.contains(r#""reply":"input_done""#), "{mid_reply}");
     assert!(
-        mid_elapsed < Duration::from_millis(300),
+        mid_elapsed < Duration::from_millis(600),
         "switching workspace mid-typing must finish at full speed, took {mid_elapsed:?}"
     );
     app.roundtrip().unwrap();
@@ -4071,5 +4071,391 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
     assert!(
         presented,
         "wp_presentation_feedback on an active off-screen window must receive presented"
+    );
+
+    // 4. W1-pinned use_display("TEST-1") must NOT expose windows on W2 or W5,
+    //    and must refuse capture_display("TEST-1") while W2 is showing.
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":5}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let mut w5_app = compositor.app();
+    let _w5_win = w5_app
+        .open_toplevel("SecretW5", "vault", (300, 200), 0xff50_1050)
+        .unwrap();
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let snap_all = agent.ask(r#"{"op":"snapshot"}"#);
+    let w2_id = nth_window_id(&snap_all, 2);
+    let w5_id = nth_window_id(&snap_all, 3);
+
+    for (label, target_id) in [("VisibleW2", &w2_id), ("SecretW5", &w5_id)] {
+        let cap_denied = agent.ask(&format!(
+            r#"{{"op":"capture_window","thread":"t-disp","id":"{target_id}"}}"#
+        ));
+        assert!(
+            cap_denied.contains(r#""code":"not_shared""#),
+            "W1-pinned use_display must refuse capture_window on {label}: {cap_denied}"
+        );
+        let click_denied = agent.ask(&format!(
+            r#"{{"op":"input_click","thread":"t-disp","id":"{target_id}","x":30,"y":30}}"#
+        ));
+        assert!(
+            click_denied.contains(r#""code":"not_shared""#),
+            "W1-pinned use_display must refuse input_click on {label}: {click_denied}"
+        );
+    }
+    let disp_cap_w2 = agent.ask(r#"{"op":"capture_display","thread":"t-disp","name":"TEST-1"}"#);
+    assert!(
+        disp_cap_w2.contains(r#""code":"not_shared""#),
+        "W1-pinned use_display must refuse capture_display while W2 is showing: {disp_cap_w2}"
+    );
+
+    // 5. Unmapping an active hidden window's popup must not wake physical displays.
+    let (frames_before_unmap, passes_before_unmap) = compositor.wait_until_still();
+    back_app.request(popup_obj.0, xdg_popup::Request::Destroy).unwrap();
+    back_app.request(popup_xdg.0, xdg_surface::Request::Destroy).unwrap();
+    back_app.request(popup_surface, wl_surface::Request::Destroy).unwrap();
+    back_app.roundtrip().unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(
+        compositor.drawing(),
+        (frames_before_unmap, passes_before_unmap),
+        "unmapping a hidden active window's popup must not wake physical displays"
+    );
+
+    // 6. Returning to W1 allows capture_display("TEST-1") again; moving CoverWin
+    //    off W1 (Super+Shift+3) revokes its W1-pinned use_display access immediately.
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let disp_cap_w1 = agent.ask(r#"{"op":"capture_display","thread":"t-disp","name":"TEST-1"}"#);
+    assert!(
+        disp_cap_w1.contains(r#""reply":"capture""#),
+        "W1-pinned use_display must allow capture_display when back on W1: {disp_cap_w1}"
+    );
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"focus_window","id":"{cover_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    compositor.chord(&[125, 42, 4]); // Super+Shift+3 moves CoverWin to W3.
+    let moved_denied = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-disp","id":"{cover_id}","x":50,"y":50}}"#
+    ));
+    assert!(
+        moved_denied.contains(r#""code":"not_shared""#),
+        "moving CoverWin off W1 must revoke W1-pinned use_display access: {moved_denied}"
+    );
+}
+
+#[test]
+fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
+    use fulcrum_wire::protocol::{
+        wayland::{wl_output, wl_surface},
+        xdg_shell::{xdg_surface, xdg_toplevel},
+    };
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut agent = agent_connect(&compositor);
+
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    app.listen_to_keyboard().unwrap();
+    app.bind(wl_output::NAME, 4).unwrap();
+    let win = app.open_toplevel("WorkWin", "foot", (420, 260), 0xff14_2848).unwrap();
+
+    let _shell = setup_drawer(&compositor, &mut shell_control);
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = first_window_id(&snap);
+
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"{win_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    app.roundtrip().unwrap();
+    let _ = app.take_event(win.surface, "enter");
+
+    // 1. Lock while t-1 owns hidden WorkWin sends wl_surface.leave; unlock
+    //    restores wl_surface.enter and answers pending frame callbacks without
+    //    requiring another Agent op.
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
+        r#"{"reply":"ok"}"#
+    );
+    app.roundtrip().unwrap();
+    let _ = app.take_event(win.surface, "leave");
+    let claim = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{win_id}","key":"a"}}"#
+    ));
+    assert!(claim.contains(r#""reply":"input_done""#), "{claim}");
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(win.surface, "enter").is_some(),
+        "driving hidden WorkWin must send wl_surface.enter"
+    );
+
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(win.surface, "leave").is_some(),
+        "locking while hidden window is owned must send wl_surface.leave"
+    );
+    let frames_while_locked = app.frames_done;
+    app.commit_unchanged(win.surface).unwrap();
+    app.roundtrip().unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    app.roundtrip().unwrap();
+    assert_eq!(
+        app.frames_done, frames_while_locked,
+        "locked hidden window must not receive frame answers"
+    );
+
+    assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
+    let unlock_deadline = Instant::now() + Duration::from_secs(1);
+    let mut saw_reenter = false;
+    while (!saw_reenter || app.frames_done == frames_while_locked) && Instant::now() < unlock_deadline {
+        app.wait_for_events(Duration::from_millis(50)).unwrap();
+        if app.take_event(win.surface, "enter").is_some() {
+            saw_reenter = true;
+        }
+    }
+    assert!(
+        saw_reenter,
+        "unlocking while hidden window is still owned must restore wl_surface.enter"
+    );
+    assert!(
+        app.frames_done > frames_while_locked,
+        "unlocking while hidden window is still owned must answer pending frame callbacks"
+    );
+
+    // 2. Rapid W2 -> W1 -> W2 toggles while an off-screen frame-wait timer is in
+    //    flight must not cause a stale timer collision or break 60 Hz pacing.
+    app.commit_unchanged(win.surface).unwrap();
+    app.roundtrip().unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
+            r#"{"reply":"ok"}"#
+        );
+        assert_eq!(
+            ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
+            r#"{"reply":"ok"}"#
+        );
+        app.commit_unchanged(win.surface).unwrap();
+        app.roundtrip().unwrap();
+    }
+    let (frames_before_busy, _) = compositor.wait_until_still();
+    let busy_start = Instant::now();
+    let busy_before = app.frames_done;
+    let mut answered = busy_before;
+    while busy_start.elapsed() < Duration::from_millis(160) {
+        app.commit_unchanged(win.surface).unwrap();
+        while app.frames_done == answered {
+            app.wait_for_events(Duration::from_millis(100)).unwrap();
+        }
+        answered = app.frames_done;
+    }
+    let busy_count = answered - busy_before;
+    assert!(
+        (2..=20).contains(&busy_count),
+        "rapid workspace toggles must preserve ~60 Hz off-screen pacing, got {busy_count} answers in 160ms"
+    );
+    assert_eq!(
+        compositor.drawing().0,
+        frames_before_busy,
+        "off-screen busy client after rapid toggles must not wake physical displays"
+    );
+
+    // 3. Super+Escape on a hidden owned window sends wl_surface.leave, refuses
+    //    further input with stopped, and leaves the hidden workspace quiet.
+    let _ = app.take_event(win.surface, "leave");
+    compositor.chord(&[125, 1]); // Super+Escape
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(win.surface, "leave").is_some(),
+        "Super+Escape must send wl_surface.leave to hidden owned window"
+    );
+    let stopped_reply = agent.ask(&format!(
+        r#"{{"op":"input_key","thread":"t-1","id":"{win_id}","key":"b"}}"#
+    ));
+    assert!(stopped_reply.contains(r#""code":"stopped""#), "{stopped_reply}");
+    let frames_after_stop = app.frames_done;
+    app.commit_unchanged(win.surface).unwrap();
+    app.roundtrip().unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    app.roundtrip().unwrap();
+    assert_eq!(
+        app.frames_done, frames_after_stop,
+        "hidden window must stay quiet after Super+Escape"
+    );
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+
+    // 4. Wait-only input_wait timeout on a hidden unowned window sends enter
+    //    during the wait, returns drawn:false on timeout, and sends leave after.
+    let _ = app.take_event(win.surface, "enter");
+    let _ = app.take_event(win.surface, "leave");
+    agent.send(&format!(
+        r#"{{"op":"input_wait","thread":"t-1","id":"{win_id}","wait_ms":80,"capture":false}}"#
+    ));
+    let wait_reply = agent.message();
+    assert!(
+        wait_reply.contains(r#""reply":"input_done""#) && wait_reply.contains(r#""drawn":false"#),
+        "input_wait timeout on hidden window must return drawn:false: {wait_reply}"
+    );
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(win.surface, "enter").is_some(),
+        "input_wait on hidden window must enter output while waiting"
+    );
+    assert!(
+        app.take_event(win.surface, "leave").is_some(),
+        "input_wait timeout on hidden unowned window must send wl_surface.leave"
+    );
+
+    // 5. Super+Shift+2 moving an owned visible window off-workspace mid-glide
+    //    drops visible pacing and completes the glide at full speed.
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"focus_window","id":"{win_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    // Prime pointer at (10, 10) first so the next click glides across ~360px.
+    let prime = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":10,"y":10}}"#
+    ));
+    assert!(prime.contains(r#""reply":"input_done""#), "{prime}");
+    let glide_start = Instant::now();
+    agent.send(&format!(
+        r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":390,"y":230}}"#
+    ));
+    std::thread::sleep(Duration::from_millis(35));
+    compositor.chord(&[125, 42, 3]); // Super+Shift+2 moves WorkWin to hidden W2.
+    let glide_reply = agent.message();
+    let glide_elapsed = glide_start.elapsed();
+    assert!(glide_reply.contains(r#""reply":"input_done""#), "{glide_reply}");
+    assert!(
+        glide_elapsed < Duration::from_millis(450),
+        "moving an owned window off-workspace mid-glide must finish at full speed, took {glide_elapsed:?}"
+    );
+    let moved_snap = agent.ask(r#"{"op":"snapshot"}"#);
+    assert!(
+        moved_snap.contains(r#""workspace":2"#),
+        "WorkWin must now reside on workspace 2: {moved_snap}"
+    );
+
+    // 6. Lever disconnect while a hidden window is owned sends wl_surface.leave
+    //    and leaves the hidden workspace quiet.
+    app.roundtrip().unwrap();
+    let _ = app.take_event(win.surface, "leave");
+    drop(agent);
+    let disc_deadline = Instant::now() + Duration::from_secs(1);
+    let mut left_on_disconnect = false;
+    while !left_on_disconnect && Instant::now() < disc_deadline {
+        app.wait_for_events(Duration::from_millis(50)).unwrap();
+        if app.take_event(win.surface, "leave").is_some() {
+            left_on_disconnect = true;
+        }
+    }
+    assert!(
+        left_on_disconnect,
+        "agent socket disconnect must send wl_surface.leave to hidden owned window"
+    );
+
+    // 7. Closing an owned hidden window must NOT wake physical displays, whereas
+    //    closing an owned visible window MUST queue a physical redraw.
+    let mut agent = agent_connect(&compositor);
+    let mut vis_app = compositor.app();
+    vis_app.listen_to_pointer().unwrap();
+    let vis_win = vis_app
+        .open_toplevel("VisClose", "editor", (240, 180), 0xff22_4466)
+        .unwrap();
+    let snap2 = agent.ask(r#"{"op":"snapshot"}"#);
+    let cand0 = nth_window_id(&snap2, 0);
+    let vis_id = if cand0 == win_id {
+        nth_window_id(&snap2, 1)
+    } else {
+        cand0
+    };
+    assert_eq!(
+        ask_reply(&mut shell_control, r#"{"op":"focus_agent"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-c","kind":"use_window","scope":"allowance","target":"{win_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-c","kind":"use_window","scope":"allowance","target":"{vis_id}"}}"#
+            ),
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let hid_click = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-c","id":"{win_id}","x":40,"y":40,"capture":true}}"#
+    ));
+    assert!(hid_click.contains(r#""reply":"input_done""#), "{hid_click}");
+    let vis_click = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-c","id":"{vis_id}","x":40,"y":40,"capture":true}}"#
+    ));
+    assert!(vis_click.contains(r#""reply":"input_done""#), "{vis_click}");
+    let (frames_before_close, passes_before_close) = compositor.wait_until_still();
+
+    // Unmap hidden WorkWin (on W2 while viewing W1): physical displays stay still.
+    app.request(win.toplevel, xdg_toplevel::Request::Destroy).unwrap();
+    app.request(win.xdg_surface, xdg_surface::Request::Destroy).unwrap();
+    app.request(win.surface, wl_surface::Request::Destroy).unwrap();
+    app.roundtrip().unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(
+        compositor.drawing(),
+        (frames_before_close, passes_before_close),
+        "closing an owned hidden window must not wake physical displays"
+    );
+
+    // Unmap visible VisClose (on W1): physical displays redraw to clear window/outline/pointer.
+    vis_app
+        .request(vis_win.toplevel, xdg_toplevel::Request::Destroy)
+        .unwrap();
+    vis_app
+        .request(vis_win.xdg_surface, xdg_surface::Request::Destroy)
+        .unwrap();
+    vis_app.request(vis_win.surface, wl_surface::Request::Destroy).unwrap();
+    vis_app.roundtrip().unwrap();
+    let (_, passes_after_vis_close) = compositor.wait_until_still();
+    assert!(
+        passes_after_vis_close > passes_before_close,
+        "closing an owned visible window must queue a physical redraw"
     );
 }

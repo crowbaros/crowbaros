@@ -7447,6 +7447,35 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
         );
     }
 
+    let reads = fulcrum.state.lock().unwrap().read_calls.clone();
+    let cap_reads = reads
+        .iter()
+        .filter(|(op, target)| op == "capture_window" && target == &format!("{tid}:0x1"))
+        .count();
+    assert_eq!(
+        cap_reads, 2,
+        "Fulcrum must have received both pre-switch and off-workspace capture_window calls: {reads:?}"
+    );
+    let input_reqs = fulcrum.input_requests();
+    assert!(
+        input_reqs
+            .iter()
+            .any(|r| r["op"] == "input_click" && r["id"] == "0x1" && r["thread"] == tid),
+        "Fulcrum must have received off-workspace input_click: {input_reqs:?}"
+    );
+    assert!(
+        input_reqs
+            .iter()
+            .any(|r| r["op"] == "input_text" && r["id"] == "0x1" && r["text"] == "cargo test"),
+        "Fulcrum must have received off-workspace input_text: {input_reqs:?}"
+    );
+    assert!(
+        input_reqs
+            .iter()
+            .any(|r| r["op"] == "input_wait" && r["id"] == "0x1" && r["wait_ms"] == 50 && r["capture"] == true),
+        "Fulcrum must have received off-workspace input_wait: {input_reqs:?}"
+    );
+
     // Locking the desktop still refuses both capture and input on the hidden shared window.
     fulcrum.set_locked(true);
     for (peer_id, tool, args) in [

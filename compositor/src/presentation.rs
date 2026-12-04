@@ -178,6 +178,8 @@ impl State {
             let Some(client) = self.clients.get_mut(&client_id) else {
                 continue;
             };
+            // Off-screen workspaces are not tied to a physical display, so
+            // `sync_output` is intentionally omitted and `flags` is 0.
             client.send(
                 feedback,
                 wp_presentation_feedback::Event::Presented {

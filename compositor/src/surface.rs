@@ -980,7 +980,7 @@ impl State {
                 self.unparent(id);
                 self.drag_surface_unmapped(id);
                 let root = self.root_of(parent);
-                if self.drag_icon() == Some(root) || self.is_agent_drag_icon(root) {
+                if self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root) {
                     self.queue_redraw_all();
                 }
             }
@@ -1021,7 +1021,7 @@ impl State {
                 {
                     self.apply(id, held)?;
                     let root = self.root_of(id);
-                    if self.drag_icon() == Some(root) || self.is_agent_drag_icon(root) {
+                    if self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root) {
                         self.queue_redraw_all();
                     }
                 }
@@ -1053,17 +1053,8 @@ impl State {
     /// there to hear of it.
     pub(crate) fn destroy_surface(&mut self, id: SurfaceId, tell: bool) {
         let root = self.root_of(id);
-        let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_agent_drag_icon(root));
-        let toplevel = self.toplevel_of(root).unwrap_or(root);
-        let redraw_visible = self.workspace_of(toplevel).is_none_or(|ws| ws == self.workspace);
-        let outputs = if redraw_visible {
-            self.surfaces
-                .get(&root)
-                .map(|root| root.entered.clone())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root));
+        let outputs = self.outputs_showing(root);
         self.forget_xdg(id);
         self.forget_layer(id);
         self.drop_focus_from(id);

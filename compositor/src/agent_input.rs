@@ -322,9 +322,11 @@ impl State {
             .and_then(|drag| drag.icon)
     }
 
-    /// Returns whether `root` is currently an active Agent drag icon surface.
-    pub(crate) fn is_agent_drag_icon(&self, root: SurfaceId) -> bool {
-        self.agent_drag_window_for_icon(root).is_some()
+    /// Returns whether `root` is currently an active Agent drag icon over a
+    /// window on the visible workspace.
+    pub(crate) fn is_visible_agent_drag_icon(&self, root: SurfaceId) -> bool {
+        self.agent_drag_window_for_icon(root)
+            .is_some_and(|window| self.window_is_shown(window))
     }
 
     /// Returns the window an active Agent drag icon rides over, if `root` is one.
@@ -987,9 +989,7 @@ impl State {
             self.release_window_ownership(surface);
         }
         self.cancel_pending_input_waits(|_| true, "stopped", "the person stopped the Agent's hands");
-        self.offscreen_redraw.clear();
-        self.offscreen_draws_due.clear();
-        self.offscreen_one_shot.clear();
+        self.clear_all_offscreen_redraws();
         self.queue_redraw_all();
     }
 
@@ -1028,7 +1028,7 @@ impl State {
     }
 
     /// Releases window ownership and cancels waits when a window closes.
-    pub(crate) fn agent_input_window_closed(&mut self, surface: SurfaceId) {
+    pub(crate) fn agent_input_window_closed(&mut self, surface: SurfaceId, was_shown: bool) {
         self.offscreen_one_shot.remove(&surface);
         self.cancel_pending_paced_ops(|p| p.target.surface == surface, "not_found", "window closed");
         let mut changed = self.agent_input.window_owner.remove(&surface).is_some();
@@ -1053,7 +1053,7 @@ impl State {
                 st.drag_press = None;
             }
         }
-        if changed && self.window_is_shown(surface) {
+        if changed && was_shown {
             self.queue_redraw_all();
         }
         self.cancel_pending_input_waits(|p| p.surface == surface, "not_found", "window closed");
@@ -1070,13 +1070,8 @@ impl State {
                 {
                     return None;
                 }
-                let disp = self
-                    .output_of_window(p.target.surface)
-                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
-                    .map(|o| o.name.clone());
                 matches!(
-                    self.shares
-                        .authorize_use(p.target.conn_id, &p.target.thread, p.target.surface, disp.as_deref()),
+                    self.authorize_window_use(p.target.conn_id, &p.target.thread, p.target.surface),
                     UseAuthorization::Denied
                 )
                 .then_some(id)
@@ -1100,13 +1095,8 @@ impl State {
                 {
                     return None;
                 }
-                let disp = self
-                    .output_of_window(p.surface)
-                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
-                    .map(|o| o.name.clone());
                 matches!(
-                    self.shares
-                        .authorize_use(p.conn_id, &p.thread, p.surface, disp.as_deref()),
+                    self.authorize_window_use(p.conn_id, &p.thread, p.surface),
                     UseAuthorization::Denied
                 )
                 .then_some(id)
@@ -1123,9 +1113,9 @@ impl State {
     }
 
     /// Reconciles active window owners at the end of an event-loop turn: if a
-    /// window owned under a `use_display` share moved onto an unshared output,
-    /// cancels any unauthorized paced ops/waits and clears its standing outline,
-    /// drawn pointer, and `Using` mark immediately.
+    /// window owned under a `use_display` share moved onto an unshared output
+    /// or another workspace, cancels any unauthorized paced ops/waits and
+    /// clears its standing outline, drawn pointer, and `Using` mark immediately.
     pub(crate) fn agent_input_reconcile_owners(&mut self) {
         if self.agent_input.window_owner.is_empty() {
             return;
@@ -1136,13 +1126,9 @@ impl State {
             .window_owner
             .iter()
             .filter_map(|(&surface, thread)| {
-                let disp = self
-                    .output_of_window(surface)
-                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
-                    .map(|o| o.name.clone());
                 let still_ok = conn_id.is_some_and(|cid| {
                     !matches!(
-                        self.shares.authorize_use(cid, thread, surface, disp.as_deref()),
+                        self.authorize_window_use(cid, thread, surface),
                         UseAuthorization::Denied
                     )
                 });
@@ -1170,12 +1156,8 @@ impl State {
             .window_owner
             .iter()
             .filter_map(|(&surface, thread)| {
-                let disp = self
-                    .output_of_window(surface)
-                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
-                    .map(|o| o.name.clone());
                 matches!(
-                    self.shares.authorize_use(conn_id, thread, surface, disp.as_deref()),
+                    self.authorize_window_use(conn_id, thread, surface),
                     UseAuthorization::Denied
                 )
                 .then_some(surface)
@@ -1196,13 +1178,9 @@ impl State {
             .window_owner
             .iter()
             .filter_map(|(&surface, thread)| {
-                let disp = self
-                    .output_of_window(surface)
-                    .and_then(|n| self.outputs.iter().find(|o| o.number == n))
-                    .map(|o| o.name.clone());
                 let still_ok = conn_id.is_some_and(|cid| {
                     !matches!(
-                        self.shares.authorize_use(cid, thread, surface, disp.as_deref()),
+                        self.authorize_window_use(cid, thread, surface),
                         UseAuthorization::Denied
                     )
                 });
@@ -1229,13 +1207,9 @@ impl State {
             .map(|(s, _)| *s)
             .collect();
         for surface in owned {
-            let disp = self
-                .output_of_window(surface)
-                .and_then(|n| self.outputs.iter().find(|o| o.number == n))
-                .map(|o| o.name.clone());
             let still_ok = conn_id.is_some_and(|cid| {
                 !matches!(
-                    self.shares.authorize_use(cid, thread, surface, disp.as_deref()),
+                    self.authorize_window_use(cid, thread, surface),
                     UseAuthorization::Denied
                 )
             });
@@ -1372,9 +1346,7 @@ impl State {
             .collect();
         affected_hidden.sort_unstable();
         affected_hidden.dedup();
-        self.offscreen_redraw.clear();
-        self.offscreen_draws_due.clear();
-        self.offscreen_one_shot.clear();
+        self.clear_all_offscreen_redraws();
         self.cancel_pending_paced_ops(|_| true, "locked", "the desktop is locked");
         let drag_threads: Vec<String> = self
             .agent_input
@@ -1395,15 +1367,36 @@ impl State {
         }
     }
 
+    /// Restores off-screen output membership and resumes any waiting frame
+    /// callbacks for hidden-workspace windows still owned by an Agent thread
+    /// when the desktop unlocks.
+    pub(crate) fn agent_input_on_unlock(&mut self) {
+        if self.agent_input.global_stop {
+            return;
+        }
+        let owned_hidden: Vec<SurfaceId> = self
+            .agent_input
+            .window_owner
+            .keys()
+            .copied()
+            .filter(|&surface| !self.window_is_shown(surface))
+            .collect();
+        for surface in owned_hidden {
+            self.activate_offscreen_window(surface);
+        }
+    }
+
     /// Reconciles off-screen frame progression after the person switches
     /// workspace or moves a window across workspaces (#532): active Agent
     /// ownership, paced ops, and waits stay alive across workspace switches,
     /// transitioning seamlessly between full speed off screen and visible
     /// pacing on screen.
     pub(crate) fn agent_input_workspace_changed(&mut self) {
+        self.agent_input_reconcile_owners();
         let visible = self.workspace;
-        self.offscreen_redraw.remove(&visible);
-        self.offscreen_draws_due.retain(|&ws| ws != visible);
+        self.clear_offscreen_workspace(visible);
+        self.offscreen_one_shot
+            .retain(|&s| !self.windows.iter().any(|w| w.surface == s && w.workspace == visible));
         let active_hidden: Vec<SurfaceId> = self
             .agent_input
             .window_owner
@@ -1420,7 +1413,7 @@ impl State {
 
     /// Tears down all Agent pointer/keyboard/clipboard state when Lever disconnects.
     pub(crate) fn agent_input_disconnected(&mut self, conn_id: u64) {
-        let mut hidden_waits = Vec::new();
+        let mut hidden_surfaces: Vec<SurfaceId> = self.agent_input.window_owner.keys().copied().collect();
         let paced_ids: Vec<u64> = self
             .agent_input
             .pending_paced
@@ -1430,7 +1423,7 @@ impl State {
             .collect();
         for id in paced_ids {
             if let Some(p) = self.agent_input.pending_paced.remove(&id) {
-                hidden_waits.push(p.target.surface);
+                hidden_surfaces.push(p.target.surface);
                 self.abort_paced_op(p, None);
             }
         }
@@ -1444,7 +1437,7 @@ impl State {
         for id in wait_ids {
             if let Some(p) = self.agent_input.pending_waits.remove(&id) {
                 self.event_loop.cancel_timer(p.timer);
-                hidden_waits.push(p.surface);
+                hidden_surfaces.push(p.surface);
             }
         }
         let threads: Vec<String> = self.agent_input.threads.keys().cloned().collect();
@@ -1453,10 +1446,10 @@ impl State {
         }
         self.agent_input.window_owner.clear();
         self.agent_input.agent_serials.clear();
-        self.offscreen_redraw.clear();
-        self.offscreen_draws_due.clear();
-        self.offscreen_one_shot.clear();
-        for surface in hidden_waits {
+        self.clear_all_offscreen_redraws();
+        hidden_surfaces.sort_unstable();
+        hidden_surfaces.dedup();
+        for surface in hidden_surfaces {
             self.deactivate_offscreen_window_if_inactive(surface);
         }
         // The person's Stop outlives Lever's connection: only their next
@@ -1588,13 +1581,7 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area".into()));
         }
-        let window_display = self
-            .output_of_window(surface)
-            .and_then(|number| self.outputs.iter().find(|o| o.number == number))
-            .map(|o| o.name.clone());
-        let auth = self
-            .shares
-            .authorize_use(conn_id, thread, surface, window_display.as_deref());
+        let auth = self.authorize_window_use(conn_id, thread, surface);
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is not shared for use with this thread".into()));
         }
@@ -1609,8 +1596,7 @@ impl State {
             && owner != thread
         {
             let owner_still_authorized = !matches!(
-                self.shares
-                    .authorize_use(conn_id, &owner, surface, window_display.as_deref()),
+                self.authorize_window_use(conn_id, &owner, surface),
                 UseAuthorization::Denied
             );
             if owner_still_authorized {
@@ -2177,12 +2163,8 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return error_reply_with_code("not_visible", "window has no visible area");
         }
-        let disp = self
-            .output_of_window(surface)
-            .and_then(|n| self.outputs.iter().find(|o| o.number == n))
-            .map(|o| o.name.clone());
         if matches!(
-            self.shares.authorize_use(conn_id, thread, surface, disp.as_deref()),
+            self.authorize_window_use(conn_id, thread, surface),
             UseAuthorization::Denied
         ) {
             return error_reply_with_code("not_shared", "window is no longer shared for use with this thread");
@@ -2446,13 +2428,7 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area"));
         }
-        let disp = self
-            .output_of_window(paced.surface)
-            .and_then(|n| self.outputs.iter().find(|o| o.number == n))
-            .map(|o| o.name.clone());
-        let auth = self
-            .shares
-            .authorize_use(paced.conn_id, &paced.thread, paced.surface, disp.as_deref());
+        let auth = self.authorize_window_use(paced.conn_id, &paced.thread, paced.surface);
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is no longer shared for use with this thread"));
         }
@@ -2607,7 +2583,7 @@ impl State {
     }
 
     /// Event loop timer callback advancing one step of an in-flight paced Agent
-    /// input op on a visible workspace.
+    /// input op, or finishing it immediately if the window moved out of sight.
     pub(crate) fn agent_input_pace_tick(&mut self, pace_id: u64) {
         let Some(mut pending) = self.agent_input.pending_paced.remove(&pace_id) else {
             return;
@@ -2633,7 +2609,8 @@ impl State {
         match &mut pending.action {
             PacedAction::PointerGlide { points, index, .. } => {
                 if !still_paced {
-                    // Window became fully covered mid-glide: finish immediately at full speed.
+                    // Window became fully covered or moved to a hidden workspace
+                    // mid-glide: finish immediately at full speed.
                     if let PacedAction::PointerGlide { points, finish, .. } = pending.action
                         && let Some(&dest) = points.last()
                     {

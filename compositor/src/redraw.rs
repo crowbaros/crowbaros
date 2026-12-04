@@ -15,7 +15,12 @@ use std::time::{Duration, Instant};
 
 use fulcrum_wire::protocol::wayland::wl_callback;
 
-use crate::{State, backend::Drawn, event_loop::TimerKey, surface::SurfaceId};
+use crate::{
+    State,
+    backend::Drawn,
+    event_loop::{TimerId, TimerKey},
+    surface::SurfaceId,
+};
 
 /// Frame-callback pacing rate for active off-screen workspaces, in millihertz.
 /// Independent of any physical display so hidden workspaces (and monitorless
@@ -40,7 +45,12 @@ pub(crate) enum Redraw {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct OffscreenRedraw {
     pub(crate) redraw: Redraw,
-    pub(crate) draws: u64,
+    /// Monotonic draw sequence from `State::offscreen_draws` matching the
+    /// active `OffscreenFrameWait` timer, if any.
+    pub(crate) draw_seq: u64,
+    /// Active `OffscreenFrameWait` timer handle, cancelled whenever this
+    /// workspace entry is cleared or replaced.
+    pub(crate) timer: Option<TimerId>,
 }
 
 impl State {
@@ -257,6 +267,30 @@ impl State {
         every
     }
 
+    /// Cancels any pending off-screen frame-wait timer and removes off-screen
+    /// redraw state for `workspace`.
+    pub(crate) fn clear_offscreen_workspace(&mut self, workspace: u32) {
+        if let Some(entry) = self.offscreen_redraw.remove(&workspace)
+            && let Some(timer) = entry.timer
+        {
+            self.event_loop.cancel_timer(timer);
+        }
+        self.offscreen_draws_due.retain(|&ws| ws != workspace);
+    }
+
+    /// Cancels all pending off-screen frame-wait timers and clears all
+    /// off-screen redraw state.
+    pub(crate) fn clear_all_offscreen_redraws(&mut self) {
+        let entries = std::mem::take(&mut self.offscreen_redraw);
+        for (_, entry) in entries {
+            if let Some(timer) = entry.timer {
+                self.event_loop.cancel_timer(timer);
+            }
+        }
+        self.offscreen_draws_due.clear();
+        self.offscreen_one_shot.clear();
+    }
+
     /// Queues an off-screen frame pass for a hidden workspace that has active
     /// Agent capture or input. Never wakes a physical display.
     pub(crate) fn queue_offscreen_redraw(&mut self, workspace: u32) {
@@ -283,7 +317,7 @@ impl State {
 
     fn draw_offscreen(&mut self, workspace: u32) {
         if workspace == self.workspace || self.locked() {
-            self.offscreen_redraw.remove(&workspace);
+            self.clear_offscreen_workspace(workspace);
             return;
         }
         if self.offscreen_redraw.get(&workspace).map(|o| o.redraw) != Some(Redraw::Queued) {
@@ -303,7 +337,7 @@ impl State {
             }
         }
         if driven.is_empty() {
-            self.offscreen_redraw.remove(&workspace);
+            self.clear_offscreen_workspace(workspace);
             return;
         }
         let time = self.start_time.elapsed().as_millis() as u32;
@@ -327,20 +361,26 @@ impl State {
         }
         self.present_offscreen(&every, crate::presentation::Shown::now(), OFFSCREEN_REFRESH_MHZ);
         self.offscreen_draws += 1;
+        let draw_seq = self.offscreen_draws;
+        let frame = Duration::from_secs_f64(1_000.0 / f64::from(OFFSCREEN_REFRESH_MHZ));
+        if let Some(old_timer) = self.offscreen_redraw.get_mut(&workspace).and_then(|e| e.timer.take()) {
+            self.event_loop.cancel_timer(old_timer);
+        }
+        let timer = self.event_loop.set_timer(
+            Instant::now() + frame,
+            TimerKey::OffscreenFrameWait(workspace, draw_seq),
+        );
         let entry = self.offscreen_redraw.entry(workspace).or_default();
         entry.redraw = Redraw::Waiting { again: false };
-        entry.draws += 1;
-        let draw = entry.draws;
-        let frame = Duration::from_secs_f64(1_000.0 / f64::from(OFFSCREEN_REFRESH_MHZ));
-        self.event_loop
-            .set_timer(Instant::now() + frame, TimerKey::OffscreenFrameWait(workspace, draw));
+        entry.draw_seq = draw_seq;
+        entry.timer = Some(timer);
     }
 
     /// One off-screen frame time elapsed on `workspace`: runs another pass only
     /// if something active on that workspace changed meanwhile, else goes idle.
     pub(crate) fn offscreen_wait_over(&mut self, workspace: u32, timer_of_draw: u64) {
         if workspace == self.workspace || self.locked() {
-            self.offscreen_redraw.remove(&workspace);
+            self.clear_offscreen_workspace(workspace);
             return;
         }
         let has_active = self.windows.iter().any(|w| {
@@ -350,9 +390,10 @@ impl State {
         let Some(entry) = self.offscreen_redraw.get_mut(&workspace) else {
             return;
         };
-        if entry.draws != timer_of_draw {
+        if entry.draw_seq != timer_of_draw {
             return;
         }
+        entry.timer = None;
         match entry.redraw {
             Redraw::Waiting { again: true } if has_active => {
                 entry.redraw = Redraw::Queued;

@@ -514,17 +514,36 @@ impl State {
             drag.icon = None;
             self.queue_redraw_all();
         }
-        let mut icon_cleared = false;
-        for st in self.agent_input.threads.values_mut() {
-            if let Some(drag) = st.active_drag.as_mut()
-                && drag.icon == Some(surface)
+        let icon_windows: Vec<SurfaceId> = self
+            .agent_input
+            .threads
+            .values_mut()
+            .filter_map(|st| {
+                let drag = st.active_drag.as_mut()?;
+                if drag.icon == Some(surface) {
+                    drag.icon = None;
+                    Some(drag.window)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut visible_icon_cleared = false;
+        let mut hidden_workspaces = Vec::new();
+        for window in icon_windows {
+            if self.window_is_shown(window) {
+                visible_icon_cleared = true;
+            } else if self.is_window_offscreen_active(window)
+                && let Some(ws) = self.workspace_of(window)
             {
-                drag.icon = None;
-                icon_cleared = true;
+                hidden_workspaces.push(ws);
             }
         }
-        if icon_cleared {
+        if visible_icon_cleared {
             self.queue_redraw_all();
+        }
+        for ws in hidden_workspaces {
+            self.queue_offscreen_redraw(ws);
         }
     }
 

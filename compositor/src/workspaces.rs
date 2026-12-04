@@ -6,8 +6,8 @@
 //! input from the person, and its client is told it left every output so it
 //! gets no frame callbacks and stops drawing. When the Agent captures or uses
 //! a shared window on a hidden workspace (ADR 0046), Fulcrum progresses that
-//! workspace off screen—keeping output membership while actively driven and
-//! answering frame callbacks without touching physical displays—while leaving
+//! workspace off screen, keeping output membership while actively driven and
+//! answering frame callbacks without touching physical displays, while leaving
 //! idle hidden workspaces quiet. A window that held the person's keyboard lets
 //! go of it when its workspace is hidden.
 
@@ -133,6 +133,38 @@ impl State {
                 .pending_paced
                 .values()
                 .any(|p| p.target.surface == surface)
+    }
+
+    /// The outputs a surface should consider itself entered on: the visible
+    /// outputs showing it, or for an actively Agent-driven hidden-workspace
+    /// window (and its popups), the outputs its workspace-coordinate tree
+    /// intersects so clients keep output membership and preferred scale
+    /// without waking physical displays.
+    pub(crate) fn outputs_for_surface(&self, surface: SurfaceId) -> Vec<u64> {
+        let visible = self.outputs_showing(surface);
+        if !visible.is_empty() {
+            return visible;
+        }
+        if !self.xdg.get(&surface).is_some_and(|xdg| xdg.mapped) {
+            return Vec::new();
+        }
+        let Some(toplevel) = self.toplevel_of(surface) else {
+            return Vec::new();
+        };
+        if self.window_is_shown(toplevel) || !self.is_window_offscreen_active(toplevel) {
+            return Vec::new();
+        }
+        let Some(corner) = self.xdg_location_any_workspace(surface, 0) else {
+            return Vec::new();
+        };
+        let geometry = self.window_geometry(surface);
+        let rect = crate::geometry::Rect::new(corner.0, corner.1, geometry.width.max(1), geometry.height.max(1));
+        let bounds = self.tree_rect(surface, rect);
+        self.outputs
+            .iter()
+            .filter(|output| crate::windows::intersects(&output.rect(), &bounds))
+            .map(|output| output.number)
+            .collect()
     }
 
     /// Updates `wl_surface.enter` / `leave` for a toplevel and all of its
