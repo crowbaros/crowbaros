@@ -536,7 +536,7 @@ impl State {
     }
 
     /// Authorizes Agent use of `surface` for `thread`.
-    pub(crate) fn authorize_window_use(&self, _conn_id: u64, thread: &str, surface: SurfaceId) -> UseAuthorization {
+    pub(crate) fn authorize_window_use(&self, thread: &str, surface: SurfaceId) -> UseAuthorization {
         let disp_ws = self.window_display_and_workspace_for_use(surface);
         self.shares
             .authorize_use(thread, surface, disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)))

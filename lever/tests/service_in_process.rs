@@ -3222,6 +3222,8 @@ struct ShareFulcrumState {
     input_requests: Vec<serde_json::Value>,
     /// When set, only this Fulcrum thread key holds Agent clipboard and selection state.
     agent_clipboard_thread: Option<String>,
+    /// When true, transitions `locked` to true right after sending clipboard pipe fds.
+    lock_on_clipboard_read: bool,
 }
 
 struct FakeShareFulcrum {
@@ -3929,6 +3931,10 @@ fn serve_fake_share_thread_client(
                             if scope == "once" {
                                 g.grants.remove(thread_id);
                             }
+                            if g.lock_on_clipboard_read {
+                                g.locked = true;
+                                g.snapshot["locked"] = json!(true);
+                            }
                             Ok((
                                 (!is_sel_only).then(|| g.clipboard.clone()),
                                 (is_sel_only || include_sel).then(|| g.selection.clone()),
@@ -4096,6 +4102,7 @@ impl FakeShareFulcrum {
             read_calls: Vec::new(),
             input_requests: Vec::new(),
             agent_clipboard_thread: None,
+            lock_on_clipboard_read: false,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let st_wl = Arc::clone(&state);
@@ -10360,6 +10367,68 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
     assert_eq!(arch_replies[0].peer_id, 713);
     assert_eq!(arch_replies[0].message["ok"], false);
     assert!(arch_replies[0].message["text"].as_str().unwrap().contains("archived"));
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn clipboard_read_discards_bytes_if_desktop_locks_mid_read_and_wait_defaults_to_300ms() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let out = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "go" }), &mut log);
+    let tid = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-lock-clip", "ask-first");
+
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_use(&tid, "0x1", "allowance");
+    fulcrum.grant(&tid, "allowance");
+
+    // 1. `wait` with no explicit `wait_ms` and `capture: false` defaults to 300 ms.
+    let wait_out = svc.handle_request(
+        901,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok,
+            "tool": "wait",
+            "arguments": { "id": "0x1", "capture": false }
+        }),
+        &mut log,
+    );
+    assert_eq!(wait_out.reply.unwrap()["ok"], true);
+    let reqs = fulcrum.state.lock().unwrap().input_requests.clone();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["op"], "input_wait");
+    assert_eq!(reqs[0]["wait_ms"], 300);
+
+    // 2. If the desktop locks after Fulcrum hands off clipboard pipe fds, Lever
+    //    discards the drained bytes and returns a locked error.
+    fulcrum.state.lock().unwrap().lock_on_clipboard_read = true;
+    let clip_out = svc.handle_request(
+        902,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok,
+            "tool": "read_clipboard",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    let clip_reply = clip_out.reply.unwrap();
+    assert_eq!(clip_reply["ok"], false, "{clip_reply:?}");
+    let text = clip_reply["text"].as_str().unwrap();
+    assert!(text.to_lowercase().contains("locked"), "expected locked error: {text}");
+    assert!(
+        !text.contains("hello from clipboard"),
+        "drained clipboard bytes must be discarded on mid-read lock: {text}"
+    );
 
     svc.shutdown(&mut log).unwrap();
 }

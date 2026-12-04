@@ -250,6 +250,30 @@ impl State {
             self.finish_foreign_toplevel_list_bound(client_id, id.id, list_id);
             return Ok(());
         }
+        if kind == GlobalKind::AgentContext
+            && self.agent_context_watcher_count(client_id) >= crate::limits::CLIENT_AGENT_CONTEXT_WATCHERS
+        {
+            return Err(ProtocolError {
+                object: registry,
+                code: wl_display::error::NO_MEMORY,
+                message: format!(
+                    "too many crowbar_agent_context_v1 objects (limit {})",
+                    crate::limits::CLIENT_AGENT_CONTEXT_WATCHERS
+                ),
+            });
+        }
+        if kind == GlobalKind::AgentOps
+            && self.agent_ops_watcher_count(client_id) >= crate::limits::CLIENT_AGENT_OPS_WATCHERS
+        {
+            return Err(ProtocolError {
+                object: registry,
+                code: wl_display::error::NO_MEMORY,
+                message: format!(
+                    "too many crowbar_agent_ops_v1 objects (limit {})",
+                    crate::limits::CLIENT_AGENT_OPS_WATCHERS
+                ),
+            });
+        }
         let client = self.clients.get_mut(&client_id).expect("checked above");
         client.create(fulcrum_wire::NewId(id.id), interface, info, id.version, object_kind)?;
         match kind {

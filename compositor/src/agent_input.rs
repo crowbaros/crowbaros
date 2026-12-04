@@ -286,6 +286,19 @@ impl AgentInput {
         active
     }
 
+    /// Earliest quiet-period expiry among processes that have no key or button
+    /// currently held down. Processes with an active press stay held until the
+    /// release arrives (which refreshes the deadline and reschedules the timer),
+    /// so excluding them avoids re-arming a past deadline in a busy loop.
+    pub(crate) fn next_human_hold_expiry(&self) -> Option<Instant> {
+        let pressed: std::collections::HashSet<ProcessKey> = self.human_presses.values().copied().collect();
+        self.human_holds
+            .iter()
+            .filter(|(pkey, _)| !pressed.contains(pkey))
+            .map(|(_, until)| *until)
+            .min()
+    }
+
     /// Deterministic JSON array of windows currently owned by an Agent thread's
     /// pointer: `[{"thread":"t-1","window":"0x2"}]`.
     pub(crate) fn active_uses_json(&self) -> String {
@@ -1076,7 +1089,7 @@ impl State {
                     return None;
                 }
                 matches!(
-                    self.authorize_window_use(0, &p.target.thread, p.target.surface),
+                    self.authorize_window_use(&p.target.thread, p.target.surface),
                     UseAuthorization::Denied
                 )
                 .then_some(id)
@@ -1101,7 +1114,7 @@ impl State {
                     return None;
                 }
                 matches!(
-                    self.authorize_window_use(0, &p.thread, p.surface),
+                    self.authorize_window_use(&p.thread, p.surface),
                     UseAuthorization::Denied
                 )
                 .then_some(id)
@@ -1138,8 +1151,8 @@ impl State {
                 .window_owner
                 .iter()
                 .filter_map(|(&surface, thread)| {
-                    let still_ok = has_session
-                        && !matches!(self.authorize_window_use(0, thread, surface), UseAuthorization::Denied);
+                    let still_ok =
+                        has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied);
                     (!still_ok).then_some(surface)
                 })
                 .collect();
@@ -1163,7 +1176,7 @@ impl State {
             .window_owner
             .iter()
             .filter_map(|(&surface, thread)| {
-                matches!(self.authorize_window_use(0, thread, surface), UseAuthorization::Denied).then_some(surface)
+                matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied).then_some(surface)
             })
             .collect();
         for surface in to_release {
@@ -1182,7 +1195,7 @@ impl State {
             .iter()
             .filter_map(|(&surface, thread)| {
                 let still_ok =
-                    has_session && !matches!(self.authorize_window_use(0, thread, surface), UseAuthorization::Denied);
+                    has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied);
                 (!still_ok).then_some(surface)
             })
             .collect();
@@ -1207,7 +1220,7 @@ impl State {
             .collect();
         for surface in owned {
             let still_ok =
-                has_session && !matches!(self.authorize_window_use(0, thread, surface), UseAuthorization::Denied);
+                has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied);
             if !still_ok {
                 self.release_window_ownership(surface);
             }
@@ -1622,7 +1635,7 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area".into()));
         }
-        let auth = self.authorize_window_use(0, thread, surface);
+        let auth = self.authorize_window_use(thread, surface);
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is not shared for use with this thread".into()));
         }
@@ -1637,7 +1650,7 @@ impl State {
             && owner != thread
         {
             let owner_still_authorized =
-                !matches!(self.authorize_window_use(0, &owner, surface), UseAuthorization::Denied);
+                !matches!(self.authorize_window_use(&owner, surface), UseAuthorization::Denied);
             if owner_still_authorized {
                 return Err(("in_use", "another thread is currently using this window".into()));
             }
@@ -2171,7 +2184,7 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area".into()));
         }
-        if matches!(self.authorize_window_use(0, thread, surface), UseAuthorization::Denied) {
+        if matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied) {
             return Err((
                 "not_shared",
                 "window is no longer shared for use with this thread".into(),
@@ -2421,7 +2434,7 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area"));
         }
-        let auth = self.authorize_window_use(0, &paced.thread, paced.surface);
+        let auth = self.authorize_window_use(&paced.thread, paced.surface);
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is no longer shared for use with this thread"));
         }
@@ -2830,7 +2843,7 @@ impl State {
             .filter(|st| st.pointer_window == Some(target.surface))
             .and_then(|st| st.pointer_pos);
         let pos = existing_pos.unwrap_or((target.rect.width / 2, target.rect.height / 2));
-        let auth = self.authorize_window_use(0, thread, target.surface);
+        let auth = self.authorize_window_use(thread, target.surface);
         if let Err(e) = self.validate_authorized_point(target.surface, target.rect, &auth, pos) {
             return Some(Err(e));
         }

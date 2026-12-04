@@ -8,7 +8,8 @@
 //! The shell, the person's apps, and a thread's clients are each offered every
 //! global the compositor has, less a short list. A global the compositor gains
 //! later is offered to them unless it is added to a list here. Lever's manager
-//! connection is offered only its own manager global.
+//! connection is offered only `crowbar_agent_manager_v1` and
+//! `crowbar_agent_context_v1`.
 //!
 //! A list can name a global the compositor does not create yet.
 
@@ -19,7 +20,7 @@ use crate::identity::Identity;
 /// lock, so that no app can lock the desktop or draw its lock screen;
 /// security contexts, with which a client could make another way in; the
 /// capture and foreign toplevel list globals, which are offered only on a
-/// thread's Wayland socket (ADR 0047); and Lever's manager global.
+/// thread's Wayland socket (ADR 0047); and every `crowbar_agent_v1` global.
 pub const APPS_REFUSED: &[&str] = &[
     "zwlr_layer_shell_v1",
     "ext_session_lock_manager_v1",

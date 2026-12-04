@@ -302,7 +302,29 @@ impl ManagerClient {
         self.drain_pending()?;
         self.wire
             .send(self.context_id, crowbar_agent_context_v1::Request::Refresh)?;
-        self.wait_context_done()?;
+        let sync = self.wire.alloc_id();
+        self.wire.send(1, wl_display::Request::Sync { callback: NewId(sync) })?;
+        let deadline = Instant::now() + OP_TIMEOUT;
+        loop {
+            let msg = self.wire.next_message(deadline)?;
+            let mut reader = ArgReader::new(&msg.body, self.wire.conn.fds());
+            if msg.header.object == 1 {
+                if let wl_display::Event::Error {
+                    object_id,
+                    code,
+                    message,
+                } = wl_display::Event::decode(msg.header.opcode, &mut reader)?
+                {
+                    return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
+                }
+            } else if msg.header.object == self.context_id {
+                let ev = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader)?;
+                let _ = self.apply_context_event(ev);
+            } else if msg.header.object == sync {
+                let _ = wl_callback::Event::decode(msg.header.opcode, &mut reader)?;
+                break;
+            }
+        }
         let mut out = String::from("{\"displays\":[");
         for (i, d) in self.displays.values().enumerate() {
             if i > 0 {
@@ -472,7 +494,7 @@ pub fn run(agent_wayland_socket: &Path, ctl_socket: &Path) -> Result<(), Error> 
         let _ = std::fs::remove_file(ctl_socket);
     }
     let listener = UnixListener::bind(ctl_socket)?;
-    std::fs::set_permissions(ctl_socket, Permissions::from_mode(0o666))?;
+    std::fs::set_permissions(ctl_socket, Permissions::from_mode(0o600))?;
 
     println!("driver ready");
     std::io::stdout().flush()?;

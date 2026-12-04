@@ -42,13 +42,15 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   taking one user ID as the kernel reports it; and the registry, which
   advertises and binds a global only if the policy offers it. Each client is
   offered every global the compositor has, less a short list (except Lever's
-  manager connection, which is offered `crowbar_agent_manager_v1` alone): an
-  app is refused layer shell, session lock, security contexts, capture,
-  foreign toplevel lists, and Lever's manager global; the shell is refused
-  security contexts, capture, foreign toplevel lists, and Lever's manager
-  global; and a thread's socket is offered `ext_foreign_toplevel_list_v1`,
-  `ext_image_capture_source_v1` (output and foreign toplevel), and
-  `ext_image_copy_capture_v1` on top of the standard desktop globals. A client
+  manager connection, which is offered `crowbar_agent_manager_v1` and
+  `crowbar_agent_context_v1` alone): an app is refused layer shell, session
+  lock, security contexts, capture, foreign toplevel lists, and every
+  `crowbar_agent_v1` global; the shell is refused security contexts, capture,
+  foreign toplevel lists, and every `crowbar_agent_v1` global; and a thread's
+  socket is offered `ext_foreign_toplevel_list_v1`,
+  `ext_image_capture_source_v1` (output and foreign toplevel),
+  `ext_image_copy_capture_v1`, `crowbar_agent_context_v1`, and
+  `crowbar_agent_ops_v1` on top of the standard desktop globals. A client
   that breaks the protocol gets `wl_display.error` and is disconnected, and
   everyone else is served.
 - **Surfaces and shared memory**, with double-buffered state, held commits for
@@ -359,7 +361,7 @@ Fulcrum also sends the shell events, at any time, which get no reply:
 | `{"event":"shares_changed","allowances":[...],"turn_uses":[...],"active_uses":[...],"stopped":false}` | The set of live thread Allowances, turn-scoped use shares, windows actively in use by the Agent's pointer, or the global Agent stop flag changed (grant, revoke, bind, input op claim, turn end, stop/resume, pinned window close, display removal, YOLO disable, or Agent disconnect) |
 | `{"event":"stop_agent"}` | The person pressed Super+Escape, halting Agent input in Fulcrum across every window and signalling the shell to interrupt active turns in Lever (`stop-all`) without revoking active Shares or Allowances |
 | `{"event":"outputs","outputs":["HDMI-A-1"]}` | The connected display list changed (output added or removed) |
-| `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `read_clipboard`, `read_selection`, or Wayland `ext-image-copy-capture-v1` window/display frame take for a thread, so the shell can highlight the bar mark |
+| `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `crowbar_agent_ops_v1.read_clipboard` or Wayland `ext-image-copy-capture-v1` window/display frame take for a thread, so the shell can highlight the bar mark |
 
 ADR 0032 accepts these messages but the summon gesture's: `summon`,
 `focus_agent`, and `unfocus_agent`. ADR 0035, which is proposed, decides
@@ -554,7 +556,7 @@ on the shell's or the person's apps' socket), Fulcrum offers:
 | `src/xdg.rs`, `src/windows.rs` | xdg-shell, and where windows go and what each output shows |
 | `src/layer.rs` | The shell's layer surfaces and the room they reserve |
 | `src/agent.rs` | The summon gesture, and what Fulcrum keeps for the Agent's surface |
-| `src/shares.rs` | Thread-scoped Shares and Allowances (`clipboard`, `window`, `display`), human-input verification, and gated clipboard/selection reads (ADR 0044) |
+| `src/shares.rs` | Thread-scoped Shares and Allowances (`clipboard`, `window`, `display`, `use_window`, `use_display`) and human-input verification (ADR 0044, ADR 0046) |
 | `src/cursor.rs` | The pointer's image |
 | `src/cursor_shape.rs` | Cursor shapes a client names |
 | `src/xcursor.rs` | Cursor images read from the system's XCursor theme |

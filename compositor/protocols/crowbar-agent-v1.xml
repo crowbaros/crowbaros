@@ -251,7 +251,11 @@
       <description summary="press or release a pointer button in a shared window">
         Sends a single pointer button press or release at the Agent pointer's
         current position in window_id (entering at the window's center if not
-        yet inside it), and optionally waits up to wait_ms for a draw.
+        yet inside it), and optionally waits up to wait_ms for a draw. A
+        pressed button stays held in the thread's Agent pointer state across op
+        destruction or client disconnect until released by a matching
+        pointer_button(released), end_turn, share revocation, window close, or
+        global Stop.
       </description>
       <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
       <arg name="window_id" type="string"/>

@@ -43,6 +43,12 @@ use crate::{
 pub(crate) const AGENT_CONTEXT_VERSION: u32 = 1;
 pub(crate) const AGENT_OPS_VERSION: u32 = 1;
 
+/// Backpressure ceiling for spontaneous `crowbar_agent_context_v1` pushes.
+/// Well below `fulcrum_wire::MAX_BYTES_OUT` (1 MiB) so a momentarily busy
+/// client (such as Lever blocking in a paced op) cannot be disconnected and
+/// lose its active Shares and Allowances from unread title/geometry bursts.
+const CONTEXT_BACKPRESSURE_BYTES: usize = 64 * 1024;
+
 const MAX_CONTEXT_LABEL_BYTES: usize = 1024;
 const MAX_SHARE_TOKEN_BYTES: usize = 128;
 pub(crate) const MAX_PENDING_WAYLAND_OPS_PER_CLIENT: usize = 16;
@@ -409,12 +415,23 @@ impl State {
         let curr = self.current_context_snapshot();
         let watchers: Vec<(ClientId, u32)> = self.agent_ops.context_watchers.keys().copied().collect();
         for key @ (client_id, object_id) in watchers {
-            let Some(prev) = self.agent_ops.context_watchers.get(&key).cloned() else {
+            let Some(client) = self.clients.get(&client_id) else {
                 continue;
             };
-            if self.emit_context_diff(client_id, object_id, &prev, &curr, false) {
-                self.agent_ops.context_watchers.insert(key, curr.clone());
+            if client.doomed || client.conn.waiting() >= CONTEXT_BACKPRESSURE_BYTES {
+                // Leave `prev` unchanged so the next diff (or an explicit
+                // `refresh`) reconciles every missed change without overflowing
+                // the client's outbound buffer.
+                continue;
             }
+            if self.agent_ops.context_watchers.get(&key) == Some(&curr) {
+                continue;
+            }
+            let Some(prev) = self.agent_ops.context_watchers.remove(&key) else {
+                continue;
+            };
+            self.emit_context_diff(client_id, object_id, &prev, &curr, false);
+            self.agent_ops.context_watchers.insert(key, curr.clone());
         }
     }
 
@@ -441,6 +458,7 @@ impl State {
             client.send(object_id, crowbar_agent_ops_v1::Event::Stop { active: 1 });
         }
         self.reconcile_agent_hold_events();
+        self.schedule_human_hold_timer();
     }
 
     /// Emits `crowbar_agent_ops_v1.share_take` to every bound ops object on
@@ -477,6 +495,27 @@ impl State {
         }
     }
 
+    /// Whether the single human-hold expiration timer is currently armed.
+    pub fn has_human_hold_timer(&self) -> bool {
+        self.agent_ops.hold_timer.is_some()
+    }
+
+    pub(crate) fn agent_context_watcher_count(&self, client_id: ClientId) -> usize {
+        self.agent_ops
+            .context_watchers
+            .keys()
+            .filter(|(cid, _)| *cid == client_id)
+            .count()
+    }
+
+    pub(crate) fn agent_ops_watcher_count(&self, client_id: ClientId) -> usize {
+        self.agent_ops
+            .ops_watchers
+            .keys()
+            .filter(|(cid, _)| *cid == client_id)
+            .count()
+    }
+
     /// Schedules the single earliest human-hold expiration timer so bound
     /// clients receive `hold(window_id, 0)` promptly even on an idle desktop.
     pub(crate) fn schedule_human_hold_timer(&mut self) {
@@ -486,7 +525,7 @@ impl State {
         if self.agent_ops.ops_watchers.is_empty() && self.agent_ops.reported_holds.is_empty() {
             return;
         }
-        if let Some(&earliest) = self.agent_input.human_holds.values().min() {
+        if let Some(earliest) = self.agent_input.next_human_hold_expiry() {
             let timer = self.event_loop.set_timer(earliest, TimerKey::HumanHoldCheck);
             self.agent_ops.hold_timer = Some(timer);
         }
@@ -532,8 +571,7 @@ impl State {
                 for &surface in &held_windows {
                     let owned =
                         self.agent_input.window_owner.get(&surface).map(String::as_str) == Some(thread.as_str());
-                    let authorized =
-                        !matches!(self.authorize_window_use(0, &thread, surface), UseAuthorization::Denied);
+                    let authorized = !matches!(self.authorize_window_use(&thread, surface), UseAuthorization::Denied);
                     if owned || authorized {
                         desired.insert((client_id, object_id, surface));
                     }
@@ -560,6 +598,7 @@ impl State {
 
         let started: Vec<(ClientId, u32, SurfaceId)> =
             desired.difference(&self.agent_ops.reported_holds).copied().collect();
+        let any_started = !started.is_empty();
         for key @ (client_id, object_id, surface) in started {
             self.agent_ops.reported_holds.insert(key);
             if let Some(client) = self.clients.get_mut(&client_id) {
@@ -571,6 +610,9 @@ impl State {
                     },
                 );
             }
+        }
+        if any_started && self.agent_ops.hold_timer.is_none() {
+            self.schedule_human_hold_timer();
         }
     }
 
@@ -680,15 +722,14 @@ impl State {
         object_id: u32,
         request: crowbar_agent_ops_v1::Request,
     ) -> Result<(), ProtocolError> {
-        if matches!(request, crowbar_agent_ops_v1::Request::Destroy) {
-            self.agent_ops.ops_watchers.remove(&(client_id, object_id));
-            self.agent_ops
-                .reported_holds
-                .retain(|&(cid, oid, _)| !(cid == client_id && oid == object_id));
-            return Ok(());
-        }
         let thread = self.thread_id_for_client(client_id);
         match request {
+            crowbar_agent_ops_v1::Request::Destroy => {
+                self.agent_ops.ops_watchers.remove(&(client_id, object_id));
+                self.agent_ops
+                    .reported_holds
+                    .retain(|&(cid, oid, _)| !(cid == client_id && oid == object_id));
+            }
             crowbar_agent_ops_v1::Request::PointerMove {
                 id,
                 window_id,
@@ -905,11 +946,19 @@ impl State {
                 source,
                 token,
             } => {
-                let version = self
+                let (version, active_reads) = self
                     .clients
                     .get(&client_id)
-                    .and_then(|c| c.objects.get(&object_id))
-                    .map_or(1, |o| o.version);
+                    .map(|c| {
+                        let ver = c.objects.get(&object_id).map_or(1, |o| o.version);
+                        let reads = c
+                            .objects
+                            .values()
+                            .filter(|o| matches!(o.kind, ObjectKind::AgentClipboardRead))
+                            .count();
+                        (ver, reads)
+                    })
+                    .unwrap_or((1, 0));
                 if let Some(client) = self.clients.get_mut(&client_id) {
                     client.create(
                         id,
@@ -919,9 +968,17 @@ impl State {
                         ObjectKind::AgentClipboardRead,
                     )?;
                 }
+                if active_reads >= crate::limits::CLIENT_AGENT_CLIPBOARD_READS {
+                    self.send_clipboard_refused(
+                        client_id,
+                        id.0,
+                        crowbar_agent_clipboard_read_v1::reason::BUSY,
+                        "too many active clipboard reads",
+                    );
+                    return Ok(());
+                }
                 self.handle_wayland_read_clipboard(client_id, id.0, thread, kind, source, token);
             }
-            crowbar_agent_ops_v1::Request::Destroy => unreachable!(),
         }
         Ok(())
     }
@@ -974,16 +1031,14 @@ impl State {
         }
     }
 
-    fn open_clipboard_fd(
-        &mut self,
-        requesting_client: ClientId,
+    fn resolve_clipboard_target(
+        &self,
         source_id: Option<crate::data_device::SourceId>,
-    ) -> Result<Option<(String, OwnedFd)>, String> {
-        let Some(source) = source_id.and_then(|id| self.data.sources.get(&id)) else {
-            return Ok(None);
-        };
-        if !self.clients.contains_key(&source.client) {
-            return Ok(None);
+    ) -> Option<(ClientId, u32, String)> {
+        let source = source_id.and_then(|id| self.data.sources.get(&id))?;
+        let client = self.clients.get(&source.client)?;
+        if client.doomed {
+            return None;
         }
         let mime = if let Some(text_mime) = TEXT_MIMES
             .into_iter()
@@ -993,59 +1048,24 @@ impl State {
         } else if source.mime_types.iter().any(|m| m == PNG_MIME) {
             PNG_MIME.to_string()
         } else {
-            return Ok(None);
+            return None;
         };
-        let (source_client, source_object) = (source.client, source.object);
-        self.may_hold_descriptor(source_client)
-            .map_err(|over| over.to_string())?;
-        self.may_hold_descriptor(requesting_client)
-            .map_err(|over| over.to_string())?;
-        let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| e.to_string())?;
-        if let Some(client) = self.clients.get_mut(&source_client) {
-            client.send(
-                source_object,
-                wl_data_source::Event::Send {
-                    mime_type: mime.clone(),
-                    fd: write_fd,
-                },
-            );
-        }
-        Ok(Some((mime, read_fd)))
+        Some((source.client, source.object, mime))
     }
 
-    fn open_primary_selection_fd(
-        &mut self,
-        requesting_client: ClientId,
+    fn resolve_primary_selection_target(
+        &self,
         primary_id: Option<crate::primary_selection::PrimarySourceId>,
-    ) -> Result<Option<(String, OwnedFd)>, String> {
-        let Some(source) = primary_id.and_then(|id| self.primary.sources.get(&id)) else {
-            return Ok(None);
-        };
-        if !self.clients.contains_key(&source.client) {
-            return Ok(None);
+    ) -> Option<(ClientId, u32, String)> {
+        let source = primary_id.and_then(|id| self.primary.sources.get(&id))?;
+        let client = self.clients.get(&source.client)?;
+        if client.doomed {
+            return None;
         }
-        let Some(mime) = TEXT_MIMES
+        let mime = TEXT_MIMES
             .into_iter()
-            .find(|mime| source.mime_types.iter().any(|m| m == mime))
-        else {
-            return Ok(None);
-        };
-        let (source_client, source_object) = (source.client, source.object);
-        self.may_hold_descriptor(source_client)
-            .map_err(|over| over.to_string())?;
-        self.may_hold_descriptor(requesting_client)
-            .map_err(|over| over.to_string())?;
-        let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| e.to_string())?;
-        if let Some(client) = self.clients.get_mut(&source_client) {
-            client.send(
-                source_object,
-                zwp_primary_selection_source_v1::Event::Send {
-                    mime_type: mime.to_string(),
-                    fd: write_fd,
-                },
-            );
-        }
-        Ok(Some((mime.to_string(), read_fd)))
+            .find(|mime| source.mime_types.iter().any(|m| m == mime))?;
+        Some((source.client, source.object, mime.to_string()))
     }
 
     fn handle_wayland_read_clipboard(
@@ -1126,42 +1146,94 @@ impl State {
             self.agent_input.threads.get(&thread).and_then(|t| t.primary)
         };
 
-        let clip_res = if want_clip.0 {
-            match self.open_clipboard_fd(client_id, clip_source_id) {
-                Ok(opt) => Some(opt),
-                Err(err) => {
-                    self.send_clipboard_refused(client_id, read_obj, reason::READ_FAILED, &err);
-                    return;
-                }
-            }
+        let clip_target = if want_clip.0 {
+            self.resolve_clipboard_target(clip_source_id)
+        } else {
+            None
+        };
+        let sel_target = if want_clip.1 {
+            self.resolve_primary_selection_target(prim_source_id)
         } else {
             None
         };
 
-        let sel_res = if want_clip.1 {
-            match self.open_primary_selection_fd(client_id, prim_source_id) {
-                Ok(opt) => Some(opt),
-                Err(err) => {
-                    if want_clip.0 {
-                        // When clipboard succeeded and selection failed to open, still deliver clipboard.
-                        Some(None)
-                    } else {
-                        self.send_clipboard_refused(client_id, read_obj, reason::READ_FAILED, &err);
-                        return;
-                    }
-                }
+        // Check total descriptor budget (2 fds per pipe) BEFORE creating any
+        // pipes or asking any source client to write, so the shell's reserve
+        // is never breached and a dual-pipe read cannot partially fire.
+        let needed_fds = (usize::from(clip_target.is_some()) + usize::from(sel_target.is_some())) * 2;
+        if needed_fds > 0 {
+            if let Err(over) = self.may_hold_descriptors(client_id, needed_fds) {
+                self.send_clipboard_refused(client_id, read_obj, reason::READ_FAILED, &over.to_string());
+                return;
             }
-        } else {
-            None
+            if let Some((src_client, _, _)) = &clip_target
+                && let Err(over) = self.may_hold_descriptors(*src_client, needed_fds)
+            {
+                self.send_clipboard_refused(client_id, read_obj, reason::READ_FAILED, &over.to_string());
+                return;
+            }
+            if let Some((src_client, _, _)) = &sel_target
+                && let Err(over) = self.may_hold_descriptors(*src_client, needed_fds)
+            {
+                self.send_clipboard_refused(client_id, read_obj, reason::READ_FAILED, &over.to_string());
+                return;
+            }
+        }
+
+        let clip_pipe: Option<(ClientId, u32, String, OwnedFd, OwnedFd)> = match clip_target {
+            Some((src_client, src_obj, mime)) => match pipe_with(PipeFlags::CLOEXEC) {
+                Ok((read_fd, write_fd)) => Some((src_client, src_obj, mime, read_fd, write_fd)),
+                Err(err) => {
+                    self.send_clipboard_refused(client_id, read_obj, reason::READ_FAILED, &err.to_string());
+                    return;
+                }
+            },
+            None => None,
         };
+        let sel_pipe: Option<(ClientId, u32, String, OwnedFd, OwnedFd)> = match sel_target {
+            Some((src_client, src_obj, mime)) => match pipe_with(PipeFlags::CLOEXEC) {
+                Ok((read_fd, write_fd)) => Some((src_client, src_obj, mime, read_fd, write_fd)),
+                Err(err) => {
+                    drop(clip_pipe);
+                    self.send_clipboard_refused(client_id, read_obj, reason::READ_FAILED, &err.to_string());
+                    return;
+                }
+            },
+            None => None,
+        };
+
+        let clip_read = clip_pipe.map(|(src_client, src_obj, mime, read_fd, write_fd)| {
+            if let Some(client) = self.clients.get_mut(&src_client) {
+                client.send(
+                    src_obj,
+                    wl_data_source::Event::Send {
+                        mime_type: mime.clone(),
+                        fd: write_fd,
+                    },
+                );
+            }
+            (mime, read_fd)
+        });
+        let sel_read = sel_pipe.map(|(src_client, src_obj, mime, read_fd, write_fd)| {
+            if let Some(client) = self.clients.get_mut(&src_client) {
+                client.send(
+                    src_obj,
+                    zwp_primary_selection_source_v1::Event::Send {
+                        mime_type: mime.clone(),
+                        fd: write_fd,
+                    },
+                );
+            }
+            (mime, read_fd)
+        });
 
         if is_person {
             let session_id = self.shares.agent_session;
             self.shares.authorize_clipboard(session_id, &thread, token.as_deref());
-            if matches!(clip_res, Some(Some(_))) {
+            if clip_read.is_some() {
                 self.emit_share_take(&thread, "clipboard", None);
             }
-            if matches!(sel_res, Some(Some(_))) {
+            if sel_read.is_some() {
                 self.emit_share_take(&thread, "selection", None);
             }
         }
@@ -1169,14 +1241,14 @@ impl State {
         if let Some(client) = self.clients.get_mut(&client_id)
             && client.objects.contains_key(&read_obj)
         {
-            if let Some(clip) = clip_res {
-                match clip {
+            if want_clip.0 {
+                match clip_read {
                     Some((mime_type, fd)) => client.send(read_obj, ReadEvent::Clipboard { mime_type, fd }),
                     None => client.send(read_obj, ReadEvent::ClipboardEmpty),
                 }
             }
-            if let Some(sel) = sel_res {
-                match sel {
+            if want_clip.1 {
+                match sel_read {
                     Some((mime_type, fd)) => client.send(read_obj, ReadEvent::Selection { mime_type, fd }),
                     None => client.send(read_obj, ReadEvent::SelectionEmpty),
                 }

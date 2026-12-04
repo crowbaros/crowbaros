@@ -48,15 +48,14 @@ use crate::{
     workspaces::WORKSPACES,
 };
 
-/// The protocol version the control channel, the unlock authority's socket,
-/// and the Harness's socket speak. A peer states it in its first frame, and is closed if it states
+/// The protocol version the control channel and the unlock authority's socket
+/// speak. A peer states it in its first frame, and is closed if it states
 /// another.
 pub const VERSION: u32 = 1;
 /// The longest request, in bytes, not counting its length.
 pub const MAX_FRAME: usize = 4096;
 /// The most reply bytes that may wait for a connection that does not read.
 pub const MAX_PENDING: usize = 1024 * 1024;
-/// Larger pending reply budget for the Agent socket so base64 PNG replies fit.
 /// How many control connections the shell may hold at once.
 pub const MAX_CONNECTIONS: usize = 4;
 

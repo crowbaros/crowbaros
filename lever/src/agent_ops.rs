@@ -34,7 +34,6 @@ pub const CLIPBOARD_IMAGE_CAP: usize = 4 * 1024 * 1024;
 pub const MAX_CLIPBOARD_IMAGE_EDGE: u32 = 1920;
 /// Defensive upper bounds on decoded PNG dimensions and memory.
 const MAX_IMAGE_DECODE_DIM: u32 = 16_384;
-const MAX_IMAGE_DECODE_PIXELS: u64 = 64_000_000;
 const MAX_IMAGE_DECODE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum total time spent draining clipboard/selection pipe descriptors.
 const CLIPBOARD_PIPE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -685,10 +684,7 @@ pub fn decode_and_bound_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("clipboard PNG has zero dimensions".to_string());
     }
-    if width > MAX_IMAGE_DECODE_DIM
-        || height > MAX_IMAGE_DECODE_DIM
-        || u64::from(width) * u64::from(height) > MAX_IMAGE_DECODE_PIXELS
-    {
+    if width > MAX_IMAGE_DECODE_DIM || height > MAX_IMAGE_DECODE_DIM {
         return Err(format!(
             "clipboard PNG dimensions {width}x{height} exceed decode limits"
         ));

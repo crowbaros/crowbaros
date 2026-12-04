@@ -702,6 +702,17 @@ impl ThreadOpsClient {
         source: u32,
         token: Option<&str>,
     ) -> Result<ClipboardReadOutcome, WireFailure> {
+        let (read_id, outcome) = self.read_clipboard_raw(kind, source, token)?;
+        self.destroy_clipboard_read(read_id)?;
+        Ok(outcome)
+    }
+
+    pub fn read_clipboard_raw(
+        &mut self,
+        kind: u32,
+        source: u32,
+        token: Option<&str>,
+    ) -> Result<(u32, ClipboardReadOutcome), WireFailure> {
         let read_id = self.raw.alloc_id();
         self.raw.send(
             self.ops_id,
@@ -743,22 +754,21 @@ impl ThreadOpsClient {
                         fds.selection = Some(None);
                     }
                     crowbar_agent_clipboard_read_v1::Event::Done => {
-                        let _ = self
-                            .raw
-                            .send(read_id, crowbar_agent_clipboard_read_v1::Request::Destroy);
-                        return Ok(ClipboardReadOutcome::Ok(fds));
+                        return Ok((read_id, ClipboardReadOutcome::Ok(fds)));
                     }
                     crowbar_agent_clipboard_read_v1::Event::Refused { reason, message } => {
-                        let _ = self
-                            .raw
-                            .send(read_id, crowbar_agent_clipboard_read_v1::Request::Destroy);
-                        return Ok(ClipboardReadOutcome::Refused { reason, message });
+                        return Ok((read_id, ClipboardReadOutcome::Refused { reason, message }));
                     }
                 }
             } else {
                 self.handle_msg(msg)?;
             }
         }
+    }
+
+    pub fn destroy_clipboard_read(&mut self, read_id: u32) -> Result<(), WireFailure> {
+        self.raw
+            .send(read_id, crowbar_agent_clipboard_read_v1::Request::Destroy)
     }
 }
 

@@ -690,3 +690,312 @@ fn destroying_in_flight_agent_op_cancels_it_cleanly() {
     let after_cancel = client.key(&win_id, "x", 0).unwrap();
     assert!(after_cancel.is_done(), "{after_cancel:?}");
 }
+
+/// A `crowbar_agent_context_v1` watcher that does not read during a burst of
+/// large title updates (exceeding 1 MiB of potential events) must not overflow
+/// its outbound buffer, disconnect Lever, or wipe active Shares; a subsequent
+/// `refresh` delivers the exact latest desktop state.
+#[test]
+fn context_watcher_survives_unread_burst_and_refresh_recovers() {
+    use fulcrum_wire::protocol::xdg_shell::xdg_toplevel;
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut lever_ctx = ContextWatcher::connect(&compositor.agent_wayland_socket()).unwrap();
+
+    let mut app = compositor.app();
+    let win = app
+        .open_toplevel("InitialTitle", "foot", (300, 200), 0xff22_4466)
+        .unwrap();
+
+    let _drawer = setup_drawer(&compositor, &mut shell_control);
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"grant_share","thread":"t-burst","kind":"clipboard","scope":"allowance"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    drop(_drawer);
+
+    // Spam 1,500 distinct ~900-byte title changes while Lever reads nothing.
+    // Without backpressure this would queue > 1.4 MiB (> MAX_BYTES_OUT = 1 MiB)
+    // and doom Lever's connection, wiping all active Shares.
+    let pad = "T".repeat(880);
+    let mut final_title = String::new();
+    for i in 0..1500u32 {
+        final_title = format!("burst-{i:04}-{pad}");
+        app.request(
+            win.toplevel,
+            xdg_toplevel::Request::SetTitle {
+                title: final_title.clone(),
+            },
+        )
+        .unwrap();
+        if i % 50 == 49 {
+            app.roundtrip().unwrap();
+        }
+    }
+    app.roundtrip().unwrap();
+
+    // Lever's connection must still be alive, its allowance intact, and `refresh`
+    // must reconcile every missed update to the exact final title.
+    let shares = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
+    assert!(
+        shares.contains(r#""thread":"t-burst""#),
+        "unread context burst must not disconnect Lever or clear shares: {shares}"
+    );
+    lever_ctx.refresh().unwrap();
+    let latest = lever_ctx
+        .state
+        .windows
+        .values()
+        .find(|w| w.app_id == "foot")
+        .expect("foot window present");
+    assert_eq!(latest.title, final_title);
+}
+
+/// Live `crowbar_agent_clipboard_read_v1` objects are capped per client with
+/// `busy`, and `read_clipboard` refuses cleanly before creating any pipe when
+/// the shell's descriptor reserve would be breached (for both 1-pipe and 2-pipe reads).
+#[test]
+fn clipboard_reads_are_capped_per_client_and_respect_shell_reserve() {
+    use crowbar_agent_clipboard_read_v1::reason as clip_reason;
+    use crowbar_agent_ops_v1::{clipboard_kind, clipboard_source};
+    use crowbar_compositor::limits;
+
+    let compositor = Compositor::start();
+    let mut shell_control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    let _win = app
+        .open_toplevel("ClipCapWin", "foot", (300, 200), 0xff22_3344)
+        .unwrap();
+    let _clip_src = set_clipboard_source(&mut app, "text/plain;charset=utf-8");
+    let _prim_src = set_primary_source(&mut app, "text/plain;charset=utf-8");
+    app.roundtrip().unwrap();
+
+    let _drawer = setup_drawer(&compositor, &mut shell_control);
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            r#"{"op":"grant_share","thread":"t-cap","kind":"clipboard","scope":"allowance"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    drop(_drawer);
+
+    let thread_sock = harness.lever.create_thread_socket("t-cap").unwrap();
+    let mut client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
+
+    // 1. Cap at CLIENT_AGENT_CLIPBOARD_READS (4) live objects per client.
+    let mut held_ids = Vec::new();
+    for _ in 0..limits::CLIENT_AGENT_CLIPBOARD_READS {
+        let (rid, outcome) = client
+            .read_clipboard_raw(clipboard_kind::CLIPBOARD, clipboard_source::AGENT, None)
+            .unwrap();
+        assert!(matches!(outcome, ClipboardReadOutcome::Ok(_)), "{outcome:?}");
+        held_ids.push(rid);
+    }
+    let (busy_id, busy_outcome) = client
+        .read_clipboard_raw(clipboard_kind::CLIPBOARD, clipboard_source::AGENT, None)
+        .unwrap();
+    match busy_outcome {
+        ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::BUSY),
+        other => panic!("expected BUSY above cap, got {other:?}"),
+    }
+    client.destroy_clipboard_read(busy_id).unwrap();
+    client.destroy_clipboard_read(held_ids.pop().unwrap()).unwrap();
+    client.roundtrip().unwrap();
+
+    let (ok_again_id, ok_again) = client
+        .read_clipboard_raw(clipboard_kind::CLIPBOARD, clipboard_source::AGENT, None)
+        .unwrap();
+    assert!(matches!(ok_again, ClipboardReadOutcome::Ok(_)), "{ok_again:?}");
+    client.destroy_clipboard_read(ok_again_id).unwrap();
+    for rid in held_ids {
+        client.destroy_clipboard_read(rid).unwrap();
+    }
+    client.roundtrip().unwrap();
+
+    // 2. Descriptor reserve: 1 fd above RESERVE is not enough for 1 pipe (2 fds).
+    compositor.with(|state| {
+        let held = state.descriptors_held();
+        state.set_descriptor_limit(held + limits::RESERVE + 1);
+    });
+    match client
+        .read_clipboard(clipboard_kind::CLIPBOARD, clipboard_source::PERSON, None)
+        .unwrap()
+    {
+        ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::READ_FAILED),
+        other => panic!("expected READ_FAILED at RESERVE + 1, got {other:?}"),
+    }
+    // 3 fds above RESERVE is not enough for 2 pipes (4 fds), and must fail cleanly without
+    // firing wl_data_source.send on the clipboard source.
+    compositor.with(|state| {
+        let held = state.descriptors_held();
+        state.set_descriptor_limit(held + limits::RESERVE + 3);
+    });
+    match client
+        .read_clipboard(clipboard_kind::CLIPBOARD_AND_SELECTION, clipboard_source::PERSON, None)
+        .unwrap()
+    {
+        ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::READ_FAILED),
+        other => panic!("expected READ_FAILED for dual pipe at RESERVE + 3, got {other:?}"),
+    }
+    app.roundtrip().unwrap();
+    assert!(
+        !app.events.iter().any(|e| e.name == "send"),
+        "refused dual-pipe read must not fire wl_data_source.send"
+    );
+}
+
+/// Binding more than `CLIENT_AGENT_CONTEXT_WATCHERS` or `CLIENT_AGENT_OPS_WATCHERS`
+/// objects on one connection is refused with `wl_display.error(NO_MEMORY)`.
+#[test]
+fn agent_context_and_ops_binds_are_capped_per_client() {
+    use crowbar_compositor::limits;
+    use crowbar_probe::Client as ProbeClient;
+    use fulcrum_wire::protocol::{
+        crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_ops_v1},
+        wayland::wl_display,
+    };
+
+    let compositor = Compositor::start();
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let thread_sock = harness.lever.create_thread_socket("t-bind-cap").unwrap();
+
+    // Context cap.
+    let mut ctx_client = ProbeClient::connect(&thread_sock.path).unwrap();
+    for _ in 0..limits::CLIENT_AGENT_CONTEXT_WATCHERS {
+        let _ = ctx_client
+            .bind(crowbar_agent_context_v1::NAME, crowbar_agent_context_v1::VERSION)
+            .unwrap();
+    }
+    ctx_client.roundtrip().unwrap();
+    assert!(ctx_client.error.is_none());
+    let _ = ctx_client.bind(crowbar_agent_context_v1::NAME, crowbar_agent_context_v1::VERSION);
+    let _ = ctx_client.roundtrip();
+    let err = ctx_client.error.expect("context bind above cap must error");
+    assert_eq!(err.code, wl_display::error::NO_MEMORY);
+
+    // Ops cap.
+    let mut ops_client = ProbeClient::connect(&thread_sock.path).unwrap();
+    for _ in 0..limits::CLIENT_AGENT_OPS_WATCHERS {
+        let _ = ops_client
+            .bind(crowbar_agent_ops_v1::NAME, crowbar_agent_ops_v1::VERSION)
+            .unwrap();
+    }
+    ops_client.roundtrip().unwrap();
+    assert!(ops_client.error.is_none());
+    let _ = ops_client.bind(crowbar_agent_ops_v1::NAME, crowbar_agent_ops_v1::VERSION);
+    let _ = ops_client.roundtrip();
+    let err = ops_client.error.expect("ops bind above cap must error");
+    assert_eq!(err.code, wl_display::error::NO_MEMORY);
+}
+
+/// Holding a real human key past `human_hold_duration` must not re-arm a past
+/// timer (no 100% CPU busy-spin), and binding `crowbar_agent_ops_v1` mid-hold
+/// on an idle desktop must still schedule and emit `hold(window_id, 0)` once
+/// the quiet period elapses.
+#[test]
+fn human_hold_past_quiet_period_does_not_busy_spin_and_mid_hold_bind_clears_on_expiry() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(60)));
+    let mut shell_control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    let _win = app
+        .open_toplevel("HoldTimerWin", "foot", (300, 200), 0xff44_5566)
+        .unwrap();
+
+    let thread_sock = harness.lever.create_thread_socket("t-hold-timer").unwrap();
+    let mut client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
+    let win_id = client.context.window_by_title("HoldTimerWin").unwrap().id.clone();
+
+    let _drawer = setup_drawer(&compositor, &mut shell_control);
+    human_press_on_agent(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(
+                r#"{{"op":"grant_share","thread":"t-hold-timer","kind":"use_window","target":"{win_id}","scope":"allowance"}}"#
+            )
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    drop(_drawer);
+    assert_eq!(
+        ask_reply(
+            &mut shell_control,
+            &format!(r#"{{"op":"focus_window","id":"{win_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+
+    // Part A: press and HOLD a human key past the 60ms quiet period.
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 30, true, 10));
+    client.poll_events(Duration::from_millis(100)).unwrap();
+    assert!(
+        client.events.contains(&ThreadOpsEvent::Hold {
+            window_id: win_id.clone(),
+            active: true
+        }),
+        "expected hold(1) on human press: {:?}",
+        client.events
+    );
+    // While the key is still pressed, no past-deadline timer may be armed.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !compositor.with(|state| state.has_human_hold_timer()),
+        "held key must not leave a past-deadline hold timer spinning"
+    );
+    // Releasing starts the quiet period and emits hold(0) once it expires.
+    client.events.clear();
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 30, false, 11));
+    std::thread::sleep(Duration::from_millis(120));
+    client.poll_events(Duration::from_millis(100)).unwrap();
+    assert!(
+        client.events.contains(&ThreadOpsEvent::Hold {
+            window_id: win_id.clone(),
+            active: false
+        }),
+        "expected hold(0) after release + quiet period: {:?}",
+        client.events
+    );
+
+    // Part B: drop the ops watcher so no watcher is bound when a fresh human
+    // press+release occurs, then bind a new ops watcher mid-hold and verify
+    // hold(0) fires on an idle desktop without further input.
+    drop(client);
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(120)));
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 31, true, 12));
+    compositor.with(|state| state.handle_key_from(InputSource::Human, 31, false, 13));
+
+    let mut late_client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
+    late_client.poll_events(Duration::from_millis(50)).unwrap();
+    assert!(
+        late_client.events.contains(&ThreadOpsEvent::Hold {
+            window_id: win_id.clone(),
+            active: true
+        }),
+        "binding mid-hold must immediately report hold(1): {:?}",
+        late_client.events
+    );
+    std::thread::sleep(Duration::from_millis(180));
+    late_client.poll_events(Duration::from_millis(100)).unwrap();
+    assert!(
+        late_client.events.contains(&ThreadOpsEvent::Hold {
+            window_id: win_id.clone(),
+            active: false
+        }),
+        "mid-hold bind must schedule the timer and emit hold(0) on expiry: {:?}",
+        late_client.events
+    );
+}

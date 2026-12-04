@@ -470,15 +470,18 @@ impl Service {
                 .flatten();
             match share.kind.as_str() {
                 "clipboard" => {
-                    let read = match self.with_thread_wayland_socket(thread_id, &fulcrum_key, |path| {
-                        crate::agent_ops::read_clipboard_on_socket(
-                            path,
-                            true,
-                            once_token,
-                            None,
-                            fulcrum::SHARE_READ_TIMEOUT,
-                        )
-                    }) {
+                    let read = match self
+                        .with_thread_wayland_socket(thread_id, &fulcrum_key, |path| {
+                            crate::agent_ops::read_clipboard_on_socket(
+                                path,
+                                true,
+                                once_token,
+                                None,
+                                fulcrum::SHARE_READ_TIMEOUT,
+                            )
+                        })
+                        .and_then(|read| self.ensure_unlocked_after_read().map(|()| read))
+                    {
                         Ok(read) => read,
                         Err(FulcrumError::Locked) => {
                             return Err(error_outcome(
@@ -712,6 +715,19 @@ impl Service {
         (Vec::new(), fallback_blocks)
     }
 
+    /// Confirms the desktop did not lock while clipboard or selection bytes
+    /// were streaming over pipe descriptors, discarding any drained bytes if
+    /// it locked mid-read.
+    fn ensure_unlocked_after_read(&mut self) -> Result<(), FulcrumError> {
+        let Some(mgr) = self.fulcrum_wayland.as_mut() else {
+            return Ok(());
+        };
+        if mgr.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT).is_some_and(|s| s.locked) {
+            return Err(FulcrumError::Locked);
+        }
+        Ok(())
+    }
+
     fn read_share_from_fulcrum(
         &mut self,
         thread_id: &str,
@@ -761,6 +777,7 @@ impl Service {
                     }
                     _ => res,
                 };
+                self.ensure_unlocked_after_read()?;
                 let (text, image, mut audit) = format_mcp_clipboard(res.clipboard, now);
                 if source.is_some() {
                     audit.target = Some("agent".to_string());
@@ -789,6 +806,7 @@ impl Service {
                     }
                     _ => res,
                 };
+                self.ensure_unlocked_after_read()?;
                 let (text, mut audit) = format_mcp_selection(res, now);
                 if source.is_some() {
                     audit.target = Some("agent".to_string());
@@ -1028,7 +1046,7 @@ impl Service {
             (Some(ms), _) => ms,
             (None, true) => 500,
             (None, false) => match op {
-                PendingInputOp::Wait { .. } => 500,
+                PendingInputOp::Wait { .. } => 300,
                 _ => 0,
             },
         };
