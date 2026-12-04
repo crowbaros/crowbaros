@@ -159,11 +159,30 @@ impl CaptureCoordinator {
     }
 
     pub(super) fn cancel_for_thread(&mut self, thread_id: &str, reason: &str) {
+        self.cancel_for_turn(thread_id, None, reason);
+    }
+
+    /// Cancels pending off-loop capture jobs for `thread_id`. When `turn` is
+    /// `Some(t)`, cancels MCP/post-input captures belonging to turn `t`. When
+    /// `turn` is `None`, cancels every pending job for `thread_id`, including
+    /// pre-send `SendAttach` captures.
+    pub(super) fn cancel_for_turn(&mut self, thread_id: &str, turn: Option<u64>, reason: &str) {
         for job in self.pending.values_mut() {
-            if job.cancelled_reason.is_none() && job.thread_id() == thread_id {
+            if job.cancelled_reason.is_none()
+                && job.thread_id() == thread_id
+                && turn.is_none_or(|t| job.turn() == Some(t))
+            {
                 job.cancelled_reason = Some(reason.to_string());
             }
         }
+    }
+
+    pub(super) fn pending_thread_ids(&self) -> Vec<String> {
+        self.pending
+            .values()
+            .filter(|p| p.cancelled_reason.is_none())
+            .map(|p| p.thread_id().to_string())
+            .collect()
     }
 
     pub(super) fn cancel_for_peer(&mut self, peer_id: u64, reason: &str) {
@@ -445,13 +464,69 @@ impl Service {
             }
         };
         let c = coords.expect("map_capture_rect requires coords");
+        let snapshot = self.fetch_capture_snapshot();
+        // Prefer the window's live logical dimensions from Fulcrum's snapshot
+        // so a resize since the last capture cannot silently crop the wrong
+        // region; refuse cleanly if the crop now falls outside the live bounds.
+        let norm_id = normalize_window_id(&id);
+        let (live_logical_w, live_logical_h) = snapshot
+            .as_ref()
+            .and_then(|snap| {
+                snap.windows
+                    .iter()
+                    .find(|w| normalize_window_id(&w.id) == norm_id)
+                    .and_then(|w| {
+                        let r = w.rect.as_ref()?;
+                        (r.width > 0 && r.height > 0).then_some((r.width as u32, r.height as u32))
+                    })
+            })
+            .unwrap_or((c.logical_width, c.logical_height));
+        if mapped.0 < 0
+            || mapped.1 < 0
+            || mapped.2 <= 0
+            || mapped.3 <= 0
+            || i64::from(mapped.0) + i64::from(mapped.2) > i64::from(live_logical_w)
+            || i64::from(mapped.1) + i64::from(mapped.3) > i64::from(live_logical_h)
+        {
+            let msg = format!(
+                "Requested zoom region ({}, {}, {}x{}) is outside window {}'s current {}x{} bounds. Capture the window again first.",
+                mapped.0, mapped.1, mapped.2, mapped.3, id, live_logical_w, live_logical_h
+            );
+            if let Some(ctx) = answer_share {
+                if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    self.pending_peer_replies.push(PeerReply {
+                        peer_id: waiting.peer_id,
+                        message: mcp_result_json(false, msg, None),
+                        subscribe: None,
+                    });
+                    let mut record = waiting.record;
+                    record.state = "answered".to_string();
+                    record.answer = Some(ctx.answer);
+                    self.turns.heard_from(thread_id);
+                    return RequestOutcome {
+                        reply: Some(json!({ "reply": "ok" })),
+                        subscribe: None,
+                        broadcasts: vec![Broadcast {
+                            thread_id: thread_id.to_string(),
+                            message: share_request_event_json(thread_id, turn, &record),
+                        }],
+                    };
+                }
+                return error_outcome_for_request("no-request", "That share request no longer waits.", &ctx.request_id);
+            }
+            return RequestOutcome {
+                reply: Some(mcp_result_json(false, msg, None)),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            };
+        }
         let crop = LogicalCrop {
             x: mapped.0,
             y: mapped.1,
             width: mapped.2,
             height: mapped.3,
-            logical_width: c.logical_width,
-            logical_height: c.logical_height,
+            logical_width: live_logical_w,
+            logical_height: live_logical_h,
         };
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
         let (socket_path, alias_socket_path, ephemeral) =
@@ -459,7 +534,6 @@ impl Service {
                 Ok(s) => s,
                 Err(err) => return self.immediate_zoom_error(thread_id, turn, err, answer_share),
             };
-        let snapshot = self.fetch_capture_snapshot();
         let spec = CaptureSpec {
             socket_path,
             alias_socket_path,
@@ -689,11 +763,12 @@ impl Service {
             );
         }
         let snapshot = self.fetch_capture_snapshot();
+        let thread_exists = self.store.thread_meta(&thread_id).ok().flatten().is_some();
         let mut specs = Vec::with_capacity(visual_shares.len());
         let mut ephemeral = Vec::new();
         for share in &visual_shares {
             let fulcrum_key = share.share_thread.as_deref().unwrap_or(&thread_id);
-            let sock_path = if fulcrum_key == thread_id {
+            let sock_path = if fulcrum_key == thread_id && thread_exists {
                 match self
                     .fulcrum_wayland
                     .as_mut()
@@ -990,13 +1065,16 @@ impl Service {
                 peer_id, answer_share, ..
             } => {
                 if let Some(ctx) = answer_share {
-                    if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    let had_waiting = if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                         waiting.record.state = "withdrawn".to_string();
                         effects.broadcasts.push(Broadcast {
                             thread_id: waiting.thread_id.clone(),
                             message: share_request_event_json(&waiting.thread_id, waiting.turn, &waiting.record),
                         });
-                    }
+                        true
+                    } else {
+                        false
+                    };
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: error_outcome_for_request("cancelled", reason, &ctx.request_id)
@@ -1004,12 +1082,20 @@ impl Service {
                             .unwrap(),
                         subscribe: None,
                     });
+                    if had_waiting {
+                        effects.replies.push(PeerReply {
+                            peer_id,
+                            message: mcp_result_json(false, reason.to_string(), None),
+                            subscribe: None,
+                        });
+                    }
+                } else {
+                    effects.replies.push(PeerReply {
+                        peer_id,
+                        message: mcp_result_json(false, reason.to_string(), None),
+                        subscribe: None,
+                    });
                 }
-                effects.replies.push(PeerReply {
-                    peer_id,
-                    message: mcp_result_json(false, reason.to_string(), None),
-                    subscribe: None,
-                });
             }
             PendingCaptureKind::PostInput {
                 peer_id,
@@ -1020,22 +1106,25 @@ impl Service {
                 answer_share,
                 ..
             } => {
-                effects.broadcasts.extend(self.record_input_act(
-                    &thread_id,
-                    turn,
-                    subagent_id.as_deref(),
-                    &op,
-                    false,
-                    Some(reason),
-                ));
                 if let Some(ctx) = answer_share {
-                    if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    let had_waiting = if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                        effects.broadcasts.extend(self.record_input_act(
+                            &thread_id,
+                            turn,
+                            subagent_id.as_deref(),
+                            &op,
+                            false,
+                            Some(reason),
+                        ));
                         waiting.record.state = "withdrawn".to_string();
                         effects.broadcasts.push(Broadcast {
                             thread_id: waiting.thread_id.clone(),
                             message: share_request_event_json(&waiting.thread_id, waiting.turn, &waiting.record),
                         });
-                    }
+                        true
+                    } else {
+                        false
+                    };
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: error_outcome_for_request("cancelled", reason, &ctx.request_id)
@@ -1043,12 +1132,28 @@ impl Service {
                             .unwrap(),
                         subscribe: None,
                     });
+                    if had_waiting {
+                        effects.replies.push(PeerReply {
+                            peer_id,
+                            message: mcp_result_json(false, reason.to_string(), None),
+                            subscribe: None,
+                        });
+                    }
+                } else {
+                    effects.broadcasts.extend(self.record_input_act(
+                        &thread_id,
+                        turn,
+                        subagent_id.as_deref(),
+                        &op,
+                        false,
+                        Some(reason),
+                    ));
+                    effects.replies.push(PeerReply {
+                        peer_id,
+                        message: mcp_result_json(false, reason.to_string(), None),
+                        subscribe: None,
+                    });
                 }
-                effects.replies.push(PeerReply {
-                    peer_id,
-                    message: mcp_result_json(false, reason.to_string(), None),
-                    subscribe: None,
-                });
             }
             PendingCaptureKind::SendAttach { peer_id, .. } => {
                 effects.replies.push(PeerReply {

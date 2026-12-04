@@ -333,6 +333,23 @@ pub struct FulcrumWaylandManager {
     last_connect_attempt: Option<Instant>,
 }
 
+#[derive(Debug)]
+enum SocketCreateError {
+    /// Connection dropped, EOF, or broken pipe — safe to drop `self.conn` and reconnect once.
+    Transport(String),
+    /// Protocol-level refusal (`Failed` event) or timeout while Fulcrum is alive —
+    /// MUST NOT drop `self.conn` (which would destroy every other thread's Wayland socket).
+    Refused(String),
+}
+
+impl SocketCreateError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Transport(m) | Self::Refused(m) => m,
+        }
+    }
+}
+
 impl FulcrumWaylandManager {
     pub fn new(socket_path: PathBuf) -> Self {
         Self {
@@ -430,6 +447,13 @@ impl FulcrumWaylandManager {
         Ok(self.conn.as_mut().expect("manager conn initialized"))
     }
 
+    fn destroy_dead_socket_object(conn: &mut ManagerConn, obj_id: u32) {
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let _ = conn
+            .raw
+            .send(obj_id, crowbar_thread_socket_v1::Request::Destroy, deadline);
+    }
+
     fn drain_closed_events(conn: &mut ManagerConn) -> Result<(), WireError> {
         let events = conn.raw.drain_available()?;
         for msg in events {
@@ -440,6 +464,7 @@ impl FulcrumWaylandManager {
             {
                 conn.threads.retain(|_, s| s.object_id != obj);
                 conn.ephemeral.remove(&obj);
+                Self::destroy_dead_socket_object(conn, obj);
             }
         }
         Ok(())
@@ -449,7 +474,7 @@ impl FulcrumWaylandManager {
         conn: &mut ManagerConn,
         thread_id: &str,
         deadline: Instant,
-    ) -> Result<(u32, PathBuf), String> {
+    ) -> Result<(u32, PathBuf), SocketCreateError> {
         let obj_id = conn.raw.alloc_id();
         conn.raw
             .send(
@@ -460,28 +485,37 @@ impl FulcrumWaylandManager {
                 },
                 deadline,
             )
-            .map_err(|e| format!("Failed to request thread Wayland socket: {e}"))?;
+            .map_err(|e| SocketCreateError::Transport(format!("Failed to request thread Wayland socket: {e}")))?;
         loop {
             let Some(msg) = conn
                 .raw
                 .next_event(deadline)
-                .map_err(|e| format!("Failed waiting for thread Wayland socket: {e}"))?
+                .map_err(|e| SocketCreateError::Transport(format!("Failed waiting for thread Wayland socket: {e}")))?
             else {
-                return Err("Timed out waiting for Fulcrum to create thread Wayland socket".to_string());
+                return Err(SocketCreateError::Refused(
+                    "Timed out waiting for Fulcrum to create thread Wayland socket".to_string(),
+                ));
             };
             let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
             if msg.header.object == obj_id {
-                let event = crowbar_thread_socket_v1::Event::decode(msg.header.opcode, &mut reader)
-                    .map_err(|e| format!("Malformed thread socket reply from Fulcrum: {e}"))?;
+                let event = crowbar_thread_socket_v1::Event::decode(msg.header.opcode, &mut reader).map_err(|e| {
+                    SocketCreateError::Transport(format!("Malformed thread socket reply from Fulcrum: {e}"))
+                })?;
                 match event {
                     crowbar_thread_socket_v1::Event::Ready { path } => {
                         return Ok((obj_id, PathBuf::from(path)));
                     }
                     crowbar_thread_socket_v1::Event::Failed { reason } => {
-                        return Err(format!("Fulcrum refused to create thread Wayland socket: {reason}"));
+                        Self::destroy_dead_socket_object(conn, obj_id);
+                        return Err(SocketCreateError::Refused(format!(
+                            "Fulcrum refused to create thread Wayland socket: {reason}"
+                        )));
                     }
                     crowbar_thread_socket_v1::Event::Closed => {
-                        return Err("Fulcrum closed the thread Wayland socket before ready".to_string());
+                        Self::destroy_dead_socket_object(conn, obj_id);
+                        return Err(SocketCreateError::Refused(
+                            "Fulcrum closed the thread Wayland socket before ready".to_string(),
+                        ));
                     }
                 }
             } else if let Ok(crowbar_thread_socket_v1::Event::Closed) =
@@ -490,6 +524,7 @@ impl FulcrumWaylandManager {
                 let closed_id = msg.header.object;
                 conn.threads.retain(|_, s| s.object_id != closed_id);
                 conn.ephemeral.remove(&closed_id);
+                Self::destroy_dead_socket_object(conn, closed_id);
             }
         }
     }
@@ -501,29 +536,23 @@ impl FulcrumWaylandManager {
         let had_conn = self.conn.is_some();
         match self.ensure_thread_socket_once(thread_id, deadline) {
             Ok(path) => Ok(path),
-            Err(err) if had_conn && Instant::now() < deadline => {
-                // Retry once after dropping a stale connection (e.g. Fulcrum restarted).
+            Err(SocketCreateError::Transport(err)) if had_conn && Instant::now() < deadline => {
+                // Retry once after dropping a stale/broken connection (e.g. Fulcrum restarted).
+                // Never drop `self.conn` on a protocol refusal or timeout, because dropping the
+                // manager connection closes every active thread's socket on Fulcrum.
                 self.conn = None;
                 self.ensure_thread_socket_once(thread_id, deadline).map_err(|_| err)
             }
-            Err(err) => Err(err),
+            Err(err) => Err(err.into_message()),
         }
     }
 
-    fn ensure_thread_socket_once(&mut self, thread_id: &str, deadline: Instant) -> Result<PathBuf, String> {
-        let conn = self.ensure_connected(deadline)?;
-        if Self::drain_closed_events(conn).is_err() {
-            self.conn = None;
-            let conn = self.ensure_connected(deadline)?;
-            let (obj_id, path) = Self::create_socket_inner(conn, thread_id, deadline)?;
-            conn.threads.insert(
-                thread_id.to_string(),
-                LiveThreadSocket {
-                    object_id: obj_id,
-                    path: path.clone(),
-                },
-            );
-            return Ok(path);
+    fn ensure_thread_socket_once(&mut self, thread_id: &str, deadline: Instant) -> Result<PathBuf, SocketCreateError> {
+        let conn = self.ensure_connected(deadline).map_err(SocketCreateError::Transport)?;
+        if let Err(e) = Self::drain_closed_events(conn) {
+            return Err(SocketCreateError::Transport(format!(
+                "Fulcrum Wayland manager connection closed: {e}"
+            )));
         }
         if let Some(existing) = conn.threads.get(thread_id) {
             if existing.path.exists() {
@@ -566,8 +595,28 @@ impl FulcrumWaylandManager {
     /// [`Self::destroy_ephemeral_socket`].
     pub fn create_ephemeral_socket(&mut self, key: &str, timeout: Duration) -> Result<(u32, PathBuf), String> {
         let deadline = Instant::now() + timeout;
-        let conn = self.ensure_connected(deadline)?;
-        let _ = Self::drain_closed_events(conn);
+        let had_conn = self.conn.is_some();
+        match self.create_ephemeral_socket_once(key, deadline) {
+            Ok(res) => Ok(res),
+            Err(SocketCreateError::Transport(err)) if had_conn && Instant::now() < deadline => {
+                self.conn = None;
+                self.create_ephemeral_socket_once(key, deadline).map_err(|_| err)
+            }
+            Err(err) => Err(err.into_message()),
+        }
+    }
+
+    fn create_ephemeral_socket_once(
+        &mut self,
+        key: &str,
+        deadline: Instant,
+    ) -> Result<(u32, PathBuf), SocketCreateError> {
+        let conn = self.ensure_connected(deadline).map_err(SocketCreateError::Transport)?;
+        if let Err(e) = Self::drain_closed_events(conn) {
+            return Err(SocketCreateError::Transport(format!(
+                "Fulcrum Wayland manager connection closed: {e}"
+            )));
+        }
         let (obj_id, path) = Self::create_socket_inner(conn, key, deadline)?;
         conn.ephemeral.insert(obj_id, path.clone());
         Ok((obj_id, path))
@@ -1111,8 +1160,10 @@ pub fn encode_capture_frame(frame: &RawFrame, crop: Option<LogicalCrop>) -> Resu
         let sy = frame.height as f64 / c.logical_height as f64;
         let x0 = ((c.x as f64 * sx).floor() as u32).min(frame.width.saturating_sub(1));
         let y0 = ((c.y as f64 * sy).floor() as u32).min(frame.height.saturating_sub(1));
-        let x1 = ((((c.x + c.width) as f64) * sx).ceil() as u32).clamp(x0.saturating_add(1), frame.width);
-        let y1 = ((((c.y + c.height) as f64) * sy).ceil() as u32).clamp(y0.saturating_add(1), frame.height);
+        let x1 = (((i64::from(c.x) + i64::from(c.width)) as f64 * sx).ceil() as u32)
+            .clamp(x0.saturating_add(1), frame.width);
+        let y1 = (((i64::from(c.y) + i64::from(c.height)) as f64 * sy).ceil() as u32)
+            .clamp(y0.saturating_add(1), frame.height);
         (x0, y0, x1 - x0, y1 - y0)
     } else {
         (0, 0, frame.width, frame.height)
@@ -1991,5 +2042,138 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "lever-wl-refuse-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mgr_path = dir.join("mgr");
+        let t1_path = dir.join("t1");
+        let t3_path = dir.join("t3");
+        std::fs::write(&t1_path, b"").unwrap();
+        std::fs::write(&t3_path, b"").unwrap();
+        let mgr_listener = std::os::unix::net::UnixListener::bind(&mgr_path).unwrap();
+
+        let connects = Arc::new(AtomicUsize::new(0));
+        let destroyed_refused = Arc::new(AtomicUsize::new(0));
+        let connects_bg = Arc::clone(&connects);
+        let destroyed_bg = Arc::clone(&destroyed_refused);
+        let t1_str = t1_path.to_string_lossy().into_owned();
+        let t3_str = t3_path.to_string_lossy().into_owned();
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = mgr_listener.accept().unwrap();
+            connects_bg.fetch_add(1, Ordering::SeqCst);
+            let mut conn = Connection::new(stream).unwrap();
+            let mut mgr_id = 0u32;
+            let mut reg_id = 0u32;
+            let mut refused_obj_id = 0u32;
+            while let Some(msg) = next_msg(&mut conn) {
+                let mut reader = ArgReader::new(&msg.body, conn.fds());
+                let obj = msg.header.object;
+                if obj == 1 {
+                    if let Ok(req) = wl_display::Request::decode(msg.header.opcode, &mut reader) {
+                        match req {
+                            wl_display::Request::Sync { callback } => {
+                                send_msg(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 0 });
+                            }
+                            wl_display::Request::GetRegistry { registry } => {
+                                reg_id = registry.0;
+                                send_msg(
+                                    &mut conn,
+                                    reg_id,
+                                    wl_registry::Event::Global {
+                                        name: 1,
+                                        interface: crowbar_agent_manager_v1::NAME.to_string(),
+                                        version: 1,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                } else if obj == reg_id {
+                    if let Ok(wl_registry::Request::Bind { id, .. }) =
+                        wl_registry::Request::decode(msg.header.opcode, &mut reader)
+                    {
+                        mgr_id = id.id;
+                    }
+                } else if obj == mgr_id {
+                    if let Ok(crowbar_agent_manager_v1::Request::CreateThreadSocket { id, thread_id }) =
+                        crowbar_agent_manager_v1::Request::decode(msg.header.opcode, &mut reader)
+                    {
+                        match thread_id.as_str() {
+                            "t-1" => send_msg(
+                                &mut conn,
+                                id.0,
+                                crowbar_thread_socket_v1::Event::Ready { path: t1_str.clone() },
+                            ),
+                            "t-2-over-limit" => {
+                                refused_obj_id = id.0;
+                                send_msg(
+                                    &mut conn,
+                                    id.0,
+                                    crowbar_thread_socket_v1::Event::Failed {
+                                        reason: "thread socket limit reached".to_string(),
+                                    },
+                                );
+                            }
+                            "t-3" => send_msg(
+                                &mut conn,
+                                id.0,
+                                crowbar_thread_socket_v1::Event::Ready { path: t3_str.clone() },
+                            ),
+                            _ => {}
+                        }
+                    }
+                } else if obj == refused_obj_id
+                    && let Ok(crowbar_thread_socket_v1::Request::Destroy) =
+                        crowbar_thread_socket_v1::Request::decode(msg.header.opcode, &mut reader)
+                {
+                    destroyed_bg.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+
+        let mut mgr = FulcrumWaylandManager::new(mgr_path);
+        let p1 = mgr
+            .ensure_thread_socket("t-1", Duration::from_secs(2))
+            .expect("t-1 socket");
+        assert_eq!(p1, t1_path);
+
+        let refused = mgr.ensure_thread_socket("t-2-over-limit", Duration::from_secs(2));
+        assert!(refused.is_err(), "t-2 must fail with refusal");
+
+        assert_eq!(
+            mgr.ensure_thread_socket("t-1", Duration::from_secs(2)).unwrap(),
+            t1_path
+        );
+        assert_eq!(
+            mgr.ensure_thread_socket("t-3", Duration::from_secs(2)).unwrap(),
+            t3_path
+        );
+        mgr.shutdown();
+        server.join().unwrap();
+
+        assert_eq!(
+            connects.load(Ordering::SeqCst),
+            1,
+            "refusal must NOT drop and reconnect the manager connection"
+        );
+        assert_eq!(
+            destroyed_refused.load(Ordering::SeqCst),
+            1,
+            "Lever must destroy refused crowbar_thread_socket_v1 object"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

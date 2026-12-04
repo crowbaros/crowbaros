@@ -1081,6 +1081,8 @@ impl Service {
             "The turn ended before the terminal read finished.",
             true,
         );
+        self.captures
+            .cancel_for_turn(thread_id, Some(turn), "The turn ended before the capture finished.");
         match outcome {
             TurnOutcome::Done => {
                 broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));

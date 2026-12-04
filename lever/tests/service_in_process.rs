@@ -3528,6 +3528,7 @@ impl FakeShareFulcrum {
                         while !stop_ref.load(Ordering::Relaxed) {
                             let req: serde_json::Value = match frames::read_frame(&mut stream, DEFAULT_MAX_FRAME) {
                                 Ok(r) => r,
+                                Err(frames::FrameError::TimedOut) => continue,
                                 Err(frames::FrameError::Io(ref e))
                                     if matches!(
                                         e.kind(),
@@ -8308,6 +8309,243 @@ fn two_threads_get_two_distinct_wayland_display_sockets_and_cleanup_on_archive()
     assert!(
         sock2.exists(),
         "archiving thread 1 must leave thread 2's Wayland socket alive: {sock2:?}"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn zoom_validates_against_live_resized_bounds_and_stop_or_archive_cancels_in_flight_captures_once() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    // Initial window 0x1 is 800x600 logical (1200x900 native at 1.5x).
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "foot",
+            "title": "shell",
+            "width": 1200,
+            "height": 900,
+            "logical_width": 800,
+            "logical_height": 600,
+            "scale": 180,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": "seed-zoom"
+        }),
+    );
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let tid = svc
+        .handle_request(1, false, false, &json!({ "op": "send", "text": "zoom test" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-zoom-stop", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
+
+    // 1. Capture at 800x600 logical (1200x900 native), then shrink window 0x1 to 400x300 logical (600x450 native).
+    let (cap1, _, _) = request_with_capture(
+        &mut svc,
+        60,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(cap1.unwrap()["ok"], true);
+
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "foot",
+            "title": "shell",
+            "width": 600,
+            "height": 450,
+            "logical_width": 400,
+            "logical_height": 300,
+            "scale": 180,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": "seed-zoom-small"
+        }),
+    );
+    // Zooming at (750, 450, 300x300) in old 1200x900 pixels maps to logical (500, 300, 200x200),
+    // which is outside the live 400x300 window and must be refused cleanly.
+    let oob_zoom = svc.handle_request(
+        61,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "zoom",
+            "arguments": { "id": "0x1", "x": 750, "y": 450, "width": 300, "height": 300 }
+        }),
+        &mut log,
+    );
+    let oob_reply = oob_zoom.reply.expect("out-of-bounds zoom refuses immediately");
+    assert_eq!(oob_reply["ok"], false, "{oob_reply}");
+    assert!(
+        oob_reply["text"].as_str().unwrap_or("").contains("400x300"),
+        "expected refusal against live 400x300 bounds, got {oob_reply}"
+    );
+
+    // Zooming at (150, 150, 300x150) maps to logical (100, 100, 200x100) inside live 400x300 ->
+    // native 1.5x crop on 600x450 frame = 300x150 pixels (not 150x75 from stale 800x600!).
+    let (ok_zoom, _, _) = request_with_capture(
+        &mut svc,
+        62,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "zoom",
+            "arguments": { "id": "0x1", "x": 150, "y": 150, "width": 300, "height": 150 }
+        }),
+        &mut log,
+    );
+    let ok_zoom_reply = ok_zoom.unwrap();
+    assert_eq!(ok_zoom_reply["ok"], true, "{ok_zoom_reply}");
+    assert_eq!(
+        decode_png_dims(ok_zoom_reply["image"]["data"].as_str().unwrap()),
+        (300, 150),
+        "zoom must scale crop against live 400x300 logical dimensions"
+    );
+
+    // 2. Stop during an in-flight SendAttach capture cancels it and starts no new turn.
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    let _ = handle.take_calls();
+    let send_in_flight = svc.handle_request(
+        2,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "text": "should be cancelled by stop",
+            "shares": [{ "kind": "window", "scope": "allowance", "target": "0x1" }]
+        }),
+        &mut log,
+    );
+    assert!(send_in_flight.reply.is_none(), "send waits for off-loop capture");
+    let stop_out = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
+    assert_eq!(stop_out.reply.unwrap()["reply"], "ok");
+    let cancel_eff = wait_capture(&mut svc, &mut log);
+    let send_cancel_reply = cancel_eff
+        .replies
+        .iter()
+        .find(|r| r.peer_id == 2)
+        .expect("cancelled send reply");
+    assert_eq!(send_cancel_reply.message["reply"], "error");
+    assert_eq!(send_cancel_reply.message["code"], "cancelled");
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. })),
+        "cancelled SendAttach must not start a new turn"
+    );
+
+    // 3. Archiving during an in-flight `answer-share` capture emits exactly ONE
+    //    MCP failure reply and ONE `withdrawn` broadcast (never duplicates).
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "turn 2" }),
+        &mut log,
+    );
+    let (_, tok2) = mcp_credentials(&handle, &tid);
+    fulcrum.set_window_capture(
+        "0x2",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x2",
+            "app_id": "editor",
+            "title": "doc.md",
+            "width": 640,
+            "height": 480,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": "seed-0x2"
+        }),
+    );
+    let (paused_reply, paused_bc, _) = request_with_capture(
+        &mut svc,
+        63,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok2,
+            "tool": "capture_window",
+            "arguments": { "id": "0x2" }
+        }),
+        &mut log,
+    );
+    assert!(paused_reply.is_none());
+    let req_id = paused_bc
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .unwrap()
+        .message["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    fulcrum.grant_visual(&tid, "window", "0x2", "once");
+    let ans_started = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": req_id, "answer": "once" }),
+        &mut log,
+    );
+    assert!(ans_started.reply.is_none(), "answer-share capture is in flight");
+    let arch_out = svc.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid }), &mut log);
+    assert_eq!(arch_out.reply.unwrap()["reply"], "archived");
+    let mut all_broadcasts = arch_out.broadcasts;
+    let mut all_replies = svc.take_peer_replies();
+    let eff_after_arch = wait_capture(&mut svc, &mut log);
+    all_broadcasts.extend(eff_after_arch.broadcasts);
+    all_replies.extend(eff_after_arch.replies);
+
+    let mcp_replies_to_63 = all_replies.iter().filter(|r| r.peer_id == 63).count();
+    let withdrawn_events = all_broadcasts
+        .iter()
+        .filter(|b| {
+            b.message["event"] == "share-request" && b.message["request"] == req_id && b.message["state"] == "withdrawn"
+        })
+        .count();
+    assert_eq!(
+        mcp_replies_to_63, 1,
+        "must send exactly one MCP failure reply on archive during resolving answer-share"
+    );
+    assert_eq!(
+        withdrawn_events, 1,
+        "must emit exactly one withdrawn broadcast on archive during resolving answer-share"
     );
 
     svc.shutdown(&mut log).unwrap();

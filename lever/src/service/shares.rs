@@ -1628,7 +1628,7 @@ impl Service {
             .turns
             .waiting_shares
             .iter()
-            .filter(|(_, w)| which(w))
+            .filter(|(_, w)| !w.resolving && which(w))
             .map(|(id, _)| id.clone())
             .collect();
         ids.sort();
