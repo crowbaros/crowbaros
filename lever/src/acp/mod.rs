@@ -274,7 +274,14 @@ impl AcpHarness {
         dialect: Box<dyn AcpDialect>,
     ) -> Result<Self, HarnessSpawnError> {
         let cgroup_dir = options.cgroup_dir.clone();
-        let (env_set, env_remove) = dialect.prepare_spawn_env(config, options);
+        let thread_id = options.thread_id.clone();
+        let (mut env_set, mut env_remove) = dialect.prepare_spawn_env(config, options);
+        env_set.retain(|(k, _)| k != crate::actions::ENV_THREAD_ID);
+        if let Some(tid) = thread_id.filter(|s| !s.is_empty()) {
+            env_set.push((crate::actions::ENV_THREAD_ID.to_string(), tid));
+        } else {
+            env_remove.push(crate::actions::ENV_THREAD_ID);
+        }
         let transport = AcpTransport::spawn(
             &config.name,
             &config.program,

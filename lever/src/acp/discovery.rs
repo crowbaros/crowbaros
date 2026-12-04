@@ -79,7 +79,11 @@ impl AcpSessionDiscoverer {
         // The store, watched while the listing runs: what it writes as it
         // starts is its own, and a write once it has answered is not.
         let mut watcher = StoreWatcher::new(self.watch_specs.clone()).ok().flatten();
-        let (env_set, env_remove) = dialect_for_config(&self.config).prepare_discovery_env(&self.config);
+        let (mut env_set, mut env_remove) = dialect_for_config(&self.config).prepare_discovery_env(&self.config);
+        env_set.retain(|(k, _)| k != crate::actions::ENV_THREAD_ID);
+        if !env_remove.contains(&crate::actions::ENV_THREAD_ID) {
+            env_remove.push(crate::actions::ENV_THREAD_ID);
+        }
         let cmd = sys::harness_command(&self.config.program, &self.config.args, &env_set, &env_remove);
         // Dropping the child on any early return ends and waits for it.
         let mut child = sys::WorkerChild::spawn(cmd)

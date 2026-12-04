@@ -269,41 +269,37 @@ pub fn random_hex(bytes: usize) -> String {
     hex
 }
 
-/// Error from spawning a harness process, distinguishing cgroup placement
-/// failures (where Lever logs and falls back to spawning without a cgroup) from
-/// errors starting the harness binary itself.
+/// Error from spawning a child into a control group, distinguishing cgroup
+/// placement failures (where Lever logs and falls back to spawning without a
+/// cgroup) from errors starting the program itself.
 #[derive(Debug)]
 pub enum SpawnHarnessError {
     Cgroup(io::Error),
     Spawn(io::Error),
 }
 
-/// Spawns a harness child with piped stdin/stdout and null stderr, in its own
-/// POSIX process group, optionally placed in `cgroup_dir` before `exec`, and
-/// arranged so the kernel sends `SIGTERM` to the child if Lever dies
-/// unexpectedly.
-pub fn spawn_harness_in_cgroup(
-    program: &str,
-    args: &[String],
-    env_set: &[(String, String)],
-    env_remove: &[&str],
-    cgroup_dir: Option<&Path>,
-) -> Result<Child, SpawnHarnessError> {
-    let cgroup_procs = match cgroup_dir {
-        Some(dir) => Some(crate::cgroup::open_procs_for_exec(dir).map_err(SpawnHarnessError::Cgroup)?),
-        None => None,
-    };
-    let cgroup_err_pipe = if cgroup_procs.is_some() {
-        Some(nonblocking_pipe().map_err(SpawnHarnessError::Cgroup)?)
-    } else {
-        None
-    };
+struct PreparedCgroup {
+    procs: std::fs::File,
+    err_pipe: (OwnedFd, OwnedFd),
+}
 
-    let mut cmd = harness_command(program, args, env_set, env_remove);
+fn prepare_cgroup_exec(cgroup_dir: Option<&Path>) -> Result<Option<PreparedCgroup>, SpawnHarnessError> {
+    let Some(dir) = cgroup_dir else {
+        return Ok(None);
+    };
+    let procs = crate::cgroup::open_procs_for_exec(dir).map_err(SpawnHarnessError::Cgroup)?;
+    let err_pipe = nonblocking_pipe().map_err(SpawnHarnessError::Cgroup)?;
+    Ok(Some(PreparedCgroup { procs, err_pipe }))
+}
+
+/// Spawns `cmd` in its own POSIX process group, arranged so the kernel sends
+/// `SIGTERM` to the child if Lever dies unexpectedly, and optionally placed
+/// into `cgroup` before `exec`.
+fn spawn_command_with_cgroup(mut cmd: Command, cgroup: Option<PreparedCgroup>) -> Result<Child, SpawnHarnessError> {
     // SAFETY: `getpid` cannot fail.
     let parent_pid = unsafe { libc::getpid() };
-    let procs_fd = cgroup_procs.as_ref().map(AsRawFd::as_raw_fd);
-    let err_write_fd = cgroup_err_pipe.as_ref().map(|(_, w)| w.as_raw_fd());
+    let procs_fd = cgroup.as_ref().map(|cg| cg.procs.as_raw_fd());
+    let err_write_fd = cgroup.as_ref().map(|cg| cg.err_pipe.1.as_raw_fd());
 
     // SAFETY: `prctl`, `getppid`, `_exit`, `setpgid`, `write`, and
     // `__errno_location` are async-signal-safe.
@@ -354,15 +350,24 @@ pub fn spawn_harness_in_cgroup(
     }
 
     let spawn_result = cmd.spawn();
-    drop(cgroup_procs);
+    let err_pipe = cgroup.map(|cg| {
+        drop(cg.procs);
+        cg.err_pipe
+    });
     match spawn_result {
         Ok(child) => Ok(child),
         Err(err) => {
-            if let Some((err_read, err_write)) = cgroup_err_pipe {
+            if let Some((err_read, err_write)) = err_pipe {
                 drop(err_write);
                 let mut buf = [0u8; 4];
-                // SAFETY: reading from an owned non-blocking pipe descriptor.
-                let n = unsafe { libc::read(err_read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                let n = loop {
+                    // SAFETY: reading from an owned non-blocking pipe descriptor.
+                    let rc = unsafe { libc::read(err_read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                    if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break rc;
+                };
                 if n == 4 {
                     let code = i32::from_ne_bytes(buf);
                     return Err(SpawnHarnessError::Cgroup(io::Error::from_raw_os_error(code)));
@@ -371,6 +376,22 @@ pub fn spawn_harness_in_cgroup(
             Err(SpawnHarnessError::Spawn(err))
         }
     }
+}
+
+/// Spawns a harness child with piped stdin/stdout and null stderr, in its own
+/// POSIX process group, optionally placed in `cgroup_dir` before `exec`, and
+/// arranged so the kernel sends `SIGTERM` to the child if Lever dies
+/// unexpectedly.
+pub fn spawn_harness_in_cgroup(
+    program: &str,
+    args: &[String],
+    env_set: &[(String, String)],
+    env_remove: &[&str],
+    cgroup_dir: Option<&Path>,
+) -> Result<Child, SpawnHarnessError> {
+    let cgroup = prepare_cgroup_exec(cgroup_dir)?;
+    let cmd = harness_command(program, args, env_set, env_remove);
+    spawn_command_with_cgroup(cmd, cgroup)
 }
 
 /// Spawns a harness child with piped stdin/stdout and null stderr, arranged
@@ -402,29 +423,6 @@ pub fn harness_command(program: &str, args: &[String], env_set: &[(String, Strin
     cmd
 }
 
-/// Has the command's child end when Lever does.
-fn die_with_lever(cmd: &mut Command) {
-    // SAFETY: `getpid` cannot fail.
-    let parent_pid = unsafe { libc::getpid() };
-    // SAFETY: `prctl(PR_SET_PDEATHSIG)`, `getppid`, and `_exit` are
-    // async-signal-safe.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // Lever died before the kernel was asked to tell this child, so
-            // nothing will. The child still has Lever's own handler for
-            // `SIGTERM`, which only writes to a pipe, so raising the signal
-            // would end nothing: the child ends itself.
-            if libc::getppid() != parent_pid {
-                libc::_exit(128 + libc::SIGTERM);
-            }
-            Ok(())
-        });
-    }
-}
-
 /// Children a worker thread started and waits for itself. Lever's main loop
 /// neither reaps them nor counts them as its harness's: they are not its to
 /// wait for or to end.
@@ -447,12 +445,19 @@ impl WorkerChild {
     /// Starts `cmd` as a worker's child that ends when Lever does. The
     /// registry is held while it starts, so the reaper never sees the child
     /// before it is known.
-    pub fn spawn(mut cmd: Command) -> io::Result<Self> {
-        die_with_lever(&mut cmd);
-        // In a group of its own, so what it starts is ended with it.
-        cmd.process_group(0);
+    pub fn spawn(cmd: Command) -> io::Result<Self> {
+        Self::spawn_in_cgroup(cmd, None).map_err(|err| match err {
+            SpawnHarnessError::Cgroup(e) | SpawnHarnessError::Spawn(e) => e,
+        })
+    }
+
+    /// Starts `cmd` as a worker's child in its own POSIX process group,
+    /// optionally placed into `cgroup_dir` before `exec`, and arranged so the
+    /// child ends when Lever does.
+    pub fn spawn_in_cgroup(cmd: Command, cgroup_dir: Option<&Path>) -> Result<Self, SpawnHarnessError> {
+        let cgroup = prepare_cgroup_exec(cgroup_dir)?;
         let mut owned = worker_children();
-        let child = cmd.spawn()?;
+        let child = spawn_command_with_cgroup(cmd, cgroup)?;
         owned.push(child.id());
         Ok(Self { child, done: false })
     }
