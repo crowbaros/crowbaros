@@ -5,10 +5,8 @@ mod dbus_props;
 mod default_apps;
 mod displays;
 mod fulcrum;
-mod input_config;
 mod network;
 mod pages;
-mod power_config;
 mod session;
 mod sound;
 mod storage;
@@ -16,7 +14,9 @@ mod system_info;
 mod theme;
 
 use crowbar_actions::appearance::{self, AppearancePaths};
-use crowbar_actions::watch::{AppearanceWatchHandle, AppearanceWatcher};
+use crowbar_actions::input::InputPaths;
+use crowbar_actions::power::PowerPaths;
+use crowbar_actions::watch::{AppearanceWatcher, InputWatcher, PowerWatcher, WatchHandle};
 use crowbar_ui::{
     DraftGuard, FONT_UI, SIDEBAR_WIDTH, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar, status_footer,
     titlebar,
@@ -40,7 +40,9 @@ pub struct Settings {
     footer_refresh_focus: FocusHandle,
     undo_focus: FocusHandle,
     save_focus: FocusHandle,
-    _appearance_watch: Option<AppearanceWatchHandle>,
+    _appearance_watch: Option<WatchHandle>,
+    _input_watch: Option<WatchHandle>,
+    _power_watch: Option<WatchHandle>,
     pub page: PageId,
     pub pages: Pages,
     pub close_guard: DraftGuard,
@@ -78,6 +80,71 @@ impl Settings {
                     None
                 }
             };
+        let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
+        let (input_tx, input_rx) = async_channel::unbounded();
+        let input_watch_handle =
+            match InputWatcher::spawn_with(input_paths, move |snapshot| input_tx.send_blocking(snapshot).is_ok()) {
+                Ok(handle) => {
+                    cx.spawn(async move |this, cx| {
+                        while let Ok(snapshot) = input_rx.recv().await {
+                            let updated = this.update(cx, |this, cx| {
+                            if this.pages.input.state.apply_external_snapshot(snapshot) {
+                                let cur = this.pages.input.state.current();
+                                log::info!(
+                                    "STUDIO event=input-external-update layout={} rate={} delay={} speed={} natural={}",
+                                    cur.layout,
+                                    cur.repeat_rate,
+                                    cur.repeat_delay,
+                                    cur.pointer_speed,
+                                    cur.natural_scroll
+                                );
+                                cx.notify();
+                            }
+                        });
+                            if updated.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    Some(handle)
+                }
+                Err(err) => {
+                    log::warn!("STUDIO event=input-watch-failed {err}");
+                    None
+                }
+            };
+        let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
+        let (power_tx, power_rx) = async_channel::unbounded();
+        let power_watch_handle =
+            match PowerWatcher::spawn_with(power_paths, move |snapshot| power_tx.send_blocking(snapshot).is_ok()) {
+                Ok(handle) => {
+                    cx.spawn(async move |this, cx| {
+                        while let Ok(snapshot) = power_rx.recv().await {
+                            let updated = this.update(cx, |this, cx| {
+                                if this.pages.power.state.apply_external_snapshot(snapshot) {
+                                    let cur = this.pages.power.state.current();
+                                    log::info!(
+                                        "STUDIO event=power-external-update lock={} suspend={}",
+                                        cur.lock_after_secs,
+                                        cur.suspend_after_secs
+                                    );
+                                    cx.notify();
+                                }
+                            });
+                            if updated.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    Some(handle)
+                }
+                Err(err) => {
+                    log::warn!("STUDIO event=power-watch-failed {err}");
+                    None
+                }
+            };
         let pages = Pages::new(paths, backends, window, cx);
         window.focus(pages.appearance.initial_focus());
 
@@ -92,6 +159,8 @@ impl Settings {
             undo_focus: tab_focus(cx),
             save_focus: tab_focus(cx),
             _appearance_watch: watch_handle,
+            _input_watch: input_watch_handle,
+            _power_watch: power_watch_handle,
             page: PageId::Appearance,
             pages,
             close_guard: DraftGuard::default(),

@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: MIT
 //! Power & Lock page: automatic screen lock and suspend timers.
+//!
+//! Reads, changes, and watches power settings exclusively through
+//! `crowbar-actions` (`power get`, `power set`, and `PowerWatcher`).
 
 use crate::Settings;
-use crate::async_state::AsyncState;
-use crate::fulcrum::FulcrumControl;
+use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
 use crate::pages::common::{message_card, page_header, tab_focus};
-use crate::power_config::{self, LOCK_TIMEOUTS, PowerSettings, SUSPEND_TIMEOUTS, format_timeout};
 use crate::theme::Palette;
+use crowbar_actions::fulcrum::FulcrumBridge;
+use crowbar_actions::power::{
+    self, LOCK_TIMEOUTS, Power, PowerPaths, PowerSetArgs, PowerSettings, SUSPEND_TIMEOUTS, format_timeout,
+};
+use crowbar_actions::watch::PowerSnapshot;
 use crowbar_ui::{action_chip, badge, card, divider, section_header};
 use gpui::{Context, Div, FocusHandle, Window, div, prelude::*};
 use std::sync::Arc;
@@ -16,6 +22,15 @@ use std::sync::Arc;
 pub struct PowerData {
     pub settings: PowerSettings,
     pub live: bool,
+}
+
+impl From<Power> for PowerData {
+    fn from(value: Power) -> Self {
+        Self {
+            settings: value.to_settings(),
+            live: value.live,
+        }
+    }
 }
 
 /// Pure, GPUI-independent state machine for the Power & Lock page.
@@ -42,48 +57,32 @@ impl PowerState {
         self.async_state.begin_refresh()
     }
 
-    pub fn finish_refresh(&mut self, settings: PowerSettings, live: bool) {
-        self.async_state.finish_ready(PowerData { settings, live });
-    }
-
-    pub fn begin_apply(&mut self, next: PowerSettings) -> Option<PowerSettings> {
-        let clean = next.clamped();
-        if !self.async_state.begin_mutation("Updating power timers…") {
-            return None;
-        }
-        Some(clean)
-    }
-
-    pub fn finish_apply(
-        &mut self,
-        result: Result<(PowerSettings, power_config::ApplyOutcome), String>,
-    ) -> Result<power_config::ApplyOutcome, String> {
+    pub fn finish_refresh(&mut self, result: Result<Power, String>) {
         match result {
-            Ok((applied, outcome)) => {
-                if let Some(save_err) = &outcome.save_error {
-                    self.async_state.finish_mutation_ok(
-                        PowerData {
-                            settings: applied,
-                            live: outcome.live,
-                        },
-                        "Power timers applied live; could not save.",
-                    );
-                    self.async_state.error = Some(save_err.clone());
+            Ok(loaded) => {
+                self.async_state.finish_ready(PowerData::from(loaded));
+            }
+            Err(err) => {
+                self.async_state.finish_load_failed(err);
+            }
+        }
+    }
+
+    pub fn begin_apply(&mut self) -> bool {
+        self.async_state.begin_mutation("Updating power timers…")
+    }
+
+    pub fn finish_apply(&mut self, result: Result<Power, String>) -> Result<Power, String> {
+        match result {
+            Ok(applied) => {
+                let status = if applied.live {
+                    "Power & lock timers updated live."
                 } else {
-                    let status = if outcome.live {
-                        "Power & lock timers updated live."
-                    } else {
-                        "Power & lock timers saved."
-                    };
-                    self.async_state.finish_mutation_ok(
-                        PowerData {
-                            settings: applied,
-                            live: outcome.live,
-                        },
-                        status,
-                    );
-                }
-                Ok(outcome)
+                    "Power & lock timers saved."
+                };
+                self.async_state
+                    .finish_mutation_ok(PowerData::from(applied.clone()), status);
+                Ok(applied)
             }
             Err(err) => {
                 self.async_state
@@ -91,6 +90,41 @@ impl PowerState {
                 Err(err)
             }
         }
+    }
+
+    /// Reconciles an external power change reported by
+    /// `crowbar_actions::watch::PowerWatcher` (for example from `crowbar` or
+    /// the Agent). Returns `true` when visible state changed.
+    pub fn apply_external_snapshot(&mut self, snapshot: PowerSnapshot) -> bool {
+        if self.async_state.is_in_flight() {
+            return false;
+        }
+        match snapshot.settings {
+            Ok(saved) => {
+                let next = saved.unwrap_or_default();
+                if let Some(current) = self.async_state.value() {
+                    if current.settings != next {
+                        let live = current.live;
+                        self.async_state.sync_value(PowerData { settings: next, live });
+                        self.async_state.error = None;
+                        self.async_state.status.clear();
+                        return true;
+                    }
+                } else if matches!(self.async_state.data, AsyncData::Failed(_)) {
+                    self.async_state.sync_value(PowerData {
+                        settings: next,
+                        live: false,
+                    });
+                    self.async_state.error = None;
+                    self.async_state.status.clear();
+                    return true;
+                }
+            }
+            Err(err) => {
+                log::warn!("STUDIO event=power-watch-invalid {}", err.message);
+            }
+        }
+        false
     }
 
     pub fn footer_status(&self) -> String {
@@ -111,45 +145,42 @@ impl PowerState {
 
 pub struct PowerPage {
     pub state: PowerState,
-    fulcrum: Arc<dyn FulcrumControl>,
+    paths: PowerPaths,
+    bridge: Arc<dyn FulcrumBridge>,
     refresh_focus: FocusHandle,
 }
 
 impl PowerPage {
-    pub fn new(fulcrum: Arc<dyn FulcrumControl>, cx: &mut Context<Settings>) -> Self {
+    pub fn new(paths: PowerPaths, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) -> Self {
         Self {
             state: PowerState::new(),
-            fulcrum,
+            paths,
+            bridge,
             refresh_focus: tab_focus(cx),
         }
     }
 
-    fn apply_settings(&mut self, next: PowerSettings, cx: &mut Context<Settings>) {
-        let Some(clean) = self.state.begin_apply(next) else {
+    fn apply_change(&mut self, args: PowerSetArgs, cx: &mut Context<Settings>) {
+        if !self.state.begin_apply() {
             return;
-        };
-        let fulcrum = Arc::clone(&self.fulcrum);
+        }
+        let paths = self.paths.clone();
+        let bridge = Arc::clone(&self.bridge);
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            power_config::apply_and_save_with(fulcrum.as_ref(), None, &clean).map(|live| (clean, live))
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { power::set_with(&paths, &args, bridge.as_ref()).map_err(|e| e.message) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                let logged = result.as_ref().ok().cloned();
                 match this.pages.power.state.finish_apply(result) {
-                    Ok(outcome) => {
-                        if let Some(save_err) = &outcome.save_error {
-                            log::warn!("STUDIO event=power-save-failed {save_err}");
-                        }
-                        if let Some((applied, _)) = logged {
-                            log::info!(
-                                "STUDIO event=power-applied live={} lock={} suspend={}",
-                                outcome.live,
-                                applied.lock_after_secs,
-                                applied.suspend_after_secs
-                            );
-                        }
+                    Ok(applied) => {
+                        log::info!(
+                            "STUDIO event=power-applied live={} lock={} suspend={}",
+                            applied.live,
+                            applied.lock_after_secs,
+                            applied.suspend_after_secs
+                        );
                     }
                     Err(err) => log::warn!("STUDIO event=power-apply-failed {err}"),
                 }
@@ -171,21 +202,27 @@ impl SettingsPage for PowerPage {
         if !self.state.begin_refresh() {
             return false;
         }
-        let fulcrum = Arc::clone(&self.fulcrum);
+        let paths = self.paths.clone();
+        let bridge = Arc::clone(&self.bridge);
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { power_config::load_live_or_saved_with(fulcrum.as_ref(), None) });
+            .spawn(async move { power::get_with(&paths, bridge.as_ref()).map_err(|e| e.message) });
         cx.spawn(async move |this, cx| {
-            let (settings, live) = task.await;
+            let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                log::info!(
-                    "STUDIO event=power-loaded live={} lock={} suspend={}",
-                    live,
-                    settings.lock_after_secs,
-                    settings.suspend_after_secs
-                );
-                this.pages.power.state.finish_refresh(settings, live);
+                match &result {
+                    Ok(settings) => {
+                        log::info!(
+                            "STUDIO event=power-loaded live={} lock={} suspend={}",
+                            settings.live,
+                            settings.lock_after_secs,
+                            settings.suspend_after_secs
+                        );
+                    }
+                    Err(err) => log::warn!("STUDIO event=power-load-failed {err}"),
+                }
+                this.pages.power.state.finish_refresh(result);
                 cx.notify();
             });
         })
@@ -257,13 +294,13 @@ impl SettingsPage for PowerPage {
             .child(div().flex().flex_wrap().gap_2().children(
                 LOCK_TIMEOUTS.into_iter().enumerate().map(|(i, (secs, label))| {
                     let selected = current.lock_after_secs == secs;
-                    let next_cfg = PowerSettings {
-                        lock_after_secs: secs,
-                        ..current.clone()
+                    let change = PowerSetArgs {
+                        lock_after_secs: Some(secs),
+                        suspend_after_secs: None,
                     };
                     action_chip(("power-lock", i), label, p, selected).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            this.pages.power.apply_settings(next_cfg.clone(), cx);
+                            this.pages.power.apply_change(change.clone(), cx);
                         },
                     ))
                 }),
@@ -297,13 +334,13 @@ impl SettingsPage for PowerPage {
                     .gap_2()
                     .children(SUSPEND_TIMEOUTS.into_iter().enumerate().map(|(i, (secs, label))| {
                         let selected = current.suspend_after_secs == secs;
-                        let next_cfg = PowerSettings {
-                            suspend_after_secs: secs,
-                            ..current.clone()
+                        let change = PowerSetArgs {
+                            lock_after_secs: None,
+                            suspend_after_secs: Some(secs),
                         };
                         action_chip(("power-suspend", i), label, p, selected).on_click(cx.listener(
                             move |this, _, _, cx| {
-                                this.pages.power.apply_settings(next_cfg.clone(), cx);
+                                this.pages.power.apply_change(change.clone(), cx);
                             },
                         ))
                     })),
@@ -316,13 +353,14 @@ impl SettingsPage for PowerPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::displays::{DisplayError, OutputDraft, OutputInfo};
-    use crate::fulcrum::FulcrumError;
-    use crate::input_config::InputSettings;
+    use crowbar_actions::fulcrum::FulcrumError;
+    use crowbar_actions::input::InputSettings;
+    use crowbar_actions::watch::PowerWatcher;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     struct TempDir(PathBuf);
 
@@ -342,30 +380,27 @@ mod tests {
         }
     }
 
-    struct LiveFulcrum {
+    struct LiveBridge {
         power: Mutex<PowerSettings>,
         fail_configure: bool,
     }
 
-    impl FulcrumControl for LiveFulcrum {
-        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
-            Err(DisplayError::Unavailable("unused".into()))
-        }
-        fn apply_outputs(&self, _: &[OutputInfo], _: &[OutputDraft]) -> Result<Vec<String>, DisplayError> {
-            Err(DisplayError::Unavailable("unused".into()))
-        }
+    impl FulcrumBridge for LiveBridge {
         fn load_input_config(&self) -> Result<InputSettings, FulcrumError> {
             Err(FulcrumError::NotConfigured("unused".into()))
         }
+
         fn configure_input(&self, _: &InputSettings) -> Result<(), FulcrumError> {
             Err(FulcrumError::NotConfigured("unused".into()))
         }
+
         fn load_power_config(&self) -> Result<PowerSettings, FulcrumError> {
             Ok(self.power.lock().unwrap().clone())
         }
+
         fn configure_power(&self, settings: &PowerSettings) -> Result<(), FulcrumError> {
             if self.fail_configure {
-                return Err(FulcrumError::Failed("bridge refused timer".into()));
+                return Err(FulcrumError::Rejected("bridge refused timer".into()));
             }
             *self.power.lock().unwrap() = settings.clone();
             Ok(())
@@ -373,11 +408,11 @@ mod tests {
     }
 
     #[test]
-    fn power_state_applies_live_and_persists_or_surfaces_rejection() {
+    fn power_state_uses_actions_and_updates_from_external_watcher() {
         let dir = TempDir::new("live");
-        let cfg_path = dir.0.join("crowbaros/power.json");
+        let paths = PowerPaths::in_dir(dir.0.join("crowbaros"));
 
-        let fulcrum = LiveFulcrum {
+        let bridge = LiveBridge {
             power: Mutex::new(PowerSettings {
                 schema_version: 1,
                 lock_after_secs: 300,
@@ -387,73 +422,73 @@ mod tests {
         };
         let mut state = PowerState::new();
         assert!(state.begin_refresh());
-        assert!(
-            state.begin_apply(PowerSettings::default()).is_none(),
-            "apply must be blocked while refresh is in flight"
-        );
-        let (loaded, live) = power_config::load_live_or_saved_with(&fulcrum, Some(&cfg_path));
-        state.finish_refresh(loaded, live);
+        assert!(!state.begin_apply(), "apply must be blocked while refresh is in flight");
+        let loaded = power::get_with(&paths, &bridge).map_err(|e| e.message);
+        state.finish_refresh(loaded);
         assert!(state.is_live());
         assert_eq!(state.footer_status(), "Lock: 5 minutes · Suspend: Never");
 
-        let next = PowerSettings {
-            schema_version: 1,
-            lock_after_secs: 900,
-            suspend_after_secs: 3600,
-        };
-        let clean = state.begin_apply(next).unwrap();
-        let res = power_config::apply_and_save_with(&fulcrum, Some(&cfg_path), &clean).map(|l| (clean, l));
-        assert_eq!(
-            state.finish_apply(res),
-            Ok(power_config::ApplyOutcome {
-                live: true,
-                save_error: None,
-            })
-        );
+        let (watch_handle, rx) = PowerWatcher::spawn(paths.clone()).unwrap();
+
+        assert!(state.begin_apply());
+        let res = power::set_with(
+            &paths,
+            &PowerSetArgs {
+                lock_after_secs: Some(900),
+                suspend_after_secs: Some(3600),
+            },
+            &bridge,
+        )
+        .map_err(|e| e.message);
+        let applied = state.finish_apply(res).unwrap();
+        assert!(applied.live);
         assert_eq!(state.footer_status(), "Power & lock timers updated live.");
         assert_eq!(state.current().lock_after_secs, 900);
-        assert_eq!(
-            power_config::load_from(&cfg_path).unwrap().unwrap().lock_after_secs,
-            900
-        );
+        assert_eq!(power::load_saved(&paths).unwrap().unwrap().lock_after_secs, 900);
+
+        if let Ok(own_snap) = rx.recv_timeout(Duration::from_secs(2)) {
+            assert!(!state.apply_external_snapshot(own_snap));
+        }
 
         // Bridge error surfaces cleanly without overwriting committed state.
-        let failing = LiveFulcrum {
-            power: Mutex::new(PowerSettings::default()),
+        let failing = LiveBridge {
+            power: Mutex::new(state.current()),
             fail_configure: true,
         };
-        let clean2 = state.begin_apply(PowerSettings::default()).unwrap();
-        let err = power_config::apply_and_save_with(&failing, Some(&cfg_path), &clean2).map(|l| (clean2, l));
+        assert!(state.begin_apply());
+        let err = power::set_with(
+            &paths,
+            &PowerSetArgs {
+                lock_after_secs: Some(120),
+                suspend_after_secs: None,
+            },
+            &failing,
+        )
+        .map_err(|e| e.message);
         assert!(state.finish_apply(err).is_err());
         assert_eq!(state.async_state.error(), Some("bridge refused timer"));
-        assert_eq!(
-            state.current().lock_after_secs,
-            900,
-            "rejected apply must preserve previous committed lock timer"
-        );
-        assert_eq!(
-            state.current().suspend_after_secs,
-            3600,
-            "rejected apply must preserve previous committed suspend timer"
-        );
-
-        // Live apply succeeding while disk persistence fails must reflect the live timer
-        // and surface the persistence error so subsequent edits do not revert Fulcrum.
-        let unwritable = dir.0.join("not-a-dir");
-        fs::write(&unwritable, "blocker").unwrap();
-        let bad_cfg = unwritable.join("power.json");
-        let live_next = PowerSettings {
-            lock_after_secs: 1800,
-            ..state.current()
-        };
-        let clean3 = state.begin_apply(live_next).unwrap();
-        let partial = power_config::apply_and_save_with(&fulcrum, Some(&bad_cfg), &clean3).map(|o| (clean3, o));
-        let outcome = state.finish_apply(partial).unwrap();
-        assert!(outcome.live);
-        assert!(outcome.save_error.is_some());
-        assert_eq!(state.current().lock_after_secs, 1800);
+        assert_eq!(state.current().lock_after_secs, 900);
         assert_eq!(state.current().suspend_after_secs, 3600);
-        assert!(state.async_state.error().is_some());
-        assert_eq!(state.footer_status(), "Power timers applied live; could not save.");
+
+        // External change (as from `crowbar power set`) updates open page state live.
+        power::set_with(
+            &paths,
+            &PowerSetArgs {
+                lock_after_secs: Some(1800),
+                suspend_after_secs: Some(7200),
+            },
+            &bridge,
+        )
+        .unwrap();
+        let snap = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("watcher should report external power change");
+        assert!(state.apply_external_snapshot(snap));
+        assert_eq!(state.current().lock_after_secs, 1800);
+        assert_eq!(state.current().suspend_after_secs, 7200);
+        assert!(state.async_state.error().is_none());
+        assert_eq!(state.footer_status(), "Lock: 30 minutes · Suspend: 2 hours");
+
+        drop(watch_handle);
     }
 }

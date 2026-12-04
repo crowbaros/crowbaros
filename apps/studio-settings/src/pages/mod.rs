@@ -24,6 +24,9 @@ use crate::storage::{self as storage_info, StorageReport};
 use crate::system_info::{self, SystemSummary};
 use crate::theme::Palette;
 use crowbar_actions::appearance::{AppearancePaths, Motion};
+use crowbar_actions::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
+use crowbar_actions::input::InputPaths;
+use crowbar_actions::power::PowerPaths;
 use gpui::{Context, Div, Window};
 use std::sync::Arc;
 
@@ -34,6 +37,7 @@ pub type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Sync>;
 /// Injected OS ports used across Studio Settings pages.
 pub struct Backends {
     pub fulcrum: Arc<dyn FulcrumControl>,
+    pub settings_bridge: Arc<dyn FulcrumBridge>,
     pub network: Arc<dyn NetworkBackend>,
     pub bluetooth: Arc<dyn BluetoothBackend>,
     pub audio: Arc<dyn AudioBackend>,
@@ -47,6 +51,7 @@ impl Backends {
     pub fn system() -> Self {
         Self {
             fulcrum: Arc::new(SocketFulcrumControl::from_env()),
+            settings_bridge: Arc::new(SocketFulcrumBridge::from_env()),
             network: Arc::new(SystemNetworkBackend),
             bluetooth: Arc::new(SystemBluetoothBackend),
             audio: Arc::new(SystemAudioBackend),
@@ -186,14 +191,16 @@ pub struct Pages {
 
 impl Pages {
     pub fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Settings>) -> Self {
+        let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
+        let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
         Self {
             appearance: appearance::AppearancePage::new(paths, backends.motion_connect, cx),
-            displays: displays::DisplaysPage::new(Arc::clone(&backends.fulcrum), cx),
+            displays: displays::DisplaysPage::new(backends.fulcrum, cx),
             network: network::NetworkPage::new(backends.network, window, cx),
             sound: sound::SoundPage::new(backends.audio, cx),
             bluetooth: bluetooth::BluetoothPage::new(backends.bluetooth, cx),
-            input: input::InputPage::new(Arc::clone(&backends.fulcrum), cx),
-            power: power::PowerPage::new(backends.fulcrum, cx),
+            input: input::InputPage::new(input_paths, Arc::clone(&backends.settings_bridge), cx),
+            power: power::PowerPage::new(power_paths, backends.settings_bridge, cx),
             default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
             storage: storage::StoragePage::new(backends.collect_storage, cx),
             about: about::AboutPage::new(backends.collect_system_info, cx),
