@@ -828,5 +828,76 @@ class PortalScenario(unittest.TestCase):
         self.assertEqual(portal.APP, '/usr/bin/adwaita-1-demo')
 
 
+class AgentThreadsReadTerminal(unittest.TestCase):
+    """The agent_threads scenario wires real-foot read_terminal rules and a
+    person-writable marker directory for commands run inside foot."""
+
+    def test_stub_script_includes_foot_read_terminal_rules(self):
+        script = agent_threads._default_stub_script(
+            '/tmp/crowbar-drawer-check',
+            '/home/crowbar',
+            foot_id='0x5b',
+            non_foot_id='0x45',
+        )
+        rules = {r['match']: r for r in script['rules']}
+        self.assertEqual(
+            rules['foot-read-visible']['tool_call'],
+            {'name': 'crowbar_read_terminal', 'arguments': {'id': '0x5b', 'scope': 'visible'}},
+        )
+        self.assertEqual(
+            rules['foot-read-scrollback']['tool_call'],
+            {'name': 'crowbar_read_terminal', 'arguments': {'id': '0x5b', 'scope': 'scrollback'}},
+        )
+        self.assertEqual(
+            rules['foot-read-non-foot']['tool_call'],
+            {'name': 'crowbar_read_terminal', 'arguments': {'id': '0x45', 'scope': 'visible'}},
+        )
+        self.assertIn('FOOT_SCROLL_LINE_', rules['foot-scrollback-seed']['tool_call']['arguments']['text'])
+
+    def test_stub_temp_dir_is_writable_by_the_person(self):
+        commands = []
+
+        class StubSession:
+            class Guest:
+                @staticmethod
+                def ssh(cmd, check=True):
+                    if 'clip.out' in cmd:
+                        return subprocess.CompletedProcess([], 0, 'copied\n', '')
+                    if 'port' in cmd:
+                        return subprocess.CompletedProcess([], 0, '42424\n', '')
+                    return subprocess.CompletedProcess([], 0, '', '')
+
+            guest = Guest()
+
+            def person(self):
+                return 'crowbar', '/home/crowbar'
+
+            def run(self, cmd):
+                commands.append(cmd)
+                return ''
+
+            def snapshot(self):
+                return {'clients': [{'class': 'com.crowbaros.StudioSettings', 'address': '0x45'}], 'active': {}}
+
+            def as_app(self, _cmd, _out):
+                pass
+
+            def wait(self, _name, predicate, timeout=10):
+                return predicate()
+
+            def log(self, _msg):
+                pass
+
+        stub = agent_threads.StubModelSession(StubSession(), tmp='/tmp/crowbar-test-perm')
+        with patch.object(stub, '_cleanup'):
+            with stub:
+                pass
+        self.assertTrue(
+            any('mkdir -p /tmp/crowbar-test-perm && chmod 1777 /tmp/crowbar-test-perm' in c for c in commands),
+            commands,
+        )
+        self.assertEqual(stub.non_foot['address'], '0x45')
+
+
 if __name__ == '__main__':
     unittest.main()

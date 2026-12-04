@@ -1884,6 +1884,31 @@ class AudioBluetoothAndMpv(unittest.TestCase):
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('com.crowbaros.AgentSignIn.desktop', image_sh)
 
+    def test_foot_ini_carries_pipe_bindings_and_helper_is_installed(self):
+        foot_ini = (rootfs.HERE / 'desktop/foot.ini').read_text()
+        self.assertIn('[key-bindings]', foot_ini)
+        self.assertIn(boot_checks.FOOT_PIPE_VISIBLE, foot_ini)
+        self.assertIn(boot_checks.FOOT_PIPE_SCROLLBACK, foot_ini)
+        helper = (rootfs.HERE / 'desktop/crowbar-foot-pipe').read_text()
+        self.assertIn('exec /usr/local/bin/crowbar-lever foot-pipe "$@"', helper)
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('install -D -m 755 "$DESKTOP/crowbar-foot-pipe" "$R/usr/local/bin/crowbar-foot-pipe"', image_sh)
+
+    def test_foot_pipe_bindings_boot_check_parser(self):
+        good = "\n".join([
+            "helper-exec yes",
+            f"cfg {boot_checks.FOOT_PIPE_VISIBLE}",
+            f"cfg {boot_checks.FOOT_PIPE_SCROLLBACK}",
+            "check-config-rc 0",
+        ])
+        self.assertTrue(boot_checks.foot_pipe_bindings_ready(good))
+        self.assertFalse(boot_checks.foot_pipe_bindings_ready(good.replace("helper-exec yes", "helper-exec no")))
+        self.assertFalse(boot_checks.foot_pipe_bindings_ready(good.replace("check-config-rc 0", "check-config-rc 1")))
+        self.assertFalse(boot_checks.foot_pipe_bindings_ready(good.replace(boot_checks.FOOT_PIPE_VISIBLE, "cfg other")))
+        self.assertFalse(
+            boot_checks.foot_pipe_bindings_ready(good.replace(boot_checks.FOOT_PIPE_SCROLLBACK, "cfg other"))
+        )
+
 
 class SharedVmHelpers(unittest.TestCase):
     def test_pid_running_and_stop_guest_lifecycle(self):

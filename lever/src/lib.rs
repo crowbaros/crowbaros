@@ -17,5 +17,6 @@ pub(crate) mod project;
 pub mod service;
 pub mod store;
 pub mod sys;
+pub mod terminal_pipe;
 pub mod version;
 pub mod watcher;

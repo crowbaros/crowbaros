@@ -236,6 +236,7 @@ fn ask_first_permission_for_with_actions(
         crate::mcp::TOOL_KEY,
         crate::mcp::TOOL_WAIT,
         crate::mcp::TOOL_ZOOM,
+        crate::mcp::TOOL_READ_TERMINAL,
     ] {
         let key = format!("{}_{tool}", crate::mcp::MCP_SERVER_NAME);
         permission.insert(key.clone(), rules_for_default_allow(documents, agent_name, &key));
@@ -1059,7 +1060,8 @@ mod tests {
                 "crowbar_type": { "*": "allow" },
                 "crowbar_key": { "*": "allow" },
                 "crowbar_wait": { "*": "allow" },
-                "crowbar_zoom": { "*": "allow" }
+                "crowbar_zoom": { "*": "allow" },
+                "crowbar_read_terminal": { "*": "allow" }
             })
         );
 
@@ -1093,7 +1095,8 @@ mod tests {
                 "crowbar_type": { "*": "allow" },
                 "crowbar_key": { "*": "allow" },
                 "crowbar_wait": { "*": "allow" },
-                "crowbar_zoom": { "*": "allow" }
+                "crowbar_zoom": { "*": "allow" },
+                "crowbar_read_terminal": { "*": "allow" }
             })
         );
         // Order is what decides, so it is kept.
@@ -1172,7 +1175,8 @@ mod tests {
                 "crowbar_type": { "*": "deny" },
                 "crowbar_key": { "*": "deny" },
                 "crowbar_wait": { "*": "deny" },
-                "crowbar_zoom": { "*": "deny" }
+                "crowbar_zoom": { "*": "deny" },
+                "crowbar_read_terminal": { "*": "deny" }
             })
         );
         let listed = json!({ "permissions": [
@@ -1200,7 +1204,8 @@ mod tests {
                 "crowbar_type": { "*": "allow" },
                 "crowbar_key": { "*": "allow" },
                 "crowbar_wait": { "*": "allow" },
-                "crowbar_zoom": { "*": "allow" }
+                "crowbar_zoom": { "*": "allow" },
+                "crowbar_read_terminal": { "*": "allow" }
             })
         );
 
@@ -1323,7 +1328,8 @@ mod tests {
                 "crowbar_type": { "*": "allow" },
                 "crowbar_key": { "*": "allow" },
                 "crowbar_wait": { "*": "allow" },
-                "crowbar_zoom": { "*": "allow" }
+                "crowbar_zoom": { "*": "allow" },
+                "crowbar_read_terminal": { "*": "allow" }
             })
         );
         // Older names are renamed whole before any pattern is matched: `ba*`
@@ -1351,7 +1357,8 @@ mod tests {
                 "crowbar_type": { "*": "allow" },
                 "crowbar_key": { "*": "allow" },
                 "crowbar_wait": { "*": "allow" },
-                "crowbar_zoom": { "*": "allow" }
+                "crowbar_zoom": { "*": "allow" },
+                "crowbar_read_terminal": { "*": "allow" }
             })
         );
         assert!(matches_wildcard("shell", "*"));

@@ -221,6 +221,7 @@ fn static_share_kind(kind: &str) -> &'static str {
         "selection" => "selection",
         "window" => "window",
         "display" => "display",
+        "terminal" => "terminal",
         _ => "clipboard",
     }
 }
@@ -1062,6 +1063,11 @@ impl Service {
             |w| w.thread_id == thread_id && w.turn == turn,
             "The turn ended before the share request was answered.",
         );
+        self.cancel_terminal_reads(
+            |r| r.thread_id == thread_id && r.turn == turn,
+            "The turn ended before the terminal read finished.",
+            true,
+        );
         let unsaved = self
             .turns
             .working_turns
@@ -1113,6 +1119,14 @@ impl Service {
             .chain(self.turns.working_subagents.values().map(|s| s.thread_id.clone()))
             .chain(self.turns.waiting.values().map(|w| w.thread_id.clone()))
             .chain(self.turns.waiting_shares.values().map(|w| w.thread_id.clone()))
+            .chain(
+                self.terminal_reads
+                    .active
+                    .iter()
+                    .filter(|a| !a.abandoned)
+                    .map(|a| a.req.thread_id.clone()),
+            )
+            .chain(self.terminal_reads.queued.iter().map(|q| q.thread_id.clone()))
             .chain(self.turns.drain_wanted.iter().cloned())
             .chain(self.turns.queued_shares.values().map(|s| s.thread_id.clone()))
             .chain(self.turns.pending_steers.iter().map(|s| s.thread_id.clone()))
@@ -1147,7 +1161,8 @@ impl Service {
         // database can be read.
         let live = self.turns.working_turns.contains_key(thread_id)
             || self.turns.has_working_subagent(thread_id)
-            || self.turns.has_waiting_request(thread_id);
+            || self.turns.has_waiting_request(thread_id)
+            || self.terminal_reads.has_work_for_thread(thread_id);
         if !live {
             match self.store.thread_meta(thread_id) {
                 Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
@@ -1176,6 +1191,11 @@ impl Service {
             |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
             "This turn was stopped.",
         ));
+        self.cancel_terminal_reads(
+            |r| r.thread_id == thread_id && requested_turn.is_none_or(|t| r.turn == t),
+            "This turn was stopped.",
+            true,
+        );
 
         // Stop drops what waits on the thread, behind the turn it stops or
         // the ones before it, and what the harness has yet to say it took:
@@ -1557,6 +1577,11 @@ impl Service {
         let mut broadcasts = self.withdraw_waiting_shares(
             |w| w.thread_id == thread_id && w.turn == turn,
             "The turn failed before the share request was answered.",
+        );
+        self.cancel_terminal_reads(
+            |r| r.thread_id == thread_id && r.turn == turn,
+            "The turn failed before the terminal read finished.",
+            true,
         );
         self.turns.working_turns.remove(thread_id);
         self.turns.forget_desktop_context(thread_id);

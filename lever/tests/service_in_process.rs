@@ -7506,3 +7506,1314 @@ fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() 
         );
     }
 }
+
+fn foot_multi_window_snapshot() -> serde_json::Value {
+    json!({
+        "reply": "snapshot",
+        "workspace": 1,
+        "active": "0x1",
+        "locked": false,
+        "pointer_display": "Virtual-1",
+        "windows": [
+            {
+                "id": "0x1",
+                "app_id": "foot",
+                "title": "foot-one",
+                "workspace": 1,
+                "display": "Virtual-1",
+                "mode": "tiled",
+                "rect": { "x": 0, "y": 28, "width": 640, "height": 900 },
+                "attention": false
+            },
+            {
+                "id": "0x2",
+                "app_id": "foot",
+                "title": "foot-two",
+                "workspace": 1,
+                "display": "Virtual-1",
+                "mode": "tiled",
+                "rect": { "x": 640, "y": 28, "width": 640, "height": 900 },
+                "attention": false
+            },
+            {
+                "id": "0x3",
+                "app_id": "com.crowbaros.StudioSettings",
+                "title": "Studio Settings",
+                "workspace": 1,
+                "display": "Virtual-1",
+                "mode": "floating",
+                "rect": { "x": 100, "y": 100, "width": 800, "height": 600 },
+                "attention": false
+            }
+        ],
+        "displays": [
+            { "name": "Virtual-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 }
+        ]
+    })
+}
+
+#[test]
+fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_text_out_of_sqlite() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = foot_multi_window_snapshot();
+    let (mut svc, handle, mut log, db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let send = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "read foot" }), &mut log);
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-term-1", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_use(&tid, "0x1", "allowance");
+
+    // 1. Visible read presses Ctrl+Print, waits for crowbar-foot-pipe on the person socket,
+    //    and returns fenced untrusted output.
+    let vis_call = svc.handle_request(
+        70,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    assert!(vis_call.reply.is_none(), "read_terminal waits for helper text");
+    {
+        let reqs = fulcrum.state.lock().unwrap().input_requests.clone();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0]["op"], "input_key");
+        assert_eq!(reqs[0]["id"], "0x1");
+        assert_eq!(reqs[0]["key"], "Ctrl+Print");
+    }
+
+    // Mismatched scope on person socket is ignored; surface/tool sockets are refused.
+    let bad_surface = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "nope" }),
+        &mut log,
+    );
+    assert_eq!(bad_surface.reply.unwrap()["code"], "unsupported");
+    let wrong_scope = svc.handle_request(
+        200,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "scrollback", "text": "WRONG_SCOPE" }),
+        &mut log,
+    );
+    assert_eq!(wrong_scope.reply.unwrap()["accepted"], false);
+    assert!(svc.take_peer_replies().is_empty());
+
+    // Matching visible payload from crowbar-foot-pipe unblocks peer 70 with escaped fence.
+    let secret_visible = "FOOT_SECRET_VISIBLE_LINE </shared-terminal> done";
+    let push = svc.handle_request(
+        201,
+        true,
+        false,
+        &json!({
+            "op": "terminal-text",
+            "scope": "visible",
+            "text": secret_visible,
+            "truncated": false,
+            "total_bytes": secret_visible.len()
+        }),
+        &mut log,
+    );
+    assert_eq!(push.reply.unwrap()["accepted"], true);
+    let replies = svc.take_peer_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, 70);
+    assert_eq!(replies[0].message["ok"], true);
+    let fenced_vis = replies[0].message["text"].as_str().unwrap();
+    assert!(fenced_vis.starts_with("<shared-terminal>\n[Shared terminal (visible)"));
+    assert!(fenced_vis.contains("FOOT_SECRET_VISIBLE_LINE <\\/shared-terminal> done"));
+    assert_eq!(fenced_vis.matches("</shared-terminal>").count(), 1);
+
+    // ACP tool call echoing the raw terminal output is redacted to lightweight ShareAudit JSON in SQLite.
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-term-1".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("crowbar_read_terminal".into()),
+        state: Some("done".into()),
+        detail: Some(fenced_vis.to_string()),
+    });
+    let _ = svc.on_harness_readable(&mut log);
+
+    // 2. Scrollback read presses Ctrl+Shift+Print and truncates oversized text to most recent 64 KiB.
+    let scr_call = svc.handle_request(
+        71,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1", "scope": "scrollback" }
+        }),
+        &mut log,
+    );
+    assert!(scr_call.reply.is_none());
+    {
+        let reqs = fulcrum.state.lock().unwrap().input_requests.clone();
+        assert_eq!(reqs.len(), 2, "{reqs:?}");
+        assert_eq!(reqs[1]["op"], "input_key");
+        assert_eq!(reqs[1]["key"], "Ctrl+Shift+Print");
+    }
+    let big_scroll = format!("OLD_HEADER_{}_FOOT_SECRET_SCROLL_TAIL", "x".repeat(70 * 1024));
+    let push2 = svc.handle_request(
+        202,
+        true,
+        false,
+        &json!({
+            "op": "terminal-text",
+            "scope": "scrollback",
+            "text": big_scroll,
+            "truncated": false,
+            "total_bytes": big_scroll.len()
+        }),
+        &mut log,
+    );
+    assert_eq!(push2.reply.unwrap()["accepted"], true);
+    let replies2 = svc.take_peer_replies();
+    assert_eq!(replies2.len(), 1);
+    assert_eq!(replies2[0].peer_id, 71);
+    let fenced_scr = replies2[0].message["text"].as_str().unwrap();
+    assert!(fenced_scr.contains("FOOT_SECRET_SCROLL_TAIL"));
+    assert!(!fenced_scr.contains("OLD_HEADER_"));
+    assert!(fenced_scr.contains("[Truncated to the most recent 64 KiB]"));
+
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-term-2".into(),
+        is_new: true,
+        kind: Some("read".into()),
+        title: Some("crowbar_read_terminal".into()),
+        state: Some("done".into()),
+        detail: Some(fenced_scr.to_string()),
+    });
+    let _ = svc.on_harness_readable(&mut log);
+
+    // Unsolicited helper push when idle is ignored cleanly.
+    let idle_push = svc.handle_request(
+        203,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "STRAY_PUSH" }),
+        &mut log,
+    );
+    assert_eq!(idle_push.reply.unwrap()["accepted"], false);
+
+    // Inspect SQLite directly: lightweight ShareAudit metadata is stored, zero raw terminal text!
+    let store = Store::open(&db, 1000).unwrap();
+    let rec = store.get_thread(&tid).unwrap().unwrap();
+    let acts = &rec.turns[0].acts;
+    assert_eq!(acts.len(), 2, "{acts:?}");
+    let d1 = acts[0].detail.as_deref().unwrap();
+    let d2 = acts[1].detail.as_deref().unwrap();
+    assert!(
+        !d1.contains("FOOT_SECRET_VISIBLE_LINE"),
+        "raw visible text leaked to DB: {d1}"
+    );
+    assert!(
+        !d2.contains("FOOT_SECRET_SCROLL_TAIL"),
+        "raw scrollback text leaked to DB: {d2}"
+    );
+    let a1: serde_json::Value = serde_json::from_str(d1).expect("lightweight ShareAudit JSON");
+    let a2: serde_json::Value = serde_json::from_str(d2).expect("lightweight ShareAudit JSON");
+    assert_eq!(a1["app_id"], "foot");
+    assert_eq!(a1["target"], "0x1");
+    assert_eq!(a1["mime"], "text/plain;scope=visible");
+    assert!(!a1.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false));
+    assert_eq!(a2["mime"], "text/plain;scope=scrollback");
+    assert_eq!(a2["truncated"], true);
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn read_terminal_pauses_on_share_card_refuses_non_foot_and_handles_timeouts() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = foot_multi_window_snapshot();
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    svc.set_terminal_read_timeout_for_test(Duration::from_millis(25));
+
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "inspect windows" }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-term-2", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+
+    // 1. Non-foot window is refused cleanly before any share card or chord press.
+    let non_foot = svc.handle_request(
+        80,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x3" }
+        }),
+        &mut log,
+    );
+    let nf_reply = non_foot.reply.expect("non-foot must fail immediately");
+    assert_eq!(nf_reply["ok"], false);
+    let nf_msg = nf_reply["text"].as_str().unwrap();
+    assert!(
+        nf_msg.contains("not a foot terminal") && nf_msg.contains("capture"),
+        "{nf_msg}"
+    );
+    assert!(
+        non_foot.broadcasts.is_empty(),
+        "must not emit a share card for non-foot"
+    );
+    assert!(fulcrum.state.lock().unwrap().input_requests.is_empty());
+
+    // 2. Unshared foot window pauses on an inline use_window share card; approving resumes and reads.
+    let unshared = svc.handle_request(
+        81,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1", "scope": "visible" }
+        }),
+        &mut log,
+    );
+    assert!(unshared.reply.is_none());
+    let share_req = unshared
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .expect("inline share card broadcast");
+    assert_eq!(share_req.message["kind"], "use_window");
+    assert_eq!(share_req.message["target"], "0x1");
+    let req_id = share_req.message["request"].as_str().unwrap().to_string();
+
+    // Answering before Fulcrum has the grant is refused cleanly.
+    let premature = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": req_id, "answer": "allowance" }),
+        &mut log,
+    );
+    assert_eq!(premature.reply.unwrap()["code"], "not-shared");
+
+    // Grant in Fulcrum and answer the share card -> presses chord and waits for helper.
+    fulcrum.grant_use(&tid, "0x1", "allowance");
+    let approved = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": req_id, "answer": "allowance" }),
+        &mut log,
+    );
+    assert_eq!(approved.reply.unwrap()["reply"], "ok");
+    let push = svc.handle_request(
+        210,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "SHARED_AFTER_CARD" }),
+        &mut log,
+    );
+    assert_eq!(push.reply.unwrap()["accepted"], true);
+    let replies = svc.take_peer_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, 81);
+    assert!(
+        replies[0].message["text"]
+            .as_str()
+            .unwrap()
+            .contains("SHARED_AFTER_CARD")
+    );
+
+    // 3. Unanswered scrollback read (e.g. full-screen TUI active) times out with clear guidance.
+    let tui_call = svc.handle_request(
+        82,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1", "scope": "scrollback" }
+        }),
+        &mut log,
+    );
+    assert!(tui_call.reply.is_none());
+    std::thread::sleep(Duration::from_millis(40));
+    let woke = svc.on_wake(&mut log);
+    assert_eq!(woke.replies.len(), 1);
+    assert_eq!(woke.replies[0].peer_id, 82);
+    assert_eq!(woke.replies[0].message["ok"], false);
+    let timeout_msg = woke.replies[0].message["text"].as_str().unwrap();
+    assert!(
+        timeout_msg.contains("full-screen") && timeout_msg.contains("visible") && timeout_msg.contains("capture"),
+        "{timeout_msg}"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn read_terminal_pairs_multiple_foot_windows_bounds_queue_and_discards_abandoned_reads() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = foot_multi_window_snapshot();
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    svc.set_terminal_read_timeout_for_test(Duration::from_millis(40));
+
+    let s1 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "thread one" }),
+        &mut log,
+    );
+    let tid1 = s1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid1, "ses-m1", "ask-first");
+
+    let s2 = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "thread two" }),
+        &mut log,
+    );
+    let tid2 = s2.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid2, "ses-m2", "ask-first");
+
+    let (auth, tok1) = mcp_credentials(&handle, &tid1);
+    let (auth2, tok2) = mcp_credentials(&handle, &tid2);
+    fulcrum.grant_use(&tid1, "0x1", "allowance");
+    fulcrum.grant_use(&tid2, "0x2", "allowance");
+
+    // Thread 1 starts reading foot window 0x1; thread 2 concurrently requests foot window 0x2.
+    let c1 = svc.handle_request(
+        90,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1", "scope": "visible" }
+        }),
+        &mut log,
+    );
+    assert!(c1.reply.is_none());
+    let c2 = svc.handle_request(
+        91,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth2,
+            "session": tok2,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x2", "scope": "visible" }
+        }),
+        &mut log,
+    );
+    assert!(c2.reply.is_none());
+
+    // Only 0x1's chord has been pressed so far! 0x2 stays serialized in the queue.
+    {
+        let reqs = fulcrum.state.lock().unwrap().input_requests.clone();
+        assert_eq!(reqs.len(), 1, "must serialize foot pipe chords: {reqs:?}");
+        assert_eq!(reqs[0]["id"], "0x1");
+    }
+
+    // Helper delivers text for 0x1 -> pairs with peer 90 and immediately presses 0x2's chord.
+    let p1 = svc.handle_request(
+        300,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "FROM_FOOT_ONE" }),
+        &mut log,
+    );
+    assert_eq!(p1.reply.unwrap()["accepted"], true);
+    let r1 = svc.take_peer_replies();
+    assert_eq!(r1.len(), 1);
+    assert_eq!(r1[0].peer_id, 90);
+    assert!(r1[0].message["text"].as_str().unwrap().contains("FROM_FOOT_ONE"));
+    {
+        let reqs = fulcrum.state.lock().unwrap().input_requests.clone();
+        assert_eq!(reqs.len(), 2, "0x2's chord must fire only after 0x1 finishes: {reqs:?}");
+        assert_eq!(reqs[1]["id"], "0x2");
+    }
+
+    // Helper delivers text for 0x2 -> pairs with peer 91.
+    let p2 = svc.handle_request(
+        301,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "FROM_FOOT_TWO" }),
+        &mut log,
+    );
+    assert_eq!(p2.reply.unwrap()["accepted"], true);
+    let r2 = svc.take_peer_replies();
+    assert_eq!(r2.len(), 1);
+    assert_eq!(r2[0].peer_id, 91);
+    assert!(r2[0].message["text"].as_str().unwrap().contains("FROM_FOOT_TWO"));
+
+    // Abandoned active read: if peer 92 disconnects after 0x1's chord was pressed,
+    // its late helper text is discarded and NEVER paired with queued peer 93 (0x2).
+    let _ = svc.handle_request(
+        92,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1", "scope": "visible" }
+        }),
+        &mut log,
+    );
+    let _ = svc.handle_request(
+        93,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth2,
+            "session": tok2,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x2", "scope": "visible" }
+        }),
+        &mut log,
+    );
+    svc.on_peer_gone(92);
+    // 0x2's chord must STILL NOT have been pressed while 0x1's abandoned chord is draining!
+    assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 3);
+    let late = svc.handle_request(
+        302,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "STALE_FROM_ABANDONED_ONE" }),
+        &mut log,
+    );
+    assert_eq!(late.reply.unwrap()["accepted"], false);
+    assert!(svc.take_peer_replies().is_empty());
+    // Now 0x2's chord was pressed!
+    assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 4);
+    assert_eq!(fulcrum.state.lock().unwrap().input_requests[3]["id"], "0x2");
+    let fresh = svc.handle_request(
+        303,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "FRESH_FROM_TWO" }),
+        &mut log,
+    );
+    assert_eq!(fresh.reply.unwrap()["accepted"], true);
+    let r3 = svc.take_peer_replies();
+    assert_eq!(r3.len(), 1);
+    assert_eq!(r3[0].peer_id, 93);
+    assert!(r3[0].message["text"].as_str().unwrap().contains("FRESH_FROM_TWO"));
+    assert!(
+        !r3[0].message["text"]
+            .as_str()
+            .unwrap()
+            .contains("STALE_FROM_ABANDONED_ONE")
+    );
+
+    // Queue bound: 1 active + 8 queued succeed; the 10th concurrent call is refused immediately.
+    for peer in 400u64..409 {
+        let out = svc.handle_request(
+            peer,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": tok1,
+                "tool": "read_terminal",
+                "arguments": { "id": "0x1", "scope": "visible" }
+            }),
+            &mut log,
+        );
+        assert!(out.reply.is_none(), "call for peer {peer} should fit within bound");
+    }
+    let overflow = svc.handle_request(
+        409,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1", "scope": "visible" }
+        }),
+        &mut log,
+    );
+    let ov_reply = overflow.reply.expect("overflow call must be refused immediately");
+    assert_eq!(ov_reply["ok"], false);
+    assert!(ov_reply["text"].as_str().unwrap().contains("Too many terminal reads"));
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chords_in_key() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = foot_multi_window_snapshot();
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    svc.set_terminal_read_timeout_for_test(Duration::from_millis(40));
+
+    let s1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t1" }), &mut log);
+    let tid1 = s1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid1, "ses-d1", "ask-first");
+
+    let s2 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t2" }), &mut log);
+    let tid2 = s2.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid2, "ses-d2", "ask-first");
+
+    let (auth, tok1) = mcp_credentials(&handle, &tid1);
+    let (auth2, tok2) = mcp_credentials(&handle, &tid2);
+    fulcrum.grant_use(&tid1, "0x1", "allowance");
+    fulcrum.grant_use(&tid2, "0x2", "allowance");
+
+    // 1. Thread 1 starts a scrollback read on 0x1; thread 2 queues a scrollback read on 0x2.
+    assert!(
+        svc.handle_request(
+            500,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": tok1,
+                "tool": "read_terminal",
+                "arguments": { "id": "0x1", "scope": "scrollback" }
+            }),
+            &mut log,
+        )
+        .reply
+        .is_none()
+    );
+    assert!(
+        svc.handle_request(
+            501,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth2,
+                "session": tok2,
+                "tool": "read_terminal",
+                "arguments": { "id": "0x2", "scope": "scrollback" }
+            }),
+            &mut log,
+        )
+        .reply
+        .is_none()
+    );
+    assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 1);
+
+    // While a read_terminal is in flight, `key` must refuse both foot pipe chords.
+    for chord in ["Ctrl+Print", "Control+Shift+Print", "Shift+Ctrl+Print"] {
+        let blocked = svc.handle_request(
+            502,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth2,
+                "session": tok2,
+                "tool": "key",
+                "arguments": { "id": "0x2", "key": chord, "capture": false }
+            }),
+            &mut log,
+        );
+        let reply = blocked.reply.expect("pipe chord via key must fail immediately");
+        assert_eq!(
+            reply["ok"], false,
+            "chord {chord} should be refused while read is active"
+        );
+        assert!(
+            reply["text"].as_str().unwrap().contains("terminal read is in progress"),
+            "unexpected error for {chord}: {reply:?}"
+        );
+    }
+    assert_eq!(
+        fulcrum.state.lock().unwrap().input_requests.len(),
+        1,
+        "blocked pipe chords must not reach Fulcrum"
+    );
+
+    // Wait for thread 1's timeout to fire via poll_timeout_ms + on_wake.
+    let wait_ms = svc.poll_timeout_ms();
+    assert!(wait_ms > 0);
+    std::thread::sleep(Duration::from_millis(wait_ms as u64 + 10));
+    let timed_out = svc.on_wake(&mut log);
+    assert_eq!(timed_out.replies.len(), 1);
+    assert_eq!(timed_out.replies[0].peer_id, 500);
+    assert_eq!(timed_out.replies[0].message["ok"], false);
+    // Thread 1 now holds the active slot in `abandoned` drain mode: 0x2's chord
+    // must NOT be pressed yet!
+    assert_eq!(
+        fulcrum.state.lock().unwrap().input_requests.len(),
+        1,
+        "timed-out read must drain before pressing next queued window's chord"
+    );
+
+    // A late helper frame from 0x1 arriving during the drain is discarded and
+    // never paired with thread 2 (0x2); discarding it immediately fires 0x2's chord.
+    let late = svc.handle_request(
+        600,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "scrollback", "text": "LATE_FROM_TIMED_OUT_ONE" }),
+        &mut log,
+    );
+    assert_eq!(late.reply.unwrap()["accepted"], false);
+    assert!(svc.take_peer_replies().is_empty());
+    assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 2);
+    assert_eq!(fulcrum.state.lock().unwrap().input_requests[1]["id"], "0x2");
+
+    let fresh = svc.handle_request(
+        601,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "scrollback", "text": "FRESH_FOR_TWO" }),
+        &mut log,
+    );
+    assert_eq!(fresh.reply.unwrap()["accepted"], true);
+    let r2 = svc.take_peer_replies();
+    assert_eq!(r2.len(), 1);
+    assert_eq!(r2[0].peer_id, 501);
+    assert!(r2[0].message["text"].as_str().unwrap().contains("FRESH_FOR_TWO"));
+    assert!(
+        !r2[0].message["text"]
+            .as_str()
+            .unwrap()
+            .contains("LATE_FROM_TIMED_OUT_ONE")
+    );
+
+    // 2. When no late frame arrives after timeout, drain expiry on `on_wake`
+    //    clears the abandoned read and starts the queued read cleanly.
+    assert!(
+        svc.handle_request(
+            510,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": tok1,
+                "tool": "read_terminal",
+                "arguments": { "id": "0x1", "scope": "visible" }
+            }),
+            &mut log,
+        )
+        .reply
+        .is_none()
+    );
+    assert!(
+        svc.handle_request(
+            511,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth2,
+                "session": tok2,
+                "tool": "read_terminal",
+                "arguments": { "id": "0x2", "scope": "visible" }
+            }),
+            &mut log,
+        )
+        .reply
+        .is_none()
+    );
+    assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 3);
+
+    // First wake: peer 510 times out and enters drain.
+    let w1 = svc.poll_timeout_ms().max(1) as u64;
+    std::thread::sleep(Duration::from_millis(w1 + 10));
+    let out1 = svc.on_wake(&mut log);
+    assert_eq!(out1.replies.len(), 1);
+    assert_eq!(out1.replies[0].peer_id, 510);
+    assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 3);
+
+    // Second wake: abandoned drain expires with no late frame -> presses 0x2's chord.
+    let w2 = svc.poll_timeout_ms().max(1) as u64;
+    std::thread::sleep(Duration::from_millis(w2 + 10));
+    let _ = svc.on_wake(&mut log);
+    assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 4);
+    assert_eq!(fulcrum.state.lock().unwrap().input_requests[3]["id"], "0x2");
+
+    let push_two = svc.handle_request(
+        602,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "AFTER_DRAIN_EXPIRY" }),
+        &mut log,
+    );
+    assert_eq!(push_two.reply.unwrap()["accepted"], true);
+    let r3 = svc.take_peer_replies();
+    assert_eq!(r3.len(), 1);
+    assert_eq!(r3[0].peer_id, 511);
+    assert!(r3[0].message["text"].as_str().unwrap().contains("AFTER_DRAIN_EXPIRY"));
+
+    // Once no read_terminal is active, `key` can press Ctrl+Print again without active-read refusal.
+    let allowed = svc.handle_request(
+        512,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth2,
+            "session": tok2,
+            "tool": "key",
+            "arguments": { "id": "0x2", "key": "Ctrl+Print", "capture": false }
+        }),
+        &mut log,
+    );
+    assert_eq!(allowed.reply.unwrap()["ok"], true);
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = foot_multi_window_snapshot();
+    let db_path = dir.0.join("lever.db");
+    let log_path = dir.0.join("lever.log");
+    let tool_sock = dir.0.join("tool.sock");
+    let store = Store::open(&db_path, unix_now()).expect("open real sqlite store");
+    let mut log = Log::open(log_path).expect("open log");
+    let handle = FakeHarnessHandle::new(full_capabilities());
+    let mut svc = Service::new(
+        store,
+        Some(fake_config()),
+        Box::new(handle.factory()),
+        None,
+        Some(fulcrum.sock.clone()),
+        tool_sock,
+        DEFAULT_IDLE_TIMEOUT,
+        DEFAULT_STOP_TIMEOUT,
+        Duration::from_millis(30),
+        Duration::from_secs(3600),
+    );
+    svc.set_terminal_read_timeout_for_test(Duration::from_secs(5));
+    let _ = svc.handle_request(1, false, false, &json!({ "op": "status" }), &mut log);
+
+    let s1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t1" }), &mut log);
+    let tid1 = s1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid1, "ses-q1", "ask-first");
+
+    let s2 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t2" }), &mut log);
+    let tid2 = s2.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid2, "ses-q2", "ask-first");
+
+    let (auth, tok1) = mcp_credentials(&handle, &tid1);
+    let (auth2, tok2) = mcp_credentials(&handle, &tid2);
+
+    // 1. Read-only visual `window` share is NOT enough for read_terminal: it still
+    //    pauses on a `use_window` share card, and answering "no" refuses cleanly.
+    fulcrum.grant_visual(&tid1, "window", "0x1", "allowance");
+    let needs_use = svc.handle_request(
+        700,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1", "scope": "visible" }
+        }),
+        &mut log,
+    );
+    assert!(needs_use.reply.is_none());
+    let req_no = needs_use
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .expect("share-request for read-only window")
+        .message["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let denied = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid1, "request": req_no, "answer": "no" }),
+        &mut log,
+    );
+    assert_eq!(denied.reply.unwrap()["reply"], "ok");
+    let no_replies = svc.take_peer_replies();
+    assert_eq!(no_replies.len(), 1);
+    assert_eq!(no_replies[0].peer_id, 700);
+    assert_eq!(no_replies[0].message["ok"], false);
+
+    // 2. Answering a share card with "once" while ANOTHER read_terminal is active
+    //    verifies the grant via input_wait(0), queues behind the active read, and
+    //    fires once the active read completes.
+    let paused_while_busy = svc.handle_request(
+        702,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1", "scope": "visible" }
+        }),
+        &mut log,
+    );
+    assert!(paused_while_busy.reply.is_none());
+    let req_once = paused_while_busy
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .expect("share-request before second thread starts reading")
+        .message["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    fulcrum.grant_use(&tid2, "0x2", "allowance");
+    assert!(
+        svc.handle_request(
+            701,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth2,
+                "session": tok2,
+                "tool": "read_terminal",
+                "arguments": { "id": "0x2", "scope": "visible" }
+            }),
+            &mut log,
+        )
+        .reply
+        .is_none()
+    );
+
+    // Premature answer before Fulcrum grant fails with `not-shared` via input_wait(0).
+    let premature = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid1, "request": req_once, "answer": "once" }),
+        &mut log,
+    );
+    assert_eq!(premature.reply.unwrap()["code"], "not-shared");
+    assert!(
+        fulcrum
+            .state
+            .lock()
+            .unwrap()
+            .input_requests
+            .iter()
+            .any(|r| r["op"] == "input_wait" && r["id"] == "0x1" && r["wait_ms"] == 0),
+        "queued share-card verification must use input_wait(wait_ms=0)"
+    );
+
+    // Grant `once` in Fulcrum and answer -> queues behind active 0x2 without pressing 0x1 yet.
+    fulcrum.grant_use(&tid1, "0x1", "once");
+    let before_key_count = fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .input_requests
+        .iter()
+        .filter(|r| r["op"] == "input_key")
+        .count();
+    let approved_once = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid1, "request": req_once, "answer": "once" }),
+        &mut log,
+    );
+    assert_eq!(approved_once.reply.unwrap()["reply"], "ok");
+    let after_key_count = fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .input_requests
+        .iter()
+        .filter(|r| r["op"] == "input_key")
+        .count();
+    assert_eq!(before_key_count, after_key_count, "0x1 must queue while 0x2 is active");
+
+    // Finish 0x2 -> 0x1's chord fires and delivers its text to peer 702.
+    assert_eq!(
+        svc.handle_request(
+            800,
+            true,
+            false,
+            &json!({ "op": "terminal-text", "scope": "visible", "text": "ACTIVE_TWO" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["accepted"],
+        true
+    );
+    let r_two = svc.take_peer_replies();
+    assert_eq!(r_two.len(), 1);
+    assert_eq!(r_two[0].peer_id, 701);
+    assert!(r_two[0].message["text"].as_str().unwrap().contains("ACTIVE_TWO"));
+
+    assert_eq!(
+        svc.handle_request(
+            801,
+            true,
+            false,
+            &json!({ "op": "terminal-text", "scope": "visible", "text": "QUEUED_ONCE_ONE" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["accepted"],
+        true
+    );
+    let r_one = svc.take_peer_replies();
+    assert_eq!(r_one.len(), 1);
+    assert_eq!(r_one[0].peer_id, 702);
+    assert!(r_one[0].message["text"].as_str().unwrap().contains("QUEUED_ONCE_ONE"));
+
+    // 3. Answering a share card when the terminal-read queue is full fails cleanly.
+    fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .use_grants
+        .remove(&(tid1.clone(), "0x1".into()));
+    let paused_for_full = svc.handle_request(
+        703,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1", "scope": "visible" }
+        }),
+        &mut log,
+    );
+    assert!(paused_for_full.reply.is_none());
+    let req_full = paused_for_full
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "share-request")
+        .expect("share-request before queue fill")
+        .message["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for peer in 720u64..729 {
+        assert!(
+            svc.handle_request(
+                peer,
+                false,
+                true,
+                &json!({
+                    "op": "mcp-call",
+                    "auth": auth2,
+                    "session": tok2,
+                    "tool": "read_terminal",
+                    "arguments": { "id": "0x2", "scope": "visible" }
+                }),
+                &mut log,
+            )
+            .reply
+            .is_none()
+        );
+    }
+    fulcrum.grant_use(&tid1, "0x1", "allowance");
+    let full_ans = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid1, "request": req_full, "answer": "allowance" }),
+        &mut log,
+    );
+    assert_eq!(full_ans.reply.unwrap()["reply"], "ok");
+    let full_replies = svc.take_peer_replies();
+    assert_eq!(full_replies.len(), 1);
+    assert_eq!(full_replies[0].peer_id, 703);
+    assert_eq!(full_replies[0].message["ok"], false);
+    assert!(
+        full_replies[0].message["text"]
+            .as_str()
+            .unwrap()
+            .contains("Too many terminal reads")
+    );
+    // Stop-all cancels all 9 reads (active + 8 queued) cleanly.
+    let stop_all = svc.handle_request(1, false, false, &json!({ "op": "stop-all" }), &mut log);
+    assert_eq!(stop_all.reply.unwrap()["reply"], "ok");
+    let stop_all_replies = svc.take_peer_replies();
+    assert_eq!(stop_all_replies.len(), 9);
+    assert!(stop_all_replies.iter().all(|r| r.message["ok"] == false));
+    // Discard the abandoned active chord from peer 720 so the slot is clean.
+    let _ = svc.handle_request(
+        802,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "STALE_AFTER_STOP_ALL" }),
+        &mut log,
+    );
+
+    // 4. Turn `stop` cancels active/queued reads for that thread; `HarnessStarted`
+    //    quiet-turn expiry does NOT end a turn while its read_terminal is active.
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid1.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Stopped,
+    });
+    let _ = svc.on_harness_readable(&mut log);
+    // Send a new message on thread 1 to clear global stop in Fulcrum, record a
+    // completed subagent so the harness may open a HarnessStarted turn, finish
+    // turn 2, then have the harness begin turn 3 via TextChunk.
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid1, "text": "t1 resume" }),
+        &mut log,
+    );
+    handle.push_events([
+        HarnessEvent::SubagentUpdated {
+            thread_id: tid1.clone(),
+            harness_subagent_id: "sub-term-1".into(),
+            title: Some("Worker".into()),
+            state: Some("working".into()),
+            error: None,
+            from_launcher: false,
+        },
+        HarnessEvent::SubagentUpdated {
+            thread_id: tid1.clone(),
+            harness_subagent_id: "sub-term-1".into(),
+            title: Some("Worker".into()),
+            state: Some("done".into()),
+            error: None,
+            from_launcher: false,
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: tid1.clone(),
+            turn: 2,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    let _ = svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: tid1.clone(),
+        text: "waking up".into(),
+    });
+    let _ = svc.on_harness_readable(&mut log);
+
+    // Start read_terminal on HarnessStarted thread 1, then sleep past wake_quiet (30 ms).
+    let hs_read = svc.handle_request(
+        710,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": tok1,
+            "tool": "read_terminal",
+            "arguments": { "id": "0x1", "scope": "visible" }
+        }),
+        &mut log,
+    );
+    assert!(
+        hs_read.reply.is_none(),
+        "expected pending read, got {:?}",
+        hs_read.reply
+    );
+    // Start a fresh prompt turn on thread 2 so thread 2 can queue a read behind thread 1.
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid2.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Stopped,
+    });
+    let _ = svc.on_harness_readable(&mut log);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid2, "text": "t2 again" }),
+        &mut log,
+    );
+    assert!(
+        svc.handle_request(
+            711,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth2,
+                "session": tok2,
+                "tool": "read_terminal",
+                "arguments": { "id": "0x2", "scope": "visible" }
+            }),
+            &mut log,
+        )
+        .reply
+        .is_none()
+    );
+    std::thread::sleep(Duration::from_millis(45));
+    let quiet_wake = svc.on_wake(&mut log);
+    assert!(
+        !quiet_wake
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "done" && b.thread_id == tid1),
+        "HarnessStarted turn must not end quietly while read_terminal is active"
+    );
+    assert!(quiet_wake.replies.is_empty());
+
+    // Stop thread 1 -> cancels peer 710's read cleanly without cancelling peer 711.
+    let stop_out = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid1 }), &mut log);
+    assert_eq!(stop_out.reply.unwrap()["reply"], "ok");
+    let stop_replies = svc.take_peer_replies();
+    assert_eq!(stop_replies.len(), 1);
+    assert_eq!(stop_replies[0].peer_id, 710);
+    assert_eq!(stop_replies[0].message["ok"], false);
+
+    // Stop thread 2 -> cancels queued peer 711 immediately.
+    let stop2 = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid2 }), &mut log);
+    assert_eq!(stop2.reply.unwrap()["reply"], "ok");
+    let stop2_replies = svc.take_peer_replies();
+    assert_eq!(stop2_replies.len(), 1);
+    assert_eq!(stop2_replies[0].peer_id, 711);
+    assert_eq!(stop2_replies[0].message["ok"], false);
+
+    // Discard the abandoned active chord from peer 710.
+    let _ = svc.handle_request(
+        803,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "STALE_AFTER_STOP_1" }),
+        &mut log,
+    );
+
+    // 5. Turn end (`PromptFinished`) cancels an in-flight read_terminal cleanly.
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid2.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Stopped,
+    });
+    let _ = svc.on_harness_readable(&mut log);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid2, "text": "t2 turn 3" }),
+        &mut log,
+    );
+    assert!(
+        svc.handle_request(
+            712,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth2,
+                "session": tok2,
+                "tool": "read_terminal",
+                "arguments": { "id": "0x2", "scope": "visible" }
+            }),
+            &mut log,
+        )
+        .reply
+        .is_none()
+    );
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid2.clone(),
+        turn: 3,
+        outcome: TurnOutcome::Done,
+    });
+    let ended_effects = svc.on_harness_readable(&mut log);
+    let ended_replies = ended_effects.replies;
+    assert_eq!(ended_replies.len(), 1);
+    assert_eq!(ended_replies[0].peer_id, 712);
+    assert_eq!(ended_replies[0].message["ok"], false);
+    assert!(
+        ended_replies[0].message["text"]
+            .as_str()
+            .unwrap()
+            .contains("turn ended")
+    );
+    let _ = svc.handle_request(
+        804,
+        true,
+        false,
+        &json!({ "op": "terminal-text", "scope": "visible", "text": "STALE_AFTER_END" }),
+        &mut log,
+    );
+
+    // 6. Archiving a thread cancels its active read_terminal cleanly.
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid2, "text": "t2 turn 4" }),
+        &mut log,
+    );
+    assert!(
+        svc.handle_request(
+            713,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth2,
+                "session": tok2,
+                "tool": "read_terminal",
+                "arguments": { "id": "0x2", "scope": "visible" }
+            }),
+            &mut log,
+        )
+        .reply
+        .is_none()
+    );
+    let archived = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "archive", "thread": tid2, "archived": true }),
+        &mut log,
+    );
+    assert_eq!(archived.reply.unwrap()["reply"], "archived");
+    let arch_replies = svc.take_peer_replies();
+    assert_eq!(arch_replies.len(), 1);
+    assert_eq!(arch_replies[0].peer_id, 713);
+    assert_eq!(arch_replies[0].message["ok"], false);
+    assert!(arch_replies[0].message["text"].as_str().unwrap().contains("archived"));
+
+    svc.shutdown(&mut log).unwrap();
+}

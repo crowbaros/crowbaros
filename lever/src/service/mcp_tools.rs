@@ -601,6 +601,36 @@ impl Service {
                 };
                 self.handle_mcp_input_tool(peer_id, &thread_id, turn, subagent_id, tool, op)
             }
+            mcp::TOOL_READ_TERMINAL => {
+                let (turn, subagent_id) = if is_subagent {
+                    let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
+                        self.turns
+                            .working_subagents
+                            .values()
+                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
+                            .map(|s| (s.turn, s.subagent_id.clone()))
+                    }) else {
+                        return mcp_error("Could not identify an active subagent for this tool call.");
+                    };
+                    (sub_turn, Some(sub_id))
+                } else {
+                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
+                        return mcp_error(&msg);
+                    }
+                    let turn = self
+                        .turns
+                        .working_turns
+                        .get(&thread_id)
+                        .map(|active| active.turn)
+                        .unwrap_or(1);
+                    (turn, None)
+                };
+                let (id, scope) = match super::terminal::parse_read_terminal_args(arguments) {
+                    Ok(parsed) => parsed,
+                    Err(msg) => return mcp_error(&msg),
+                };
+                self.handle_mcp_read_terminal(peer_id, &thread_id, turn, subagent_id, id, scope)
+            }
             other => {
                 super::refresh_actions_catalog(&mut self.actions, &mut self.harnesses);
                 let Some(action) = self.actions.get(other).cloned() else {

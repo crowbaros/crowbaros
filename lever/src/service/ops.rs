@@ -148,6 +148,7 @@ impl Service {
             "commands" => self.handle_commands(value, log),
             "efforts" => self.handle_efforts(peer_id, value, log),
             "set-effort" => self.handle_set_effort(value, log),
+            "terminal-text" if is_person => self.handle_terminal_text(value),
             _ => error_outcome("unsupported", "This request is not supported."),
         }
     }
