@@ -105,6 +105,13 @@ enum Request {
     Launch {
         desktop: String,
     },
+    SaveScreenshot {
+        stamp: String,
+        bytes: u64,
+    },
+    OpenScreenshot {
+        name: String,
+    },
     QuickStatus {},
     SetVolume {
         percent: u64,
@@ -133,6 +140,7 @@ enum Request {
 
 fn dispatch(
     request: Request,
+    payload: &mut impl Read,
     person: &Account,
     backlight_root: &Path,
     runner: &mut dyn CommandRunner,
@@ -165,6 +173,22 @@ fn dispatch(
             let entry = app::desktop_path(&desktop)?;
             runner.launch(&mut app::launch_command(&entry, person))?;
             Ok(json!({"ok": true}))
+        }
+        Request::SaveScreenshot { stamp, bytes } => {
+            let name = crowbar_fs::screenshot::save(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
+            Ok(json!({"ok":true,"name":name}))
+        }
+        Request::OpenScreenshot { name } => {
+            if !crowbar_fs::screenshot::valid_filename(&name) {
+                return Err("Invalid screenshot name".into());
+            }
+            let path = person.dir.join("Pictures/Screenshots").join(name);
+            runner.launch(
+                app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
+                    .arg("open")
+                    .arg(path),
+            )?;
+            Ok(json!({"ok":true}))
         }
         Request::QuickStatus {} => Ok(quick_controls::quick_status(person, backlight_root, runner)),
         Request::SetVolume { percent } => quick_controls::set_volume(person, percent, runner),
@@ -199,13 +223,14 @@ pub fn answer(
         if peer != shell_uid {
             return Err("Only the shell may make a request".to_string());
         }
-        let line = request::read_line(stream, request::MAX_REQUEST)?;
+        let mut reader = std::io::BufReader::new(stream);
+        let line = request::read_buffered_line(&mut reader, request::MAX_REQUEST)?;
         let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
         if !raw.is_object() {
             return Err("A request must be a JSON object".to_string());
         }
         let parsed: Request = serde_json::from_value(raw).map_err(|e| e.to_string())?;
-        dispatch(parsed, person, backlight_root, runner)
+        dispatch(parsed, &mut reader, person, backlight_root, runner)
     })();
     reply.unwrap_or_else(request::refusal)
 }
@@ -450,6 +475,32 @@ mod tests {
         fn read(&self, uid: u32) -> Result<Option<serde_json::Value>, String> {
             appearance(self.path(), uid)
         }
+    }
+
+    #[test]
+    fn screenshot_header_and_png_can_arrive_in_the_same_socket_read() {
+        let home = Home::new();
+        let person = person(home.path());
+        let png = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+        )
+        .unwrap();
+        let mut request = format!(
+            "{}\n",
+            json!({"op":"save_screenshot","stamp":"20261204-132244", "bytes":png.len()})
+        )
+        .into_bytes();
+        request.extend_from_slice(&png);
+        assert_eq!(ask(&request, 1003, &person).0["ok"], false);
+        assert!(!home.path().join("Pictures").exists());
+        let (reply, commands) = ask(&request, SHELL_UID, &person);
+        assert_eq!(reply, json!({"ok":true,"name":"screenshot-20261204-132244.png"}));
+        assert!(commands.is_empty());
+        assert_eq!(
+            std::fs::read(home.path().join("Pictures/Screenshots/screenshot-20261204-132244.png")).unwrap(),
+            png
+        );
     }
 
     #[test]

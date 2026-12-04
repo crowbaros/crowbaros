@@ -122,6 +122,8 @@ pub struct State {
     /// Each output's usable area, after its layers reserved their room.
     pub(crate) usable: HashMap<u64, crate::geometry::Rect>,
     pub(crate) seat: crate::seat::Seat,
+    /// Output reserved for the shell's next screenshot overlay.
+    pub(crate) screenshot_output: Option<u64>,
     /// What is kept for the Agent's surface (see `agent.rs`).
     pub(crate) agent: crate::agent::Agent,
     /// The workspace showing.
@@ -205,6 +207,7 @@ impl State {
             layers: Vec::new(),
             usable: HashMap::new(),
             seat: crate::seat::Seat::new(),
+            screenshot_output: None,
             agent: crate::agent::Agent::default(),
             workspace: 1,
             controls: crate::control::Controls::default(),

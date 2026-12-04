@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod read;
+pub mod screenshot;
 pub mod uri;
 
 pub use config::{

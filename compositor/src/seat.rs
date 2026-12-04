@@ -51,6 +51,8 @@ const MODIFIERS: [u32; 8] = [125, 126, 42, 54, 29, 97, 56, 100];
 const KEY_ESC: u32 = 1;
 const KEY_1: u32 = 2;
 const KEY_9: u32 = 10;
+const KEY_S: u32 = 31;
+const KEY_PRINT: u32 = 99;
 const KEY_W: u32 = 17;
 const KEY_F: u32 = 33;
 const KEY_L: u32 = 38;
@@ -532,10 +534,20 @@ impl State {
             self.seat.withheld.retain(|held| *held != key);
             return;
         }
+        let held = |keys: &[u32; 2]| self.seat.keys.iter().any(|held| keys.contains(held));
+        // Print and Super+Shift+S are the person's desktop capture shortcuts.
+        if pressed && (key == KEY_PRINT || (key == KEY_S && held(&SUPER) && held(&SHIFT))) {
+            if !self.seat.withheld.contains(&key) {
+                self.seat.withheld.push(key);
+                if source == InputSource::Human && !self.locked() {
+                    self.control_event("screenshot");
+                }
+            }
+            return;
+        }
         // The confirm chord, Ctrl+Alt+Enter, is kept for the vision's
         // Milestone 3 to decide on: it does nothing yet. Its Enter goes to
         // no client; Ctrl and Alt do, so a client may guess it was pressed.
-        let held = |keys: &[u32; 2]| self.seat.keys.iter().any(|held| keys.contains(held));
         if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
             if !self.seat.withheld.contains(&key) {
                 self.seat.withheld.push(key);

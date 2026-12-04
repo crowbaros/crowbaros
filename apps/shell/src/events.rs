@@ -16,6 +16,7 @@ pub enum Event {
     Wallpaper(Option<crate::appearance::CustomWallpaper>),
     Themes(crate::appearance::ThemeCatalog),
     Toggle,
+    Screenshot,
     Picker(crate::clipboard_picker::Kind),
     ClipboardChanged,
     /// The person made the summon gesture.

@@ -23,6 +23,19 @@ pub struct Launcher {
     _subscription: Subscription,
 }
 
+fn with_screenshot(mut apps: Vec<AppEntry>) -> Vec<AppEntry> {
+    apps.push(AppEntry {
+        id: "crowbaros:screenshot".into(),
+        name: "Screenshot".into(),
+        description: "Capture a region, window, or display".into(),
+        keywords: "print screen capture".into(),
+        path: Default::default(),
+        wm_class: String::new(),
+        icon_name: "display".into(),
+    });
+    apps
+}
+
 impl Launcher {
     fn results(&self) -> Vec<AppEntry> {
         if crowbar_calc::launcher_expression(&self.query) {
@@ -36,6 +49,7 @@ impl Launcher {
 
     /// Lists the apps read again, keeping the selection in range.
     pub fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
+        let apps = with_screenshot(apps);
         if apps != self.apps {
             self.apps = apps;
             self.selected = self.selected.min(self.results().len().saturating_sub(1));
@@ -68,6 +82,12 @@ impl Launcher {
             return;
         }
         if let Some(app) = self.results().get(self.selected) {
+            if app.id == "crowbaros:screenshot" {
+                let tx = self.model.read(cx).tx.clone();
+                self.close(window, cx);
+                let _ = tx.send(crate::events::Event::Screenshot);
+                return;
+            }
             let m = self.model.read(cx);
             if let Some(client) = m.snapshot.clients.iter().find(|c| app.matches_class(&c.class)) {
                 let address = client.address.clone();
@@ -460,7 +480,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
                 Launcher {
                     model: model2,
                     input,
-                    apps,
+                    apps: with_screenshot(apps),
                     query: String::new(),
                     selected: 0,
                     error: None,
