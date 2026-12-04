@@ -27,6 +27,7 @@ PROJECTS = [
     ("base/portal", "portal"),
     ("base/notify", "notify"),
     ("crowbar-install", "install"),
+    ("libs/crowbar-actions", "actions"),
 ]
 # The programs the image holds, and the project each comes from. The probe is
 # Fulcrum's test client. The helpers are the desktop's four helpers in one
@@ -44,6 +45,7 @@ PROGRAMS = {
     "crowbar-portal": "base/portal",
     "crowbar-notify": "base/notify",
     "crowbar-install": "crowbar-install",
+    "crowbar": "libs/crowbar-actions",
 }
 
 # What the host needs, as (command or file, the Arch package that provides it).

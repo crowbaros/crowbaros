@@ -5,9 +5,12 @@ use crate::Settings;
 use crate::pages::common::{tab_focus, toggle_pill};
 use crate::pages::{FooterMode, MotionConnector, SettingsPage};
 use crate::session;
-use crate::settings::{Preferences, SaveOutcome, Store, Theme, Wallpaper};
 use crate::theme::{self, Palette};
-use crowbar_theme::{ActiveTheme, ThemeStore};
+use crowbar_actions::appearance::{
+    self, AppearancePaths, AppearancePreferences as Preferences, SaveResult, Theme, Wallpaper,
+};
+use crowbar_actions::watch::AppearanceSnapshot;
+use crowbar_theme::ActiveTheme;
 use crowbar_ui::divider;
 use gpui::{Context, Div, FocusHandle, FontWeight, ObjectFit, Stateful, Window, div, img, prelude::*, px, rgb};
 use std::path::PathBuf;
@@ -38,7 +41,7 @@ pub fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
 
 /// Pure, GPUI-independent state machine for Appearance preferences and live theme previewing.
 pub struct AppearanceState {
-    pub store: Store,
+    pub paths: AppearancePaths,
     pub saved: Option<Preferences>,
     pub draft: Preferences,
     pub builtin_wallpaper_selected: bool,
@@ -51,16 +54,14 @@ pub struct AppearanceState {
 }
 
 impl AppearanceState {
-    pub fn load(store: Store, theme_store: Option<&ThemeStore>) -> Self {
-        let loaded = store.load();
-        let error = loaded.as_ref().err().cloned();
+    pub fn load(paths: AppearancePaths) -> Self {
+        let loaded = appearance::load_preferences(&paths);
+        let error = loaded.as_ref().err().map(|e| e.message.clone());
         let saved = loaded.unwrap_or_default();
         let draft = saved.clone().unwrap_or_default();
-        let live_theme = theme_store
-            .map(ThemeStore::load_active)
-            .unwrap_or_else(|| theme::fallback_active_theme(&draft));
+        let live_theme = appearance::load_active_theme(&paths);
         Self {
-            store,
+            paths,
             saved,
             draft,
             builtin_wallpaper_selected: false,
@@ -134,7 +135,7 @@ impl AppearanceState {
         }
     }
 
-    pub fn begin_save(&mut self) -> Option<(Store, Option<Preferences>, Preferences, bool)> {
+    pub fn begin_save(&mut self) -> Option<(AppearancePaths, Option<Preferences>, Preferences, bool)> {
         if !self.can_save() {
             return None;
         }
@@ -142,33 +143,40 @@ impl AppearanceState {
         self.error = None;
         self.status = "Saving…".into();
         Some((
-            self.store.clone(),
+            self.paths.clone(),
             self.saved.clone(),
             self.draft.clone(),
             self.builtin_wallpaper_selected,
         ))
     }
 
-    pub fn finish_save(
-        &mut self,
-        draft: Preferences,
-        result: Result<SaveOutcome, String>,
-        synced_theme: Option<ActiveTheme>,
-    ) -> bool {
+    pub fn finish_save(&mut self, draft: Preferences, result: Result<SaveResult, String>) -> bool {
         self.busy = false;
         match result {
-            Ok(outcome) => {
-                self.live_theme = synced_theme.unwrap_or_else(|| theme::fallback_active_theme(&draft));
+            Ok(saved) => {
+                self.live_theme = saved.active_theme;
                 self.previewing = false;
                 self.saved = Some(draft);
-                match outcome {
-                    SaveOutcome::Complete => {
+                if let Some(ref warning) = saved.theme_sync_warning {
+                    log::warn!("STUDIO event=theme-sync-failed {warning}");
+                }
+                match (saved.custom_wallpaper_warning, saved.theme_sync_warning) {
+                    (None, None) => {
                         self.builtin_wallpaper_selected = false;
                         self.status = "Saved.".into();
                     }
-                    SaveOutcome::CustomWallpaperKept(error) => {
-                        self.error = Some(error);
+                    (Some(wallpaper_warn), None) => {
+                        self.error = Some(wallpaper_warn);
                         self.status = "Appearance saved; wallpaper unchanged.".into();
+                    }
+                    (None, Some(theme_warn)) => {
+                        self.builtin_wallpaper_selected = false;
+                        self.error = Some(theme_warn);
+                        self.status = "Appearance saved; theme files not synced.".into();
+                    }
+                    (Some(wallpaper_warn), Some(theme_warn)) => {
+                        self.error = Some(format!("{wallpaper_warn} {theme_warn}"));
+                        self.status = "Appearance saved; wallpaper and theme files not synced.".into();
                     }
                 }
                 true
@@ -195,18 +203,16 @@ impl AppearanceState {
         true
     }
 
-    pub fn reload(&mut self, theme_store: Option<&ThemeStore>) -> bool {
+    pub fn reload(&mut self) -> bool {
         if self.busy {
             return false;
         }
-        match self.store.load() {
+        match appearance::load_preferences(&self.paths) {
             Ok(saved) => {
                 self.saved = saved;
                 self.draft = self.saved.clone().unwrap_or_default();
                 self.builtin_wallpaper_selected = false;
-                self.live_theme = theme_store
-                    .map(ThemeStore::load_active)
-                    .unwrap_or_else(|| theme::fallback_active_theme(&self.draft));
+                self.live_theme = appearance::load_active_theme(&self.paths);
                 self.previewing = false;
                 self.error = None;
                 self.load_error = false;
@@ -214,25 +220,33 @@ impl AppearanceState {
                 true
             }
             Err(e) => {
-                self.error = Some(e);
+                self.error = Some(e.message);
                 self.load_error = true;
                 false
             }
         }
     }
 
-    /// Reconciles an external theme change from `ThemeWatcher`.
-    pub fn apply_external_theme(&mut self, active: ActiveTheme, any_unsaved: bool, any_busy: bool) {
-        self.live_theme = active;
-        if !self.previewing
-            && !any_unsaved
-            && !any_busy
-            && let Ok(reloaded) = self.store.load()
-        {
-            self.saved = reloaded;
-            self.draft = self.saved.clone().unwrap_or_default();
-            self.load_error = false;
-            self.error = None;
+    /// Reconciles an external appearance change reported by
+    /// `crowbar_actions::watch::AppearanceWatcher` (for example from `crowbar`
+    /// or the Agent).
+    pub fn apply_external_snapshot(&mut self, snapshot: AppearanceSnapshot, appearance_unsaved: bool, any_busy: bool) {
+        self.live_theme = snapshot.active_theme;
+        if !self.previewing && !appearance_unsaved && !any_busy {
+            match snapshot.preferences {
+                Ok(reloaded) => {
+                    let changed = reloaded != self.saved;
+                    self.saved = reloaded;
+                    self.draft = self.saved.clone().unwrap_or_default();
+                    if changed || self.load_error {
+                        self.error = None;
+                    }
+                    self.load_error = false;
+                }
+                Err(err) => {
+                    log::warn!("STUDIO event=appearance-watch-invalid-preferences {}", err.message);
+                }
+            }
         }
     }
 
@@ -264,9 +278,8 @@ enum AppearanceToggle {
 }
 
 impl AppearancePage {
-    pub fn new(store: Store, motion_connect: MotionConnector, cx: &mut Context<Settings>) -> Self {
-        let theme_store = ThemeStore::for_user().ok();
-        let state = AppearanceState::load(store, theme_store.as_ref());
+    pub fn new(paths: AppearancePaths, motion_connect: MotionConnector, cx: &mut Context<Settings>) -> Self {
+        let state = AppearanceState::load(paths);
         log::info!(
             "STUDIO event=opened theme={:?} studio={} reduced_motion={} wallpaper={:?}",
             state.draft.theme,
@@ -522,8 +535,7 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
-        let theme_store = ThemeStore::for_user().ok();
-        let ok = self.state.reload(theme_store.as_ref());
+        let ok = self.state.reload();
         cx.notify();
         ok
     }
@@ -537,30 +549,20 @@ impl SettingsPage for AppearancePage {
     }
 
     fn save(&mut self, cx: &mut Context<Settings>) -> bool {
-        let Some((store, expected, draft, builtin_wallpaper_selected)) = self.state.begin_save() else {
+        let Some((paths, expected, draft, builtin_wallpaper_selected)) = self.state.begin_save() else {
             return false;
         };
         let motion_connect = self.motion_connect.clone();
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let result = motion_connect().and_then(|motion| {
-                store.save_with_wallpaper_choice(&draft, &expected, motion.as_ref(), builtin_wallpaper_selected)
+                appearance::save_checked(&paths, &draft, &expected, builtin_wallpaper_selected, motion.as_ref())
+                    .map_err(|e| e.message)
             });
-            let synced_theme = if result.is_ok() {
-                match ThemeStore::for_user().and_then(|theme_store| theme::sync_theme_store(&theme_store, &draft)) {
-                    Ok(active) => Some(active),
-                    Err(err) => {
-                        log::warn!("STUDIO event=theme-sync-failed {err}");
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            (draft, result, synced_theme)
+            (draft, result)
         });
         cx.spawn(async move |this, cx| {
-            let (draft, result, synced_theme) = task.await;
+            let (draft, result) = task.await;
             let _ = this.update(cx, |this, cx| {
                 match &result {
                     Ok(_) => {
@@ -576,7 +578,7 @@ impl SettingsPage for AppearancePage {
                         log::warn!("STUDIO event=save-failed {error}");
                     }
                 }
-                if this.pages.appearance.state.finish_save(draft, result, synced_theme) {
+                if this.pages.appearance.state.finish_save(draft, result) {
                     this.close_guard.keep_editing();
                 }
                 cx.notify();
@@ -768,16 +770,17 @@ impl SettingsPage for AppearancePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_actions::appearance::AppearanceSetArgs;
+    use crowbar_actions::watch::AppearanceWatcher;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
     struct TempAppearance {
         root: PathBuf,
-        store: Store,
-        theme_store: ThemeStore,
+        paths: AppearancePaths,
     }
 
     impl TempAppearance {
@@ -793,10 +796,7 @@ mod tests {
             fs::create_dir_all(&cfg).unwrap();
             fs::create_dir_all(&sys).unwrap();
             Self {
-                store: Store {
-                    path: cfg.join("appearance.json"),
-                },
-                theme_store: ThemeStore::new(cfg, sys),
+                paths: AppearancePaths::in_dir(cfg, sys),
                 root,
             }
         }
@@ -811,7 +811,7 @@ mod tests {
     #[test]
     fn fresh_account_is_dirty_for_save_but_has_no_unsaved_edits_to_block_close() {
         let fx = TempAppearance::new("fresh");
-        let mut state = AppearanceState::load(fx.store.clone(), Some(&fx.theme_store));
+        let mut state = AppearanceState::load(fx.paths.clone());
         assert!(state.dirty(), "first run allows saving default preferences");
         assert!(
             !state.has_unsaved_edits(),
@@ -830,20 +830,20 @@ mod tests {
     }
 
     #[test]
-    fn save_roundtrip_and_reload_use_concrete_store_and_theme_store() {
+    fn save_roundtrip_and_reload_go_through_crowbar_actions() {
         let fx = TempAppearance::new("roundtrip");
-        let mut state = AppearanceState::load(fx.store.clone(), Some(&fx.theme_store));
+        let mut state = AppearanceState::load(fx.paths.clone());
         assert!(state.select_theme(Theme::WarmPaper));
         assert!(state.select_wallpaper(Wallpaper::Nightwatch));
 
-        let (store, expected, draft, builtin_selected) = state.begin_save().unwrap();
+        let (paths, expected, draft, builtin_selected) = state.begin_save().unwrap();
         assert!(state.busy);
         assert!(!state.select_theme(Theme::Light), "edits locked while saving");
 
         let motion = session::Session::NoAnimations;
-        let result = store.save_with_wallpaper_choice(&draft, &expected, &motion, builtin_selected);
-        let synced = theme::sync_theme_store(&fx.theme_store, &draft).ok();
-        assert!(state.finish_save(draft, result, synced));
+        let result =
+            appearance::save_checked(&paths, &draft, &expected, builtin_selected, &motion).map_err(|e| e.message);
+        assert!(state.finish_save(draft, result));
         assert!(!state.busy);
         assert!(!state.dirty());
         assert!(!state.has_unsaved_edits());
@@ -852,9 +852,112 @@ mod tests {
 
         // External reload picks up persisted values cleanly.
         assert!(state.select_theme(Theme::Light));
-        assert!(state.reload(Some(&fx.theme_store)));
+        assert!(state.reload());
         assert_eq!(state.draft.theme, Theme::WarmPaper);
         assert_eq!(state.footer_status(), "Reloaded saved preferences.");
+    }
+
+    #[test]
+    fn external_action_change_updates_open_appearance_state_via_watcher() {
+        let fx = TempAppearance::new("external-watch");
+        let mut state = AppearanceState::load(fx.paths.clone());
+        let (handle, rx) = AppearanceWatcher::spawn(fx.paths.clone()).unwrap();
+
+        appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::Light),
+                wallpaper: Some(Wallpaper::QuietSignal),
+                studio: Some(false),
+                reduced_motion: Some(false),
+            },
+        )
+        .unwrap();
+
+        let snapshot = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("watcher should deliver external appearance change");
+        state.apply_external_snapshot(snapshot, false, false);
+        assert_eq!(state.draft.theme, Theme::Light);
+        assert_eq!(state.draft.wallpaper, Wallpaper::QuietSignal);
+        assert!(!state.draft.reduced_motion);
+        assert!(!state.active_palette().is_dark);
+
+        drop(handle);
+    }
+
+    #[test]
+    fn studio_settings_save_matches_crowbar_actions_set_files() {
+        let fx_ui = TempAppearance::new("parity-ui");
+        let fx_cli = TempAppearance::new("parity-cli");
+
+        let mut state = AppearanceState::load(fx_ui.paths.clone());
+        assert!(state.select_theme(Theme::Light));
+        assert!(state.select_wallpaper(Wallpaper::Nightwatch));
+        assert!(state.toggle_reduced_motion());
+        let (paths, expected, draft, builtin_selected) = state.begin_save().unwrap();
+        let motion = session::Session::NoAnimations;
+        let res = appearance::save_checked(&paths, &draft, &expected, builtin_selected, &motion).map_err(|e| e.message);
+        assert!(state.finish_save(draft, res));
+
+        appearance::set(
+            &fx_cli.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::Light),
+                wallpaper: Some(Wallpaper::Nightwatch),
+                studio: Some(false),
+                reduced_motion: Some(false),
+            },
+        )
+        .unwrap();
+
+        for rel in [
+            "crowbaros/appearance.json",
+            "foot/theme.ini",
+            "gtk-3.0/colors.css",
+            "gtk-4.0/colors.css",
+        ] {
+            let ui_bytes = fs::read(fx_ui.paths.xdg_config_dir().join(rel)).unwrap();
+            let cli_bytes = fs::read(fx_cli.paths.xdg_config_dir().join(rel)).unwrap();
+            assert_eq!(ui_bytes, cli_bytes, "mismatch on {rel}");
+        }
+    }
+
+    #[test]
+    fn finish_save_with_theme_sync_warning_commits_saved_state_and_avoids_conflict() {
+        let fx = TempAppearance::new("theme-sync-warn");
+        // Block `gtk-4.0/colors.css` with a directory so theme sync fails after commit.
+        fs::create_dir_all(fx.paths.xdg_config_dir().join("gtk-4.0/colors.css")).unwrap();
+
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.select_theme(Theme::Light));
+        let (paths, expected, draft, builtin_selected) = state.begin_save().unwrap();
+        let motion = session::Session::NoAnimations;
+        let res = appearance::save_checked(&paths, &draft, &expected, builtin_selected, &motion).map_err(|e| e.message);
+        assert!(state.finish_save(draft.clone(), res));
+        assert_eq!(state.saved, Some(draft.clone()));
+        assert!(!state.has_unsaved_edits());
+        assert!(state.error.is_some());
+
+        // A watcher self-echo with the same saved preferences must keep the warning visible.
+        let echo = crowbar_actions::watch::AppearanceSnapshot {
+            preferences: Ok(Some(draft.clone())),
+            appearance: Ok(crowbar_actions::appearance::Appearance::from_preferences(&draft, false)),
+            active_theme: appearance::load_active_theme(&fx.paths),
+        };
+        state.apply_external_snapshot(echo, false, false);
+        assert!(
+            state.error.is_some(),
+            "watcher self-echo must not clear post-commit warning banner"
+        );
+
+        // A second save must succeed (no stale Conflict).
+        assert!(state.select_theme(Theme::WarmPaper));
+        let (paths2, expected2, draft2, builtin2) = state.begin_save().unwrap();
+        let res2 = appearance::save_checked(&paths2, &draft2, &expected2, builtin2, &motion).map_err(|e| e.message);
+        assert!(state.finish_save(draft2.clone(), res2));
+        assert_eq!(state.saved, Some(draft2));
+        assert!(!state.has_unsaved_edits());
     }
 
     #[test]

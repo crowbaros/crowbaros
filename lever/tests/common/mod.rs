@@ -109,7 +109,8 @@ impl RunningLever {
         let home = dir.join("lever-home");
         cmd.env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("XDG_DATA_HOME", home.join(".local/share"));
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("CROWBAR_BIN", "");
         for key in [
             "OPENCODE_CONFIG",
             "OPENCODE_CONFIG_DIR",

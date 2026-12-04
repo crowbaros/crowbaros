@@ -1,27 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! Studio Settings palette resolution and `crowbar-theme` store synchronization.
+//! Studio Settings UI palette resolution from `crowbar-actions` and `crowbar-theme`.
 
-use crate::settings::{Preferences, Theme, Wallpaper};
-use crowbar_theme::{ActiveTheme, ThemeStore, builtin};
+use crowbar_actions::appearance::{AppearancePreferences as Preferences, Theme};
+use crowbar_theme::{ActiveTheme, builtin};
 pub use crowbar_ui::UiPalette as Palette;
-
-/// Map a Studio Settings [`Theme`] choice to its canonical built-in `crowbar-theme` ID.
-pub fn theme_id_for_choice(theme: Theme) -> &'static str {
-    match theme {
-        Theme::Dark => "nullkeel-dark",
-        Theme::Light => "nullkeel-light",
-        Theme::WarmPaper => "warm-paper",
-    }
-}
-
-/// Map a Studio Settings [`Wallpaper`] choice to its canonical background filename.
-pub fn background_for_wallpaper(wallpaper: Wallpaper) -> &'static str {
-    match wallpaper {
-        Wallpaper::SignalFeather => "signal-feather.png",
-        Wallpaper::Nightwatch => "nightwatch.png",
-        Wallpaper::QuietSignal => "quiet-signal.png",
-    }
-}
 
 /// Resolve the [`Palette`] for a Studio Settings [`Preferences`] draft/preview.
 pub fn palette_for_preferences(p: &Preferences) -> Palette {
@@ -37,16 +19,6 @@ pub fn palette_for_preferences(p: &Preferences) -> Palette {
     }
 }
 
-/// Build an in-memory [`ActiveTheme`] fallback when `ThemeStore::for_user()` is unavailable.
-pub fn fallback_active_theme(p: &Preferences) -> ActiveTheme {
-    let theme = match p.theme {
-        Theme::Dark => builtin::nullkeel_dark(),
-        Theme::Light => builtin::nullkeel_light(),
-        Theme::WarmPaper => builtin::warm_paper(),
-    };
-    ActiveTheme::from_theme(theme, p.studio, Some(background_for_wallpaper(p.wallpaper).to_string()))
-}
-
 /// Choose the active window [`Palette`]: while the person is previewing an unsaved
 /// appearance edit, show the preview palette; otherwise follow the live [`ActiveTheme`].
 pub fn resolve_palette(live: &ActiveTheme, draft: &Preferences, previewing: bool) -> Palette {
@@ -57,20 +29,10 @@ pub fn resolve_palette(live: &ActiveTheme, draft: &Preferences, previewing: bool
     }
 }
 
-/// Synchronize `ThemeStore` (`current-theme.json`, `foot/theme.ini`, `gtk-3.0`/`gtk-4.0`)
-/// after Studio Settings commits `appearance.json`.
-pub fn sync_theme_store(theme_store: &ThemeStore, prefs: &Preferences) -> Result<ActiveTheme, String> {
-    theme_store.apply_theme(
-        theme_id_for_choice(prefs.theme),
-        Some(background_for_wallpaper(prefs.wallpaper)),
-        Some(prefs.studio),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Store;
+    use crowbar_actions::appearance::AppearancePaths;
     use std::{
         fs,
         path::PathBuf,
@@ -82,8 +44,7 @@ mod tests {
 
     struct SyncFixture {
         root: PathBuf,
-        prefs_store: Store,
-        theme_store: ThemeStore,
+        paths: AppearancePaths,
     }
 
     impl SyncFixture {
@@ -98,14 +59,9 @@ mod tests {
             let system_dir = root.join("system-themes");
             fs::create_dir_all(&config_dir).unwrap();
             fs::create_dir_all(&system_dir).unwrap();
-            let prefs_store = Store {
-                path: config_dir.join("appearance.json"),
-            };
-            let theme_store = ThemeStore::new(config_dir, system_dir);
             Self {
                 root,
-                prefs_store,
-                theme_store,
+                paths: AppearancePaths::in_dir(config_dir, system_dir),
             }
         }
     }
@@ -168,7 +124,11 @@ mod tests {
     #[test]
     fn resolve_palette_follows_live_custom_theme_unless_previewing() {
         let fx = SyncFixture::new("live-vs-preview");
-        let tokyo = fx.theme_store.apply_theme("tokyo-night", None, Some(false)).unwrap();
+        let tokyo = fx
+            .paths
+            .theme_store()
+            .apply_theme("tokyo-night", None, Some(false))
+            .unwrap();
         let draft = Preferences {
             theme: Theme::WarmPaper,
             studio: false,
@@ -182,32 +142,5 @@ mod tests {
         let preview_palette = resolve_palette(&tokyo, &draft, true);
         assert_eq!(preview_palette.canvas, 0xf7f2e8);
         assert_eq!(preview_palette.focus, 0x526c6c);
-    }
-
-    #[test]
-    fn sync_theme_store_writes_current_theme_foot_gtk_and_keeps_strict_appearance_json() {
-        let fx = SyncFixture::new("sync");
-        let motion = crate::session::Session::NoAnimations;
-        let prefs = Preferences {
-            schema_version: 1,
-            theme: Theme::Light,
-            wallpaper: Wallpaper::Nightwatch,
-            studio: false,
-            reduced_motion: false,
-        };
-
-        fx.prefs_store.save(&prefs, &None, &motion).unwrap();
-        let active = sync_theme_store(&fx.theme_store, &prefs).unwrap();
-
-        assert_eq!(active.theme_id, "nullkeel-light");
-        assert_eq!(active.background.as_deref(), Some("nightwatch.png"));
-        assert!(!active.studio);
-        assert!(fx.theme_store.current_theme_path().is_file());
-        assert!(fx.theme_store.xdg_config_dir().join("foot/theme.ini").is_file());
-        assert!(fx.theme_store.xdg_config_dir().join("gtk-3.0/colors.css").is_file());
-        assert!(fx.theme_store.xdg_config_dir().join("gtk-4.0/colors.css").is_file());
-
-        // Strict appearance.json roundtrip still matches saved Preferences exactly.
-        assert_eq!(fx.prefs_store.load().unwrap(), Some(prefs));
     }
 }

@@ -109,6 +109,7 @@ impl Service {
 
         if is_tool {
             return match op {
+                "mcp-list-tools" => self.handle_mcp_list_tools(value),
                 "mcp-call" => self.handle_mcp_call(peer_id, value, log),
                 _ => error_outcome("unsupported", "This request is not supported on the tool socket."),
             };

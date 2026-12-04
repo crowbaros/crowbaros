@@ -2218,5 +2218,64 @@ class Launch(unittest.TestCase):
         self.assertIn('max_outputs=2', self.gpu(window=False))
 
 
+class CrowbarActionsChecks(unittest.TestCase):
+    """The `crowbar` command in Base (ADR 0049): built from libs/crowbar-actions,
+    installed at /usr/local/bin/crowbar, and checked by `crowbar describe`."""
+
+    NAME = 'crowbar is on PATH and describes its actions'
+    GOOD_CATALOG = {
+        'schema_version': 1,
+        'actions': [
+            {
+                'thing': 'appearance',
+                'act': 'get',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'appearance',
+                'act': 'set',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+        ],
+    }
+
+    def setUp(self):
+        self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
+
+    def test_the_image_builds_and_ships_crowbar(self):
+        self.assertIn(('libs/crowbar-actions', 'actions'), image.PROJECTS)
+        self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions')
+
+    def test_boot_check_runs_crowbar_describe_as_the_person(self):
+        command, ok, as_person = self.checks[self.NAME]
+        self.assertEqual(as_person, ['person'])
+        self.assertIn('crowbar describe', command)
+        good = 'path /usr/local/bin/crowbar\n' + json.dumps(self.GOOD_CATALOG) + '\n'
+        self.assertTrue(ok(good))
+
+        # Wrong path, invalid JSON, wrong schema, or missing/wrong action flags all fail.
+        self.assertFalse(ok('path /usr/bin/crowbar\n' + json.dumps(self.GOOD_CATALOG) + '\n'))
+        self.assertFalse(ok('path /usr/local/bin/crowbar\nnot json\n'))
+        bad_ver = dict(self.GOOD_CATALOG, schema_version=2)
+        self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(bad_ver) + '\n'))
+        missing_set = {'schema_version': 1, 'actions': [self.GOOD_CATALOG['actions'][0]]}
+        self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(missing_set) + '\n'))
+        mutating_get = {
+            'schema_version': 1,
+            'actions': [
+                dict(self.GOOD_CATALOG['actions'][0], mutates=True),
+                self.GOOD_CATALOG['actions'][1],
+            ],
+        }
+        self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(mutating_get) + '\n'))
+        self.assertFalse(ok(''))
+
+
 if __name__ == '__main__':
     unittest.main()

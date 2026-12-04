@@ -1,0 +1,22 @@
+[package]
+name = "crowbar-actions"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "CrowbarOS OS actions library and the crowbar command. Part of Base."
+
+[lib]
+name = "crowbar_actions"
+path = "src/lib.rs"
+
+[[bin]]
+name = "crowbar"
+path = "src/main.rs"
+
+[dependencies]
+crowbar-fs = { path = "../crowbar-fs" }
+crowbar-theme = { path = "../crowbar-theme" }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

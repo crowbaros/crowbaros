@@ -383,7 +383,18 @@ ACP today:
   and reads user rules only for shell commands—while rules under a specific
   `agent` entry apply only to that agent); in Full access,
   all run without a harness permission prompt (while Fulcrum still enforces
-  thread Shares). Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
+  thread Shares). Alongside those built-in tools, Lever reads `crowbar describe`
+  at startup and watches the `crowbar` binary with `inotify` for changes
+  ([ADR 0049](../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md),
+  [`libs/crowbar-actions`](../libs/crowbar-actions/README.md)), exposing each OS
+  action `<thing> <act>` as `<thing>_<act>` on the same `crowbar` MCP server and
+  running it via `crowbar <thing> <act> --json --input -` (currently run
+  synchronously with a 10 s timeout for fast settings actions; moving action
+  execution off Lever's poll loop is planned before slow actions such as
+  software install or snapshots land). Read-only actions (`mutates: false`) and
+  root-gated actions (`needs_root: true`, gated by Fulcrum's ask via the root
+  helper per ADR 0054) are allowed by default in Ask first, while non-root
+  mutating actions are judged by the thread's mode. Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
   fetched once from Fulcrum on send — including when a message is queued or
   steered, so one-shot shares stay bound to send time — wrapping UTF-8 text in
   escaped untrusted fences and delivering validated PNGs (downscaled by Fulcrum

@@ -938,6 +938,17 @@ impl Modes {
             .and_then(|(_, rules)| rules.get(permission).cloned())
             .unwrap_or_else(|| "allow".to_string())
     }
+
+    /// What `mode` does for a concrete MCP tool key (such as
+    /// `crowbar_appearance_get`), falling back to its server wildcard
+    /// (`crowbar_*`), matching OpenCode's last-match-wins permission order.
+    fn rule_for_tool(&self, mode: &str, concrete: &str, wildcard: &str) -> String {
+        self.agents
+            .iter()
+            .find(|(name, _)| name == mode)
+            .and_then(|(_, rules)| rules.get(concrete).or_else(|| rules.get(wildcard)).cloned())
+            .unwrap_or_else(|| "allow".to_string())
+    }
 }
 
 fn act_update(writer: &Writer, session_id: &SessionId, id: &str, status: ToolCallStatus, text: &str) {
@@ -1812,7 +1823,7 @@ fn run_mcp_call(
         .cloned()
         .unwrap_or_else(|| asking.modes.default.clone());
     let rule = if asking.modes.offered {
-        asking.modes.rule(&mode, &permission)
+        asking.modes.rule_for_tool(&mode, &title, &permission)
     } else {
         "allow".to_string()
     };
@@ -1821,7 +1832,7 @@ fn run_mcp_call(
         .lock()
         .unwrap()
         .get(&sid)
-        .is_some_and(|granted| granted.iter().any(|p| p == &permission));
+        .is_some_and(|granted| granted.iter().any(|p| p == &title || p == &permission));
     if rule == "deny" {
         act_update(
             writer,

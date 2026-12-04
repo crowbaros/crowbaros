@@ -844,6 +844,43 @@ def crowbar_install_refuses_root(out):
     return only(lines, "rc") == "1" and "never as root" in " ".join(lines.get("crowbar-install:", []))
 
 
+def crowbar_describes_its_actions(out):
+    """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
+    `crowbar describe` prints a valid schema-1 catalog containing the
+    appearance actions with their types and mutation/root flags."""
+    first, sep, body = out.partition("\n")
+    if first.strip() != "path /usr/local/bin/crowbar" or not sep:
+        return False
+    try:
+        catalog = json.loads(body)
+    except ValueError:
+        return False
+    if not isinstance(catalog, dict) or catalog.get("schema_version") != 1:
+        return False
+    actions = catalog.get("actions")
+    if not isinstance(actions, list):
+        return False
+    by_name = {
+        (a.get("thing"), a.get("act")): a
+        for a in actions
+        if isinstance(a, dict)
+    }
+    get_act = by_name.get(("appearance", "get"))
+    set_act = by_name.get(("appearance", "set"))
+    if not get_act or not set_act:
+        return False
+    return (
+        get_act.get("mutates") is False
+        and get_act.get("needs_root") is False
+        and isinstance(get_act.get("input_schema"), dict)
+        and isinstance(get_act.get("output_schema"), dict)
+        and set_act.get("mutates") is True
+        and set_act.get("needs_root") is False
+        and isinstance(set_act.get("input_schema"), dict)
+        and isinstance(set_act.get("output_schema"), dict)
+    )
+
+
 CROWBAR_INSTALL_CHECK = (rootfs.HERE / "checks/crowbar_install_check.sh").read_text()
 
 
@@ -1077,6 +1114,10 @@ CHECKS = [
     ("crowbar-install refuses to run as root",
      "/usr/local/bin/crowbar-install --list 2>&1; echo \"rc $?\"",
      lambda out: crowbar_install_refuses_root(out)),
+    # The crowbar command (ADR 0049): on PATH as the person, and describes its actions.
+    ("crowbar is on PATH and describes its actions",
+     "echo \"path $(command -v crowbar)\"; crowbar describe",
+     lambda out: crowbar_describes_its_actions(out), "person"),
     # An AppImage, as a vendor's app comes (ADR 0040): the person runs one
     # through FUSE, with Base's setuid fusermount, and no password.
     ("the person runs an AppImage, its squashfs mounted through FUSE",

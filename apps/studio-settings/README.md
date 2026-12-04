@@ -68,7 +68,11 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Escape | Cancel the close confirmation or active Wi-Fi passphrase prompt |
 | Drag title bar | Request a move; maximize/restore is tracked in #36 |
 
-`src/settings.rs` owns model/storage, `src/session.rs` owns motion integration,
+Appearance reads, saves, and watches for external changes through
+[`crowbar-actions`](../../libs/crowbar-actions/README.md) (`appearance get`,
+`appearance set`, and its `inotify`-backed `AppearanceWatcher`), so changes
+made from `crowbar` or the Agent appear in an open Studio Settings window
+without polling. `src/session.rs` owns motion integration,
 `src/fulcrum.rs` provides the consolidated bounded `CROWBAR_DISPLAY_SOCKET` client
 and `FulcrumControl` port shared by `src/displays.rs`, `src/input_config.rs`, and
 `src/power_config.rs`, `src/dbus_props.rs` shares D-Bus `ObjectManager` property

@@ -645,8 +645,9 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         let harness_fds = service.harness_poll_fds();
         let watcher_fd = service.watcher_fd();
         let discovery_fd = service.discovery_fd();
+        let actions_watcher_fd = service.actions_watcher_fd();
 
-        let mut pollfds = Vec::with_capacity(10 + peers.len() + harness_fds.len() * 2);
+        let mut pollfds = Vec::with_capacity(11 + peers.len() + harness_fds.len() * 2);
         pollfds.push(libc::pollfd {
             fd: signals.fd(),
             events: libc::POLLIN,
@@ -720,6 +721,15 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             i
         });
         let discovery_idx = discovery_fd.map(|fd| {
+            let i = pollfds.len();
+            pollfds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            i
+        });
+        let actions_watcher_idx = actions_watcher_fd.map(|fd| {
             let i = pollfds.len();
             pollfds.push(libc::pollfd {
                 fd,
@@ -806,6 +816,11 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             let got = service.on_discovery_ready(log);
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
+        }
+        if let Some(i) = actions_watcher_idx
+            && pollfds[i].revents & libc::POLLIN != 0
+        {
+            service.on_actions_changed(log);
         }
         deliver_replies(&effects.replies, &mut peers, &keep, log);
         deliver_broadcasts(&effects.broadcasts, &mut peers, &keep, log, &service);

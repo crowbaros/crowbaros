@@ -28,6 +28,7 @@ use shares::CaptureEntry;
 use turns::{TurnDispatch, TurnTracker, WorkingSubagent};
 use wire::{store_failed, subagent_event_json};
 
+use crate::actions::ActionCatalog;
 use crate::cgroup::CgroupManager;
 use crate::discovery::SessionDiscoverer;
 use crate::fulcrum::{self, FulcrumClient};
@@ -89,8 +90,8 @@ pub(super) struct ManagedHarness {
     pub(super) harness: Box<dyn Harness>,
     pub(super) generation: u64,
     pub(super) idle_since: Option<Instant>,
-    /// True when `free_hosted_models` changed while this harness was busy, so
-    /// it should be stopped as soon as its active work finishes.
+    /// True when `free_hosted_models` or OS action permissions changed while
+    /// this harness was running, so it should be stopped once idle.
     pub(super) env_stale: bool,
     /// Why this harness is to be stopped once the event in hand is applied.
     pub(super) kill_wanted: Option<&'static str>,
@@ -110,6 +111,23 @@ pub(super) fn session_owned_by_other_in(
     })
 }
 
+/// Shared field-level helper so callers that hold disjoint borrows on `Service`
+/// (such as `handle_mcp_call`) refresh `actions` and mark running harnesses
+/// stale identically to [`Service::refresh_actions`].
+pub(super) fn refresh_actions_catalog(
+    actions: &mut ActionCatalog,
+    harnesses: &mut BTreeMap<HarnessKey, ManagedHarness>,
+) -> bool {
+    match actions.refresh() {
+        Ok(true) => {
+            for slot in harnesses.values_mut() {
+                slot.env_stale = true;
+            }
+            true
+        }
+        Ok(false) | Err(_) => false,
+    }
+}
 pub struct Service {
     store: Store,
     harness_config: Option<HarnessConfig>,
@@ -128,6 +146,7 @@ pub struct Service {
     catalog: CatalogState,
     journal: WriteBehindJournal,
     mcp: McpTools,
+    actions: ActionCatalog,
     /// Connected Agent's surface peer IDs (used to decide whether an unshared
     /// MCP tool call can pause for an inline Share card).
     surface_peers: HashSet<u64>,
@@ -183,6 +202,7 @@ impl Service {
             catalog: CatalogState::default(),
             journal: WriteBehindJournal::default(),
             mcp: McpTools::new(tool_socket),
+            actions: ActionCatalog::new(None),
             surface_peers: HashSet::new(),
             pending_peer_replies: Vec::new(),
             pending_peer_broadcasts: Vec::new(),
@@ -211,6 +231,12 @@ impl Service {
         self.capture_runtime_override = Some(dir);
     }
 
+    /// Overrides the `crowbar` command binary path watched by `ActionCatalog`
+    /// (for in-process tests).
+    pub fn set_crowbar_bin_for_test(&mut self, bin: PathBuf) {
+        self.actions = ActionCatalog::new(Some(bin));
+    }
+
     /// Drains any deferred peer replies queued by a request handler (such as
     /// `answer-share` or `stop` unblocking a paused MCP tool peer).
     pub fn take_peer_replies(&mut self) -> Vec<PeerReply> {
@@ -231,6 +257,39 @@ impl Service {
 
     pub fn fulcrum_fd(&self) -> Option<RawFd> {
         self.fulcrum.as_ref().and_then(FulcrumClient::raw_fd)
+    }
+
+    pub fn actions_watcher_fd(&self) -> Option<RawFd> {
+        self.actions.watcher_fd()
+    }
+
+    /// Refreshes the OS action catalog on demand and marks running harnesses
+    /// stale whenever the catalog changes so OpenCode permission rules update
+    /// once idle.
+    pub(super) fn refresh_actions(&mut self) -> bool {
+        refresh_actions_catalog(&mut self.actions, &mut self.harnesses)
+    }
+
+    /// Handles an `inotify` event on the `crowbar` command binary, reloading
+    /// its action catalog and marking running harnesses stale so permissions
+    /// refresh once idle.
+    pub fn on_actions_changed(&mut self, log: &mut Log) {
+        match self.actions.on_watcher_readable() {
+            Ok(true) => {
+                let count = self.actions.tools().len();
+                let _ = log.write(
+                    Event::Harness,
+                    &format!("reloaded {count} OS action tool(s) from crowbar describe"),
+                );
+                for slot in self.harnesses.values_mut() {
+                    slot.env_stale = true;
+                }
+            }
+            Ok(false) => {}
+            Err(err) => {
+                let _ = log.write(Event::Error, &format!("could not reload crowbar actions: {err}"));
+            }
+        }
     }
 
     pub(super) fn thread_harness(&self, thread_id: &str) -> Option<&dyn Harness> {
@@ -728,11 +787,12 @@ impl Service {
             .ok_or_else(|| "No harness is available.".to_string())?
             .clone();
         let free_hosted_models = self.free_hosted_models();
+        let _ = self.actions.refresh();
         let thread_id = key.thread_id().map(str::to_string);
         let cgroup_dir = thread_id
             .as_deref()
             .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
-        let mcp_server = self.mcp.register_harness(&key);
+        let mcp_server = self.mcp.register_harness(&key, self.actions.permission_specs());
 
         let spawn_opts = HarnessLaunchOptions {
             free_hosted_models,
