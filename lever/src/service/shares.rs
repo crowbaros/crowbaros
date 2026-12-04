@@ -39,7 +39,7 @@ pub(super) struct CaptureEntry {
 }
 
 /// A parsed input or zoom tool call stored while waiting on an inline Share card.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PendingInputOp {
     Click {
         id: String,

@@ -414,7 +414,37 @@ ACP today:
   `scroll(id, x, y, dx?, dy?, wait_ms?, capture?)`,
   `type(id, text, wait_ms?, capture?)`,
   `key(id, key, wait_ms?, capture?)`, and
-  `wait(id, wait_ms?, capture?)` (ADR 0046). Captures and input tools continue
+  unified `wait(on?, id?, app_id?, title?, pid?, command?, timeout_ms?, wait_ms?, capture?)` (ADR 0046, ADR 0052).
+  **Why one `wait` tool does both:** waiting for a shared window to draw is one
+  of the events a thread waits on in ADR 0052, so keeping one in-turn `wait`
+  tool avoids two overlapping wait verbs for Models to choose between and keeps
+  every existing `wait(id, wait_ms?, capture?)` call working unchanged as a
+  shorthand for `on: "window_drawn"`. For general in-turn waits, `on` names
+  `"window_opened"`, `"window_closed"`, `"window_drawn"`, or `"process_exited"`:
+  - `window_opened` / `window_closed` match optional `id`, `app_id`
+    (case-insensitive exact), or `title` (case-insensitive substring) on
+    windows visible in that thread's own desktop context (`crowbar_agent_context_v1`
+    on the thread's Fulcrum Wayland socket, falling back to Lever's manager
+    context only when a thread socket does not offer it), returning only
+    desktop-context metadata (`id`, `app_id`, `title`, `workspace`) — never
+    window contents — and never delivering events for windows the thread cannot
+    see.
+  - `window_drawn` (or shorthand `wait(id, wait_ms?, capture?)`) waits through
+    Fulcrum's share-gated `crowbar_agent_ops_v1.wait` up to 5 s and supports
+    inline `capture: true`.
+  - `process_exited` waits for a non-harness process in the calling thread's
+    own control group (ADR 0050; falling back to its POSIX process group when
+    control groups are unavailable), optionally filtered by `pid` or `command`,
+    using subreaper `waitpid` harvesting and non-blocking Linux `pidfd`s
+    (`PIDFD_GET_INFO` / `/proc/<pid>/stat` fallback) so Lever returns the exact
+    `exit_code` or terminating `signal` (`signal_name`) and refuses PIDs
+    outside the calling thread's group.
+  Event waits run asynchronously on Lever's `poll(2)` loop (capped at 180 s,
+  default 30 s, bounded to 64 buffered events per kind/thread and 8 active waits
+  per thread), return `{ "matched": false, "timed_out": true, ... }` when the
+  time runs out, end immediately with an error when a Stop (`stop` or
+  `stop-all`) stops the turn, and remain allowed by default in Ask first
+  (`crowbar_wait`) because waiting changes nothing. Captures and input tools continue
   working on a shared window after the person switches to another workspace
   (Fulcrum progresses the hidden window off screen at full speed while still
   refusing while locked). Every input tool requires a

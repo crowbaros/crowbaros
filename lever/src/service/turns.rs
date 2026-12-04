@@ -1130,6 +1130,7 @@ impl Service {
             )
             .chain(self.terminal_reads.queued.iter().map(|q| q.thread_id.clone()))
             .chain(self.captures.pending_thread_ids())
+            .chain(self.waits.active_thread_ids())
             .chain(self.turns.drain_wanted.iter().cloned())
             .chain(self.turns.queued_shares.values().map(|s| s.thread_id.clone()))
             .chain(self.turns.pending_steers.iter().map(|s| s.thread_id.clone()))
@@ -1166,7 +1167,8 @@ impl Service {
             || self.turns.has_working_subagent(thread_id)
             || self.turns.has_waiting_request(thread_id)
             || self.terminal_reads.has_work_for_thread(thread_id)
-            || self.captures.has_work_for_thread(thread_id);
+            || self.captures.has_work_for_thread(thread_id)
+            || self.waits.has_work_for_thread(thread_id);
         if !live {
             match self.store.thread_meta(thread_id) {
                 Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
@@ -1200,6 +1202,11 @@ impl Service {
             "This turn was stopped.",
             true,
         );
+        broadcasts.extend(self.cancel_waits(
+            |tid, t, _| tid == thread_id && requested_turn.is_none_or(|rt| t == rt),
+            "This turn was stopped.",
+            true,
+        ));
         self.captures
             .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
 

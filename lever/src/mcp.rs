@@ -427,15 +427,53 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_WAIT,
-            "description": "Wait for a shared open app window to draw a new frame (up to wait_ms) and optionally return a capture. id must be a window ID like '0x5' from desktop_context, never a display name. Requires a live use share (window or display).",
+            "description": "Wait within the current turn for something to happen on the machine instead of sleeping and looking again. Pass 'on' to wait for an event: 'window_opened' or 'window_closed' (matching optional 'id', 'app_id', or 'title' substring on windows visible in desktop_context; returns metadata only, never contents), 'window_drawn' (waits for a shared window 'id' to draw a new frame, optionally returning a capture), or 'process_exited' (waits for a process in this thread's own control group, optionally matching 'pid' or 'command', returning its exit_code or signal). Returns the matched event or timed_out when timeout_ms elapses (default 30000 ms, cap 180000 ms; capped at 5000 ms for 'window_drawn'). Calling wait(id, wait_ms?, capture?) without 'on' is a shorthand for 'window_drawn' on that shared window.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
-                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Milliseconds to wait for a new frame (up to 5000)." },
-                    "capture": { "type": "boolean", "description": "When true, return a capture after the wait (or an unchanged notice if nothing changed since the last capture)." }
+                    "on": {
+                        "type": "string",
+                        "enum": ["window_opened", "window_closed", "window_drawn", "process_exited"],
+                        "description": "Event kind to wait for. Omit with 'id' as a shorthand for 'window_drawn'."
+                    },
+                    "id": {
+                        "type": "string",
+                        "description": "Window ID (e.g. '0x5') from desktop_context, never a display name. Required for 'window_drawn'; optional filter for 'window_opened' and 'window_closed'."
+                    },
+                    "app_id": {
+                        "type": "string",
+                        "description": "Optional app_id filter (exact match, case-insensitive) for 'window_opened' and 'window_closed'."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional title substring filter (case-insensitive) for 'window_opened' and 'window_closed'."
+                    },
+                    "pid": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional process ID belonging to this thread's control group for 'process_exited'."
+                    },
+                    "command": {
+                        "type": "string",
+                        "description": "Optional process command name filter for 'process_exited'."
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 180000,
+                        "description": "Maximum milliseconds to wait before returning timed_out (default 30000, cap 180000; capped at 5000 for 'window_drawn')."
+                    },
+                    "wait_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 180000,
+                        "description": "Alias for timeout_ms (for 'window_drawn', defaults to 300 or 500 with capture, capped at 5000)."
+                    },
+                    "capture": {
+                        "type": "boolean",
+                        "description": "Only for 'window_drawn' (or shorthand wait(id)): when true, return a capture after the wait (or an unchanged notice if nothing changed since the last capture)."
+                    }
                 },
-                "required": ["id"],
                 "additionalProperties": false
             },
             "annotations": {
@@ -830,12 +868,19 @@ fn call_lever_tool_inner(
     };
     frames::write_frame(&mut stream, &req).map_err(|e| format!("Failed to send tool call to Lever: {e}"))?;
 
-    // Share-gated tools may pause while an inline Share card waits for the
-    // person's answer in the drawer (ADR 0044), bounded above Lever's own
-    // waiting-share timeout so an orphaned call can never hang the bridge.
+    // Share-gated tools and in-turn event waits may pause while an inline Share
+    // card or event wait runs (ADR 0044, ADR 0052), bounded above Lever's own
+    // timeout caps so an orphaned call can never hang the bridge.
     if matches!(
         tool,
-        TOOL_READ_CLIPBOARD | TOOL_READ_SELECTION | TOOL_CAPTURE_WINDOW | TOOL_CAPTURE_DISPLAY | TOOL_READ_TERMINAL
+        TOOL_READ_CLIPBOARD
+            | TOOL_READ_SELECTION
+            | TOOL_CAPTURE_WINDOW
+            | TOOL_CAPTURE_DISPLAY
+            | TOOL_CAPTURE
+            | TOOL_ZOOM
+            | TOOL_READ_TERMINAL
+            | TOOL_WAIT
     ) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(210)));
     }

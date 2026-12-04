@@ -330,6 +330,17 @@ impl RawWayland {
     }
 }
 
+/// Desktop-context window lifecycle event emitted by Fulcrum over
+/// `crowbar_agent_context_v1`. Carries only desktop-context metadata
+/// (`id`, `app_id`, `title`, `workspace`), never window contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowEvent {
+    Opened(DesktopWindow),
+    Closed(DesktopWindow),
+}
+
+const MAX_PENDING_WINDOW_EVENTS: usize = 128;
+
 #[derive(Default)]
 struct ContextCache {
     workspace: i32,
@@ -339,9 +350,23 @@ struct ContextCache {
     displays: BTreeMap<String, DesktopDisplay>,
     windows: BTreeMap<String, DesktopWindow>,
     received_done: bool,
+    batch_opened: Vec<String>,
+    batch_closed: Vec<DesktopWindow>,
+    pending_events: VecDeque<WindowEvent>,
 }
 
 impl ContextCache {
+    fn push_event(&mut self, ev: WindowEvent) {
+        while self.pending_events.len() >= MAX_PENDING_WINDOW_EVENTS {
+            self.pending_events.pop_front();
+        }
+        self.pending_events.push_back(ev);
+    }
+
+    fn take_window_events(&mut self) -> Vec<WindowEvent> {
+        self.pending_events.drain(..).collect()
+    }
+
     fn apply(&mut self, event: crowbar_agent_context_v1::Event) {
         match event {
             crowbar_agent_context_v1::Event::State {
@@ -402,8 +427,9 @@ impl ContextCache {
                     _ => "floating",
                 };
                 let clean_id = sanitize_label(&id);
+                let existed = self.windows.contains_key(&id);
                 self.windows.insert(
-                    id,
+                    id.clone(),
                     DesktopWindow {
                         id: clean_id,
                         app_id: sanitize_label(&app_id),
@@ -415,12 +441,37 @@ impl ContextCache {
                         attention: attention != 0,
                     },
                 );
+                if self.received_done && !existed && !self.batch_opened.contains(&id) {
+                    self.batch_opened.push(id);
+                }
             }
             crowbar_agent_context_v1::Event::WindowClosed { id } => {
-                self.windows.remove(&id);
+                if let Some(removed) = self.windows.remove(&id)
+                    && self.received_done
+                {
+                    if let Some(pos) = self.batch_opened.iter().position(|opened| opened == &id) {
+                        self.batch_opened.remove(pos);
+                    }
+                    self.batch_closed.push(removed.lean());
+                }
             }
             crowbar_agent_context_v1::Event::Done => {
-                self.received_done = true;
+                if !self.received_done {
+                    self.received_done = true;
+                    self.batch_opened.clear();
+                    self.batch_closed.clear();
+                } else {
+                    let closed = std::mem::take(&mut self.batch_closed);
+                    for win in closed {
+                        self.push_event(WindowEvent::Closed(win));
+                    }
+                    let opened = std::mem::take(&mut self.batch_opened);
+                    for id in opened {
+                        if let Some(win) = self.windows.get(&id) {
+                            self.push_event(WindowEvent::Opened(win.lean()));
+                        }
+                    }
+                }
             }
         }
     }
@@ -668,6 +719,15 @@ impl FulcrumWaylandManager {
             self.drop_connection();
             self.last_connect_attempt = None;
         }
+    }
+
+    /// Takes any incremental window open/close events accumulated on Lever's
+    /// persistent `crowbar_agent_context_v1` connection since the last call.
+    pub fn take_window_events(&mut self) -> Vec<WindowEvent> {
+        self.conn
+            .as_mut()
+            .map(|c| c.context.take_window_events())
+            .unwrap_or_default()
     }
 
     fn sync_manager_conn(conn: &mut ManagerConn, deadline: Instant) -> Result<(), SocketCreateError> {
@@ -972,6 +1032,115 @@ impl FulcrumWaylandManager {
 
     pub fn shutdown(&mut self) {
         self.conn = None;
+    }
+}
+
+/// Non-blocking `crowbar_agent_context_v1` watcher connected to one thread's
+/// dedicated Fulcrum Wayland socket. Only receives desktop context events for
+/// windows that Fulcrum makes visible to that thread (never the Agent's
+/// surface, shell layers, or another thread's hidden windows).
+pub struct ThreadContextWatcher {
+    socket_path: PathBuf,
+    raw: RawWayland,
+    context_id: u32,
+    context: ContextCache,
+}
+
+impl ThreadContextWatcher {
+    /// Connects to a thread's Wayland socket, binds `crowbar_agent_context_v1`,
+    /// and waits for the initial desktop context snapshot (`done`) within
+    /// `timeout`.
+    pub fn connect(socket_path: &Path, timeout: Duration) -> Result<Self, String> {
+        let deadline = Instant::now() + timeout;
+        let mut raw = RawWayland::connect(socket_path, deadline)
+            .map_err(|e| format!("Could not connect to thread Wayland socket: {e}"))?;
+        let sync_id = raw.alloc_id();
+        raw.send(
+            DISPLAY_ID,
+            wl_display::Request::Sync {
+                callback: NewId(sync_id),
+            },
+            deadline,
+        )
+        .map_err(|e| format!("Thread Wayland handshake failed: {e}"))?;
+        loop {
+            let Some(msg) = raw
+                .next_event(deadline)
+                .map_err(|e| format!("Thread Wayland handshake failed: {e}"))?
+            else {
+                return Err("Timed out during thread Wayland handshake".to_string());
+            };
+            if msg.header.object == sync_id {
+                break;
+            }
+        }
+        let context_id = raw
+            .bind_global(crowbar_agent_context_v1::NAME, 1, deadline)
+            .map_err(|e| format!("Thread Wayland socket did not offer crowbar_agent_context_v1: {e}"))?;
+        let mut context = ContextCache::default();
+        let init_sync = raw.alloc_id();
+        raw.send(
+            DISPLAY_ID,
+            wl_display::Request::Sync {
+                callback: NewId(init_sync),
+            },
+            deadline,
+        )
+        .map_err(|e| format!("Thread context sync failed: {e}"))?;
+        loop {
+            let Some(msg) = raw
+                .next_event(deadline)
+                .map_err(|e| format!("Thread context snapshot failed: {e}"))?
+            else {
+                return Err("Timed out waiting for initial thread desktop context".to_string());
+            };
+            if msg.header.object == context_id {
+                let mut reader = ArgReader::new(&msg.body, raw.fds());
+                if let Ok(ev) = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader) {
+                    context.apply(ev);
+                }
+            } else if msg.header.object == init_sync {
+                break;
+            }
+        }
+        // `ContextCache` already ignores the initial snapshot before its first
+        // `Done`, so any events queued in `context` arrived strictly after the
+        // initial snapshot and must be kept for `drain_events()`.
+        Ok(Self {
+            socket_path: socket_path.to_path_buf(),
+            raw,
+            context_id,
+            context,
+        })
+    }
+
+    pub fn raw_fd(&self) -> RawFd {
+        self.raw.raw_fd()
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    /// Non-blockingly drains queued desktop context events on this thread's
+    /// Wayland socket and returns any window open/close transitions.
+    pub fn drain_events(&mut self) -> Result<Vec<WindowEvent>, String> {
+        let messages = self
+            .raw
+            .drain_available()
+            .map_err(|e| format!("Thread context watcher closed: {e}"))?;
+        for msg in messages {
+            if msg.header.object == self.context_id {
+                let mut reader = ArgReader::new(&msg.body, self.raw.fds());
+                if let Ok(ev) = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader) {
+                    self.context.apply(ev);
+                }
+            }
+        }
+        if self.raw.is_peer_closed() {
+            return Err("Thread context watcher peer closed".to_string());
+        }
+        Ok(self.context.take_window_events())
     }
 }
 

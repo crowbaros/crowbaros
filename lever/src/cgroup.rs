@@ -177,6 +177,130 @@ impl CgroupManager {
             sys::reap_orphans(keep_pids);
         }
     }
+
+    /// Resolves which thread owns a reaped orphan using its `/proc/<pid>/cgroup`
+    /// snapshot (when control groups are active) or its fallback POSIX process
+    /// group `(pgid, start_time)`.
+    pub fn thread_id_for_orphan(&self, orphan: &sys::ReapedOrphan) -> Option<String> {
+        if let (Some(root), Some(proc_cgroup)) = (self.root_dir.as_deref(), orphan.proc_cgroup.as_deref())
+            && let Some(subtree) = ipc_cgroup::cgroup_path_from_dir(root)
+            && let Some(tid) = ipc_cgroup::thread_id_from_proc_cgroup_under(proc_cgroup, &subtree)
+        {
+            return Some(tid);
+        }
+        let pgrp = orphan.pgrp?;
+        let proc_start = orphan.start_time?;
+        for (tid, groups) in &self.fallback_groups {
+            for &(pgid, started) in groups {
+                if started == 0 || pgrp != pgid {
+                    continue;
+                }
+                let matches = if orphan.pid == pgid {
+                    proc_start == started
+                } else {
+                    proc_start >= started
+                };
+                if matches {
+                    return Some(tid.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Lists live PIDs belonging to `thread_id` (excluding Lever itself,
+    /// `harness_pid`, and `keep_harnesses`), reading `cgroup.procs` beneath
+    /// `threads/<thread_id>` when control groups are active and falling back to
+    /// the thread's harness tree and recorded POSIX process groups otherwise.
+    pub fn thread_child_pids(
+        &self,
+        thread_id: &str,
+        harness_pid: Option<u32>,
+        harness_started: Option<u64>,
+        keep_harnesses: &[u32],
+    ) -> Vec<u32> {
+        let self_pid = std::process::id();
+        let mut pids = Vec::new();
+        if let Some(dir) = self.thread_dir(thread_id)
+            && dir.is_dir()
+        {
+            collect_cgroup_pids(&dir, &mut pids);
+        }
+        if let (Some(hpid), Some(started)) = (harness_pid, harness_started) {
+            pids.extend(sys::live_of_harness(hpid, started, keep_harnesses));
+        }
+        if let Some(groups) = self.fallback_groups.get(thread_id) {
+            for &(pgid, started) in groups {
+                if Some(pgid) != harness_pid {
+                    pids.extend(sys::live_of_harness(pgid, started, keep_harnesses));
+                }
+            }
+        }
+        pids.retain(|&pid| pid != self_pid && Some(pid) != harness_pid && !keep_harnesses.contains(&pid));
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+
+    /// Returns `true` when `pid` is a non-harness process belonging to `thread_id`.
+    pub fn pid_belongs_to_thread(
+        &self,
+        thread_id: &str,
+        pid: u32,
+        harness_pid: Option<u32>,
+        harness_started: Option<u64>,
+        keep_harnesses: &[u32],
+    ) -> bool {
+        if pid == 0 || pid == std::process::id() || Some(pid) == harness_pid || keep_harnesses.contains(&pid) {
+            return false;
+        }
+        if let Some(root) = self.root_dir.as_deref()
+            && let Some(subtree) = ipc_cgroup::cgroup_path_from_dir(root)
+            && let Ok(content) = fs::read_to_string(format!("/proc/{pid}/cgroup"))
+            && ipc_cgroup::thread_id_from_proc_cgroup_under(&content, &subtree).as_deref() == Some(thread_id)
+        {
+            return true;
+        }
+        if self
+            .thread_child_pids(thread_id, harness_pid, harness_started, keep_harnesses)
+            .contains(&pid)
+        {
+            return true;
+        }
+        // Also recognize an un-reaped zombie child of the thread's harness or
+        // fallback process group so `wait(on="process_exited", pid=...)` can
+        // still open a pidfd and report its exit status without racing.
+        if let (Some(hpid), Some(started)) = (harness_pid, harness_started)
+            && sys::pid_in_process_group_including_zombie(pid, hpid, started)
+        {
+            return true;
+        }
+        if let Some(groups) = self.fallback_groups.get(thread_id) {
+            for &(pgid, started) in groups {
+                if sys::pid_in_process_group_including_zombie(pid, pgid, started) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn collect_cgroup_pids(dir: &Path, out: &mut Vec<u32>) {
+    if let Ok(procs) = fs::read_to_string(dir.join("cgroup.procs")) {
+        for line in procs.lines() {
+            if let Ok(pid) = line.trim().parse::<u32>() {
+                out.push(pid);
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                collect_cgroup_pids(&entry.path(), out);
+            }
+        }
+    }
 }
 
 /// Validates that `name` is a safe single cgroup directory component under the

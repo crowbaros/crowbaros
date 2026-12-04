@@ -677,6 +677,7 @@ impl Service {
         ) {
             Ok(turn) => {
                 self.turns.held_stops.remove(&target.thread_id);
+                self.waits.on_turn_started(&target.thread_id);
                 turn
             }
             Err(err) => {
