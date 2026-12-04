@@ -514,8 +514,7 @@ def run_checks(ev, built):
         )
         ev.check("root raises and cancels an ask on Fulcrum's root-helper socket using root-owned system fonts",
                  '"reply": "ok"' in rh_roundtrip
-                 and "loaded " in ev.compositor_log()
-                 and "root-owned system fonts for asks" in ev.compositor_log(),
+                 and bool(re.search(r"loaded [1-9]\d* root-owned system fonts for asks", ev.compositor_log())),
                  rh_roundtrip.strip())
 
         ev.log()

@@ -119,6 +119,9 @@ pub(crate) struct Seat {
     /// Keys the compositor took: pressed with Super held. Their releases are
     /// taken too, and no client ever hears of them.
     withheld: Vec<u32>,
+    /// Buttons that went down while an ask had the pointer. Their releases
+    /// are taken too, and no client ever hears of them.
+    withheld_buttons: Vec<u32>,
     /// Super is held, and nothing else was pressed since it went down.
     super_alone: bool,
     /// The image a client set, if it has the pointer and set one.
@@ -143,6 +146,7 @@ impl Seat {
             pointer_focus: None,
             keys: Vec::new(),
             withheld: Vec::new(),
+            withheld_buttons: Vec::new(),
             super_alone: false,
             cursor: None,
             buttons: Vec::new(),
@@ -418,9 +422,14 @@ impl State {
     }
 
     /// A lock screen or exclusive layer takes the keyboard over the desktop.
+    /// While an ask is open on the unlocked desktop no client has it: the
+    /// client that had it hears `leave`, so no key it held repeats or sticks,
+    /// and has it back, with the keys still held, when the ask ends.
     pub(crate) fn refresh_keyboard_focus(&mut self) {
         let focus = if self.locked() {
             self.lock_screen()
+        } else if self.ask_active_unlocked() {
+            None
         } else {
             self.exclusive_layer_keyboard_focus()
                 .or(self.seat.desktop_keyboard_focus)
@@ -522,7 +531,7 @@ impl State {
         if SUPER.contains(&key) {
             if pressed {
                 self.seat.super_alone = self.seat.keys.is_empty() && self.seat.buttons.is_empty();
-            } else if std::mem::take(&mut self.seat.super_alone) && !self.locked() {
+            } else if std::mem::take(&mut self.seat.super_alone) && !self.locked() && !self.ask_active_unlocked() {
                 self.control_event("launcher");
             }
         } else if pressed {
@@ -539,6 +548,18 @@ impl State {
         let held = |keys: &[u32; 2]| self.seat.keys.iter().any(|held| keys.contains(held));
         if self.ask_active_unlocked() {
             if source != InputSource::Human {
+                return;
+            }
+            if !pressed {
+                // A key that went down before the ask, or a modifier pressed
+                // during it, is let go. No client has the keyboard, so only
+                // the seat's own record changes and no key sticks after it.
+                if self.seat.keys.contains(&key) {
+                    self.seat.keys.retain(|held| *held != key);
+                    if let Some(keyboard) = self.seat.keyboard.as_mut() {
+                        keyboard.update(key + 8, false);
+                    }
+                }
                 return;
             }
             if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
@@ -577,19 +598,15 @@ impl State {
                 return;
             }
             if MODIFIERS.contains(&key) {
-                if pressed {
-                    if !self.seat.keys.contains(&key) {
-                        self.seat.keys.push(key);
-                    }
-                } else {
-                    self.seat.keys.retain(|held| *held != key);
+                if !self.seat.keys.contains(&key) {
+                    self.seat.keys.push(key);
                 }
                 if let Some(keyboard) = self.seat.keyboard.as_mut() {
-                    keyboard.update(key + 8, pressed);
+                    keyboard.update(key + 8, true);
                 }
                 return;
             }
-            if pressed && !self.seat.withheld.contains(&key) {
+            if !self.seat.withheld.contains(&key) {
                 self.seat.withheld.push(key);
             }
             return;
@@ -689,6 +706,12 @@ impl State {
         }
     }
 
+    /// The keys and buttons the seat holds as down, for tests.
+    #[doc(hidden)]
+    pub fn held_keys_and_buttons(&self) -> (Vec<u32>, Vec<u32>) {
+        (self.seat.keys.clone(), self.seat.buttons.clone())
+    }
+
     /// The window that has the keyboard, directly or through a subsurface
     /// or popup.
     pub(crate) fn focused_window(&self) -> Option<SurfaceId> {
@@ -769,6 +792,19 @@ impl State {
         // The person now moves or resizes the window rather than working in
         // it, so the buttons held stop holding the Agent there.
         self.forget_human_button_presses();
+    }
+
+    /// An ask took the desktop's input: a move, resize or drag in progress
+    /// ends, as when the desktop locks, and no client keeps the keyboard or
+    /// the pointer until the ask ends.
+    pub(crate) fn input_taken_by_ask(&mut self) {
+        self.grab = None;
+        self.cancel_drag();
+        self.seat.drag_press = None;
+        self.seat.super_alone = false;
+        self.refresh_keyboard_focus();
+        self.leave_pointer_focus();
+        self.reset_cursor();
     }
 
     pub(crate) fn has_drag_press(&self, origin: SurfaceId, serial: u32) -> bool {
@@ -936,6 +972,13 @@ impl State {
     }
 
     fn update_pointer_focus(&mut self, time: u32) {
+        // An ask has the pointer: no client under it may take the pointer or
+        // set the cursor's image over the card, whatever asked to look again.
+        if self.ask_active_unlocked() {
+            self.leave_pointer_focus();
+            self.reset_cursor();
+            return;
+        }
         if self.data.drag.is_some() {
             self.drag_motion(time);
             return;
@@ -1049,7 +1092,23 @@ impl State {
             if source != InputSource::Human {
                 return;
             }
+            if pressed {
+                if !self.seat.withheld_buttons.contains(&button) {
+                    self.seat.withheld_buttons.push(button);
+                }
+            } else {
+                // A button held from before the ask is let go: its client
+                // heard `leave` when the ask took the pointer.
+                self.seat.withheld_buttons.retain(|held| *held != button);
+                self.seat.buttons.retain(|held| *held != button);
+            }
             self.ask_pointer_button(button, pressed);
+            return;
+        }
+        // A button that went down on an ask is let go after it ended: no
+        // client heard the press, so none hears the release.
+        if !pressed && self.seat.withheld_buttons.contains(&button) {
+            self.seat.withheld_buttons.retain(|held| *held != button);
             return;
         }
         if self.data.drag.is_some() {

@@ -855,6 +855,8 @@ impl Tty {
         match event {
             SessionEvent::Disabled => {
                 log::info!("the session is paused: another virtual terminal is showing");
+                // No display shows an ask now, so its wait starts afresh.
+                state.ask_set_covered(true);
                 self.input.remove_all();
                 for event in self.input.dispatch() {
                     self.handle_input(state, event);
@@ -875,6 +877,7 @@ impl Tty {
             }
             SessionEvent::Enabled => {
                 log::info!("the session is back");
+                state.ask_set_covered(false);
                 self.session.borrow_mut().active = true;
                 // The devices are found again: one may have gone or come
                 // while another virtual terminal showed.

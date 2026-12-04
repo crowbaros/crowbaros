@@ -48,9 +48,10 @@ required:
                          enough. Without it, the shell's request unlocks.
 
   --root-helper-socket PATH
-  --root-helper-uid UID  Where Base's root helper connects for system asks
+  --root-helper-uid UID  Where Base's root helper connects for asks
                          (ADR 0054), from --root-helper-uid alone (0 in Base).
-                         Without it there is no root helper ask socket.
+                         The two come together, and neither has a default.
+                         Without them there is no root helper ask socket.
 
   --start-locked         Starts with the session locked. It needs the unlock
                          authority.

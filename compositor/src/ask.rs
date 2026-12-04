@@ -1,4 +1,4 @@
-//! Fulcrum's self-rendered, unthemed system asks and the root helper's socket
+//! Fulcrum's self-rendered, unthemed asks and the root helper's socket
 //! (ADR 0054, ADR 0055).
 //!
 //! The root helper connects to `--root-helper-socket`, checked with
@@ -54,6 +54,8 @@ pub const MAX_ASK_FRAME: usize = 256 * 1024;
 pub const MAX_ASK_PENDING: usize = 2 * 1024 * 1024;
 /// Maximum concurrent root helper connections.
 pub const MAX_ROOT_CONNECTIONS: usize = 16;
+/// Maximum asks waiting behind the one shown, across every connection.
+pub const MAX_QUEUED_ASKS: usize = 64;
 /// Maximum length of an ask identifier.
 const MAX_ID_BYTES: usize = 128;
 /// Maximum length of the canonical act text in one ask.
@@ -228,7 +230,8 @@ pub(crate) struct Asks {
     next_serial: u64,
     active: Option<ActiveAsk>,
     queue: VecDeque<PendingAsk>,
-    /// True while locked or explicitly covered, pausing and resetting dwell.
+    /// True while no display shows the ask though the desktop is unlocked:
+    /// another virtual terminal is showing. The wait stops and starts afresh.
     covered: bool,
     /// Lazily loaded root-owned system fonts (`TrustedFonts`).
     fonts: Option<TrustedFonts>,
@@ -250,6 +253,11 @@ impl State {
     /// alone (UID 0 in Base, checked via `SO_PEERCRED`).
     pub fn listen_for_root_helper(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
         let listener = root_helper_listener(socket)?;
+        // Read the fonts now, so the first ask does not hold the event loop
+        // while it reads them, and a machine with none says so as it starts.
+        if !self.asks.fonts().has_fonts() {
+            log::error!("no root-owned system font could be loaded: every ask is refused");
+        }
         self.event_loop
             .add(listener.as_fd(), Token::RootHelperListener, false)?;
         self.asks.listener = Some(RootHelperListener { listener, uid });
@@ -419,6 +427,14 @@ impl State {
                 };
                 if self.has_ask(conn_id, &id) {
                     return Some(error_reply("an ask with that id is already open"));
+                }
+                // With no trusted font the card would show no act, and a yes
+                // would be for something the person never saw.
+                if !self.asks.fonts().has_fonts() {
+                    return Some(decision_reply(&id, "no", Some("no-trusted-fonts"), &act));
+                }
+                if self.asks.active.is_some() && self.asks.queue.len() >= MAX_QUEUED_ASKS {
+                    return Some(error_reply("too many asks are waiting"));
                 }
                 let pending = PendingAsk {
                     conn_id,
@@ -591,8 +607,7 @@ impl State {
             serial,
         });
         if !self.locked() {
-            self.leave_pointer_focus();
-            self.reset_cursor();
+            self.input_taken_by_ask();
         }
         self.rebuild_active_ask_layout_and_render();
         self.reconcile_ask_dwell(Instant::now());
@@ -605,6 +620,7 @@ impl State {
         if let Some(next) = self.asks.queue.pop_front() {
             self.activate_ask(next);
         } else {
+            self.refresh_keyboard_focus();
             self.refresh_pointer_focus();
             self.queue_redraw_all();
         }
@@ -623,6 +639,10 @@ impl State {
         }
         active.dwell_started = None;
         active.ready = false;
+        // A press on Yes belongs to the wait it was made in.
+        if active.pressed == Some(AskButton::Yes) {
+            active.pressed = None;
+        }
         active.dwell_generation = active.dwell_generation.wrapping_add(1);
     }
 
@@ -726,10 +746,9 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// Whether a person's ask is currently active and unlocked (intercepting
-    /// desktop input).
+    /// Whether an ask is open on the unlocked desktop, taking its input.
     pub(crate) fn ask_active_unlocked(&self) -> bool {
-        self.asks.active.is_some() && !self.locked() && !self.asks.covered
+        self.asks.active.is_some() && !self.locked()
     }
 
     /// Whether the active ask has met every condition for a real yes at `now`.
@@ -805,11 +824,7 @@ impl State {
             return false;
         };
         let conn_id = active.conn_id;
-        let reply = format!(
-            "{{\"reply\":\"ask\",\"id\":{},\"decision\":\"yes\",\"act\":{}}}",
-            quote(&active.id),
-            quote(&active.act)
-        );
+        let reply = decision_reply(&active.id, "yes", None, &active.act);
         self.send_root_helper(conn_id, &reply);
         if !self.flush_root_helper(conn_id) {
             self.close_root_helper(conn_id);
@@ -828,11 +843,7 @@ impl State {
             return false;
         };
         let conn_id = active.conn_id;
-        let reply = format!(
-            "{{\"reply\":\"ask\",\"id\":{},\"decision\":\"no\",\"reason\":\"refused\",\"act\":{}}}",
-            quote(&active.id),
-            quote(&active.act)
-        );
+        let reply = decision_reply(&active.id, "no", Some("refused"), &active.act);
         self.send_root_helper(conn_id, &reply);
         if !self.flush_root_helper(conn_id) {
             self.close_root_helper(conn_id);
@@ -963,8 +974,11 @@ impl State {
                 return;
             }
             let hit = self.ask_button_at(px, py);
+            // A press on Yes before the wait is over starts no click: letting
+            // go after the wait must not count as a yes.
+            let ready = self.ask_is_ready(Instant::now());
             if let Some(active) = self.asks.active.as_mut() {
-                active.pressed = hit;
+                active.pressed = hit.filter(|button| *button == AskButton::No || ready);
                 active.hovered = hit;
             }
             self.render_active_ask_card(Instant::now());
@@ -1502,21 +1516,33 @@ impl State {
         })
     }
 
-    /// Simulates covering/uncovering the ask overlay for tests, resetting the
-    /// half-second dwell wait whenever covered.
-    #[doc(hidden)]
-    pub fn set_ask_covered_for_tests(&mut self, covered: bool) {
+    /// The ask is covered while no display shows it though the desktop is
+    /// unlocked: the backend says so when another virtual terminal takes the
+    /// displays, and again when they are back. The wait stops while it is
+    /// covered and starts afresh when it is shown again.
+    pub fn ask_set_covered(&mut self, covered: bool) {
         if self.asks.covered == covered {
             return;
         }
         self.asks.covered = covered;
         if covered {
             self.reset_active_ask_dwell();
+            if let Some(active) = self.asks.active.as_mut() {
+                active.hovered = None;
+                active.pressed = None;
+                active.dragging_scrollbar = false;
+            }
         } else {
             self.reconcile_ask_dwell(Instant::now());
         }
         self.render_active_ask_card(Instant::now());
         self.queue_redraw_all();
+    }
+
+    /// Drops every font, as on a machine with no root-owned system font.
+    #[doc(hidden)]
+    pub fn ask_forget_fonts_for_tests(&mut self) {
+        self.asks.fonts = Some(TrustedFonts::none());
     }
 
     /// Returns the root-owned font file paths loaded for ask rendering.
@@ -1542,13 +1568,26 @@ fn rect_contains(rect: Rect, x: i32, y: i32) -> bool {
 }
 
 fn root_helper_listener(socket: &Path) -> io::Result<UnixListener> {
-    if socket.exists() {
-        fs::remove_file(socket)?;
+    match fs::remove_file(socket) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     let listener = UnixListener::bind(socket)?;
     fs::set_permissions(socket, fs::Permissions::from_mode(0o660))?;
     listener.set_nonblocking(true)?;
     Ok(listener)
+}
+
+/// Fulcrum's answer to an ask: the `id` and the exact `act` it was for.
+fn decision_reply(id: &str, decision: &str, reason: Option<&str>, act: &str) -> String {
+    let reason = reason.map_or(String::new(), |reason| format!(",\"reason\":{}", quote(reason)));
+    format!(
+        "{{\"reply\":\"ask\",\"id\":{},\"decision\":{}{reason},\"act\":{}}}",
+        quote(id),
+        quote(decision),
+        quote(act)
+    )
 }
 
 fn ok_reply() -> String {

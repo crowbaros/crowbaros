@@ -213,9 +213,10 @@ fn verify_root_dir(fd: &rustix::fd::OwnedFd, path: &Path) -> Result<(), String> 
     Ok(())
 }
 
-/// Escapes control characters and Unicode bidirectional override/isolate
-/// controls so untrusted command arguments cannot hide or visually reorder
-/// text in an ask card.
+/// Escapes control characters, Unicode bidirectional controls, line and
+/// paragraph separators, and characters that draw nothing (soft hyphen,
+/// zero-width and tag characters), so an argument cannot hide text, reorder
+/// it, or forge a line in an ask card.
 pub fn sanitize_for_ask(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -228,11 +229,13 @@ pub fn sanitize_for_ask(raw: &str) -> String {
                 || (0x80..=0x9f).contains(&(c as u32))
                 || matches!(
                     c,
-                    '\u{061C}'
-                        | '\u{200E}'
-                        | '\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
+                    '\u{00AD}'
+                        | '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{FEFF}'
+                        | '\u{E0000}'..='\u{E007F}'
                 ) =>
             {
                 use std::fmt::Write;
@@ -363,11 +366,22 @@ impl TrustedFonts {
         }
     }
 
+    /// No font at all, as on a machine where none passed the check.
+    pub(crate) fn none() -> Self {
+        Self {
+            font_system: FontSystem::new_with_locale_and_db("en-US".to_string(), fontdb::Database::new()),
+            cache: SwashCache::new(),
+            loaded_paths: Vec::new(),
+            sans_family: None,
+            mono_family: None,
+        }
+    }
+
     pub(crate) fn loaded_paths(&self) -> &[PathBuf] {
         &self.loaded_paths
     }
 
-    #[cfg(test)]
+    /// Whether any font passed the check. With none, Fulcrum refuses every ask.
     pub(crate) fn has_fonts(&self) -> bool {
         !self.loaded_paths.is_empty()
     }
@@ -415,7 +429,8 @@ impl TrustedFonts {
     }
 
     /// Draws `shaped` into `image` at `origin` (shifted up by `scroll_y`),
-    /// clipped strictly to `clip`, using premultiplied ARGB `colour`.
+    /// clipped strictly to `clip`, in `colour`: ARGB with straight colour
+    /// channels, which the glyph's coverage then scales.
     pub(crate) fn draw(
         &mut self,
         image: &mut Image,
@@ -582,6 +597,28 @@ mod tests {
         assert!(clean.contains("\\u{202E}"));
         assert!(clean.contains("\\u{2066}"));
         assert!(!clean.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn sanitize_escapes_separators_and_characters_that_draw_nothing() {
+        let hidden = [
+            '\u{00AD}',
+            '\u{200B}',
+            '\u{200C}',
+            '\u{200D}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{2060}',
+            '\u{FEFF}',
+            '\u{E0041}',
+        ];
+        for ch in hidden {
+            let clean = sanitize_for_ask(&format!("rm{ch}-rf"));
+            assert!(!clean.contains(ch), "U+{:04X} reached the card", ch as u32);
+            assert_eq!(clean, format!("rm\\u{{{:04X}}}-rf", ch as u32));
+        }
+        // What a person reads stays as it is.
+        assert_eq!(sanitize_for_ask("naïve パッケージ"), "naïve パッケージ");
     }
 
     #[test]

@@ -131,7 +131,9 @@ impl Renderer {
                 _ => {}
             }
         }
-        if !has_ask {
+        // An output the ask is not on draws too: keep the card's texture
+        // until the ask itself is gone.
+        if !has_ask && state.ask_rendered_image().is_none() {
             self.ask_card = None;
         }
         for element in &scene.elements {

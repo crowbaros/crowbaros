@@ -66,7 +66,7 @@ pub enum Element {
     AgentPointer { rect: Rect, accent: u32 },
     /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
     Scrim { rect: Rect, colour: u32 },
-    /// Fulcrum's self-rendered, unthemed system ask card (ADR 0054).
+    /// Fulcrum's self-rendered, unthemed ask card (ADR 0054).
     Ask { rect: Rect, serial: u64 },
 }
 
@@ -256,7 +256,7 @@ impl State {
                 crate::shares::CaptureOutlineTarget::Display(_) => {}
             }
         }
-        // Trusted system ask overlay: drawn last above every window, layer,
+        // Trusted ask overlay: drawn last above every window, layer,
         // popup, and outline (below only the person's cursor), and omitted
         // from all capture scenes (ADR 0054).
         if let Some((scrim_rect, card_rect, serial)) = self.ask_scene_elements(number) {

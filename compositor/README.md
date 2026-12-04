@@ -222,21 +222,28 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
   [ADR 0055](../docs/adr/0055-fulcrum-shapes-ask-text-with-cosmic-text-and-root-owned-system-fonts.md)):
   where `--root-helper-socket` is given, Base's root helper connects on a
-  root-only socket (checked against `--root-helper-uid`, defaulting to `0`)
-  and sends the exact act bytes to show. Fulcrum draws the ask itself from
+  root-only socket (checked against `--root-helper-uid`, `0` in Base) and
+  sends the exact act bytes to show. Fulcrum draws the ask itself from
   root-owned, non-group/world-writable system fonts shaped in Rust with
   `cosmic-text` (`src/text.rs`, `src/ask.rs`), never from any client buffer or
-  `$HOME` file, and never themed (`set_theme` cannot recolor it). While an ask
-  is shown, Fulcrum draws a dimming scrim and the ask card above every app,
-  shell layer, client cursor, and capture outline, and excludes it from
-  captures. Only the person's own physical keyboard or pointer input counts:
-  nothing from the Agent's pointer, virtual input, or any client counts as a
-  yes. The confirm chord (`Ctrl+Alt+Enter`) or a real click on **Yes** counts
-  only after the ask has been shown unchanged and uncovered for 500 ms (and
-  for a long scrolling act, only after the end of the act has been scrolled
-  into view for 500 ms); locking, covering, changing the act, or changing
-  outputs restarts the 500 ms wait. `Escape` or a real click on **No** refuses
-  immediately, and `Ctrl+Alt+Enter` never reaches any client.
+  `$HOME` file, and never themed (`set_theme` cannot recolor it). With no
+  such font it refuses every ask, so no one says yes to an act they could not
+  read. While an ask is shown, Fulcrum draws a dimming scrim and the ask card
+  above every app, shell layer, client cursor, and capture outline, and
+  leaves both out of a thread's captures and of `wlr-screencopy`. No client
+  has the keyboard or the pointer under an ask: the client that had the
+  keyboard hears `leave`, so a key held when the ask appeared neither repeats
+  nor sticks, a move, resize, or drag in progress ends, and Super tapped alone
+  opens no launcher. Only the person's own physical keyboard or pointer input
+  counts: nothing from the Agent's pointer, virtual input, or any client
+  counts as a yes. The Agent's input still reaches the window it is using,
+  under the scrim, and never the ask. The confirm chord (`Ctrl+Alt+Enter`) or
+  a real click on **Yes**, pressed and let go, counts only after the ask has
+  been shown unchanged and uncovered for 500 ms (and for a long scrolling
+  act, only after the end of the act has been scrolled into view for 500 ms);
+  locking, switching to another virtual terminal, changing the act, or
+  changing outputs restarts the 500 ms wait. `Escape` or a real click on
+  **No** refuses immediately, and `Ctrl+Alt+Enter` never reaches any client.
 - **Idle inhibit**: a surface that is shown, drawn on an output on the
   workspace the person is on, keeps that output from going idle. One that is
   hidden or gone does not. The idle timer that locks the session
@@ -428,21 +435,29 @@ events. Base's `crowbar-unlock` is its one peer.
 
 Where `--root-helper-socket` is given ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)),
 Fulcrum listens for Base's root helper on a socket that accepts
-`--root-helper-uid` (default `0`, root) alone via `SO_PEERCRED`. It speaks the
-same version-1 framed JSON (`{"version":1}`, up to 256 KiB per frame):
+`--root-helper-uid` (`0`, root, in Base) alone via `SO_PEERCRED`. The two
+options come together, and neither has a default. It speaks the same
+version-1 framed JSON (`{"version":1}`, up to 256 KiB per frame). A request
+with a field not listed here is refused:
 
-- `{"op":"ask","id":"...","caller":"person","summary":"...","act":"...","detail":"..."}` —
-  queues or shows an ask card drawn by Fulcrum itself. Fulcrum answers
-  `{"reply":"decision","id":"...","decision":"yes"|"no","act":"..."}` once
-  the person confirms after the 500 ms dwell or refuses, echoing the exact
-  `act` string the person saw.
-- `{"op":"update","id":"...","summary":"...","act":"...","detail":"..."}` —
-  updates an active or queued ask and restarts its 500 ms dwell.
-- `{"op":"cancel","id":"..."}` — dismisses an active or queued ask (for
-  example when the caller disconnects).
+- `{"op":"ask","id":"...","caller":"person","act":"..."}` shows an ask card
+  drawn by Fulcrum itself, or queues it behind the one shown (at most 64
+  wait). `act` is the exact text of the act, at most 128 KiB. Fulcrum answers
+  `{"reply":"ask","id":"...","decision":"yes","act":"..."}` once the person
+  says yes after the 500 ms wait, or
+  `{"reply":"ask","id":"...","decision":"no","reason":"refused","act":"..."}`
+  when they refuse, echoing the exact `act` string the person saw. With no
+  root-owned system font to draw it with, the answer is `no` at once, with
+  `"reason":"no-trusted-fonts"`.
+- `{"op":"update","id":"...","act":"..."}` changes the act of an ask that is
+  shown or queued and restarts its 500 ms wait, and is answered
+  `{"reply":"ok"}`. The root helper does not send it yet.
+- `{"op":"cancel","id":"..."}` ends an ask that is shown or queued (for
+  example when the caller disconnects), and is answered `{"reply":"ok"}`.
 
-Closing the root helper's connection cancels every ask opened on that
-connection.
+A request Fulcrum cannot carry out is answered
+`{"reply":"error","message":"..."}`. Closing the root helper's connection
+ends every ask opened on that connection.
 
 ### The Agent's Wayland wire
 
@@ -641,7 +656,7 @@ on the shell's or the person's apps' socket), Fulcrum offers:
 | `sys/` | `fulcrum-sys`: the only crate with `unsafe` code. Every binding to the kernel and to C goes here: `dl.rs` (libraries loaded at run time), `gles.rs` (EGL and GLES: the context, textures, targets, and draws), `gbm.rs`, `dmabuf.rs` (telling a dma-buf from other files, and reading one with the CPU), `syncobj.rs` (DRM timelines), `drm.rs` (mode setting, dumb buffers, and framebuffers, by ioctl), `libinput.rs`, `xkb.rs` (libxkbcommon), and `shm.rs` (copying client pixel rows) |
 | `src/log.rs` | One line per event to standard error, at the level `FULCRUM_LOG` sets |
 | `probe/` | `crowbar-probe`: test clients, and apps that copy, paste, drag, and drop (`probe/src/apps.rs`). Base's image carries it for its desktop check |
-| `tests/` | Tests that run the compositor in-process against real client connections. The files in `suite/` are the modules of one test binary, `suite/main.rs`, and their tests run side by side in one process; a file directly in `tests/` is a binary of its own, for a test that needs the process to itself. `suite/table.rs`, `suite/connections.rs`, `suite/attacks.rs`, and `descriptors.rs` are ported from the baseline; `suite/protocol.rs` covers what the compositor refuses; `suite/surfaces.rs` checks pixels, held commits, and the shared-memory attacks; `exhaustion.rs` checks the limits on each client; `suite/redraw.rs` is the baseline's, ported; `suite/windows.rs` covers xdg-shell; `suite/layers.rs` covers layer shell; `suite/keyboard.rs` covers who gets the keys, and `suite/focus.rs` which new window takes them; `suite/seat.rs` covers the pointer and activation; `suite/cursor.rs` and `suite/cursor_shape.rs` cover the pointer's image; `suite/outputs.rs` covers outputs that change size; `suite/data_device.rs`, `suite/primary_selection.rs`, and `suite/viewporter.rs` cover those protocols; `suite/nested.rs` runs Fulcrum nested in Fulcrum; `suite/workspaces.rs` and `suite/control.rs` cover the workspaces and the shell's control channel, with its framing; `suite/summon.rs` covers the summon gesture and the Agent's surface; `suite/agent_socket.rs`, `suite/agent_input.rs`, and `suite/agent_ops.rs` cover `crowbar_agent_v1` desktop context, descriptor-streamed clipboard reads, and per-thread input ops (including non-Lever thread clients); `suite/thread_capture.rs` covers per-thread Wayland sockets, `ext_foreign_toplevel_list_v1`, and `ext_image_copy_capture_v1`; `suite/modes.rs` covers maximized, fullscreen, and snapped windows and their frames; `suite/grabs.rs` covers moving and resizing; `suite/gles.rs` draws each scene with both renderers and compares them; `suite/scale.rs` covers outputs at other scales; `suite/layout.rs` covers the layout of displays and the scale a display starts at; `suite/dmabuf.rs` covers linux-dmabuf; `suite/idle_inhibit.rs` covers idle inhibit; `suite/xdg_foreign.rs` covers dialogs whose parent is another client's window; `suite/lock.rs` covers the locked session; `suite/ask.rs` covers self-rendered unthemed asks, root-helper peer checks, 500 ms dwell, scroll-to-end, input-source rejection, lock/cover resets, and capture exclusion; `suite/gpu_import.rs` covers dma-bufs the GPU draws where they are; `suite/damage.rs` holds each frame drawn where it changed beside the frame drawn whole; `suite/probe_apps.rs` runs the probe's apps as the desktop check does; `shell_outputs.rs` runs the real shell while its only output goes away and comes back, when `CROWBAR_SHELL` names its binary; `suite/linked.rs` reads the built binary for what it links; `suite/dependencies.rs` fails if a crate [the plan](docs/PLAN.md) rules out enters `Cargo.lock` |
+| `tests/` | Tests that run the compositor in-process against real client connections. The files in `suite/` are the modules of one test binary, `suite/main.rs`, and their tests run side by side in one process; a file directly in `tests/` is a binary of its own, for a test that needs the process to itself. `suite/table.rs`, `suite/connections.rs`, `suite/attacks.rs`, and `descriptors.rs` are ported from the baseline; `suite/protocol.rs` covers what the compositor refuses; `suite/surfaces.rs` checks pixels, held commits, and the shared-memory attacks; `exhaustion.rs` checks the limits on each client; `suite/redraw.rs` is the baseline's, ported; `suite/windows.rs` covers xdg-shell; `suite/layers.rs` covers layer shell; `suite/keyboard.rs` covers who gets the keys, and `suite/focus.rs` which new window takes them; `suite/seat.rs` covers the pointer and activation; `suite/cursor.rs` and `suite/cursor_shape.rs` cover the pointer's image; `suite/outputs.rs` covers outputs that change size; `suite/data_device.rs`, `suite/primary_selection.rs`, and `suite/viewporter.rs` cover those protocols; `suite/nested.rs` runs Fulcrum nested in Fulcrum; `suite/workspaces.rs` and `suite/control.rs` cover the workspaces and the shell's control channel, with its framing; `suite/summon.rs` covers the summon gesture and the Agent's surface; `suite/agent_socket.rs`, `suite/agent_input.rs`, and `suite/agent_ops.rs` cover `crowbar_agent_v1` desktop context, descriptor-streamed clipboard reads, and per-thread input ops (including non-Lever thread clients); `suite/thread_capture.rs` covers per-thread Wayland sockets, `ext_foreign_toplevel_list_v1`, and `ext_image_copy_capture_v1`; `suite/modes.rs` covers maximized, fullscreen, and snapped windows and their frames; `suite/grabs.rs` covers moving and resizing; `suite/gles.rs` draws each scene with both renderers and compares them; `suite/scale.rs` covers outputs at other scales; `suite/layout.rs` covers the layout of displays and the scale a display starts at; `suite/dmabuf.rs` covers linux-dmabuf; `suite/idle_inhibit.rs` covers idle inhibit; `suite/xdg_foreign.rs` covers dialogs whose parent is another client's window; `suite/lock.rs` covers the locked session; `suite/ask.rs` covers self-rendered unthemed asks, root-helper peer checks, 500 ms dwell, scroll-to-end, input-source rejection (through the Agent's own input ops too), lock/cover/output resets, held keys and buttons, the refusal with no trusted font, and capture exclusion; `suite/gpu_import.rs` covers dma-bufs the GPU draws where they are; `suite/damage.rs` holds each frame drawn where it changed beside the frame drawn whole; `suite/probe_apps.rs` runs the probe's apps as the desktop check does; `shell_outputs.rs` runs the real shell while its only output goes away and comes back, when `CROWBAR_SHELL` names its binary; `suite/linked.rs` reads the built binary for what it links; `suite/dependencies.rs` fails if a crate [the plan](docs/PLAN.md) rules out enters `Cargo.lock` |
 | `docs/` | [The plan](docs/PLAN.md), [picking up the work](docs/picking-up.md), [how to run Fulcrum on real hardware](docs/hardware-runs.md), and dated records of what was run |
 
 Only `sys/` may hold `unsafe` code. Every other crate forbids it.
@@ -668,8 +683,8 @@ channel](#the-control-channel), from the shell's user ID.
 `--agent-wayland-socket PATH` adds Lever's Wayland manager socket for
 [the Agent's Wayland wire](#the-agents-wayland-wire), from the person's user
 ID (`--apps-uid`).
-`--root-helper-socket PATH` (with optional `--root-helper-uid UID`, default
-`0`) adds [the root helper's ask socket](#the-root-helpers-ask-socket).
+`--root-helper-socket PATH` with `--root-helper-uid UID` (`0` in Base; the two
+come together) adds [the root helper's ask socket](#the-root-helpers-ask-socket).
 
 For development, a build with the nested feature runs in a window on the
 session it is started from:

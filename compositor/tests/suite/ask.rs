@@ -1,4 +1,4 @@
-//! Fulcrum's self-rendered system asks and root-helper socket (ADR 0054, ADR 0055).
+//! Fulcrum's self-rendered asks and root-helper socket (ADR 0054, ADR 0055).
 
 use crate::common;
 
@@ -13,7 +13,7 @@ use std::{
 use common::{Compositor, another_uid, control::Control, own_uid};
 use crowbar_compositor::{
     ASK_DWELL, InputSource,
-    ask::{ASK_AUTHORITY_STRIPE, ASK_CARD_BG, ASK_CARD_BORDER, VERSION},
+    ask::{ASK_AUTHORITY_STRIPE, ASK_CARD_BG, ASK_CARD_BORDER, MAX_QUEUED_ASKS, VERSION},
 };
 use crowbar_probe::{KeyEvent, LayerRequest};
 
@@ -323,8 +323,8 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
     //    uncovering must disarm it and restart the 500 ms wait.
     wait_for_ask_ready(&compositor);
     compositor.with(|s| {
-        s.set_ask_covered_for_tests(true);
-        s.set_ask_covered_for_tests(false);
+        s.ask_set_covered(true);
+        s.ask_set_covered(false);
         assert!(!s.ask_test_state().unwrap().ready, "covered/uncovered ask stayed ready");
         s.handle_key_from(InputSource::Human, KEY_CTRL, true, 1);
         s.handle_key_from(InputSource::Human, KEY_ALT, true, 2);
@@ -388,6 +388,25 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
     assert!(
         rh.try_recv(Duration::from_millis(50)).is_none(),
         "changed ask did not restart dwell"
+    );
+
+    // 4. Wait until armed again, then a display that changes scale under the
+    //    ask must disarm it and restart the 500 ms wait.
+    wait_for_ask_ready(&compositor);
+    compositor.with(|s| {
+        s.set_output_scale(s.outputs()[0].number, 150).unwrap();
+        assert!(!s.ask_test_state().unwrap().ready, "a rescaled display stayed ready");
+        s.handle_key_from(InputSource::Human, KEY_CTRL, true, 30);
+        s.handle_key_from(InputSource::Human, KEY_ALT, true, 31);
+        s.handle_key_from(InputSource::Human, KEY_ENTER, true, 32);
+        s.handle_key_from(InputSource::Human, KEY_ENTER, false, 33);
+        s.handle_key_from(InputSource::Human, KEY_ALT, false, 34);
+        s.handle_key_from(InputSource::Human, KEY_CTRL, false, 35);
+        assert!(s.ask_test_state().is_some(), "a rescaled display did not restart dwell");
+    });
+    assert!(
+        rh.try_recv(Duration::from_millis(50)).is_none(),
+        "a rescaled display did not restart dwell"
     );
 
     // Wait until a full 500 ms has elapsed since the change, then confirm.
@@ -606,6 +625,353 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
             );
         }
     }
+}
+
+#[test]
+fn yes_pressed_during_the_wait_and_let_go_after_it_does_not_count() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut rh = RootHelperClient::connect(&socket);
+    rh.send(r#"{"op":"ask","id":"early","caller":"person","act":"action: software install\npackages: jq"}"#);
+    let shown = wait_for_ask(&compositor);
+    let (cx, cy) = (
+        f64::from(shown.yes_rect.x + shown.yes_rect.width / 2),
+        f64::from(shown.yes_rect.y + shown.yes_rect.height / 2),
+    );
+
+    // The button goes down on Yes while the wait runs, and comes up after it.
+    compositor.with(move |state| {
+        assert!(!state.ask_test_state().unwrap().ready);
+        state.pointer_moved_at(cx, cy, 10);
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 11);
+    });
+    wait_for_ask_ready(&compositor);
+    compositor.with(|state| state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 12));
+    assert!(
+        rh.try_recv(Duration::from_millis(100)).is_none(),
+        "a press made before the wait was over counted as a yes"
+    );
+    assert!(compositor.with(|s| s.ask_test_state().is_some()));
+
+    // A whole click made after the wait counts.
+    click_rect(&compositor, shown.yes_rect, InputSource::Human);
+    let reply = rh.recv();
+    assert!(reply.contains(r#""decision":"yes""#), "{reply}");
+}
+
+#[test]
+fn keys_and_buttons_held_when_an_ask_appears_do_not_stick() {
+    const KEY_SUPER: u32 = 125;
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    app.open_toplevel("app", "test.app", (200, 120), 0xffc0_2020).unwrap();
+    compositor.click(80, 80);
+    app.roundtrip().unwrap();
+    app.take_keys().unwrap();
+
+    // Enter and the left button go down in the app, as when the person runs
+    // `crowbar software install` in a terminal, and the ask appears before
+    // either comes up.
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_ENTER, true, 1);
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 2);
+    });
+    app.roundtrip().unwrap();
+    let before = app.take_keys().unwrap();
+    assert!(
+        before.contains(&KeyEvent::Key {
+            key: KEY_ENTER,
+            pressed: true
+        }),
+        "{before:?}"
+    );
+
+    let mut rh = RootHelperClient::connect(&socket);
+    rh.send(r#"{"op":"ask","id":"held","caller":"person","act":"action: software install\npackages: jq"}"#);
+    wait_for_ask(&compositor);
+    app.roundtrip().unwrap();
+    let during = app.take_keys().unwrap();
+    assert_eq!(
+        during,
+        vec![KeyEvent::Leave],
+        "the app keeps the keyboard under an ask, so its held key repeats"
+    );
+
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_ENTER, false, 3);
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 4);
+        assert_eq!(
+            state.held_keys_and_buttons(),
+            (Vec::new(), Vec::new()),
+            "a key or button let go under an ask stayed held"
+        );
+        // Super tapped alone under an ask opens no launcher.
+        state.handle_key_from(InputSource::Human, KEY_SUPER, true, 5);
+        state.handle_key_from(InputSource::Human, KEY_SUPER, false, 6);
+        state.handle_key_from(InputSource::Human, KEY_ESC, true, 7);
+        state.handle_key_from(InputSource::Human, KEY_ESC, false, 8);
+    });
+    assert!(rh.recv().contains(r#""decision":"no""#));
+    wait_for_no_ask(&compositor);
+
+    // The app has the keyboard back with nothing held, and heard no key from
+    // under the ask.
+    app.roundtrip().unwrap();
+    let after = app.take_keys().unwrap();
+    assert_eq!(after, vec![KeyEvent::Enter { keys: Vec::new() }]);
+
+    control.send(r#"{"op":"confirm_ask"}"#);
+    loop {
+        let message = control.message();
+        assert!(!message.contains("launcher"), "Super under an ask opened the launcher");
+        if message.contains(r#""reply":"#) {
+            break;
+        }
+    }
+}
+
+#[test]
+fn no_trusted_font_refuses_every_ask() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    compositor.with(|state| state.ask_forget_fonts_for_tests());
+    let mut rh = RootHelperClient::connect(&socket);
+    let act = "action: software install\npackages: jq";
+    rh.send(&format!(
+        r#"{{"op":"ask","id":"blind","caller":"person","act":{}}}"#,
+        serde_escape(act)
+    ));
+    let reply = rh.recv();
+    assert!(reply.contains(r#""id":"blind""#), "{reply}");
+    assert!(reply.contains(r#""decision":"no""#), "{reply}");
+    assert!(reply.contains(r#""reason":"no-trusted-fonts""#), "{reply}");
+    assert!(reply.contains(&serde_escape(act)), "{reply}");
+    assert!(
+        compositor.with(|s| s.ask_test_state().is_none()),
+        "an ask with no act to read was shown"
+    );
+}
+
+#[test]
+fn asks_waiting_behind_the_one_shown_are_bounded() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut rh = RootHelperClient::connect(&socket);
+    for index in 0..=MAX_QUEUED_ASKS {
+        rh.send(&format!(
+            r#"{{"op":"ask","id":"q-{index}","caller":"person","act":"action: software install"}}"#
+        ));
+    }
+    wait_for_ask(&compositor);
+    assert!(
+        rh.try_recv(Duration::from_millis(100)).is_none(),
+        "a queued ask was answered"
+    );
+    rh.send(r#"{"op":"ask","id":"one-too-many","caller":"person","act":"action: software install"}"#);
+    let reply = rh.recv();
+    assert!(reply.contains(r#""reply":"error""#), "{reply}");
+}
+
+/// Copies `rect` of the first output through `wlr-screencopy`, as premultiplied ARGB.
+fn screencopy(compositor: &Compositor, rect: crowbar_compositor::geometry::Rect) -> Vec<u32> {
+    use fulcrum_wire::{
+        ObjectId,
+        protocol::wlr_screencopy_unstable_v1::{
+            zwlr_screencopy_frame_v1 as frame, zwlr_screencopy_manager_v1 as manager,
+        },
+    };
+    let mut client = compositor.app();
+    let manager = client.bind(manager::NAME, 1).unwrap();
+    let output = client.bind("wl_output", 4).unwrap();
+    let frame = client.new_id(frame::NAME);
+    client
+        .request(
+            manager,
+            manager::Request::CaptureOutputRegion {
+                frame,
+                overlay_cursor: 0,
+                output: ObjectId(output),
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    assert!(client.take_event(frame.0, "buffer").is_some());
+    let buffer = client.shm_buffer((rect.width, rect.height), 0).unwrap();
+    client
+        .request(
+            frame.0,
+            frame::Request::Copy {
+                buffer: ObjectId(buffer.buffer),
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    assert!(client.take_event(frame.0, "ready").is_some(), "the copy did not finish");
+    let mut bytes = vec![0_u8; (rect.width * rect.height * 4) as usize];
+    assert_eq!(rustix::io::pread(&buffer.file, &mut bytes[..], 0).unwrap(), bytes.len());
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| u32::from_le_bytes(*pixel))
+        .collect()
+}
+
+/// How many pixels differ between two captures of the same display, apart
+/// from the window's frame: no client has the keyboard under an ask, so the
+/// frame of the window that had it is drawn as unfocused.
+fn changed_beyond_the_frame(before: &[u32], during: &[u32]) -> usize {
+    use crowbar_compositor::{FRAME_FOCUSED, FRAME_UNFOCUSED};
+    assert_eq!(before.len(), during.len());
+    let rgb = |pixel: u32| pixel & 0x00ff_ffff;
+    before
+        .iter()
+        .zip(during)
+        .filter(|(a, b)| rgb(**a) != rgb(**b) && (rgb(**a), rgb(**b)) != (rgb(FRAME_FOCUSED), rgb(FRAME_UNFOCUSED)))
+        .count()
+}
+
+#[test]
+fn ask_is_left_out_of_screencopy_and_a_threads_display_capture() {
+    use crate::common::capture::ThreadWayland;
+
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    compositor.with(|state| state.set_yolo_mode(true));
+    let mut lever = compositor.lever_wayland();
+    let thread_socket = lever.create_thread_socket("t-1").expect("create t-1 socket");
+    let mut thread = ThreadWayland::connect(&thread_socket.path).expect("connect t-1");
+    let mut app = compositor.app();
+    app.open_toplevel("app", "test.app", (900, 600), 0xff20_8040).unwrap();
+    app.roundtrip().unwrap();
+    // The pointer rests over no window, so its image is the same throughout.
+    compositor.pointer(crate::common::OUTPUT_SIZE.0 - 4, crate::common::OUTPUT_SIZE.1 - 4);
+    let whole =
+        crowbar_compositor::geometry::Rect::new(0, 0, crate::common::OUTPUT_SIZE.0, crate::common::OUTPUT_SIZE.1);
+    let mut rh = RootHelperClient::connect(&socket);
+    let raise = |rh: &mut RootHelperClient, id: &str| {
+        rh.send(&format!(
+            r#"{{"op":"ask","id":"{id}","caller":"person","act":"action: software install\npackages: jq"}}"#
+        ));
+        wait_for_ask_ready(&compositor)
+    };
+    let refuse = |rh: &mut RootHelperClient| {
+        compositor.with(|state| {
+            state.handle_key_from(InputSource::Human, KEY_ESC, true, 1);
+            state.handle_key_from(InputSource::Human, KEY_ESC, false, 2);
+        });
+        assert!(rh.recv().contains(r#""decision":"no""#));
+        wait_for_no_ask(&compositor);
+    };
+
+    // wlr-screencopy, which the person's own capture tools use.
+    let copy_before = screencopy(&compositor, whole);
+    let shown = raise(&mut rh, "copy");
+    let card = shown.card_rect;
+    let screen = compositor.screen(0);
+    assert_eq!(screen.pixel(card.x + 10, card.y), Some(ASK_CARD_BORDER));
+    assert_ne!(
+        screen.pixel(4, 4),
+        copy_before.get(4 * whole.width as usize + 4).copied(),
+        "the scrim dims the display itself"
+    );
+    let copy_during = screencopy(&compositor, whole);
+    assert_eq!(
+        changed_beyond_the_frame(&copy_before, &copy_during),
+        0,
+        "wlr-screencopy shows the ask or its scrim"
+    );
+    refuse(&mut rh);
+
+    // A thread's capture of the display.
+    let capture_before = thread
+        .capture_display("TEST-1")
+        .expect("display capture before the ask");
+    raise(&mut rh, "capture");
+    let capture_during = thread
+        .capture_display("TEST-1")
+        .expect("display capture during the ask");
+    assert_eq!(
+        (capture_before.width, capture_before.height),
+        (capture_during.width, capture_during.height)
+    );
+    let argb = |frame: &crate::common::capture::CapturedFrame| -> Vec<u32> {
+        frame
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| u32::from_le_bytes(*pixel))
+            .collect()
+    };
+    assert_eq!(
+        changed_beyond_the_frame(&argb(&capture_before), &argb(&capture_during)),
+        0,
+        "a thread's display capture shows the ask or its scrim"
+    );
+    let [r, g, b, _] = capture_during.pixel_rgba((card.x + 10) as u32, card.y as u32);
+    assert_ne!(
+        0xff00_0000 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b),
+        ASK_CARD_BORDER
+    );
+}
+
+#[test]
+fn the_agents_click_and_keys_never_answer_an_ask() {
+    use crate::common::agent_ops::WaylandAgentClient;
+
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    compositor.with(|state| state.set_yolo_mode(true));
+    let mut agent = WaylandAgentClient::connect(&compositor.agent_wayland_socket());
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    app.listen_to_pointer().unwrap();
+    app.open_toplevel("app", "test.app", (1000, 700), 0xff20_8040).unwrap();
+    app.roundtrip().unwrap();
+    let snapshot = agent.ask(r#"{"op":"snapshot"}"#);
+    let window_id = snapshot
+        .split(r#""id":""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("window id in snapshot")
+        .to_string();
+
+    let mut rh = RootHelperClient::connect(&socket);
+    rh.send(r#"{"op":"ask","id":"agent","caller":"person","act":"action: software install\npackages: jq"}"#);
+    let shown = wait_for_ask_ready(&compositor);
+
+    // The Agent clicks its window exactly where Yes is drawn above it, and
+    // types the confirm chord and Escape into it.
+    let window = compositor.with(|state| state.window_rects()[0]);
+    let (x, y) = (
+        shown.yes_rect.x + shown.yes_rect.width / 2 - window.x,
+        shown.yes_rect.y + shown.yes_rect.height / 2 - window.y,
+    );
+    assert!(
+        x >= 0 && y >= 0 && x < window.width && y < window.height,
+        "the window is not under Yes: {window:?}"
+    );
+    let click = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-1","id":"{window_id}","x":{x},"y":{y}}}"#
+    ));
+    assert!(click.contains(r#""reply":"input_done""#), "{click}");
+    for key in ["Ctrl+Alt+Return", "Escape"] {
+        let typed = agent.ask(&format!(
+            r#"{{"op":"input_key","thread":"t-1","id":"{window_id}","key":"{key}"}}"#
+        ));
+        assert!(typed.contains(r#""reply":"input_done""#), "{typed}");
+    }
+    assert!(
+        rh.try_recv(Duration::from_millis(150)).is_none(),
+        "the Agent's input answered the ask"
+    );
+    assert!(compositor.with(|s| s.ask_test_state().is_some_and(|ask| ask.ready)));
+
+    // The person's own chord still does.
+    press_confirm_chord(&compositor, InputSource::Human);
+    assert!(rh.recv().contains(r#""decision":"yes""#));
 }
 
 fn serde_escape(s: &str) -> String {
