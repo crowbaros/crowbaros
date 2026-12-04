@@ -130,6 +130,8 @@ pub enum TimerKey {
     AgentInputPace(u64),
     /// The next capture frame on a streaming `ext_image_copy_capture_session_v1` is due.
     CapturePace(u64),
+    /// Earliest active human step-in hold deadline expired (notifies `crowbar_agent_ops_v1` watchers).
+    HumanHoldCheck,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

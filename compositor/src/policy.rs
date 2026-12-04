@@ -29,10 +29,12 @@ pub const APPS_REFUSED: &[&str] = &[
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
     "crowbar_agent_manager_v1",
+    "crowbar_agent_context_v1",
+    "crowbar_agent_ops_v1",
 ];
 
 /// What the shell is refused: security contexts, the thread-only capture and
-/// foreign toplevel list globals, and Lever's manager global.
+/// foreign toplevel list globals, and all Agent globals.
 pub const SHELL_REFUSED: &[&str] = &[
     "wp_security_context_manager_v1",
     "ext_foreign_toplevel_list_v1",
@@ -40,11 +42,14 @@ pub const SHELL_REFUSED: &[&str] = &[
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
     "crowbar_agent_manager_v1",
+    "crowbar_agent_context_v1",
+    "crowbar_agent_ops_v1",
 ];
 
 /// What a client of a thread's Wayland socket is refused: layer shell, session
 /// lock, security contexts, and Lever's manager global. It is offered every
-/// standard desktop global plus the capture and foreign toplevel list globals.
+/// standard desktop global plus the capture, foreign toplevel list, desktop
+/// context, and per-thread ops globals.
 pub const THREAD_REFUSED: &[&str] = &[
     "zwlr_layer_shell_v1",
     "ext_session_lock_manager_v1",
@@ -52,8 +57,8 @@ pub const THREAD_REFUSED: &[&str] = &[
     "crowbar_agent_manager_v1",
 ];
 
-/// The only global offered on Lever's own Wayland manager connection.
-pub const LEVER_OFFERED: &[&str] = &["crowbar_agent_manager_v1"];
+/// The globals offered on Lever's own Wayland manager connection.
+pub const LEVER_OFFERED: &[&str] = &["crowbar_agent_manager_v1", "crowbar_agent_context_v1"];
 
 /// Whether a client with this identity is offered the global with this
 /// interface name.
@@ -116,6 +121,19 @@ mod tests {
         assert!(!offers(&Identity::Shell, "crowbar_agent_manager_v1"));
         assert!(!offers(&Identity::Thread(1), "crowbar_agent_manager_v1"));
         assert!(!offers(&Identity::Lever, "wl_compositor"));
+    }
+
+    #[test]
+    fn agent_context_and_ops_globals_are_restricted_to_lever_and_threads() {
+        assert!(offers(&Identity::Lever, "crowbar_agent_context_v1"));
+        assert!(offers(&Identity::Thread(1), "crowbar_agent_context_v1"));
+        assert!(!offers(&Identity::App, "crowbar_agent_context_v1"));
+        assert!(!offers(&Identity::Shell, "crowbar_agent_context_v1"));
+
+        assert!(offers(&Identity::Thread(1), "crowbar_agent_ops_v1"));
+        assert!(!offers(&Identity::Lever, "crowbar_agent_ops_v1"));
+        assert!(!offers(&Identity::App, "crowbar_agent_ops_v1"));
+        assert!(!offers(&Identity::Shell, "crowbar_agent_ops_v1"));
     }
 
     #[test]

@@ -282,6 +282,14 @@ impl Shares {
             .is_some_and(|at| now.saturating_duration_since(at) <= HUMAN_INPUT_WINDOW)
     }
 
+    pub(crate) fn is_authorized_clipboard(&self, session_id: u64, thread: &str, token: Option<&str>) -> bool {
+        self.is_authorized(session_id, thread, &ShareTarget::Clipboard, token)
+    }
+
+    pub(crate) fn authorize_clipboard(&mut self, session_id: u64, thread: &str, token: Option<&str>) -> bool {
+        self.authorize(session_id, thread, &ShareTarget::Clipboard, token)
+    }
+
     fn is_authorized(&self, session_id: u64, thread: &str, target: &ShareTarget, token: Option<&str>) -> bool {
         if self.yolo_mode {
             return true;
@@ -791,6 +799,7 @@ impl State {
         self.shares.once.clear();
         self.shares.allowances.clear();
         self.shares.agent_session = self.shares.agent_session.wrapping_add(1);
+        self.agent_input_all_disconnected();
         self.reconcile_capture_state();
     }
 
@@ -1063,15 +1072,20 @@ impl State {
         out
     }
 
+    /// Revokes all shares, allowances, and Agent input state for `thread`.
+    pub(crate) fn revoke_thread_shares_for_thread(&mut self, thread: &str) {
+        self.shares.once.retain(|(t, _, _), _| t != thread);
+        self.shares.allowances.retain(|(t, _), _| t != thread);
+        self.cancel_pending_reads(|p| p.thread == thread, "not_shared", "share was revoked");
+        self.agent_input_thread_ended(thread);
+    }
+
     /// Agent socket op `revoke_thread_shares` (strictly privilege-reducing, so
     /// archiving or deleting a thread from any client immediately ends its
     /// allowances in Fulcrum).
     pub(crate) fn agent_revoke_thread_shares(&mut self, request: &BTreeMap<String, Value>) -> Result<String, String> {
         let thread = parse_thread_id(request.get("thread"))?;
-        self.shares.once.retain(|(t, _, _), _| t != &thread);
-        self.shares.allowances.retain(|(t, _), _| t != &thread);
-        self.cancel_pending_reads(|p| p.thread == thread, "not_shared", "share was revoked");
-        self.agent_input_thread_ended(&thread);
+        self.revoke_thread_shares_for_thread(&thread);
         Ok("{\"reply\":\"ok\"}".to_string())
     }
 
@@ -1651,6 +1665,7 @@ impl State {
             quote(kind)
         );
         self.control_event_with("share_take", &fields);
+        self.notify_thread_share_take(thread, kind, target);
     }
 }
 

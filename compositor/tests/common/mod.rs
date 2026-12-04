@@ -6,6 +6,7 @@
 //! a test.
 #![allow(dead_code)]
 
+pub mod agent_ops;
 pub mod capture;
 pub mod control;
 

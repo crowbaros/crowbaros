@@ -303,6 +303,26 @@ impl LeverWayland {
         self.roundtrip()
     }
 
+    pub fn end_turn(&mut self, thread_id: &str) -> Result<(), WireFailure> {
+        self.raw.send(
+            self.manager_id,
+            crowbar_agent_manager_v1::Request::EndTurn {
+                thread_id: thread_id.to_string(),
+            },
+        )?;
+        self.roundtrip()
+    }
+
+    pub fn revoke_thread_shares(&mut self, thread_id: &str) -> Result<(), WireFailure> {
+        self.raw.send(
+            self.manager_id,
+            crowbar_agent_manager_v1::Request::RevokeThreadShares {
+                thread_id: thread_id.to_string(),
+            },
+        )?;
+        self.roundtrip()
+    }
+
     pub fn roundtrip(&mut self) -> Result<(), WireFailure> {
         let sync_id = self.raw.alloc_id();
         self.raw.send(

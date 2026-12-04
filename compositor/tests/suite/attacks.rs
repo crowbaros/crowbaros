@@ -257,6 +257,8 @@ fn apps_and_shell_cannot_bind_capture_or_agent_globals_even_by_guessing() {
         "ext_image_copy_capture_manager_v1",
         "ext_output_image_capture_source_manager_v1",
         "ext_foreign_toplevel_image_capture_source_manager_v1",
+        "crowbar_agent_context_v1",
+        "crowbar_agent_ops_v1",
     ];
     for iface in agent_only {
         let global = thread_probe
@@ -275,6 +277,25 @@ fn apps_and_shell_cannot_bind_capture_or_agent_globals_even_by_guessing() {
             "the shell bound {iface} by guessing its real name"
         );
     }
+
+    let ops_global = thread_probe
+        .globals
+        .iter()
+        .find(|g| g.interface == "crowbar_agent_ops_v1")
+        .expect("thread socket offers crowbar_agent_ops_v1")
+        .clone();
+    drop(thread_probe);
+    drop(lever);
+    assert_eq!(
+        connect(&compositor.agent_wayland_socket())
+            .unwrap()
+            .guess(ops_global.name, "crowbar_agent_ops_v1", 1)
+            .unwrap(),
+        Guess::Refused,
+        "Lever's manager connection bound crowbar_agent_ops_v1 by guessing its real name"
+    );
+    let mut lever = compositor.lever_wayland();
+    let thread_sock = lever.create_thread_socket("t-attack-2").expect("thread socket 2");
 
     for (who, client) in [
         ("app", compositor.app()),

@@ -43,6 +43,8 @@ pub(crate) enum GlobalKind {
     Exporter,
     Importer,
     AgentManager,
+    AgentContext,
+    AgentOps,
     ForeignToplevelList,
     OutputCaptureSourceManager,
     ToplevelCaptureSourceManager,
@@ -224,6 +226,8 @@ impl State {
             GlobalKind::Exporter => ObjectKind::Exporter,
             GlobalKind::Importer => ObjectKind::Importer,
             GlobalKind::AgentManager => ObjectKind::AgentManager,
+            GlobalKind::AgentContext => ObjectKind::AgentContext,
+            GlobalKind::AgentOps => ObjectKind::AgentOps,
             GlobalKind::ForeignToplevelList => ObjectKind::ForeignToplevelList(0),
             GlobalKind::OutputCaptureSourceManager => ObjectKind::OutputCaptureSourceManager,
             GlobalKind::ToplevelCaptureSourceManager => ObjectKind::ToplevelCaptureSourceManager,
@@ -253,6 +257,8 @@ impl State {
             GlobalKind::Shm => self.shm_bound(client_id, id.id),
             GlobalKind::Seat => self.seat_bound(client_id, id.id),
             GlobalKind::Presentation => self.presentation_bound(client_id, id.id),
+            GlobalKind::AgentContext => self.agent_context_bound(client_id, id.id),
+            GlobalKind::AgentOps => self.agent_ops_bound(client_id, id.id),
             _ => {}
         }
         Ok(())
