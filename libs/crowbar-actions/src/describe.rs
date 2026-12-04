@@ -444,7 +444,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Install one or more Void packages.".to_string(),
-            description: "Install one or more Void Linux packages via Base's root helper behind Fulcrum's system ask, with no password and no terminal.".to_string(),
+            description: "Install one or more Void Linux packages via Base's root helper behind Fulcrum's ask, with no password and no terminal.".to_string(),
             mutates: true,
             needs_root: true,
             input_schema: json!({
@@ -471,7 +471,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Remove one or more Void packages.".to_string(),
-            description: "Remove one or more Void Linux packages recursively (xbps-remove -R) via Base's root helper behind Fulcrum's system ask, with no password and no terminal.".to_string(),
+            description: "Remove one or more Void Linux packages recursively (xbps-remove -R) via Base's root helper behind Fulcrum's ask, with no password and no terminal.".to_string(),
             mutates: true,
             needs_root: true,
             input_schema: json!({
@@ -494,7 +494,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Apply available Void system updates.".to_string(),
-            description: "Synchronize repositories and apply available Void Linux updates (xbps-install -Su) via Base's root helper behind Fulcrum's system ask.".to_string(),
+            description: "Synchronize repositories and apply available Void Linux updates (xbps-install -Su) via Base's root helper behind Fulcrum's ask.".to_string(),
             mutates: true,
             needs_root: true,
             input_schema: json!({

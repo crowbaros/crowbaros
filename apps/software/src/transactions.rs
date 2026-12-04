@@ -247,7 +247,7 @@ pub fn preview(op: &Operation) -> Result<Preview, String> {
 }
 
 /// Executes a package transaction through `crowbar-actions` and Base's root
-/// helper behind Fulcrum's system ask (no password, no terminal), streaming
+/// helper behind Fulcrum's ask (no password, no terminal), streaming
 /// live XBPS output directly into `progress`.
 pub fn execute(op: &Operation, progress: impl FnMut(&str)) -> Result<(), String> {
     execute_at(&root_helper::default_socket_path(), op, progress)

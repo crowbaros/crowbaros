@@ -25,13 +25,13 @@ the final download and disk totals when it prepares the transaction.
 
 Choose **Install**, **Remove**, or **Apply updates** from the preview to call
 `crowbar-actions` (`software install`, `software remove`, or `software update`),
-which asks Base's root helper (`crowbar-root-helper`). Fulcrum draws the
-system ask directly over the desktop with the exact XBPS command — no Foot
-terminal and no `sudo` password. Press `Ctrl+Alt+Enter` or click **Yes** after
-the half-second wait to run the transaction, or press `Escape` or click **No**
-to cancel. Live XBPS output streams straight from the root helper into the
-Packages window, and Packages refreshes the installed inventory when the
-transaction finishes, including after a partial failure.
+which asks Base's root helper (`crowbar-root-helper`). Fulcrum draws the ask
+directly over the desktop with the exact XBPS command — no Foot terminal and no
+`sudo` password. Press `Ctrl+Alt+Enter` or click **Yes** after the half-second
+wait to run the transaction, or press `Escape` or click **No** to cancel. Live
+XBPS output streams straight from the root helper into the Packages window, and
+Packages refreshes the installed inventory when the transaction finishes,
+including after a partial failure.
 
 The app combines `xbps-query -l` and `-m` for the installed inventory.
 Repository search uses `xbps-query -Rs`. The update preview uses

@@ -5,9 +5,12 @@
 //!
 //! Framing is [`crate::frames`]: 4-byte big-endian length-prefixed UTF-8 JSON
 //! starting with the exact version-1 handshake `{"version":1}` in both
-//! directions. Framed JSON supports both single-reply read-only queries (this
-//! slice) and streaming output or interactive asks on the same connection in
-//! subsequent slices.
+//! directions. Framed JSON carries single-reply read-only queries, streaming
+//! command output ([`RootReply::Output`]), and Fulcrum ask frames
+//! ([`FulcrumAskRequest`] / [`FulcrumAskReply`]) over the root helper's sockets.
+//! Callers should keep the socket open (do not half-close the write side) while
+//! waiting on an ask; the root helper treats peer hangup as caller disconnect
+//! and cancels the ask.
 
 use crate::frames;
 use serde::{Deserialize, Serialize};

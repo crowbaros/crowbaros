@@ -448,16 +448,16 @@ impl Packages {
                         Operation::Remove(_) => "Remove",
                         Operation::Updates => "Apply updates",
                     };
-                    body = body
-                        .child("Review the list above and confirm in the system ask.")
-                        .child(self.workflow_button(
-                            "continue".into(),
-                            action_label,
-                            true,
-                            w,
-                            cx,
-                            move |app, _, cx| app.apply(op.clone(), cx),
-                        ));
+                    body =
+                        body.child("Review the list above and confirm in Fulcrum's ask.")
+                            .child(self.workflow_button(
+                                "continue".into(),
+                                action_label,
+                                true,
+                                w,
+                                cx,
+                                move |app, _, cx| app.apply(op.clone(), cx),
+                            ));
                 }
                 body
             }
@@ -476,7 +476,7 @@ impl Packages {
                     ));
                 }
                 if matches!(page, Page::Executing) {
-                    body = body.child("Confirm in the system ask to run this transaction. Output streams below.");
+                    body = body.child("Confirm in Fulcrum's ask to run this transaction. Output streams below.");
                 }
                 let log = self.workflow.output.iter().collect::<String>();
                 body.child(

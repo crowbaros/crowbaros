@@ -112,9 +112,18 @@ pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionErr
 pub fn call_streaming(
     socket: &Path,
     request: &RootRequest,
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<RootReply, ActionError> {
+    call_streaming_with_handshake_timeout(socket, request, CALL_TIMEOUT, on_output)
+}
+
+fn call_streaming_with_handshake_timeout(
+    socket: &Path,
+    request: &RootRequest,
+    handshake_timeout: Duration,
     mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<RootReply, ActionError> {
-    let deadline = Instant::now() + CALL_TIMEOUT;
+    let deadline = Instant::now() + handshake_timeout;
     let mut framed =
         FramedStream::connect_before(socket, MAX_REPLY_FRAME, deadline).map_err(|e| map_frame_error(e, "connect"))?;
     framed
@@ -123,6 +132,11 @@ pub fn call_streaming(
     framed
         .write_frame_before(request, deadline)
         .map_err(|e| map_frame_error(e, "request"))?;
+    // Clear the handshake/request SO_RCVTIMEO so interactive asks and long
+    // package downloads never time out waiting for the person or XBPS.
+    framed
+        .set_read_timeout(None)
+        .map_err(|e| ActionError::io(format!("Root helper failed clearing read timeout: {e}")))?;
     loop {
         match framed
             .read_frame::<RootReply>()
@@ -202,5 +216,78 @@ pub fn run_action_streaming_with_thread(
         RootReply::Status { .. } | RootReply::Output { .. } => {
             Err(ActionError::internal("Unexpected reply from the root helper."))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_ipc::frames;
+    use crowbar_ipc::root_helper::MAX_REQUEST_FRAME;
+    use serde_json::json;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn call_streaming_clears_handshake_timeout_for_slow_interactive_ask() {
+        let sock = PathBuf::from("/tmp").join(format!(
+            "cb-actions-rh-stream-{}-{}.sock",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+            let hello = framed.read_frame_bytes_before(deadline).unwrap();
+            assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+            framed
+                .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+                .unwrap();
+            let _req: RootRequest = framed.read_frame_before(deadline).unwrap();
+            // Sleep well past the 150 ms handshake timeout before emitting output and terminal reply.
+            std::thread::sleep(Duration::from_millis(320));
+            framed
+                .write_frame_before(
+                    &RootReply::Output {
+                        stream: OutputStream::Stdout,
+                        text: "ok\n".into(),
+                    },
+                    Instant::now() + Duration::from_secs(2),
+                )
+                .unwrap();
+            framed
+                .write_frame_before(
+                    &RootReply::Ok {
+                        result: json!({ "done": true }),
+                    },
+                    Instant::now() + Duration::from_secs(2),
+                )
+                .unwrap();
+        });
+
+        let mut chunks = Vec::new();
+        let reply = call_streaming_with_handshake_timeout(
+            &sock,
+            &RootRequest::Status { thread_id: None },
+            Duration::from_millis(150),
+            |stream, text| chunks.push((stream, text.to_string())),
+        )
+        .expect("call_streaming must not inherit handshake SO_RCVTIMEO");
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&sock);
+
+        assert_eq!(chunks, vec![(OutputStream::Stdout, "ok\n".to_string())]);
+        assert_eq!(
+            reply,
+            RootReply::Ok {
+                result: json!({ "done": true })
+            }
+        );
     }
 }

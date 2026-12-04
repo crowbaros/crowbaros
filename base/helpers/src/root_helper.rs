@@ -10,10 +10,14 @@
 //! using `crowbar_ipc::cgroup` (preferring `SO_PEERPIDFD` verification) to
 //! attribute the request to a Lever thread or the person's own program.
 //!
-//! In this first slice (#564), the helper carries out only read-only root
-//! queries that change nothing (`snapshots list` and `status`), with no ask,
-//! and refuses every system-changing action, explicit command, or batch with a
-//! clear reason.
+//! Read-only root queries (`snapshots list` and `status`) run with no ask.
+//! For the person's own system-changing software acts (`software install`,
+//! `software remove`, `software update`, and batches of them), the helper
+//! builds the exact canonical act, sends it to Fulcrum's root-only ask socket,
+//! runs XBPS directly only on Fulcrum's matching `yes` (exact ID and exact act
+//! bytes), and streams stdout/stderr directly back to the caller. Thread
+//! writes, explicit commands, and other root actions remain refused until
+//! subsequent slices.
 
 use crate::{snapshots, sys};
 use crowbar_ipc::cgroup::{
@@ -34,8 +38,8 @@ use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -44,8 +48,15 @@ const FULCRUM_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 const MAX_PACKAGES_PER_ACT: usize = 64;
 const MAX_BATCH_ACTS: usize = 32;
+/// Matches Fulcrum's `MAX_ACT_BYTES` (128 KiB) so oversized batches return a
+/// clear `invalid-input` before dialing Fulcrum.
+const MAX_FULCRUM_ACT_BYTES: usize = 128 * 1024;
+const MAX_STDERR_TAIL_BYTES: usize = 4096;
 
 static NEXT_ASK_ID: AtomicU64 = AtomicU64::new(1);
+/// Serializes confirmed XBPS commands inside the root helper so concurrent
+/// package transactions never collide on XBPS's package database lock.
+static XBPS_EXEC_LOCK: Mutex<()> = Mutex::new(());
 
 /// Parsed CLI configuration for `crowbar-root-helper`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,7 +146,7 @@ pub enum ResolvedAct {
 }
 
 impl ResolvedAct {
-    /// Exact executable path and argv that will be spawned as root on approval.
+    /// Exact executable path and argv that will be spawned as root on yes.
     pub fn command_spec(&self) -> (&'static str, Vec<String>) {
         match self {
             Self::SoftwareInstall { packages, sync } => {
@@ -504,10 +515,105 @@ impl Backend for SystemBackend {
     }
 }
 
+/// Incrementally decodes UTF-8 byte chunks without splitting multi-byte
+/// characters across arbitrary pipe read boundaries.
+#[derive(Default)]
+struct Utf8ChunkDecoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8ChunkDecoder {
+    fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    self.pending.clear();
+                    break;
+                }
+                Err(err) => {
+                    let valid_up_to = err.valid_up_to();
+                    if valid_up_to > 0 {
+                        out.push_str(std::str::from_utf8(&self.pending[..valid_up_to]).unwrap_or_default());
+                    }
+                    match err.error_len() {
+                        Some(invalid_len) => {
+                            out.push('\u{FFFD}');
+                            self.pending.drain(..valid_up_to + invalid_len);
+                        }
+                        None => {
+                            // Incomplete trailing sequence: keep for the next read.
+                            self.pending.drain(..valid_up_to);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn finish(&mut self) -> String {
+        if self.pending.is_empty() {
+            return String::new();
+        }
+        let tail = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        tail
+    }
+}
+
+/// Incrementally scans complete stderr lines for XBPS error markers while
+/// retaining a bounded trailing window for error diagnostics.
+#[derive(Default)]
+struct StderrScanner {
+    line_buf: String,
+    failed: bool,
+    tail: String,
+}
+
+impl StderrScanner {
+    fn is_error_line(line: &str) -> bool {
+        line.starts_with("ERROR:") || line.contains("failed to fetch")
+    }
+
+    fn push(&mut self, text: &str) {
+        self.tail.push_str(text);
+        if self.tail.len() > MAX_STDERR_TAIL_BYTES {
+            let mut trim_to = self.tail.len() - MAX_STDERR_TAIL_BYTES;
+            while trim_to < self.tail.len() && !self.tail.is_char_boundary(trim_to) {
+                trim_to += 1;
+            }
+            self.tail.drain(..trim_to);
+        }
+        for ch in text.chars() {
+            if ch == '\n' {
+                if Self::is_error_line(self.line_buf.trim_end_matches('\r')) {
+                    self.failed = true;
+                }
+                self.line_buf.clear();
+            } else if self.line_buf.len() < 4096 {
+                self.line_buf.push(ch);
+            }
+        }
+    }
+
+    fn finish(&mut self) -> (bool, &str) {
+        if !self.line_buf.is_empty() && Self::is_error_line(self.line_buf.trim_end_matches('\r')) {
+            self.failed = true;
+        }
+        self.line_buf.clear();
+        (self.failed, self.tail.trim())
+    }
+}
+
 fn run_xbps_command(
     act: &ResolvedAct,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, (RootErrorCode, String)> {
+    let _guard = XBPS_EXEC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (program, args) = act.command_spec();
     let mut child = Command::new(program)
         .args(&args)
@@ -527,12 +633,19 @@ fn run_xbps_command(
                         tx: std::sync::mpsc::SyncSender<(OutputStream, String)>| {
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
+            let mut decoder = Utf8ChunkDecoder::default();
             loop {
                 match reader.read(&mut buf) {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        let tail = decoder.finish();
+                        if !tail.is_empty() {
+                            let _ = tx.send((stream, tail));
+                        }
+                        break;
+                    }
                     Ok(n) => {
-                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                        if tx.send((stream, text)).is_err() {
+                        let text = decoder.push(&buf[..n]);
+                        if !text.is_empty() && tx.send((stream, text)).is_err() {
                             break;
                         }
                     }
@@ -547,10 +660,10 @@ fn run_xbps_command(
     let t_err = stderr.map(|s| spawn_reader(Box::new(s), OutputStream::Stderr, tx.clone()));
     drop(tx);
 
-    let mut stderr_tail = String::new();
+    let mut stderr_scan = StderrScanner::default();
     while let Ok((stream, text)) = rx.recv() {
-        if stream == OutputStream::Stderr && stderr_tail.len() < 4096 {
-            stderr_tail.push_str(&text);
+        if stream == OutputStream::Stderr {
+            stderr_scan.push(&text);
         }
         on_output(stream, &text);
     }
@@ -564,11 +677,8 @@ fn run_xbps_command(
     let status = child
         .wait()
         .map_err(|e| (RootErrorCode::IoError, format!("Waiting for {program}: {e}")))?;
-    let stderr_failed = stderr_tail
-        .lines()
-        .any(|line| line.starts_with("ERROR:") || line.contains("failed to fetch"));
+    let (stderr_failed, detail) = stderr_scan.finish();
     if !status.success() || stderr_failed {
-        let detail = stderr_tail.trim();
         let message = if detail.is_empty() {
             format!("{program} exited with {status}")
         } else {
@@ -751,8 +861,10 @@ pub fn handle_request(
                 );
             }
             let mut resolved = Vec::with_capacity(acts.len());
+            let cached_needs_index = std::cell::OnceCell::new();
+            let needs_index = || *cached_needs_index.get_or_init(|| backend.needs_xbps_index());
             for act in &acts {
-                match ResolvedAct::resolve(act, &|| backend.needs_xbps_index()) {
+                match ResolvedAct::resolve(act, &needs_index) {
                     Ok(r) => resolved.push(r),
                     Err((code, message)) => {
                         let outcome = if code == RootErrorCode::PermissionDenied {
@@ -777,6 +889,19 @@ fn execute_plan_behind_ask(
 ) -> (RootReply, String, String) {
     let op = plan.audit_op();
     let canonical = plan.canonical_act_text();
+    if canonical.len() > MAX_FULCRUM_ACT_BYTES {
+        return (
+            RootReply::Error {
+                code: RootErrorCode::InvalidInput,
+                message: format!(
+                    "Canonical act ({} bytes) exceeds the {MAX_FULCRUM_ACT_BYTES}-byte ask limit.",
+                    canonical.len()
+                ),
+            },
+            op,
+            "error:act_too_long".to_string(),
+        );
+    }
     match backend.ask_fulcrum(caller_closed, &canonical) {
         AskOutcome::Approved => {}
         AskOutcome::Refused => {
@@ -977,15 +1102,23 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
     };
 
     let caller_closed = || probe_stream.as_ref().is_some_and(FramedStream::is_peer_closed);
+    let mut client_broken = false;
     let mut emit_output = |stream: OutputStream, text: &str| {
-        if text.is_empty() {
+        if text.is_empty() || client_broken {
             return;
         }
         let frame = RootReply::Output {
             stream,
             text: text.to_string(),
         };
-        let _ = framed.write_frame_before(&frame, Instant::now() + REPLY_TIMEOUT);
+        if framed
+            .write_frame_before(&frame, Instant::now() + REPLY_TIMEOUT)
+            .is_err()
+        {
+            // Stop writing on the first error or timeout so a stalled caller
+            // cannot corrupt subsequent framing or stall XBPS per 4 KiB chunk.
+            client_broken = true;
+        }
     };
     let (reply, op, outcome) = handle_request(request, caller.clone(), &caller_closed, backend, &mut emit_output);
     backend.record(AuditEvent {
@@ -995,7 +1128,9 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
         op,
         outcome,
     });
-    let _ = framed.write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);
+    if !client_broken {
+        let _ = framed.write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);
+    }
 }
 
 fn frame_err_label(err: &FrameError) -> &'static str {
@@ -1052,7 +1187,7 @@ fn try_acquire_slot(active: &Arc<AtomicUsize>) -> Option<ActiveSlot> {
     }
 }
 
-/// `crowbar-root-helper [--socket PATH] [--person-uid UID] [--cgroup-dir PATH]`.
+/// `crowbar-root-helper [--socket PATH] [--person-uid UID] [--cgroup-dir PATH] [--fulcrum-socket PATH]`.
 pub fn main(args: &[String]) -> Result<(), String> {
     let cfg = parse_args(args)?;
     let person = sys::require(
@@ -2116,6 +2251,65 @@ mod tests {
                 "expected InvalidInput for {bad:?}, got {reply:?}"
             );
         }
+        assert!(backend.executed().is_empty());
+    }
+
+    #[test]
+    fn utf8_chunk_decoder_reassembles_split_multibyte_characters() {
+        let sample = "Removing ‘tree’ — done ✓\n";
+        let bytes = sample.as_bytes();
+        let mut decoder = Utf8ChunkDecoder::default();
+        let mut out = String::new();
+        for chunk in bytes.chunks(2) {
+            out.push_str(&decoder.push(chunk));
+        }
+        out.push_str(&decoder.finish());
+        assert_eq!(out, sample);
+    }
+
+    #[test]
+    fn stderr_scanner_detects_error_past_4kib_and_retains_tail() {
+        let mut scanner = StderrScanner::default();
+        let filler = "warning: benign notice line\n".repeat(250);
+        assert!(filler.len() > MAX_STDERR_TAIL_BYTES);
+        scanner.push(&filler);
+        scanner.push("ERR");
+        scanner.push("OR: package conflict at end\n");
+        let (failed, tail) = scanner.finish();
+        assert!(failed, "ERROR: after >4 KiB of warnings must still be detected");
+        assert!(tail.len() <= MAX_STDERR_TAIL_BYTES);
+        assert!(tail.contains("ERROR: package conflict at end"), "{tail}");
+    }
+
+    #[test]
+    fn oversized_batch_canonical_act_returns_invalid_input_before_asking_fulcrum() {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.ask_outcome = AskOutcome::Approved;
+        let cred = PeerCred {
+            pid: 9006,
+            uid: PERSON_UID,
+            gid: PERSON_UID,
+        };
+        let long_pkg = "a".repeat(120);
+        let pkgs: Vec<String> = (0..MAX_PACKAGES_PER_ACT).map(|i| format!("{long_pkg}-{i}")).collect();
+        let acts: Vec<RootAct> = (0..MAX_BATCH_ACTS)
+            .map(|_| RootAct::Action {
+                thing: "software".into(),
+                act: "install".into(),
+                args: json!({ "packages": pkgs, "sync": false }),
+            })
+            .collect();
+        let reply = exchange_pair(cred, PERSON_UID, &backend, RootRequest::Batch { acts, thread_id: None }).unwrap();
+        assert!(
+            matches!(
+                reply,
+                RootReply::Error {
+                    code: RootErrorCode::InvalidInput,
+                    ..
+                }
+            ),
+            "expected InvalidInput for oversized batch act, got {reply:?}"
+        );
         assert!(backend.executed().is_empty());
     }
 }

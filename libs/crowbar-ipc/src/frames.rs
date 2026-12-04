@@ -513,6 +513,12 @@ impl FramedStream {
         write_frame(&mut self.stream, message).map_err(FrameError::from)
     }
 
+    /// Sets the read timeout on the underlying Unix stream (`None` disables
+    /// read timeouts for blocking streaming reads).
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.stream.set_read_timeout(timeout)
+    }
+
     /// Reads and deserializes one JSON frame using the stream's current timeout settings.
     pub fn read_frame<T: DeserializeOwned>(&mut self) -> Result<T, FrameError> {
         let mut chunk = [0u8; 8192];
