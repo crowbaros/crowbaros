@@ -3231,4 +3231,39 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         )),
         "after a failed resume the next message must resume first and carry its use share: {retry:?}"
     );
+
+    // A newly turned on Allowance attaches to the next message; held back by a
+    // Stop, that message attaches it again when it is sent again.
+    let _ = ctrl.handle_intent(AgentIntent::SendNotSent {
+        message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleUseShareMenu));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
+        target: VisualShareTarget::Window("0x2".into()),
+        scope: ShareScope::Allowance,
+    }));
+    let carries_allowance = |effects: &[AgentEffect]| {
+        effects.iter().any(|e| match e {
+            AgentEffect::ResumeAndSend {
+                command: AgentCommand::Send { shares, .. },
+                ..
+            } => shares
+                .iter()
+                .any(|s| s.kind == "use_window" && s.scope == "allowance" && s.target.as_deref() == Some("0x2")),
+            _ => false,
+        })
+    };
+    let first = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        carries_allowance(&first),
+        "the new Allowance attaches to the next message: {first:?}"
+    );
+    let _ = ctrl.handle_intent(AgentIntent::SendNotSent {
+        message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
+    });
+    let again = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        carries_allowance(&again),
+        "a message held back by a Stop attaches its new Allowance when sent again: {again:?}"
+    );
 }

@@ -521,6 +521,16 @@ struct PendingNewThreadShares {
     grants: Vec<(String, Option<String>, bool)>,
 }
 
+/// One existing thread's attach-on-next-send flags, kept while its send waits
+/// for Lever.
+#[derive(Debug)]
+struct UnsentAttach {
+    thread: String,
+    clipboard: bool,
+    visual: Option<VisualShareTarget>,
+    use_target: Option<VisualShareTarget>,
+}
+
 /// Deep in-process MVU controller owning all Agent domain and drawer UI state.
 #[derive(Debug)]
 pub struct AgentController {
@@ -605,6 +615,10 @@ pub struct AgentController {
     /// awaiting Lever's `Sent` reply so a rejected send revokes only those
     /// exact unused tokens in Fulcrum.
     pending_once_sends: Vec<(AllowanceKey, Option<String>)>,
+    /// An existing thread's attach-on-next-send flags as they stood when the
+    /// send awaiting Lever's `Sent` began, so a send that never reached Lever
+    /// can attach its Allowances again.
+    unsent_attach: Option<UnsentAttach>,
     /// Active and provisional Allowance holders per `(thread, kind, target)`.
     allowance_holders: HashMap<AllowanceKey, HashSet<AllowanceHolder>>,
     /// Keys where a failed Share card deferred revoking its Allowance because
@@ -675,6 +689,7 @@ impl AgentController {
             stop_unconfirmed: false,
             pending_new_thread_shares: None,
             pending_once_sends: Vec::new(),
+            unsent_attach: None,
             allowance_holders: HashMap::new(),
             orphaned_allowances: HashSet::new(),
             pending_share_answers: HashMap::new(),
@@ -1153,6 +1168,7 @@ impl AgentController {
 
         if is_disconnected {
             self.submitted = None;
+            self.unsent_attach = None;
             self.pending_clipboard_allowance.clear();
             self.pending_visual_allowance.clear();
             self.pending_use_allowance.clear();
@@ -1199,6 +1215,7 @@ impl AgentController {
 
         if is_sent {
             self.pending_once_sends.clear();
+            self.unsent_attach = None;
             if let Some(pending) = self.pending_new_thread_shares.take()
                 && let Some(thread) = self.state.thread.clone()
             {
@@ -3194,6 +3211,7 @@ impl AgentController {
         let mut shares = Vec::new();
         let mut grants_before_send: Vec<ShareGrant> = Vec::new();
         let mut route_via_share_worker = false;
+        self.unsent_attach = None;
         match thread.as_deref() {
             None => {
                 let clip_mode = self.new_thread_clipboard;
@@ -3294,6 +3312,12 @@ impl AgentController {
                 }
             }
             Some(tid) => {
+                self.unsent_attach = Some(UnsentAttach {
+                    thread: tid.to_string(),
+                    clipboard: self.clipboard_attach_on_next_send.contains(tid),
+                    visual: self.visual_attach_on_next_send.get(tid).cloned(),
+                    use_target: self.use_attach_on_next_send.get(tid).cloned(),
+                });
                 if self.pending_once_clipboard.remove(tid) {
                     self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
                     let token = Some(format!(
@@ -3636,6 +3660,7 @@ impl AgentController {
     /// Revokes the grants staged for a send Lever never took: a new thread's
     /// pending shares and the one-shot grants of an existing thread's send.
     fn revoke_unsent_shares(&mut self, effects: &mut Vec<AgentEffect>) {
+        self.unsent_attach = None;
         if let Some(pending) = self.pending_new_thread_shares.take() {
             effects.push(AgentEffect::RevokeShare {
                 thread: pending.pending_key,
@@ -3705,6 +3730,17 @@ impl AgentController {
                 } else {
                     self.pending_once_visual.insert(key.thread.clone(), target);
                 }
+            }
+        }
+        if let Some(attach) = self.unsent_attach.take() {
+            if attach.clipboard {
+                self.clipboard_attach_on_next_send.insert(attach.thread.clone());
+            }
+            if let Some(target) = attach.visual {
+                self.visual_attach_on_next_send.insert(attach.thread.clone(), target);
+            }
+            if let Some(target) = attach.use_target {
+                self.use_attach_on_next_send.insert(attach.thread, target);
             }
         }
     }
