@@ -694,13 +694,6 @@ pub fn discover_system_in(
     apps
 }
 
-/// Discovers startable desktop entries from the system XDG `applications`
-/// directories (used by the shell, which fetches personal entries from
-/// `crowbar-launcher` and merges them with [`merge_entries`]).
-pub fn discover_system() -> Vec<DesktopEntry> {
-    discover_system_in(&system_application_dirs(), &current_locale(), is_executable)
-}
-
 /// Discovers startable desktop entries across the person's applications
 /// directory (if any) and system `applications` directories in XDG precedence
 /// order, sharing the same personal-entry selection, `TryExec`, and merge
@@ -717,17 +710,6 @@ pub fn discover_personal_and_system(
         .unwrap_or_default();
     let system_entries = discover_system_in(system_dirs, locale, &runs_try_exec);
     merge_entries(&person_entries, system_entries, locale)
-}
-
-/// Discovers startable desktop entries from the caller's XDG personal and
-/// system directories.
-pub fn discover() -> Vec<DesktopEntry> {
-    discover_personal_and_system(
-        personal_application_dir().as_deref(),
-        &system_application_dirs(),
-        &current_locale(),
-        is_executable,
-    )
 }
 
 /// Merges personal entries fetched from `crowbar-launcher` with system entries.

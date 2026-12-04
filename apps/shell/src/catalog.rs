@@ -11,7 +11,7 @@ use crowbar_actions::apps as actions_apps;
 use serde::Serialize;
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -75,8 +75,19 @@ fn locale() -> String {
     actions_apps::current_locale()
 }
 
+/// The system's entries and this account's own. On Base the shell's account
+/// has none, and the person's come from the launcher service ([`merge`]). In
+/// a same-user session with no launcher service these are the person's.
 pub fn discover() -> Vec<AppEntry> {
-    actions_apps::discover_system()
+    discover_in(
+        actions_apps::personal_application_dir().as_deref(),
+        &actions_apps::system_application_dirs(),
+        &locale(),
+    )
+}
+
+fn discover_in(personal: Option<&Path>, system: &[PathBuf], locale: &str) -> Vec<AppEntry> {
+    actions_apps::discover_personal_and_system(personal, system, locale, actions_apps::is_executable)
         .into_iter()
         .map(AppEntry::from)
         .collect()
@@ -241,7 +252,6 @@ pub fn ranked(apps: &[AppEntry], query: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     const BASE: &str = "[Desktop Entry]\nType=Application\nName=Studio Settings\nExec=studio\n";
     #[test]
     fn respects_visibility_and_sections() {
@@ -440,6 +450,28 @@ mod tests {
         assert_eq!(reads, Reads::default());
         // The next call starts a thread again.
         assert!(reads.ask());
+    }
+
+    #[test]
+    fn with_no_launcher_service_the_accounts_own_entries_are_read_and_take_the_systems_place() {
+        let root = PathBuf::from("/tmp").join(format!("cb-shell-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let own = root.join("home/.local/share/applications");
+        let system = root.join("system/applications");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        let entry = |name: &str| format!("[Desktop Entry]\nType=Application\nName={name}\nExec=x\n");
+        std::fs::write(system.join("foot.desktop"), entry("System Foot")).unwrap();
+        std::fs::write(system.join("masked.desktop"), entry("Masked")).unwrap();
+        std::fs::write(own.join("foot.desktop"), entry("My Foot")).unwrap();
+        std::fs::write(own.join("mine.desktop"), entry("Mine")).unwrap();
+        std::fs::write(own.join("masked.desktop"), entry("Masked") + "Hidden=true\n").unwrap();
+
+        let apps = discover_in(Some(&own), std::slice::from_ref(&system), "en_US");
+        let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Mine", "My Foot"]);
+        assert_eq!(apps[1].path, own.join("foot.desktop"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
