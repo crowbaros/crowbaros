@@ -4,7 +4,8 @@
 use crate::error::{ActionError, ErrorKind};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    MAX_REPLY_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, resolve_socket_path,
+    MAX_REPLY_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
+    resolve_socket_path,
 };
 use serde_json::Value;
 use std::io;
@@ -83,7 +84,7 @@ fn map_frame_error(err: FrameError, stage: &str) -> ActionError {
 }
 
 /// Sends one typed [`RootRequest`] to the root helper at `socket` and reads its
-/// terminal [`RootReply`].
+/// terminal [`RootReply`] (used for fast read-only queries with a 10 s timeout).
 pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionError> {
     let deadline = Instant::now() + CALL_TIMEOUT;
     let mut framed =
@@ -94,9 +95,43 @@ pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionErr
     framed
         .write_frame_before(request, deadline)
         .map_err(|e| map_frame_error(e, "request"))?;
+    loop {
+        match framed
+            .read_frame_before::<RootReply>(deadline)
+            .map_err(|e| map_frame_error(e, "reply"))?
+        {
+            RootReply::Output { .. } => continue,
+            terminal => return Ok(terminal),
+        }
+    }
+}
+
+/// Sends one typed [`RootRequest`] to the root helper at `socket`, streaming
+/// intermediate [`RootReply::Output`] frames to `on_output` with no reply
+/// timeout so interactive asks and long-running package transactions can finish.
+pub fn call_streaming(
+    socket: &Path,
+    request: &RootRequest,
+    mut on_output: impl FnMut(OutputStream, &str),
+) -> Result<RootReply, ActionError> {
+    let deadline = Instant::now() + CALL_TIMEOUT;
+    let mut framed =
+        FramedStream::connect_before(socket, MAX_REPLY_FRAME, deadline).map_err(|e| map_frame_error(e, "connect"))?;
     framed
-        .read_frame_before(deadline)
-        .map_err(|e| map_frame_error(e, "reply"))
+        .handshake_before(PROTOCOL_VERSION, deadline)
+        .map_err(|e| map_frame_error(e, "handshake"))?;
+    framed
+        .write_frame_before(request, deadline)
+        .map_err(|e| map_frame_error(e, "request"))?;
+    loop {
+        match framed
+            .read_frame::<RootReply>()
+            .map_err(|e| map_frame_error(e, "reply"))?
+        {
+            RootReply::Output { stream, text } => on_output(stream, &text),
+            terminal => return Ok(terminal),
+        }
+    }
 }
 
 /// Invokes a named typed OS action (`<thing> <act>`) through the root helper at
@@ -125,6 +160,47 @@ pub fn run_action_with_thread(
     match call(socket, &req)? {
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
-        RootReply::Status { .. } => Err(ActionError::internal("Unexpected status reply from the root helper.")),
+        RootReply::Status { .. } | RootReply::Output { .. } => {
+            Err(ActionError::internal("Unexpected reply from the root helper."))
+        }
+    }
+}
+
+/// Invokes a named typed mutating OS action through the root helper at
+/// `socket`, streaming command output chunks to `on_output` with no reply timeout.
+pub fn run_action_streaming(
+    socket: &Path,
+    thing: &str,
+    act: &str,
+    args: Value,
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<Value, ActionError> {
+    run_action_streaming_with_thread(socket, thing, act, args, thread_id_from_env(), on_output)
+}
+
+/// Same as [`run_action_streaming`] with an explicit optional `thread_id` tag.
+pub fn run_action_streaming_with_thread(
+    socket: &Path,
+    thing: &str,
+    act: &str,
+    args: Value,
+    thread_id: Option<String>,
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<Value, ActionError> {
+    let thread_id = thread_id.filter(|s| !s.is_empty());
+    let req = RootRequest::Act {
+        act: RootAct::Action {
+            thing: thing.to_string(),
+            act: act.to_string(),
+            args,
+        },
+        thread_id,
+    };
+    match call_streaming(socket, &req, on_output)? {
+        RootReply::Ok { result } => Ok(result),
+        RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
+        RootReply::Status { .. } | RootReply::Output { .. } => {
+            Err(ActionError::internal("Unexpected reply from the root helper."))
+        }
     }
 }

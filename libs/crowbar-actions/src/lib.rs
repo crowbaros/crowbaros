@@ -15,6 +15,7 @@ pub mod input;
 pub mod power;
 pub mod root_helper;
 pub mod snapshots;
+pub mod software;
 pub mod watch;
 
 pub use describe::{ActionDescriptor, ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, describe};

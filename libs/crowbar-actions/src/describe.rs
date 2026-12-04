@@ -27,11 +27,14 @@ pub enum ActionId {
     PowerGet,
     PowerSet,
     SnapshotsList,
+    SoftwareInstall,
+    SoftwareRemove,
+    SoftwareUpdate,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 10;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -42,6 +45,9 @@ impl ActionId {
         Self::PowerGet,
         Self::PowerSet,
         Self::SnapshotsList,
+        Self::SoftwareInstall,
+        Self::SoftwareRemove,
+        Self::SoftwareUpdate,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -54,6 +60,9 @@ impl ActionId {
             Self::PowerGet => 4,
             Self::PowerSet => 5,
             Self::SnapshotsList => 6,
+            Self::SoftwareInstall => 7,
+            Self::SoftwareRemove => 8,
+            Self::SoftwareUpdate => 9,
         }
     }
 
@@ -63,6 +72,7 @@ impl ActionId {
             Self::InputGet | Self::InputSet => "input",
             Self::PowerGet | Self::PowerSet => "power",
             Self::SnapshotsList => "snapshots",
+            Self::SoftwareInstall | Self::SoftwareRemove | Self::SoftwareUpdate => "software",
         }
     }
 
@@ -71,6 +81,9 @@ impl ActionId {
             Self::AppearanceGet | Self::InputGet | Self::PowerGet => "get",
             Self::AppearanceSet | Self::InputSet | Self::PowerSet => "set",
             Self::SnapshotsList => "list",
+            Self::SoftwareInstall => "install",
+            Self::SoftwareRemove => "remove",
+            Self::SoftwareUpdate => "update",
         }
     }
 
@@ -427,7 +440,87 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                 "additionalProperties": false
             }),
         },
+        ActionId::SoftwareInstall => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Install one or more Void packages.".to_string(),
+            description: "Install one or more Void Linux packages via Base's root helper behind Fulcrum's system ask, with no password and no terminal.".to_string(),
+            mutates: true,
+            needs_root: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "packages": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "string" },
+                        "description": "Void XBPS package names (or name-version identifiers) to install."
+                    },
+                    "sync": {
+                        "type": "boolean",
+                        "description": "Optional override for syncing remote XBPS indexes (-S). Defaults to syncing only when local indexes are missing."
+                    }
+                },
+                "required": ["packages"],
+                "additionalProperties": false
+            }),
+            output_schema: software_result_schema(),
+        },
+        ActionId::SoftwareRemove => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Remove one or more Void packages.".to_string(),
+            description: "Remove one or more Void Linux packages recursively (xbps-remove -R) via Base's root helper behind Fulcrum's system ask, with no password and no terminal.".to_string(),
+            mutates: true,
+            needs_root: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "packages": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "string" },
+                        "description": "Void XBPS package names to remove."
+                    }
+                },
+                "required": ["packages"],
+                "additionalProperties": false
+            }),
+            output_schema: software_result_schema(),
+        },
+        ActionId::SoftwareUpdate => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Apply available Void system updates.".to_string(),
+            description: "Synchronize repositories and apply available Void Linux updates (xbps-install -Su) via Base's root helper behind Fulcrum's system ask.".to_string(),
+            mutates: true,
+            needs_root: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: software_result_schema(),
+        },
     }
+}
+
+fn software_result_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "action": { "type": "string" },
+            "packages": {
+                "type": "array",
+                "items": { "type": "string" }
+            },
+            "exit_code": { "type": "integer" }
+        },
+        "required": ["action", "exit_code"],
+        "additionalProperties": false
+    })
 }
 
 /// Returns the full machine-readable catalog for `crowbar describe`.
@@ -515,5 +608,15 @@ mod tests {
         let list = descriptor_for(ActionId::SnapshotsList);
         assert!(!list.mutates);
         assert!(list.needs_root);
+
+        for id in [
+            ActionId::SoftwareInstall,
+            ActionId::SoftwareRemove,
+            ActionId::SoftwareUpdate,
+        ] {
+            let desc = descriptor_for(id);
+            assert!(desc.mutates);
+            assert!(desc.needs_root);
+        }
     }
 }
