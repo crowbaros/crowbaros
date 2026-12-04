@@ -123,6 +123,10 @@ struct Inner {
     active_permissions: HashSet<u64>,
     probe_sessions: Vec<String>,
     mcp_servers: HashMap<String, Vec<McpServerSpec>>,
+    /// Thread IDs whose fake harness process should report `has_exited() == true`
+    /// even while stdout has not emitted `HarnessEvent::Exited` (simulating a
+    /// surviving child holding the stdout pipe open).
+    exited_threads: HashSet<String>,
     spawns: usize,
 }
 
@@ -309,6 +313,10 @@ impl FakeHarnessHandle {
 
     pub fn spawns(&self) -> usize {
         self.inner.lock().unwrap().spawns
+    }
+
+    pub fn mark_exited(&self, thread_id: &str) {
+        self.inner.lock().unwrap().exited_threads.insert(thread_id.to_string());
     }
 }
 
@@ -505,6 +513,13 @@ impl Harness for FakeHarness {
 
     fn fault(&self) -> Option<&'static str> {
         self.handle.inner.lock().unwrap().fault
+    }
+
+    fn has_exited(&mut self) -> bool {
+        let Some(tid) = self.owner.as_deref() else {
+            return false;
+        };
+        self.handle.inner.lock().unwrap().exited_threads.remove(tid)
     }
 
     fn kill_tree(self: Box<Self>, _keep_pids: &[u32]) {

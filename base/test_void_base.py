@@ -927,10 +927,12 @@ class LeverChecks(unittest.TestCase):
             'cmd-rc 0',
             f'cmd-out Command ran on stub-2 as: crowbar {image.PERSON_UID}',
             'opencode-working 2 450000',
+            'thread-cgroup yes',
             'config-unchanged yes',
             'idle-after none',
         ]) + '\n'
         self.assertTrue(boot_checks.opencode_stub_turn_ok(stub_ok))
+        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('thread-cgroup yes', 'thread-cgroup no')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('idle-before none', 'idle-before running')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('refused-rc 1', 'refused-rc 0')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('config-unchanged yes', 'config-unchanged no')))

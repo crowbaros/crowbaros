@@ -236,7 +236,7 @@ impl Service {
         effects
             .replies
             .extend(self.fail_pending_peer_requests_for(key, message));
-        self.stop_harness_slot(key, "after initialize failure", log);
+        effects.extend(self.kill_harness_slot(key, "it could not be initialized", log));
         effects
     }
 

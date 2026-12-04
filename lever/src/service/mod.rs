@@ -418,8 +418,10 @@ impl Service {
         };
         // Detect any harness process that exited on its own even when one of
         // its children still holds the stdout pipe open (#427). Drain any
-        // remaining buffered stdout first, then run full exit teardown (which
-        // kills the thread's cgroup / process group).
+        // remaining buffered stdout without running post-batch idle reaping or
+        // queue draining (which could otherwise gracefully drop the dead slot
+        // without killing its children, or dispatch a queued turn onto it),
+        // then run full exit teardown right away.
         let exited_keys: Vec<HarnessKey> = self
             .harnesses
             .iter_mut()
@@ -427,7 +429,7 @@ impl Service {
             .collect();
         for key in exited_keys {
             if self.harnesses.contains_key(&key) {
-                effects.extend(self.on_harness_readable_for(&key, log));
+                effects.extend(self.drain_harness_readable_only(&key, log));
             }
             if self.harnesses.contains_key(&key) {
                 effects.extend(self.on_harness_exited_for(&key, log));
@@ -617,7 +619,7 @@ impl Service {
         effects
     }
 
-    pub fn on_harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+    fn drain_harness_readable_only(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
         let (events, probes, batch_gen) = match self.harnesses.get_mut(key) {
             Some(slot) => {
                 let events = slot.harness.on_readable();
@@ -655,6 +657,11 @@ impl Service {
             }
         }
         self.in_harness_batch = false;
+        effects
+    }
+
+    pub fn on_harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        let mut effects = self.drain_harness_readable_only(key, log);
         // A request the harness withdrew, or a subagent's end, can free a
         // prompt that waited on it, as can the end of the batch.
         effects.broadcasts.extend(self.send_held_prompts(log));

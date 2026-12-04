@@ -101,7 +101,7 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
     let req_b = read_until(&mut peer_b, |f| f["event"] == "request" && f["thread"] == thread_b);
 
     // Two active threads => two distinct harness processes under Lever.
-    let kids = direct_children(lever.pid());
+    let kids = stub_harness_children(lever.pid());
     assert_eq!(
         kids.len(),
         2,
@@ -230,14 +230,14 @@ fn idle_thread_harness_stops_while_other_stays_alive_and_next_message_picks_up_s
     // Thread B stays busy so its harness remains alive.
     let (thread_b, _) = send(&mut peer, None, "stay-busy");
     read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == thread_b);
-    let kids_b = direct_children(lever.pid());
+    let kids_b = stub_harness_children(lever.pid());
     assert_eq!(kids_b.len(), 1);
     let pid_b = kids_b[0];
 
     // Thread A completes turn 1 on a second harness.
     let (thread_a, turn_a1) = send(&mut peer, None, "quick-1");
     assert_eq!(text_of(&turn_events(&mut peer, &thread_a, turn_a1)), "First answer.");
-    let kids_both = direct_children(lever.pid());
+    let kids_both = stub_harness_children(lever.pid());
     assert_eq!(
         kids_both.len(),
         2,
@@ -255,7 +255,7 @@ fn idle_thread_harness_stops_while_other_stays_alive_and_next_message_picks_up_s
     // and keeps history intact with no fresh-session note.
     let (_, turn_a2) = send(&mut peer, Some(&thread_a), "quick-2");
     assert_eq!(text_of(&turn_events(&mut peer, &thread_a, turn_a2)), "Second answer.");
-    let kids_after = direct_children(lever.pid());
+    let kids_after = stub_harness_children(lever.pid());
     assert_eq!(kids_after.len(), 2);
     let pid_a2 = *kids_after.iter().find(|&&p| p != pid_b).unwrap();
     assert_ne!(pid_a2, pid_a1, "a new harness process must serve the resumed thread");
@@ -344,7 +344,7 @@ fn archive_delete_and_unexpected_exit_end_every_process_and_reap_orphans() {
     read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == keep_thread);
     let keep_child = read_pid_file(&keep_child_pid);
     assert!(alive(keep_child));
-    let keep_harness = direct_children(lever.pid())[0];
+    let keep_harness = stub_harness_children(lever.pid())[0];
 
     // 1. Archive ends the thread's harness, direct child, and detached grandchild.
     let (arch_thread, _) = send(&mut peer, None, "archive-me");

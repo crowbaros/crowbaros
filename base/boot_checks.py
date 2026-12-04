@@ -797,6 +797,7 @@ def opencode_stub_turn_ok(out):
             and "Command ran on stub-2 as:" in " ".join(lines.get("cmd-out", []))
             and person in " ".join(lines.get("cmd-out", []))
             and str(image.PERSON_UID) in " ".join(lines.get("cmd-out", []))
+            and only(lines, "thread-cgroup") == "yes"
             and only(lines, "config-unchanged") == "yes"
             and only(lines, "idle-after") == "none")
 

@@ -32,6 +32,11 @@ impl Service {
             self.flush_pending_session_reset(thread);
             let mut broadcasts = Vec::new();
             if archived {
+                for pending in &mut self.turns.pending_steers {
+                    if pending.thread_id == thread {
+                        pending.stopped = true;
+                    }
+                }
                 broadcasts.extend(self.drop_queued(thread, None, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
                 self.cleanup_thread_shares(thread);

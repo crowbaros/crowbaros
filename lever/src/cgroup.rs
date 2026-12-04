@@ -102,8 +102,10 @@ impl CgroupManager {
     }
 
     /// Logs that moving a newly spawned harness into `thread_id`'s control
-    /// group failed and cleans up the empty directory if possible.
-    pub fn note_spawn_placement_failed(&self, thread_id: &str, err: &io::Error, log: &mut Log) {
+    /// group failed, cleans up the empty directory if possible, and disables
+    /// further cgroup placement attempts for the rest of this run so Lever
+    /// does not log an error on every subsequent thread.
+    pub fn note_spawn_placement_failed(&mut self, thread_id: &str, err: &io::Error, log: &mut Log) {
         let path = self
             .thread_dir(thread_id)
             .map(|p| p.display().to_string())
@@ -111,10 +113,11 @@ impl CgroupManager {
         let _ = log.write(
             Event::Error,
             &format!(
-                "could not place thread {thread_id} in control group {path} ({err}); running it on a process of its own without a control group"
+                "could not place thread {thread_id} in control group {path} ({err}); running threads on processes of their own without a control group"
             ),
         );
         self.remove_if_empty(thread_id);
+        self.threads_dir = None;
     }
 
     /// Records a harness's POSIX process group (`pgid == pid`) for fallback
@@ -148,7 +151,8 @@ impl CgroupManager {
 
     /// Ends every process in `thread_id`'s control group (and any recorded
     /// fallback POSIX process groups) and removes the control group directory.
-    /// Never signals any PID in `keep_pids` or Lever itself.
+    /// Waits synchronously (bounded to ~2.5 s) for the group to empty before
+    /// returning. Never signals any PID in `keep_pids` or Lever itself.
     pub fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) {
         if let Some(dir) = self.thread_dir(thread_id)
             && dir.exists()

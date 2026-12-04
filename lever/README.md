@@ -15,7 +15,7 @@ and Linux control group (`threads/<thread_id>`) of its own
 ([ADR 0050](../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)).
 Lever starts a thread's harness on demand when that thread needs it and stops it
 after 2 minutes (`--idle-timeout-ms`, default `120000`) with no work running
-and no request waiting on that thread. A short-lived probe harness answers
+and no request waiting on that thread. A short-lived harness process answers
 thread-less `models`, `efforts`, `commands`, and idle-thread `delete` queries
 and stops after at most 30 seconds idle.
 
@@ -68,11 +68,11 @@ for a pure ACP v1 harness without OpenCode extensions.
 When `--harness` is omitted, Lever runs
 with no harness configured and refuses `send` with `no-harness`. When
 `--harness` is given, Lever starts a dedicated harness process for each thread
-when that thread needs it (and a short-lived probe harness for `models`,
+when that thread needs it (and a short-lived harness process for `models`,
 `efforts`, `commands`, or deleting an idle thread's session), stopping each
 thread's harness after `--idle-timeout-ms` (default `120000`, 2 minutes) with
 no working turn, working subagent, waiting request, or pending Model/mode
-change on that thread, and stopping the probe harness after at most
+change on that thread, and stopping the short-lived query harness after at most
 `min(--idle-timeout-ms, 30000)` idle. When the next message arrives for a
 thread whose harness stopped, Lever starts a fresh harness for that thread and
 picks the session up again via `session/load`.
@@ -80,8 +80,10 @@ picks the session up again via `session/load`.
 Each thread's harness is spawned into its own Linux v2 control group
 `<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is
 `/sys/fs/cgroup/crowbar-lever`) and its own POSIX process group (`setpgid`), so
-every process that harness starts — and every process those start — belongs to
-that thread's control group and no other thread's. Where the control group
+every process that harness starts — and every process those start — stays in
+that thread's control group (unless it deliberately moves itself within the
+person's delegated subtree; control groups here are accounting and lifecycle,
+not a boundary against the person's own account). Where the control group
 cannot be prepared or entered, Lever logs why and still runs each thread on a
 harness process and POSIX process group of its own. Archiving a thread,
 deleting a thread, forcing a Stop that the harness ignores, or an unexpected
@@ -856,11 +858,11 @@ waiting request). It keeps all turns in SQLite so the record remains readable
 with `resume`; `archive` with `archived: false` restores its visibility.
 
 Delete refuses a working thread or pending Model change with `working`: stop
-it and wait first. Otherwise Lever asks the thread's harness (or the probe
-harness if the thread's harness already stopped) for `session/delete` when it
-advertises that capability, then ends the thread's harness and every process in
-its control group, removes the thread and its turns, acts, and notes, and
-replies `deleted`.
+it and wait first. Otherwise Lever asks the thread's harness (or a short-lived
+harness process if the thread's harness already stopped) for `session/delete`
+when it advertises that capability, then ends the thread's harness and every
+process in its control group, removes the thread and its turns, acts, and
+notes, and replies `deleted`.
 A harness error keeps the record and reports `harness-error`. When the harness
 has no delete capability, Lever deletes its own record and returns a `warning`
 that the harness's copy may remain. No history is loaded or prompt sent during

@@ -93,7 +93,10 @@ impl SignalPipe {
             let mut chld_action: libc::sigaction = std::mem::zeroed();
             chld_action.sa_sigaction = handle_sigchld as *const () as libc::sighandler_t;
             libc::sigemptyset(&mut chld_action.sa_mask);
-            chld_action.sa_flags = libc::SA_NOCLDSTOP;
+            // SA_RESTART prevents SIGCHLD from interrupting unrelated blocking
+            // syscalls (such as Fulcrum connect/read or worker I/O) while still
+            // waking `poll(2)` via `chld_fd`.
+            chld_action.sa_flags = libc::SA_NOCLDSTOP | libc::SA_RESTART;
             if libc::sigaction(libc::SIGCHLD, &chld_action, std::ptr::null_mut()) != 0 {
                 SIGNAL_PIPE_WRITE.store(-1, Ordering::Release);
                 SIGNAL_CHLD_WRITE.store(-1, Ordering::Release);
@@ -135,6 +138,8 @@ impl SignalPipe {
             let n = unsafe { libc::read(self.chld_read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
             if n > 0 {
                 got = true;
+            } else if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
             } else {
                 break;
             }
@@ -319,13 +324,29 @@ pub fn spawn_harness_in_cgroup(
             }
             if let Some(fd) = procs_fd {
                 let bytes = b"0\n";
-                if libc::write(fd, bytes.as_ptr().cast(), bytes.len()) != bytes.len() as isize {
-                    let code = *libc::__errno_location();
-                    if let Some(ew) = err_write_fd {
-                        let raw = code.to_ne_bytes();
-                        let _ = libc::write(ew, raw.as_ptr().cast(), raw.len());
+                let mut written = 0usize;
+                while written < bytes.len() {
+                    let n = libc::write(fd, bytes[written..].as_ptr().cast(), bytes.len() - written);
+                    if n < 0 {
+                        let code = *libc::__errno_location();
+                        if code == libc::EINTR {
+                            continue;
+                        }
+                        if let Some(ew) = err_write_fd {
+                            let raw = code.to_ne_bytes();
+                            let _ = libc::write(ew, raw.as_ptr().cast(), raw.len());
+                        }
+                        return Err(io::Error::from_raw_os_error(code));
                     }
-                    return Err(io::Error::from_raw_os_error(code));
+                    if n == 0 {
+                        let code = libc::EIO;
+                        if let Some(ew) = err_write_fd {
+                            let raw = code.to_ne_bytes();
+                            let _ = libc::write(ew, raw.as_ptr().cast(), raw.len());
+                        }
+                        return Err(io::Error::from_raw_os_error(code));
+                    }
+                    written += n as usize;
                 }
             }
             Ok(())
@@ -744,7 +765,11 @@ pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Ve
     // Snapshot worker PIDs without holding the mutex across `/proc` scans.
     let workers: Vec<u32> = worker_children().clone();
     let excluded = excluded_pids(Some(harness), keep_harnesses, &workers);
-    if !excluded.contains(&harness) && !matches!(process_state(harness), None | Some('Z' | 'X')) {
+    if started != 0
+        && !excluded.contains(&harness)
+        && start_time(harness) == Some(started)
+        && !matches!(process_state(harness), None | Some('Z' | 'X'))
+    {
         found.push(harness);
         found.extend(descendants(harness));
     }
@@ -972,6 +997,20 @@ mod tests {
         assert!(!has_live_in_process_group(pid, real_started.saturating_sub(1), &[]));
         assert!(!has_live_in_process_group(pid, real_started.saturating_add(1), &[]));
         assert!(!has_live_in_process_group(pid, 0, &[]));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn live_of_harness_ignores_recycled_pid() {
+        let mut child = spawn_harness_in_cgroup("/bin/sleep", &["30".to_string()], &[], &[], None).unwrap();
+        let pid = child.id();
+        let real_started = start_time(pid).expect("child start time");
+        assert!(live_of_harness(pid, real_started, &[]).contains(&pid));
+        // A mismatched or zero start time must never match a live process that reused `pid`.
+        assert!(live_of_harness(pid, real_started.saturating_sub(1), &[]).is_empty());
+        assert!(live_of_harness(pid, real_started.saturating_add(1), &[]).is_empty());
+        assert!(live_of_harness(pid, 0, &[]).is_empty());
         let _ = child.kill();
         let _ = child.wait();
     }

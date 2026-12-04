@@ -6950,3 +6950,154 @@ fn permission_withdrawal_scopes_to_withdrawing_thread_when_handles_collide() {
     assert_eq!(r2["turns"][0]["requests"][0]["state"], "withdrawn", "{r2}");
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn exited_harness_with_open_stdout_kills_tree_even_when_stale_and_drains_queue_to_fresh_harness() {
+    // Part A: `env_stale` is set while a turn is active, then the harness exits
+    // with a final PromptFinished still buffered and stdout held open by a child.
+    // `on_wake` must still kill the dead harness's tree rather than letting
+    // `reap_stale_and_idle_harnesses` gently `stop()` it.
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let tid = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "work" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-stale", "ask-first");
+    let _ = handle.take_calls();
+
+    // Toggle free-models while busy so the slot becomes `env_stale`.
+    let _ = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "free-models", "enabled": true }),
+        &mut log,
+    );
+
+    // Buffered PromptFinished arrives as the harness process itself exits
+    // (without EOF on stdout because a child still holds the pipe open).
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    handle.mark_exited(&tid);
+    let _ = svc.on_wake(&mut log);
+
+    let calls = handle.take_calls();
+    assert!(
+        calls.contains(&RecordedCall::KilledTree),
+        "exited stale harness must be torn down with kill_tree, not stop: {calls:?}"
+    );
+    assert!(
+        !calls.contains(&RecordedCall::Stopped),
+        "exited stale harness must not take the graceful stop path: {calls:?}"
+    );
+    svc.shutdown(&mut log).unwrap();
+
+    // Part B: A queued follow-up waits behind turn 1 when the harness finishes
+    // turn 1 and exits with stdout still open. `on_wake` must tear down the dead
+    // harness first and drain the queued follow-up onto a fresh harness process
+    // instead of dispatching it onto the dead one.
+    let dir2 = TempDir::new();
+    let mut caps = full_capabilities();
+    caps.supports_steering = false;
+    let (mut svc2, handle2, mut log2, _) = build_service(&dir2, caps, None);
+    let tid2 = svc2
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "turn 1" }), &mut log2)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "s-q1", "ask-first");
+    let q_reply = svc2
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid2, "text": "queued turn 2" }),
+            &mut log2,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(q_reply["reply"], "queued");
+    assert_eq!(handle2.spawns(), 1);
+    let _ = handle2.take_calls();
+
+    handle2.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid2.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    handle2.mark_exited(&tid2);
+    let _ = svc2.on_wake(&mut log2);
+
+    let calls2 = handle2.take_calls();
+    assert!(calls2.contains(&RecordedCall::KilledTree), "{calls2:?}");
+    assert_eq!(
+        handle2.spawns(),
+        2,
+        "queued follow-up must spawn a fresh harness instead of dispatching to the dead one"
+    );
+    let rec = svc2
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid2 }), &mut log2)
+        .reply
+        .unwrap();
+    assert_eq!(rec["turns"].as_array().unwrap().len(), 2, "{rec}");
+    assert_eq!(rec["turns"][0]["state"], "done", "{rec}");
+    assert_eq!(rec["turns"][1]["state"], "working", "{rec}");
+    svc2.shutdown(&mut log2).unwrap();
+}
+
+#[test]
+fn archiving_a_thread_with_in_flight_steer_drops_it_instead_of_queueing() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let tid = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "work" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-steer-arch", "ask-first");
+    let _ = handle.take_calls();
+
+    // Send a steer while turn 1 is in flight (leaves a `'steering'` row + pending_steer).
+    let steer_out = svc.handle_request(
+        2,
+        true,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "mid-turn steer" }),
+        &mut log,
+    );
+    assert!(steer_out.reply.is_none(), "steer waits for harness reply");
+
+    // Archiving must drop the in-flight steer instead of converting it to `queued`.
+    let arch = svc.handle_request(1, true, false, &json!({ "op": "archive", "thread": tid }), &mut log);
+    assert_eq!(arch.reply.unwrap()["reply"], "archived");
+    assert!(
+        arch.broadcasts
+            .iter()
+            .any(|b| b.thread_id == tid && b.message["event"] == "queued" && b.message["state"] == "dropped"),
+        "expected dropped event for in-flight steer on archive"
+    );
+    assert!(
+        !arch
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == tid && b.message["event"] == "queued" && b.message["state"] == "queued"),
+        "archived thread must not emit a queued event for an in-flight steer"
+    );
+    let check_store = Store::open(&db_path, unix_now()).unwrap();
+    assert!(
+        check_store.queued_of(&tid, false).unwrap().is_empty(),
+        "no active queued message may remain after archiving"
+    );
+    svc.shutdown(&mut log).unwrap();
+}
