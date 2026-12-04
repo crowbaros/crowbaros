@@ -10,19 +10,19 @@
 use super::Service;
 use super::shares::{
     AttachedShareImage, AttachedSharePayload, PendingInputOp, WaitingShare, describe_input_done, format_input_refusal,
-    format_mcp_capture, mcp_result_json, normalize_window_id, share_kind_noun, share_locked_message,
-    share_unavailable_message,
+    format_mcp_capture, format_mcp_unchanged, mcp_result_json, normalize_window_id, share_kind_noun,
+    share_locked_message, share_unavailable_message,
 };
 use super::turns::map_capture_rect;
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, share_request_event_json,
     unix_now,
 };
-use crate::fulcrum::{self, CapturePayload, DesktopContext, FulcrumError};
+use crate::fulcrum::{self, DesktopContext, FulcrumError};
 use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::sys;
-use crate::wayland::{CaptureSpec, CaptureTarget, CaptureWorker, LogicalCrop};
+use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, CaptureWorker, DamageMode, LogicalCrop};
 use crowbar_ipc::protocol::{SendShare, ShareAudit, ShareRequestWire};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -208,6 +208,18 @@ impl CaptureCoordinator {
         }
     }
 
+    pub(super) fn drop_socket(&self, socket_path: PathBuf) {
+        if let Some(worker) = self.worker.as_ref() {
+            worker.drop_socket(socket_path);
+        }
+    }
+
+    pub(super) fn clear_sessions(&self) {
+        if let Some(worker) = self.worker.as_ref() {
+            worker.clear_sessions();
+        }
+    }
+
     pub(super) fn shutdown(&mut self) {
         self.worker = None;
         self.pending.clear();
@@ -215,6 +227,21 @@ impl CaptureCoordinator {
 }
 
 impl Service {
+    /// Drops any cached damage-tracking capture sessions for `thread_id`
+    /// without destroying the thread's Wayland socket (called on harness
+    /// session resets, stopped/failed turns, cancelled captures, or failed
+    /// `SendAttach` deliveries so the Model never gets a false `"unchanged"`
+    /// reply for an image it never received).
+    pub(super) fn drop_thread_capture_sessions(&self, thread_id: &str) {
+        if let Some(path) = self
+            .fulcrum_wayland
+            .as_ref()
+            .and_then(|mgr| mgr.thread_socket_path(thread_id))
+        {
+            self.captures.drop_socket(path);
+        }
+    }
+
     fn prepare_capture_sockets(
         &mut self,
         thread_id: &str,
@@ -331,6 +358,7 @@ impl Service {
         tool: &str,
         kind: &str,
         target: String,
+        fresh: bool,
         answer_share: Option<AnswerShareCtx>,
     ) -> RequestOutcome {
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
@@ -345,6 +373,11 @@ impl Service {
         } else {
             CaptureTarget::Window { id: target.clone() }
         };
+        let damage_mode = if fresh || answer_share.is_some() {
+            DamageMode::FreshBaseline
+        } else {
+            DamageMode::ReuseIfUnchanged
+        };
         let spec = CaptureSpec {
             socket_path,
             alias_socket_path,
@@ -352,6 +385,7 @@ impl Service {
             crop: None,
             timeout: fulcrum::SHARE_READ_TIMEOUT,
             snapshot,
+            damage_mode,
         };
         if let Err(err) = self.submit_capture_job(
             vec![spec],
@@ -559,6 +593,7 @@ impl Service {
             crop: Some(crop),
             timeout: fulcrum::SHARE_READ_TIMEOUT,
             snapshot,
+            damage_mode: DamageMode::OneShot,
         };
         if let Err(err) = self.submit_capture_job(
             vec![spec],
@@ -661,6 +696,7 @@ impl Service {
             crop: None,
             timeout: fulcrum::SHARE_READ_TIMEOUT,
             snapshot,
+            damage_mode: DamageMode::ReuseIfUnchanged,
         };
         if let Err(err) = self.submit_capture_job(
             vec![spec],
@@ -702,18 +738,25 @@ impl Service {
         subagent_id: Option<String>,
         op: PendingInputOp,
         drawn: bool,
-        cap_res: Result<CapturePayload, FulcrumError>,
+        cap_res: Result<CaptureOutcome, FulcrumError>,
         answer_share: Option<AnswerShareCtx>,
     ) -> RequestOutcome {
         let summary = describe_input_done(&op, drawn);
         let (ok, text, image) = match cap_res {
-            Ok(cap) => {
+            Ok(CaptureOutcome::Captured(cap)) => {
                 self.turns.remember_window_capture(thread_id, &cap.target, &cap);
                 let (cap_text, image, audit) = format_mcp_capture(cap, unix_now());
                 let full_text = format!("{summary} {cap_text}");
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
                 self.turns
                     .record_share_audit(thread_id, "window", audit, Some(full_text.as_str()), extra_payload);
+                (true, full_text, image)
+            }
+            Ok(CaptureOutcome::Unchanged(unchanged)) => {
+                let (cap_text, image, audit) = format_mcp_unchanged(unchanged, unix_now());
+                let full_text = format!("{summary} {cap_text}");
+                self.turns
+                    .record_share_audit(thread_id, "window", audit, Some(full_text.as_str()), None);
                 (true, full_text, image)
             }
             Err(FulcrumError::Locked) => (false, format_input_refusal(&FulcrumError::Locked, "window", true), None),
@@ -786,7 +829,8 @@ impl Service {
         let mut ephemeral = Vec::new();
         for share in &visual_shares {
             let fulcrum_key = share.share_thread.as_deref().unwrap_or(&thread_id);
-            let sock_path = if fulcrum_key == thread_id && thread_exists {
+            let is_thread_socket = fulcrum_key == thread_id && thread_exists;
+            let sock_path = if is_thread_socket {
                 let res = self
                     .fulcrum_wayland
                     .as_mut()
@@ -830,6 +874,11 @@ impl Service {
                 crop: None,
                 timeout: fulcrum::SHARE_READ_TIMEOUT,
                 snapshot: snapshot.clone(),
+                damage_mode: if is_thread_socket {
+                    DamageMode::FreshBaseline
+                } else {
+                    DamageMode::OneShot
+                },
             });
         }
         if let Err(err) = self.submit_capture_job(
@@ -1001,7 +1050,7 @@ impl Service {
                             .result
                             .map_err(|e| self.reclassify_if_not_shared(&capture_target, e))
                         {
-                            Ok(cap) => {
+                            Ok(CaptureOutcome::Captured(cap)) => {
                                 let is_display = matches!(share.kind.as_str(), "display" | "use_display");
                                 if !is_display {
                                     self.turns.remember_window_capture(&thread_id, &cap.target, &cap);
@@ -1038,6 +1087,15 @@ impl Service {
                                     timestamp: now,
                                 });
                             }
+                            Ok(CaptureOutcome::Unchanged(_)) => {
+                                failed_outcome = Some(send_attach_capture_error(
+                                    &share.kind,
+                                    FulcrumError::Unavailable(
+                                        "Attached capture unexpectedly reported unchanged.".to_string(),
+                                    ),
+                                ));
+                                break;
+                            }
                             Err(err) => {
                                 failed_outcome = Some(send_attach_capture_error(&share.kind, err));
                                 break;
@@ -1045,17 +1103,28 @@ impl Service {
                         }
                     }
                     let outcome = if let Some(err_outcome) = failed_outcome {
+                        // Drop any cached baselines established earlier in this batch
+                        // because the message and its attached images were never sent.
+                        self.drop_thread_capture_sessions(&thread_id);
                         err_outcome
                     } else {
-                        self.send_message_with_shares_and_thread(
+                        let out = self.send_message_with_shares_and_thread(
                             peer_id,
                             is_person,
                             &value,
                             from_queue,
                             Some(pre_attached),
-                            Some(thread_id),
+                            Some(thread_id.clone()),
                             log,
-                        )
+                        );
+                        if out
+                            .reply
+                            .as_ref()
+                            .is_some_and(|r| r.get("reply").and_then(Value::as_str) == Some("error"))
+                        {
+                            self.drop_thread_capture_sessions(&thread_id);
+                        }
+                        out
                     };
                     effects.broadcasts.extend(outcome.broadcasts);
                     if let Some(reply) = outcome.reply {
@@ -1077,6 +1146,18 @@ impl Service {
     }
 
     fn finish_cancelled_capture(&mut self, kind: PendingCaptureKind, reason: &str, effects: &mut Effects) {
+        // The worker may have already captured and cached a baseline frame that
+        // will never reach the harness; drop this thread's cached sessions so the
+        // next capture does not falsely reply "unchanged".
+        let cancelled_thread = match &kind {
+            PendingCaptureKind::McpShare { thread_id, .. }
+            | PendingCaptureKind::McpZoom { thread_id, .. }
+            | PendingCaptureKind::PostInput { thread_id, .. }
+            | PendingCaptureKind::SendAttach { thread_id, .. } => thread_id.clone(),
+        };
+        if !matches!(kind, PendingCaptureKind::McpZoom { .. }) {
+            self.drop_thread_capture_sessions(&cancelled_thread);
+        }
         match kind {
             PendingCaptureKind::McpShare {
                 peer_id, answer_share, ..
@@ -1195,17 +1276,22 @@ impl Service {
         kind: &str,
         target: String,
         answer_share: Option<AnswerShareCtx>,
-        res: Result<CapturePayload, FulcrumError>,
+        res: Result<CaptureOutcome, FulcrumError>,
         effects: &mut Effects,
     ) {
         let now = unix_now();
         if let Some(ctx) = answer_share {
             match res {
-                Ok(cap) => {
-                    if kind == "window" {
-                        self.turns.remember_window_capture(thread_id, &cap.target, &cap);
-                    }
-                    let (text, image, audit) = format_mcp_capture(cap, now);
+                Ok(outcome) => {
+                    let (text, image, audit) = match outcome {
+                        CaptureOutcome::Captured(cap) => {
+                            if kind == "window" {
+                                self.turns.remember_window_capture(thread_id, &cap.target, &cap);
+                            }
+                            format_mcp_capture(cap, now)
+                        }
+                        CaptureOutcome::Unchanged(unchanged) => format_mcp_unchanged(unchanged, now),
+                    };
                     if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                         let extra_payload = image.as_ref().map(|img| img.data.as_str());
                         self.turns
@@ -1322,11 +1408,16 @@ impl Service {
 
         // Initial MCP tool call (not from answer-share).
         match res {
-            Ok(cap) => {
-                if kind == "window" {
-                    self.turns.remember_window_capture(thread_id, &cap.target, &cap);
-                }
-                let (text, image, audit) = format_mcp_capture(cap, now);
+            Ok(outcome) => {
+                let (text, image, audit) = match outcome {
+                    CaptureOutcome::Captured(cap) => {
+                        if kind == "window" {
+                            self.turns.remember_window_capture(thread_id, &cap.target, &cap);
+                        }
+                        format_mcp_capture(cap, now)
+                    }
+                    CaptureOutcome::Unchanged(unchanged) => format_mcp_unchanged(unchanged, now),
+                };
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
                 self.turns
                     .record_share_audit(thread_id, kind, audit, Some(text.as_str()), extra_payload);
@@ -1430,9 +1521,15 @@ impl Service {
         width: i32,
         height: i32,
         answer_share: Option<AnswerShareCtx>,
-        res: Result<CapturePayload, FulcrumError>,
+        res: Result<CaptureOutcome, FulcrumError>,
         effects: &mut Effects,
     ) {
+        let res = res.and_then(|outcome| match outcome {
+            CaptureOutcome::Captured(cap) => Ok(cap),
+            CaptureOutcome::Unchanged(_) => Err(FulcrumError::Unavailable(
+                "Zoom capture unexpectedly reported unchanged.".to_string(),
+            )),
+        });
         let now = unix_now();
         if let Some(ctx) = answer_share {
             match res {

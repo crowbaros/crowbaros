@@ -149,8 +149,11 @@ impl DesktopContext {
 
 /// Lightweight audit metadata for a Share attached to a turn/steer or taken
 /// via MCP (`kind`, `target`, target window `title`/`app_id`, dimensions,
-/// `scale`, `mime`, `bytes`, `truncated`, `timestamp`).
-/// Raw clipboard, selection, or PNG bytes are never persisted or carried here.
+/// `scale`, `mime`, `bytes`, `truncated`, `timestamp`). `mime` names the
+/// delivered format (for example `image/png`, `image/jpeg`, `text/plain`,
+/// `empty`, or `unchanged` when Fulcrum's damage reported no change and no
+/// image was sent). Raw clipboard, selection, or image bytes are never
+/// persisted or carried here.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareAudit {
     pub kind: String,

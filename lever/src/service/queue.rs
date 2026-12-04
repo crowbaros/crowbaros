@@ -294,6 +294,13 @@ impl Service {
             ..
         } = pending;
         let to = if stopped { "dropped" } else { "queued" };
+        // A share-attached send took its FreshBaseline capture for the queued
+        // next turn, not for the turn still running; drop the thread's cached
+        // capture sessions immediately so the active turn never gets a false
+        // "unchanged" for pixels sitting in `queued_shares`.
+        if !share_images.is_empty() {
+            self.drop_thread_capture_sessions(&thread_id);
+        }
         if let Err(err) = self.store.set_queued_state(&thread_id, &queued.id, "steering", to) {
             store_failed(log, &err);
             return Effects {
@@ -344,6 +351,12 @@ impl Service {
         let had_shares = attached_shares
             .as_ref()
             .is_some_and(|a| a.prompt.is_some() || !a.images.is_empty() || !a.audits.is_empty());
+        // A share-attached send took its FreshBaseline capture for the queued
+        // next turn, not for the turn still running; drop cached sessions so
+        // the active turn cannot get a false "unchanged" for queued pixels.
+        if attached_shares.as_ref().is_some_and(|a| !a.images.is_empty()) {
+            self.drop_thread_capture_sessions(thread_id);
+        }
         let queued = match self.store.insert_queued(
             thread_id,
             turn,
@@ -406,11 +419,19 @@ impl Service {
     /// tells who watches the thread.
     pub(super) fn drop_queued(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         self.turns.drain_wanted.remove(thread_id);
-        match self.store.drop_queued(thread_id, turn) {
+        let mut dropped_images = false;
+        let broadcasts = match self.store.drop_queued(thread_id, turn) {
             Ok(dropped) => dropped
                 .into_iter()
                 .map(|(turn, q)| {
-                    self.turns.queued_shares.remove(&q.id);
+                    if self
+                        .turns
+                        .queued_shares
+                        .remove(&q.id)
+                        .is_some_and(|share| !share.images.is_empty())
+                    {
+                        dropped_images = true;
+                    }
                     Broadcast {
                         thread_id: thread_id.to_string(),
                         message: queued_event_json(thread_id, turn, &q),
@@ -421,7 +442,11 @@ impl Service {
                 store_failed(log, &err);
                 Vec::new()
             }
+        };
+        if dropped_images {
+            self.drop_thread_capture_sessions(thread_id);
         }
+        broadcasts
     }
 
     /// `unqueue`: the person takes back a message that waits.
@@ -451,7 +476,14 @@ impl Service {
                 return error_outcome("storage-error", &err);
             }
         }
-        self.turns.queued_shares.remove(id);
+        if self
+            .turns
+            .queued_shares
+            .remove(id)
+            .is_some_and(|share| !share.images.is_empty())
+        {
+            self.drop_thread_capture_sessions(thread_id);
+        }
         queued.state = "removed".to_string();
         RequestOutcome {
             reply: Some(json!({ "reply": "ok" })),

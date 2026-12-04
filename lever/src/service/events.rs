@@ -1098,8 +1098,9 @@ impl Service {
             TurnOutcome::Stopped => {
                 // Cancellation may have happened before the harness ingested
                 // the prompt into its session history; drop the cached ambient
-                // snapshot so the next turn re-baselines cleanly.
+                // snapshot and capture sessions so the next turn re-baselines cleanly.
                 self.turns.forget_desktop_context(thread_id);
+                self.drop_thread_capture_sessions(thread_id);
                 broadcasts.extend(self.end_turn(thread_id, turn, "stopped", None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
@@ -1111,9 +1112,10 @@ impl Service {
                 });
             }
             TurnOutcome::Failed(msg) => {
-                // If the turn failed, drop the cached ambient snapshot for this
-                // thread so the next retry sends a fresh lean baseline.
+                // If the turn failed, drop the cached ambient snapshot and
+                // capture sessions for this thread so the next retry re-baselines.
                 self.turns.forget_desktop_context(thread_id);
+                self.drop_thread_capture_sessions(thread_id);
                 broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(&msg), log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),

@@ -547,6 +547,7 @@ pub struct CaptureMeta<'a> {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub scale: Option<u32>,
+    pub mime: Option<&'a str>,
 }
 
 /// Formats concise untrusted metadata for a window or display capture.
@@ -559,12 +560,13 @@ pub fn format_capture_summary(meta: CaptureMeta<'_>) -> String {
         .scale
         .map(|s| format!(", scale {}", format_scale_factor(s)))
         .unwrap_or_default();
+    let mime = meta.mime.unwrap_or("image/png");
     if matches!(meta.kind, "display" | "use_display") {
         let name = meta
             .target
             .map(escape_fence_label)
             .unwrap_or_else(|| "display".to_string());
-        format!("display {name} ({dims}{scale_str}, image/png)")
+        format!("display {name} ({dims}{scale_str}, {mime})")
     } else {
         let id = meta
             .target
@@ -580,7 +582,31 @@ pub fn format_capture_summary(meta: CaptureMeta<'_>) -> String {
             .map(escape_fence_label)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "unknown".to_string());
-        format!("window \"{title_str}\" (app_id: {app_str}, id: {id}, {dims}{scale_str}, image/png)")
+        format!("window \"{title_str}\" (app_id: {app_str}, id: {id}, {dims}{scale_str}, {mime})")
+    }
+}
+
+/// Formats a plain statement that a shared window or display has not changed
+/// since this thread's last capture of it, so no image was sent (ADR 0047, #538).
+pub fn format_unchanged_capture(kind: &str, target: &str, app_id: Option<&str>, title: Option<&str>) -> String {
+    if matches!(kind, "display" | "use_display") {
+        let name = escape_fence_label(target);
+        format!(
+            "Display {name} has not changed since this thread's last capture; no image sent. Call capture_display with fresh: true to capture anyway."
+        )
+    } else {
+        let id = escape_fence_label(target);
+        let title_str = title
+            .map(escape_fence_label)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "(untitled)".to_string());
+        let app_str = app_id
+            .map(escape_fence_label)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        format!(
+            "Window \"{title_str}\" (app_id: {app_str}, id: {id}) has not changed since this thread's last capture; no image sent. Call capture_window or capture with fresh: true to capture anyway."
+        )
     }
 }
 
@@ -1068,6 +1094,7 @@ mod tests {
             width: Some(700),
             height: Some(500),
             scale: Some(120),
+            mime: Some("image/png"),
         });
         assert!(capture_only.starts_with("<shared-window>"));
         assert!(!capture_only.contains("live use share active"));
@@ -1080,8 +1107,10 @@ mod tests {
             width: Some(700),
             height: Some(500),
             scale: Some(120),
+            mime: Some("image/jpeg"),
         });
         assert!(use_win.starts_with("<shared-window>"));
+        assert!(use_win.contains("image/jpeg"));
         assert!(use_win.contains("live use share active"));
         assert!(use_win.contains("crowbar input tools"));
 
@@ -1093,6 +1122,7 @@ mod tests {
             width: Some(1920),
             height: Some(1080),
             scale: Some(120),
+            mime: None,
         });
         assert!(use_disp.starts_with("<shared-display>"));
         assert!(use_disp.contains("live display use share active"));
@@ -1109,6 +1139,7 @@ mod tests {
                 width: Some(700),
                 height: Some(500),
                 scale: Some(120),
+                mime: Some("image/png"),
             },
             path,
         );
@@ -1125,6 +1156,7 @@ mod tests {
                 width: Some(1920),
                 height: Some(1080),
                 scale: Some(120),
+                mime: Some("image/png"),
             },
             path,
         );

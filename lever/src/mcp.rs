@@ -215,13 +215,17 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE_WINDOW,
-            "description": "Alias for capture: capture a PNG screenshot of one open window by its window ID (from desktop_context). Prefer capture (or capture: true on click/type/key/drag/scroll) when driving a window. Requires an active Share or pinned Window Allowance; always unavailable while locked.",
+            "description": "Alias for capture: capture one open window by its window ID (from desktop_context) as lossless PNG (up to 512 KiB) or lossy JPEG above 512 KiB. When the window has not changed since this thread's last capture, returns a plain text unchanged statement with no image unless fresh: true is passed. Prefer capture (or capture: true on click/type/key/drag/scroll) when driving a window. Requires an active Share or pinned Window Allowance; always unavailable while locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": {
                         "type": "string",
                         "description": "Window ID from desktop_context (for example '0x5')."
+                    },
+                    "fresh": {
+                        "type": "boolean",
+                        "description": "Optional (default false). When true, always send a fresh image even if the window has not changed since the last capture."
                     }
                 },
                 "required": ["id"],
@@ -236,13 +240,17 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE_DISPLAY,
-            "description": "Capture a PNG screenshot of a connected display by its display name (from desktop_context), excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Requires an active Share or Display Allowance for that display; if not yet shared, the person is asked inline in the Agent's surface. Always unavailable while the desktop is locked.",
+            "description": "Capture a connected display by its display name (from desktop_context), replacing the wallpaper with the theme's flat canvas colour and excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Returns lossless PNG up to 512 KiB or lossy JPEG above 512 KiB; when unchanged since this thread's last capture, returns a plain text unchanged statement with no image unless fresh: true is passed. Requires an active Share or Display Allowance for that display; if not yet shared, the person is asked inline in the Agent's surface. Always unavailable while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "name": {
                         "type": "string",
                         "description": "Display name from desktop_context (for example 'DP-1' or 'Virtual-1')."
+                    },
+                    "fresh": {
+                        "type": "boolean",
+                        "description": "Optional (default false). When true, always send a fresh image even if the display has not changed since the last capture."
                     }
                 },
                 "required": ["name"],
@@ -257,13 +265,17 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE,
-            "description": "Capture a PNG screenshot of one open window by its window ID (from desktop_context), excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Pixel coordinates in click, double_click, drag, scroll, and zoom map from this capture. Satisfied by a capture share or a live use share.",
+            "description": "Capture one open window by its window ID (from desktop_context), excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Returns lossless PNG up to 512 KiB or lossy JPEG above 512 KiB; when unchanged since this thread's last capture, returns a plain text unchanged statement with no image unless fresh: true is passed. Pixel coordinates in click, double_click, drag, scroll, and zoom map from this capture. Satisfied by a capture share or a live use share.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": {
                         "type": "string",
                         "description": "Window ID from desktop_context (for example '0x5')."
+                    },
+                    "fresh": {
+                        "type": "boolean",
+                        "description": "Optional (default false). When true, always send a fresh image even if the window has not changed since the last capture."
                     }
                 },
                 "required": ["id"],
@@ -287,7 +299,7 @@ pub fn tool_definitions() -> Value {
                     "y": { "type": "integer", "description": "Y coordinate in pixels of the window's last capture." },
                     "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Pointer button (defaults to 'left')." },
                     "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after the click." },
-                    "capture": { "type": "boolean", "description": "When true, return a fresh capture of the window after the click." }
+                    "capture": { "type": "boolean", "description": "When true, return a capture of the window after the click (or an unchanged notice if nothing changed since the last capture)." }
                 },
                 "required": ["id", "x", "y"],
                 "additionalProperties": false
@@ -310,7 +322,7 @@ pub fn tool_definitions() -> Value {
                     "y": { "type": "integer", "description": "Y coordinate in pixels of the window's last capture." },
                     "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Pointer button (defaults to 'left')." },
                     "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after the double-click." },
-                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a fresh capture inline (avoids a separate capture call)." }
+                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a capture inline (or an unchanged notice if nothing changed since the last capture; avoids a separate capture call)." }
                 },
                 "required": ["id", "x", "y"],
                 "additionalProperties": false
@@ -335,7 +347,7 @@ pub fn tool_definitions() -> Value {
                     "to_y": { "type": "integer", "description": "End Y coordinate in pixels of the window's last capture." },
                     "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Pointer button (defaults to 'left')." },
                     "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after the drag." },
-                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a fresh capture inline (avoids a separate capture call)." }
+                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a capture inline (or an unchanged notice if nothing changed since the last capture; avoids a separate capture call)." }
                 },
                 "required": ["id", "from_x", "from_y", "to_x", "to_y"],
                 "additionalProperties": false
@@ -359,7 +371,7 @@ pub fn tool_definitions() -> Value {
                     "dx": { "type": "integer", "minimum": -100, "maximum": 100, "description": "Horizontal wheel steps." },
                     "dy": { "type": "integer", "minimum": -100, "maximum": 100, "description": "Vertical wheel steps (positive down, negative up)." },
                     "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after scrolling." },
-                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a fresh capture inline (avoids a separate capture call)." }
+                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a capture inline (or an unchanged notice if nothing changed since the last capture; avoids a separate capture call)." }
                 },
                 "required": ["id", "x", "y"],
                 "additionalProperties": false
@@ -380,7 +392,7 @@ pub fn tool_definitions() -> Value {
                     "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
                     "text": { "type": "string", "description": "Plain UTF-8 text to type." },
                     "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after typing finishes." },
-                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a fresh capture inline (avoids a separate capture call)." }
+                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a capture inline (or an unchanged notice if nothing changed since the last capture; avoids a separate capture call)." }
                 },
                 "required": ["id", "text"],
                 "additionalProperties": false
@@ -401,7 +413,7 @@ pub fn tool_definitions() -> Value {
                     "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
                     "key": { "type": "string", "description": "Key or modifier chord such as 'Return' or 'Ctrl+c'." },
                     "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional milliseconds to wait for the window to draw after the key press." },
-                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a fresh capture inline (avoids a separate capture call)." }
+                    "capture": { "type": "boolean", "description": "When true, wait for the window to draw and return a capture inline (or an unchanged notice if nothing changed since the last capture; avoids a separate capture call)." }
                 },
                 "required": ["id", "key"],
                 "additionalProperties": false
@@ -415,13 +427,13 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_WAIT,
-            "description": "Wait for a shared open app window to draw a new frame (up to wait_ms) and optionally return a fresh capture. id must be a window ID like '0x5' from desktop_context, never a display name. Requires a live use share (window or display).",
+            "description": "Wait for a shared open app window to draw a new frame (up to wait_ms) and optionally return a capture. id must be a window ID like '0x5' from desktop_context, never a display name. Requires a live use share (window or display).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, never a display name." },
                     "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Milliseconds to wait for a new frame (up to 5000)." },
-                    "capture": { "type": "boolean", "description": "When true, return a fresh capture after the wait." }
+                    "capture": { "type": "boolean", "description": "When true, return a capture after the wait (or an unchanged notice if nothing changed since the last capture)." }
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -435,7 +447,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_ZOOM,
-            "description": "Capture a zoomed-in cropped PNG of a rectangle (x, y, width, height) in pixel coordinates of an open app window's last capture so you can inspect small text or controls clearly. id must be a window ID like '0x5' from desktop_context, never a display name. Satisfied by a capture share or a live use share.",
+            "description": "Capture a zoomed-in cropped image (lossless PNG up to 512 KiB, or lossy JPEG above 512 KiB) of a rectangle (x, y, width, height) in pixel coordinates of an open app window's last capture so you can inspect small text or controls clearly. id must be a window ID like '0x5' from desktop_context, never a display name. Satisfied by a capture share or a live use share.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

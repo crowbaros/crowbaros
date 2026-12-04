@@ -3207,6 +3207,8 @@ struct ShareFulcrumState {
     /// Optional explicit BGRA8888 raw pixel buffers for Wayland capture frames.
     window_pixels: std::collections::HashMap<String, Vec<u8>>,
     display_pixels: std::collections::HashMap<String, Vec<u8>>,
+    /// Monotonic damage counter per `(kind, target)` bumped when `input_*` replies `drawn: true`.
+    damage_generation: std::collections::HashMap<(String, String), u64>,
     locked: bool,
     /// Map of thread_id -> ("once" | "allowance") for clipboard/selection access.
     grants: std::collections::HashMap<String, String>,
@@ -3335,7 +3337,15 @@ fn serve_fake_share_thread_client(
     let mut output_objs: HashMap<u32, String> = HashMap::new(); // obj_id -> display name
     let mut toplevel_handles: HashMap<u32, String> = HashMap::new(); // handle_id -> window id
     let mut sources: HashMap<u32, (String, String)> = HashMap::new(); // source_id -> (kind, target)
-    let mut sessions: HashMap<u32, (String, String, u32, u32)> = HashMap::new(); // session_id -> (kind, target, w, h)
+    struct FakeCaptureSession {
+        kind: String,
+        target: String,
+        width: u32,
+        height: u32,
+        last_frame: Option<(u32, u32, u64, Vec<u8>)>,
+    }
+
+    let mut sessions: HashMap<u32, FakeCaptureSession> = HashMap::new();
     let mut frames: HashMap<u32, (u32, Option<u32>)> = HashMap::new(); // frame_id -> (session_id, buffer_id)
     let mut pools: HashMap<u32, OwnedFd> = HashMap::new();
     let mut buffers: HashMap<u32, u32> = HashMap::new();
@@ -3527,7 +3537,16 @@ fn serve_fake_share_thread_client(
                     }
                 };
                 if let Some((w, h)) = dims {
-                    sessions.insert(session.0, (kind, target, w, h));
+                    sessions.insert(
+                        session.0,
+                        FakeCaptureSession {
+                            kind,
+                            target,
+                            width: w,
+                            height: h,
+                            last_frame: None,
+                        },
+                    );
                     fake_wl_send(
                         &mut conn,
                         session.0,
@@ -3546,10 +3565,15 @@ fn serve_fake_share_thread_client(
                 }
             }
         } else if sessions.contains_key(&obj) {
-            if let Ok(ext_image_copy_capture_session_v1::Request::CreateFrame { frame }) =
-                ext_image_copy_capture_session_v1::Request::decode(msg.header.opcode, &mut reader)
-            {
-                frames.insert(frame.0, (obj, None));
+            if let Ok(req) = ext_image_copy_capture_session_v1::Request::decode(msg.header.opcode, &mut reader) {
+                match req {
+                    ext_image_copy_capture_session_v1::Request::CreateFrame { frame } => {
+                        frames.insert(frame.0, (obj, None));
+                    }
+                    ext_image_copy_capture_session_v1::Request::Destroy => {
+                        sessions.remove(&obj);
+                    }
+                }
             }
         } else if let Some((sess_id, attached)) = frames.get_mut(&obj) {
             let sess_id = *sess_id;
@@ -3563,19 +3587,26 @@ fn serve_fake_share_thread_client(
                             fake_wl_send(
                                 &mut conn,
                                 obj,
-                                ext_image_copy_capture_frame_v1::Event::Failed { reason: 1 },
+                                ext_image_copy_capture_frame_v1::Event::Failed {
+                                    reason: ext_image_copy_capture_frame_v1::failure_reason::BUFFER_CONSTRAINTS,
+                                },
                             );
                             continue;
                         };
-                        let Some((kind, target, w, h)) = sessions.get(&sess_id).cloned() else {
+                        let Some((kind, target, sess_w, sess_h)) = sessions
+                            .get(&sess_id)
+                            .map(|s| (s.kind.clone(), s.target.clone(), s.width, s.height))
+                        else {
                             fake_wl_send(
                                 &mut conn,
                                 obj,
-                                ext_image_copy_capture_frame_v1::Event::Failed { reason: 3 },
+                                ext_image_copy_capture_frame_v1::Event::Failed {
+                                    reason: ext_image_copy_capture_frame_v1::failure_reason::STOPPED,
+                                },
                             );
                             continue;
                         };
-                        let pixels = {
+                        let live = {
                             let mut g = state.lock().unwrap();
                             let op_name = if kind == "window" {
                                 "capture_window"
@@ -3603,40 +3634,100 @@ fn serve_fake_share_thread_client(
                                 if !granted {
                                     None
                                 } else if kind == "window" {
-                                    if let Some(raw) = g.window_pixels.get(&target) {
-                                        Some(raw.clone())
+                                    let meta = g.window_captures.get(&target);
+                                    let lw = meta
+                                        .and_then(|v| v["width"].as_u64())
+                                        .map(|n| n as u32)
+                                        .unwrap_or(sess_w);
+                                    let lh = meta
+                                        .and_then(|v| v["height"].as_u64())
+                                        .map(|n| n as u32)
+                                        .unwrap_or(sess_h);
+                                    let damage_gen = g
+                                        .damage_generation
+                                        .get(&(kind.clone(), target.clone()))
+                                        .copied()
+                                        .unwrap_or(0);
+                                    let px = if let Some(raw) = g.window_pixels.get(&target) {
+                                        raw.clone()
                                     } else {
-                                        let seed = g
-                                            .window_captures
-                                            .get(&target)
-                                            .and_then(|v| v["data_base64"].as_str())
-                                            .unwrap_or(&target);
-                                        Some(deterministic_bgra_pixels(w, h, seed))
-                                    }
-                                } else if let Some(raw) = g.display_pixels.get(&target) {
-                                    Some(raw.clone())
+                                        let seed = meta.and_then(|v| v["data_base64"].as_str()).unwrap_or(&target);
+                                        deterministic_bgra_pixels(lw, lh, seed)
+                                    };
+                                    Some((lw, lh, damage_gen, px))
                                 } else {
-                                    let seed = g
-                                        .display_captures
-                                        .get(&target)
-                                        .and_then(|v| v["data_base64"].as_str())
-                                        .unwrap_or(&target);
-                                    Some(deterministic_bgra_pixels(w, h, seed))
+                                    let meta = g.display_captures.get(&target);
+                                    let lw = meta
+                                        .and_then(|v| v["width"].as_u64())
+                                        .map(|n| n as u32)
+                                        .unwrap_or(sess_w);
+                                    let lh = meta
+                                        .and_then(|v| v["height"].as_u64())
+                                        .map(|n| n as u32)
+                                        .unwrap_or(sess_h);
+                                    let damage_gen = g
+                                        .damage_generation
+                                        .get(&(kind.clone(), target.clone()))
+                                        .copied()
+                                        .unwrap_or(0);
+                                    let px = if let Some(raw) = g.display_pixels.get(&target) {
+                                        raw.clone()
+                                    } else {
+                                        let seed = meta.and_then(|v| v["data_base64"].as_str()).unwrap_or(&target);
+                                        deterministic_bgra_pixels(lw, lh, seed)
+                                    };
+                                    Some((lw, lh, damage_gen, px))
                                 }
                             }
                         };
-                        if let Some(pixels) = pixels {
+                        if let Some((lw, lh, damage_gen, pixels)) = live {
+                            if (lw, lh) != (sess_w, sess_h) {
+                                if let Some(sess) = sessions.get_mut(&sess_id) {
+                                    sess.width = lw;
+                                    sess.height = lh;
+                                }
+                                fake_wl_send(
+                                    &mut conn,
+                                    sess_id,
+                                    ext_image_copy_capture_session_v1::Event::BufferSize { width: lw, height: lh },
+                                );
+                                fake_wl_send(&mut conn, sess_id, ext_image_copy_capture_session_v1::Event::Done);
+                                fake_wl_send(
+                                    &mut conn,
+                                    obj,
+                                    ext_image_copy_capture_frame_v1::Event::Failed {
+                                        reason: ext_image_copy_capture_frame_v1::failure_reason::BUFFER_CONSTRAINTS,
+                                    },
+                                );
+                                continue;
+                            }
+                            let unchanged = sessions
+                                .get(&sess_id)
+                                .is_some_and(|s| s.last_frame.as_ref() == Some(&(lw, lh, damage_gen, pixels.clone())));
+                            if unchanged {
+                                // Park unchanged frame so Lever's trailing wl_display.sync arrives first.
+                                continue;
+                            }
+                            if let Some(sess) = sessions.get_mut(&sess_id) {
+                                sess.last_frame = Some((lw, lh, damage_gen, pixels.clone()));
+                            }
                             let pool = buffers[&buf_id];
                             let fd = &pools[&pool];
                             let _ = rustix::io::pwrite(fd, &pixels, 0);
                             fake_wl_send(&mut conn, obj, ext_image_copy_capture_frame_v1::Event::Ready);
                         } else {
+                            fake_wl_send(&mut conn, sess_id, ext_image_copy_capture_session_v1::Event::Stopped);
                             fake_wl_send(
                                 &mut conn,
                                 obj,
-                                ext_image_copy_capture_frame_v1::Event::Failed { reason: 3 },
+                                ext_image_copy_capture_frame_v1::Event::Failed {
+                                    reason: ext_image_copy_capture_frame_v1::failure_reason::STOPPED,
+                                },
                             );
                         }
+                    }
+                    ext_image_copy_capture_frame_v1::Request::Destroy => {
+                        frames.remove(&obj);
                     }
                     _ => {}
                 }
@@ -3688,7 +3779,10 @@ fn serve_fake_share_thread_client(
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                            *g.damage_generation
+                                .entry(("window".to_string(), window_id))
+                                .or_insert(0) += 1;
                             Ok(1u32)
                         } else {
                             Err((
@@ -3732,7 +3826,10 @@ fn serve_fake_share_thread_client(
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                            *g.damage_generation
+                                .entry(("window".to_string(), window_id))
+                                .or_insert(0) += 1;
                             Ok(1u32)
                         } else {
                             Err((
@@ -3774,7 +3871,10 @@ fn serve_fake_share_thread_client(
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                            *g.damage_generation
+                                .entry(("window".to_string(), window_id))
+                                .or_insert(0) += 1;
                             Ok(1u32)
                         } else {
                             Err((
@@ -3810,7 +3910,10 @@ fn serve_fake_share_thread_client(
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                            *g.damage_generation
+                                .entry(("window".to_string(), window_id))
+                                .or_insert(0) += 1;
                             Ok(1u32)
                         } else {
                             Err((
@@ -3846,7 +3949,10 @@ fn serve_fake_share_thread_client(
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                            *g.damage_generation
+                                .entry(("window".to_string(), window_id))
+                                .or_insert(0) += 1;
                             Ok(1u32)
                         } else {
                             Err((
@@ -3876,7 +3982,10 @@ fn serve_fake_share_thread_client(
                             Err((crowbar_agent_op_v1::reason::LOCKED, "the desktop is locked".to_string()))
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
-                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id)) {
+                        } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
+                            *g.damage_generation
+                                .entry(("window".to_string(), window_id))
+                                .or_insert(0) += 1;
                             Ok(1u32)
                         } else {
                             Err((
@@ -4094,6 +4203,7 @@ impl FakeShareFulcrum {
             display_captures: std::collections::HashMap::new(),
             window_pixels: std::collections::HashMap::new(),
             display_pixels: std::collections::HashMap::new(),
+            damage_generation: std::collections::HashMap::new(),
             locked: false,
             grants: std::collections::HashMap::new(),
             visual_grants: std::collections::HashMap::new(),
@@ -10474,5 +10584,714 @@ fn clipboard_read_discards_bytes_if_desktop_locks_mid_read_and_wait_defaults_to_
         "drained clipboard bytes must be discarded when lock-state verification fails: {fc_text}"
     );
 
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit() {
+    let dir = TempDir::new();
+    let project = dir.0.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+
+    let (w, h) = (1024u32, 768u32);
+    // Clean UI-like pixels (under 512 KiB budget -> lossless RGB PNG).
+    let mut ui_pixels = vec![0u8; (w * h * 4) as usize];
+    for px in ui_pixels.as_chunks_mut::<4>().0 {
+        px.copy_from_slice(&[0x12, 0x0d, 0x08, 0xff]);
+    }
+    // High-entropy noise pixels (over 512 KiB PNG budget -> lossy JPEG).
+    let mut noise_pixels = vec![0u8; (w * h * 4) as usize];
+    let mut rng: u64 = 0x9e37_79b9_7f4a_7c15;
+    for px in noise_pixels.as_chunks_mut::<4>().0 {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        px[0] = (rng & 0xff) as u8;
+        px[1] = ((rng >> 8) & 0xff) as u8;
+        px[2] = ((rng >> 16) & 0xff) as u8;
+        px[3] = 0xff;
+    }
+
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "target": "0x1",
+            "title": "Terminal",
+            "app_id": "foot",
+            "width": w,
+            "height": h,
+            "scale": 120,
+            "bytes": 0,
+            "data_base64": ""
+        }),
+    );
+    fulcrum.set_window_capture_pixels("0x1", ui_pixels.clone());
+    fulcrum.set_display_capture(
+        "DP-1",
+        json!({
+            "reply": "capture",
+            "kind": "display",
+            "target": "DP-1",
+            "width": 64,
+            "height": 48,
+            "scale": 120,
+            "bytes": 0,
+            "data_base64": ""
+        }),
+    );
+    fulcrum.set_display_capture_pixels("DP-1", [0x12, 0x0d, 0x08, 0xff].repeat(64 * 48));
+
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let _ = svc.handle_request(1, false, false, &json!({ "op": "hello", "surface": true }), &mut log);
+
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "inspect window", "project": project.to_string_lossy() }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-small-cap", "ask-first");
+    fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
+    fulcrum.grant_visual(&tid, "display", "DP-1", "allowance");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // 1. First window capture (under 512 KiB budget): lossless RGB PNG.
+    let (first_opt, _, _) = request_with_capture(
+        &mut svc,
+        20,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    let first = first_opt.unwrap();
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["image"]["mime_type"], "image/png", "{first}");
+    let first_b64 = first["image"]["data"].as_str().unwrap().to_string();
+    assert!(first_b64.starts_with("iVBORw0KGgo"), "expected PNG base64");
+    assert_eq!(decode_png_dims(&first_b64), (w, h));
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-win-1".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(format!("echo {first_b64}")),
+    });
+    let _ = svc.on_harness_readable(&mut log);
+
+    // 2. Second window capture with no change: plain unchanged text, NO image, audit records mime="unchanged", bytes=0.
+    let (second_opt, _, _) = request_with_capture(
+        &mut svc,
+        21,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    let second = second_opt.unwrap();
+    assert_eq!(second["ok"], true, "{second}");
+    assert!(
+        second["image"].is_null(),
+        "unchanged capture must send no image: {second}"
+    );
+    assert!(
+        second["text"].as_str().unwrap().contains("has not changed"),
+        "unchanged capture must say so plainly: {second}"
+    );
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-win-2-unchanged".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(second["text"].as_str().unwrap().to_string()),
+    });
+    let _ = svc.on_harness_readable(&mut log);
+
+    // 3. `zoom` returns an image and does NOT break unchanged tracking for full-window capture.
+    let (zoom_opt, _, _) = request_with_capture(
+        &mut svc,
+        22,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "zoom",
+            "arguments": { "id": "0x1", "x": 0, "y": 0, "width": 200, "height": 200 }
+        }),
+        &mut log,
+    );
+    let zoom = zoom_opt.unwrap();
+    assert_eq!(zoom["ok"], true, "{zoom}");
+    assert_eq!(zoom["image"]["mime_type"], "image/png", "{zoom}");
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-zoom".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_zoom".into()),
+        state: Some("done".into()),
+        detail: Some("zoomed".into()),
+    });
+    let _ = svc.on_harness_readable(&mut log);
+
+    let (still_unchanged_opt, _, _) = request_with_capture(
+        &mut svc,
+        23,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    let still_unchanged = still_unchanged_opt.unwrap();
+    assert_eq!(still_unchanged["ok"], true);
+    assert!(
+        still_unchanged["image"].is_null(),
+        "zoom must not reset full-window unchanged tracking: {still_unchanged}"
+    );
+    assert!(
+        still_unchanged["text"]
+            .as_str()
+            .unwrap()
+            .contains("Call capture_window or capture with fresh: true"),
+        "{still_unchanged}"
+    );
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-win-3-still-unchanged".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(still_unchanged["text"].as_str().unwrap().to_string()),
+    });
+    let _ = svc.on_harness_readable(&mut log);
+
+    // 4. Update window to high-entropy noise (> 512 KiB PNG budget): switches to lossy JPEG and reports image/jpeg.
+    fulcrum.set_window_capture_pixels("0x1", noise_pixels);
+    let (jpeg_opt, _, _) = request_with_capture(
+        &mut svc,
+        24,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    let jpeg = jpeg_opt.unwrap();
+    assert_eq!(jpeg["ok"], true, "{jpeg}");
+    assert_eq!(jpeg["image"]["mime_type"], "image/jpeg", "{jpeg}");
+    assert!(
+        jpeg["text"].as_str().unwrap().contains("image/jpeg"),
+        "capture text must state image/jpeg: {jpeg}"
+    );
+    let jpeg_b64 = jpeg["image"]["data"].as_str().unwrap().to_string();
+    assert!(
+        jpeg_b64.starts_with("/9j/"),
+        "over-budget capture must be valid JPEG base64"
+    );
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-win-4-jpeg".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("crowbar_capture_window".into()),
+        state: Some("done".into()),
+        detail: Some(format!("leaked {jpeg_b64}")),
+    });
+    let _ = svc.on_harness_readable(&mut log);
+
+    // 5. Display capture also suppresses identical repeat and sends no image.
+    let (d1_opt, _, _) = request_with_capture(
+        &mut svc,
+        25,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "DP-1" }
+        }),
+        &mut log,
+    );
+    assert_eq!(d1_opt.unwrap()["image"]["mime_type"], "image/png");
+    let (d2_opt, _, _) = request_with_capture(
+        &mut svc,
+        26,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "DP-1" }
+        }),
+        &mut log,
+    );
+    let d2 = d2_opt.unwrap();
+    assert_eq!(d2["ok"], true, "{d2}");
+    assert!(
+        d2["image"].is_null(),
+        "unchanged display capture must send no image: {d2}"
+    );
+    assert!(d2["text"].as_str().unwrap().contains("has not changed"), "{d2}");
+    assert!(
+        d2["text"]
+            .as_str()
+            .unwrap()
+            .contains("Call capture_display with fresh: true"),
+        "{d2}"
+    );
+
+    // 5b. `fresh: true` forces a new image even when unchanged, and resets the baseline.
+    let (d3_opt, _, _) = request_with_capture(
+        &mut svc,
+        27,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "DP-1", "fresh": true }
+        }),
+        &mut log,
+    );
+    assert_eq!(d3_opt.unwrap()["image"]["mime_type"], "image/png");
+    let (d4_opt, _, _) = request_with_capture(
+        &mut svc,
+        28,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "DP-1" }
+        }),
+        &mut log,
+    );
+    assert!(d4_opt.unwrap()["image"].is_null());
+
+    // 6. Concurrent JPEG captures match their exact ShareAudit by JPEG digest even
+    //    when echoed under an opaque act title (must match `0x2`, not FIFO `0x1`).
+    let mut noise_pixels_2 = vec![0u8; (w * h * 4) as usize];
+    let mut rng2: u64 = 0x517c_c1b7_2722_0a95;
+    for px in noise_pixels_2.as_chunks_mut::<4>().0 {
+        rng2 ^= rng2 << 13;
+        rng2 ^= rng2 >> 7;
+        rng2 ^= rng2 << 17;
+        px[0] = (rng2 & 0xff) as u8;
+        px[1] = ((rng2 >> 8) & 0xff) as u8;
+        px[2] = ((rng2 >> 16) & 0xff) as u8;
+        px[3] = 0xff;
+    }
+    fulcrum.set_window_capture(
+        "0x2",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "target": "0x2",
+            "title": "PhotoViewer",
+            "app_id": "com.crowbaros.Viewer",
+            "width": w,
+            "height": h,
+            "scale": 120,
+            "bytes": 0,
+            "data_base64": ""
+        }),
+    );
+    fulcrum.set_window_capture_pixels("0x2", noise_pixels_2);
+    fulcrum.grant_visual(&tid, "window", "0x2", "allowance");
+
+    let (j1_opt, _, _) = request_with_capture(
+        &mut svc,
+        29,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1", "fresh": true }
+        }),
+        &mut log,
+    );
+    assert_eq!(j1_opt.unwrap()["image"]["mime_type"], "image/jpeg");
+    let (j2_opt, _, _) = request_with_capture(
+        &mut svc,
+        30,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x2" }
+        }),
+        &mut log,
+    );
+    let j2 = j2_opt.unwrap();
+    assert_eq!(j2["image"]["mime_type"], "image/jpeg");
+    let j2_b64 = j2["image"]["data"].as_str().unwrap().to_string();
+    handle.push_event(HarnessEvent::Act {
+        thread_id: tid.clone(),
+        harness_call_id: "call-opaque-jpeg-2".into(),
+        is_new: true,
+        kind: Some("other".into()),
+        title: Some("opaque_jpeg_tool".into()),
+        state: Some("done".into()),
+        detail: Some(format!("payload {j2_b64}")),
+    });
+    let _ = svc.on_harness_readable(&mut log);
+
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    // 7. A stopped turn drops cached capture sessions so the next turn's first capture
+    //    delivers a fresh image rather than "unchanged".
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "turn 2 to be stopped" }),
+        &mut log,
+    );
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Stopped,
+    });
+    let _ = svc.on_harness_readable(&mut log);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "turn 3 after stop" }),
+        &mut log,
+    );
+    let (after_stop_opt, _, _) = request_with_capture(
+        &mut svc,
+        31,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_display",
+            "arguments": { "name": "DP-1" }
+        }),
+        &mut log,
+    );
+    let after_stop = after_stop_opt.unwrap();
+    assert_eq!(
+        after_stop["image"]["mime_type"], "image/png",
+        "after a stopped turn, cached capture sessions must be dropped so the next capture sends an image: {after_stop}"
+    );
+
+    // 8. A share-attached send that queues behind a working turn caches a fresh baseline
+    //    when its SendAttach capture runs for the queued next turn, not for the active turn;
+    //    Lever must drop cached capture sessions immediately on queueing so the active turn
+    //    never gets a false "unchanged" while the message waits, and again on unqueue.
+    let _ = handle.take_calls();
+    let (steer_opt, _, _) = request_with_capture(
+        &mut svc,
+        32,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "text": "look at 0x2 next",
+            "shares": [{ "kind": "window", "target": "0x2", "scope": "once" }]
+        }),
+        &mut log,
+    );
+    assert!(steer_opt.is_none(), "steer awaits harness answer: {steer_opt:?}");
+    let steer_id = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .expect("steer call after SendAttach capture");
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: steer_id,
+        taken: Err("busy".into()),
+    });
+    let queued_eff = svc.on_harness_readable(&mut log);
+    let queued_id = queued_eff
+        .replies
+        .iter()
+        .find(|r| r.message["reply"] == "queued")
+        .and_then(|r| r.message["queued"].as_str())
+        .expect("queued message id after declined steer")
+        .to_string();
+    // While the declined share-attached message waits in the queue, the active turn
+    // has not seen 0x2 yet and must receive a real image rather than "unchanged".
+    let (while_queued_opt, _, _) = request_with_capture(
+        &mut svc,
+        33,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x2" }
+        }),
+        &mut log,
+    );
+    let while_queued = while_queued_opt.unwrap();
+    assert_eq!(
+        while_queued["image"]["mime_type"], "image/jpeg",
+        "while a share-attached message is queued behind the active turn, capture_window must deliver an image instead of unchanged: {while_queued}"
+    );
+    let (while_queued_repeat_opt, _, _) = request_with_capture(
+        &mut svc,
+        34,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x2" }
+        }),
+        &mut log,
+    );
+    assert!(
+        while_queued_repeat_opt.unwrap()["image"].is_null(),
+        "second capture_window in the active turn should now report unchanged"
+    );
+    // Unqueuing the queued share-attached message also drops the cached baseline.
+    let unqueue_reply = svc
+        .handle_request(
+            35,
+            false,
+            false,
+            &json!({ "op": "unqueue", "thread": tid, "queued": queued_id }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(unqueue_reply["reply"], "ok", "{unqueue_reply}");
+    let (after_unqueue_opt, _, _) = request_with_capture(
+        &mut svc,
+        36,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x2" }
+        }),
+        &mut log,
+    );
+    let after_unqueue = after_unqueue_opt.unwrap();
+    assert_eq!(
+        after_unqueue["image"]["mime_type"], "image/jpeg",
+        "after unqueuing a share-attached message, capture_window must deliver an image instead of unchanged: {after_unqueue}"
+    );
+    finish_turn(&mut svc, &handle, &mut log, &tid, 3);
+
+    // Inspect persisted acts: Lever's record states format + exact bytes, JPEG digest matching
+    // attributed `0x2` to the opaque act, and zero base64 PNG/JPEG leaks into SQLite.
+    let resumed = svc
+        .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    let acts = resumed["turns"][0]["acts"].as_array().unwrap();
+    assert_eq!(acts.len(), 6, "{acts:?}");
+    let parse_audit = |idx: usize| -> serde_json::Value {
+        serde_json::from_str(acts[idx]["detail"].as_str().unwrap())
+            .unwrap_or_else(|e| panic!("expected ShareAudit JSON in {:?}: {e}", acts[idx]))
+    };
+    let a1 = parse_audit(0);
+    assert_eq!(a1["mime"], "image/png", "{a1}");
+    assert!(
+        a1["bytes"].as_u64().unwrap() > 0 && a1["bytes"].as_u64().unwrap() <= 512 * 1024,
+        "{a1}"
+    );
+
+    let a2 = parse_audit(1);
+    assert_eq!(a2["mime"], "unchanged", "{a2}");
+    assert_eq!(a2["bytes"].as_u64(), Some(0), "{a2}");
+
+    let a3 = parse_audit(2);
+    assert_eq!(acts[2]["title"], "crowbar_zoom");
+    assert_eq!(a3["mime"], "image/png", "{a3}");
+
+    let a4_unchanged = parse_audit(3);
+    assert_eq!(a4_unchanged["mime"], "unchanged", "{a4_unchanged}");
+    assert_eq!(a4_unchanged["bytes"].as_u64(), Some(0), "{a4_unchanged}");
+
+    let a5 = parse_audit(4);
+    assert_eq!(a5["mime"], "image/jpeg", "{a5}");
+    assert!(a5["bytes"].as_u64().unwrap() > 0, "{a5}");
+
+    let a6 = parse_audit(5);
+    assert_eq!(
+        a6["target"], "0x2",
+        "JPEG digest match must pick 0x2 over FIFO 0x1: {a6}"
+    );
+    assert_eq!(a6["mime"], "image/jpeg", "{a6}");
+
+    let db_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !db_bytes.windows(b"iVBORw0KGgo".len()).any(|w| w == b"iVBORw0KGgo"),
+        "SQLite must never store base64 PNG payloads"
+    );
+    assert!(
+        !db_bytes.windows(b"/9j/".len()).any(|w| w == b"/9j/"),
+        "SQLite must never store base64 JPEG payloads"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn volatile_share_image_write_failure_drops_capture_baseline() {
+    let dir = TempDir::new();
+    let project = dir.0.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "target": "0x1",
+            "title": "Terminal",
+            "app_id": "foot",
+            "width": 64,
+            "height": 64,
+            "scale": 120,
+            "bytes": 0,
+            "data_base64": ""
+        }),
+    );
+    let mut caps_no_img = full_capabilities();
+    caps_no_img.supports_prompt_images = false;
+    let (mut svc, handle, mut log, _db_path) = build_service_with_fulcrum(&dir, caps_no_img, fulcrum.sock.clone());
+    // Point volatile runtime root at a regular file so write_volatile_capture fails.
+    let bad_runtime = dir.0.join("not-a-directory");
+    std::fs::write(&bad_runtime, b"x").unwrap();
+    svc.set_capture_runtime_dir_for_test(bad_runtime);
+    let _ = svc.handle_request(1, false, false, &json!({ "op": "hello", "surface": true }), &mut log);
+
+    // Establish an existing thread with its own Wayland capture socket first.
+    let send1 = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({ "op": "send", "text": "hello", "project": project.to_string_lossy() }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let tid = send1["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-vol-fail", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    // Send a follow-up with an attached window share on the non-image harness.
+    // Volatile file creation fails -> Lever delivers a not-delivered notice and
+    // must drop the thread's cached capture baseline so capture_window does not
+    // later claim "unchanged" for pixels the Model never received.
+    fulcrum.grant_visual(&tid, "window", "0x1", "allowance");
+    let _ = handle.take_calls();
+    let (send2_opt, _, _) = request_with_capture(
+        &mut svc,
+        2,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "text": "check 0x1",
+            "shares": [{ "kind": "window", "target": "0x1", "scope": "once" }]
+        }),
+        &mut log,
+    );
+    let send2 = send2_opt.unwrap();
+    assert_eq!(send2["reply"], "sent", "{send2}");
+    let prompt_calls = handle.take_calls();
+    assert!(
+        prompt_calls.iter().any(|c| matches!(
+            c,
+            RecordedCall::SendPrompt { context: Some(ctx), .. }
+                if ctx.contains("could not be written to volatile capture storage and was not delivered")
+        )),
+        "expected not-delivered volatile fallback note: {prompt_calls:?}"
+    );
+
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    let (cap_opt, _, _) = request_with_capture(
+        &mut svc,
+        3,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "capture_window",
+            "arguments": { "id": "0x1" }
+        }),
+        &mut log,
+    );
+    let cap = cap_opt.unwrap();
+    assert_eq!(
+        cap["image"]["mime_type"], "image/png",
+        "after volatile image delivery failed, capture_window must send an image instead of unchanged: {cap}"
+    );
+    finish_turn(&mut svc, &handle, &mut log, &tid, 2);
     svc.shutdown(&mut log).unwrap();
 }

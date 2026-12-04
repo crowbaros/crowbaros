@@ -1347,6 +1347,7 @@ impl Service {
                     harness.detach_session(thread_id, retired_turn);
                 }
                 self.turns.forget_desktop_context(thread_id);
+                self.drop_thread_capture_sessions(thread_id);
                 self.mcp.forget_thread(thread_id);
             }
         }
@@ -1593,6 +1594,7 @@ impl Service {
             .cancel_for_turn(thread_id, Some(turn), "The turn failed before the capture finished.");
         self.turns.working_turns.remove(thread_id);
         self.turns.forget_desktop_context(thread_id);
+        self.drop_thread_capture_sessions(thread_id);
         broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(message), log));
         self.refresh_idle_timers();
         broadcasts.push(Broadcast {
@@ -2032,10 +2034,14 @@ fn normalize_base64_str(raw: &str) -> String {
 }
 
 fn collect_png_runs_from_plain(text: &str, out: &mut Vec<String>) {
-    const MAGIC: &str = "iVBORw0KGgo";
+    const MAGICS: &[&str] = &["iVBORw0KGgo", "/9j/", r"\/9j\/"];
     let bytes = text.as_bytes();
     let mut offset = 0usize;
-    while let Some(rel) = text[offset..].find(MAGIC) {
+    while let Some((rel, magic)) = MAGICS
+        .iter()
+        .filter_map(|&m| text[offset..].find(m).map(|pos| (pos, m)))
+        .min_by_key(|(pos, _)| *pos)
+    {
         let start = offset + rel;
         let mut end = start;
         let mut run = String::new();
@@ -2044,6 +2050,9 @@ fn collect_png_runs_from_plain(text: &str, out: &mut Vec<String>) {
             if is_base64_byte(b) {
                 run.push(char::from(b));
                 end += 1;
+            } else if b == b'\\' && end + 1 < bytes.len() && bytes[end + 1] == b'/' {
+                run.push('/');
+                end += 2;
             } else if matches!(b, b'\r' | b'\n') {
                 end += 1;
             } else {
@@ -2054,7 +2063,7 @@ fn collect_png_runs_from_plain(text: &str, out: &mut Vec<String>) {
             out.push(run);
             offset = end;
         } else {
-            offset = start + MAGIC.len();
+            offset = start + magic.len();
         }
     }
 }
@@ -2076,11 +2085,12 @@ fn collect_png_runs_from_json(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Extracts normalized base64 PNG payloads (`>= 48` base64 chars starting with
-/// `iVBORw0KGgo`) from plain text or decoded JSON string fields so full-payload
-/// digest matching works even when JSON escapes line breaks as `\n`.
+/// Extracts normalized base64 PNG/JPEG payloads (`>= 48` base64 chars starting
+/// with `iVBORw0KGgo` or `/9j/`) from plain text or decoded JSON string fields
+/// so full-payload digest matching works even when JSON escapes line breaks
+/// (`\n`) or forward slashes (`\/`).
 fn extract_base64_png_runs(text: &str) -> Vec<String> {
-    if !text.contains("iVBORw0KGgo") {
+    if !text.contains("iVBORw0KGgo") && !text.contains("/9j/") && !text.contains(r"\/9j\/") {
         return Vec::new();
     }
     let mut out = Vec::new();
