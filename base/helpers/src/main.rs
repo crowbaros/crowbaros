@@ -11,6 +11,7 @@ mod ctrl_alt_del;
 mod keyring;
 mod launcher;
 mod request;
+mod root_helper;
 mod shell_connect;
 mod snapshots;
 #[allow(unsafe_code)]
@@ -20,7 +21,8 @@ mod unlock;
 use std::process::ExitCode;
 
 /// Base's build gives the person's account this user ID whatever its name
-/// (void_base.PERSON_UID): the unlock helper and the launcher find it by it.
+/// (void_base.PERSON_UID): the unlock helper, the launcher, and the root helper
+/// find it by it.
 pub const PERSON_UID: u32 = 1003;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,14 +32,16 @@ enum Helper {
     ShellConnect,
     CtrlAltDel,
     Snapshots,
+    Root,
 }
 
-const HELPERS: [(&str, Helper); 5] = [
+const HELPERS: [(&str, Helper); 6] = [
     ("snapshots", Helper::Snapshots),
     ("unlock", Helper::Unlock),
     ("launcher", Helper::Launcher),
     ("shell-connect", Helper::ShellConnect),
     ("ctrl-alt-del", Helper::CtrlAltDel),
+    ("root-helper", Helper::Root),
 ];
 
 fn named(name: &str) -> Option<Helper> {
@@ -58,7 +62,9 @@ fn helper(args: &[String]) -> Option<(Helper, &[String])> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let Some((helper, rest)) = helper(&args) else {
-        eprintln!("usage: crowbar-helpers {{unlock | launcher | shell-connect | ctrl-alt-del | snapshots}} [ARGS]");
+        eprintln!(
+            "usage: crowbar-helpers {{unlock | launcher | shell-connect | ctrl-alt-del | snapshots | root-helper}} [ARGS]"
+        );
         return ExitCode::from(2);
     };
     let result = match helper {
@@ -67,6 +73,7 @@ fn main() -> ExitCode {
         Helper::Launcher => launcher::main(rest),
         Helper::ShellConnect => shell_connect::main(rest),
         Helper::CtrlAltDel => ctrl_alt_del::main(rest),
+        Helper::Root => root_helper::main(rest),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -99,6 +106,13 @@ mod tests {
         assert_eq!(helper(&connect), Some((Helper::ShellConnect, &connect[2..])));
         let chord = strings(&["crowbar-ctrl-alt-del"]);
         assert_eq!(helper(&chord), Some((Helper::CtrlAltDel, &chord[1..])));
+        let root_helper = strings(&["/usr/local/bin/crowbar-root-helper"]);
+        assert_eq!(helper(&root_helper), Some((Helper::Root, &root_helper[1..])));
+        let root_helper_named = strings(&["crowbar-helpers", "root-helper", "--person-uid", "1003"]);
+        assert_eq!(
+            helper(&root_helper_named),
+            Some((Helper::Root, &root_helper_named[2..]))
+        );
     }
 
     #[test]

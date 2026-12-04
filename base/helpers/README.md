@@ -6,7 +6,8 @@ for each helper, and the binary takes the helper from the name it runs by:
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
-| `crowbar-snapshots` | root via sudo | Lists read-only system snapshots. For `create LABEL` or `rollback LABEL`, the helper names the target and reads confirmation from the controlling terminal. It verifies the permanent home and confines writes to Base’s private Btrfs store. |
+| `crowbar-root-helper` | root | Base's root helper ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)). Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `status`) with no ask, and refuses any system-changing act, explicit command, or batch in this slice with a reason. |
+| `crowbar-snapshots` | root | Verifies the permanent home and reads or stages snapshots in Base's private Btrfs store. System snapshot listing is served by `crowbar-root-helper` with no `sudo` rule; `create LABEL` and `rollback LABEL` still run via `sudo` with terminal confirmation until the ask slice moves them onto the root helper. |
 | `crowbar-unlock` | root | The compositor's unlock authority ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)). It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)): `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
 | `crowbar-launcher` | root, then the person | Binds the launcher's socket, becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, and starts the desktop entries the shell asks for with `gio launch`. Reads the person's saved appearance, Input, and Power preferences for the shell from fixed filenames, with bounded size and ownership checks, and reads and saves where the person left the Agent's surface (`drawer.json`: the drawer's width as a part of its display's, and whether the surface is a window, the only two values the shell may say), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. Takes requests from the shell's user ID alone. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. Every app, and the bus itself, gets the bus's address |
 | `crowbar-shell-connect` | the shell's account | Connects the shell to the compositor's sockets, checks the compositor's account serves them, and becomes the shell with both connections |
@@ -17,12 +18,66 @@ for each helper, and the binary takes the helper from the name it runs by:
 The socket helpers check their peers with `SO_PEERCRED`. Their runit services are in
 [`../desktop/`](../desktop/).
 
-On its own socket a helper takes one line of JSON and answers with one. To
-the compositor, `crowbar-unlock` speaks the compositor's framing
-([`crowbar-ipc`](../../libs/crowbar-ipc/src/frames.rs)): a length and then JSON,
-with the version stated first, as
-[the control channel](../../compositor/README.md#the-control-channel) has
-it.
+On its own socket, `crowbar-unlock` and `crowbar-launcher` take one line of
+JSON and answer with one. To the compositor, `crowbar-unlock` speaks the
+compositor's framing ([`crowbar-ipc`](../../libs/crowbar-ipc/src/frames.rs)):
+a length and then JSON, with the version stated first, as
+[the control channel](../../compositor/README.md#the-control-channel) has it.
+`crowbar-root-helper` speaks the same version-1 framed JSON on its socket.
+
+## The root helper (`crowbar-root-helper`)
+
+Two decisions left by [ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)
+are settled here:
+
+1. **Packaging: part of `crowbar-helpers`.** `crowbar-root-helper` lives inside
+   `crowbar-helpers` (linked at `/usr/local/bin/crowbar-root-helper`, supervised
+   by `/etc/sv/crowbar-root-helper`) alongside Base's other root services
+   (`crowbar-unlock` and `crowbar-ctrl-alt-del`). It shares `snapshots.rs`'s
+   Btrfs verification and inventory code directly in-process, reuses `sys.rs`
+   and `crowbar-ipc`, and will reuse `crypt.rs` and `unlock.rs`'s password
+   checking for off-desktop fallback without adding a separate binary, lockfile,
+   or CI job.
+2. **Socket message schema (`crowbar_ipc::root_helper`).** Clients connect to
+   `/run/crowbar-root-helper/socket` (`CROWBAR_ROOT_HELPER_SOCKET` for tests)
+   and speak [`crowbar_ipc::frames`](../../libs/crowbar-ipc/src/frames.rs):
+   4-byte big-endian length-prefixed UTF-8 JSON with the exact version-1
+   handshake `{"version":1}` in both directions (request limit 256 KiB; reply
+   limit 4 MiB). Framed JSON (rather than one-line RPC) keeps protocol version
+   negotiation uniform with Fulcrum and Lever and lets later slices stream
+   command output and interactive off-desktop password prompts before the
+   terminal reply on the same connection.
+   - **Peer check:** immediately on `accept`, the helper verifies
+     `SO_PEERCRED` against the person's UID (`1003`) alone. Any other caller
+     (including `crowbar-shell` and root) is logged and disconnected before any
+     frame is read or written.
+   - **Caller attribution:** the helper inspects the peer's Linux control group
+     via `crowbar_ipc::cgroup::caller_for_peer_under` (preferring `SO_PEERPIDFD`
+     verification when supported). A peer in `/crowbar-lever/threads/<thread_id>`
+     is attributed to that thread (overriding any `thread_id` tag); a peer in
+     `/crowbar-lever/lever`, or any peer when `/crowbar-lever/threads` does not
+     exist, honors a valid non-empty `thread_id` tag; every other caller is
+     attributed to the person's own program. Every request records its
+     attributed caller in `/var/log/crowbar-root-helper.log`.
+   - **Client -> helper (`RootRequest`, tagged by `"op"`, unknown fields rejected):**
+     - `{"op":"status","thread_id":"..."}` — read-only liveness and attribution
+       check (`thread_id` optional).
+     - `{"op":"act","act":<RootAct>,"thread_id":"..."}` — one act: either a
+       typed OS action `{"kind":"action","thing":"...","act":"...","args":{...}}`
+       or an explicit command `{"kind":"command","argv":[...],"cwd":"..."}`.
+     - `{"op":"batch","acts":[<RootAct>, ...],"thread_id":"..."}` — an ordered
+       list of acts behind one ask.
+   - **Helper -> client (`RootReply`, tagged by `"reply"`, unknown fields rejected):**
+     - `{"reply":"status","version":1,"caller":{"kind":"person"}}` (or
+       `{"kind":"thread","thread_id":"..."}`).
+     - `{"reply":"ok","result":<JSON>}` — typed answer of a completed act.
+     - `{"reply":"error","code":"<kebab-case>","message":"..."}` — error codes
+       aligned with `crowbar-actions` (`invalid-input`, `conflict`,
+       `unavailable`, `permission-denied`, `corrupt-state`, `io-error`,
+       `internal`).
+   - **First-slice policy:** only `status` and read-only `snapshots list` run
+     (with no ask). Every system-changing action, explicit command, or batch is
+     refused with `permission-denied` and a reason.
 
 The launcher also serves Viewer's fixed `wallpaper.rgba` preference through
 `wallpaper_info` (revision and dimensions) and `wallpaper_data` (pixels for

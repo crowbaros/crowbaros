@@ -154,7 +154,7 @@ fn selected(store: &Path) -> Result<Option<String>> {
     Ok(Some(selection.into()))
 }
 
-fn inventory(store: &Path, pending: Option<&str>) -> Result<()> {
+fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<serde_json::Value> {
     let sizes = exclusive_sizes(store)?;
     let mut snapshots = Vec::new();
     for entry in fs::read_dir(store.join("snapshots"))? {
@@ -173,10 +173,34 @@ fn inventory(store: &Path, pending: Option<&str>) -> Result<()> {
         });
     }
     snapshots.sort_by(|a, b| b.created.cmp(&a.created).then(a.label.cmp(&b.label)));
-    println!(
-        "{}",
-        serde_json::json!({"snapshots": snapshots,"pending":pending.map(root_label).transpose()?})
-    );
+    Ok(serde_json::json!({
+        "snapshots": snapshots,
+        "pending": pending.map(root_label).transpose()?,
+    }))
+}
+
+/// Read-only system snapshot inventory for the root helper (`snapshots list`),
+/// verifying the permanent home and Base's private Btrfs store without writing
+/// anything or asking a terminal.
+pub fn list_inventory() -> std::result::Result<serde_json::Value, (crowbar_ipc::root_helper::RootErrorCode, String)> {
+    use crowbar_ipc::root_helper::RootErrorCode;
+
+    let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
+    let lock = File::open(&store).map_err(|e| (RootErrorCode::IoError, e.to_string()))?;
+    lock.try_lock().map_err(|_| {
+        (
+            RootErrorCode::Conflict,
+            "Another snapshot operation is in progress".into(),
+        )
+    })?;
+    let boot = selected(&store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
+    let pending = boot.as_deref().filter(|s| *s != running);
+    collect_inventory(&store, pending).map_err(|e| (RootErrorCode::IoError, e.to_string()))
+}
+
+fn inventory(store: &Path, pending: Option<&str>) -> Result<()> {
+    let out = collect_inventory(store, pending)?;
+    println!("{out}");
     Ok(())
 }
 
