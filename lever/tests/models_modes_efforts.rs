@@ -992,16 +992,9 @@ fn a_stop_the_harness_ignores_ends_the_turn_and_every_command_it_started() {
         ask_lever(&mut peer, json!({ "op": "stop", "thread": stuck })),
         json!({ "reply": "ok" })
     );
-    let mut ended = std::collections::BTreeMap::new();
-    while ended.len() < 2 {
-        let frame = read_until(&mut peer, |f| {
-            ["stopped", "interrupted"].contains(&f["event"].as_str().unwrap_or(""))
-        });
-        ended.insert(
-            frame["thread"].as_str().unwrap().to_string(),
-            frame["event"].as_str().unwrap().to_string(),
-        );
-    }
+    let stopped = read_until(&mut peer, |f| {
+        f["thread"] == stuck.as_str() && ["stopped", "interrupted"].contains(&f["event"].as_str().unwrap_or(""))
+    });
     let waited = asked.elapsed();
     assert!(
         waited >= Duration::from_millis(450),
@@ -1011,30 +1004,42 @@ fn a_stop_the_harness_ignores_ends_the_turn_and_every_command_it_started() {
         waited < Duration::from_secs(2),
         "Lever did not wait for ever: {waited:?}"
     );
-    assert_eq!(ended[&stuck], "stopped");
-    assert_eq!(ended[&other], "interrupted", "a turn of the same harness cannot go on");
+    assert_eq!(stopped["event"], "stopped");
     let deadline = Instant::now() + Duration::from_secs(2);
     while alive(pid) || alive(detached) {
         assert!(Instant::now() < deadline, "the turn's commands still run");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(
-        ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"],
-        false
-    );
+    // The other thread runs on its own harness and stays working undisturbed.
+    let list = ask_lever(&mut peer, json!({ "op": "list" }));
+    let other_row = list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["thread"] == other.as_str())
+        .unwrap();
+    assert_eq!(other_row["working"], true, "other thread keeps working: {other_row}");
+    assert_eq!(ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"], true);
     assert!(
         lever.log_text().contains("did not stop a turn when asked"),
         "{}",
         lever.log_text()
     );
 
-    // The record says so, and the next message starts the harness again.
+    // The record says so, and the next message starts stuck's harness again.
     let resumed = ask_lever(&mut peer, json!({ "op": "resume", "thread": stuck }));
     assert_eq!(resumed["turns"][0]["state"], "stopped");
-    send(&mut peer, Some(&other), "hello");
-    let text = read_until(&mut peer, |f| f["event"] == "text");
+    send(&mut peer, Some(&stuck), "hello");
+    let text = read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == stuck.as_str());
     assert_eq!(text["text"], "Hello again");
-    read_until(&mut peer, |f| f["event"] == "done");
+    read_until(&mut peer, |f| f["event"] == "done" && f["thread"] == stuck.as_str());
+
+    // Stop the other thread cleanly.
+    assert_eq!(
+        ask_lever(&mut peer, json!({ "op": "stop", "thread": other })),
+        json!({ "reply": "ok" })
+    );
+    read_until(&mut peer, |f| f["event"] == "stopped" && f["thread"] == other.as_str());
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -1792,15 +1797,20 @@ fn list_watch_tracks_terminal_work_and_archive_preserves_history_without_a_harne
     assert_eq!(read_frame(&mut admin).unwrap()["code"], "working");
     write_frame(&mut admin, &json!({"op":"archive","thread":tid})).unwrap();
     assert_eq!(read_frame(&mut admin).unwrap()["reply"], "archived");
-    let hidden = read_until(&mut watcher, |v| v["event"] == "threads");
+    let hidden = read_until(&mut watcher, |v| {
+        v["event"] == "threads"
+            && v["threads"]
+                .as_array()
+                .and_then(|arr| arr.first())
+                .is_some_and(|t| t["archived"] == true && t["working"] == false)
+    });
     assert_eq!(hidden["threads"][0]["archived"], true);
-    assert_eq!(hidden["threads"][0]["working"], true);
+    assert_eq!(hidden["threads"][0]["working"], false);
+    assert_eq!(hidden["threads"][0]["state"], "interrupted");
     write_frame(&mut admin, &json!({"op":"list"})).unwrap();
     assert_eq!(read_frame(&mut admin).unwrap()["threads"], json!([]));
-    write_frame(&mut admin, &json!({"op":"stop","thread":tid})).unwrap();
-    assert_eq!(read_frame(&mut admin).unwrap()["reply"], "ok");
-    let ended = read_until(&mut watcher, |v| v["event"] == "threads" && v["finished"] == true);
-    assert_eq!(ended["threads"][0]["state"], "stopped");
+    write_frame(&mut admin, &json!({"op":"status"})).unwrap();
+    assert_eq!(read_frame(&mut admin).unwrap()["harness_started"], false);
     // Stop/restart with no harness configured: archive persists, resume reads SQLite alone.
     lever.signal(libc::SIGTERM);
     assert!(lever.wait().success());
@@ -2539,8 +2549,11 @@ fn restart_during_writes_preserves_every_thread_and_loads_sessions_without_repla
         read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == writing);
         let children = std::fs::read_to_string(format!("/proc/{}/task/{}/children", lever.pid(), lever.pid())).unwrap();
         let children: Vec<u32> = children.split_whitespace().map(|p| p.parse().unwrap()).collect();
-        assert_eq!(children.len(), 1, "one harness serves the threads");
-        let harness_pid = children[0];
+        assert_eq!(
+            children.len(),
+            2,
+            "each active thread has its own harness (archived thread's harness ended): {children:?}"
+        );
         let original_sessions: Vec<Value> = std::fs::read_to_string(&rpc_log)
             .unwrap()
             .lines()
@@ -2553,11 +2566,20 @@ fn restart_during_writes_preserves_every_thread_and_loads_sessions_without_repla
         if kill_lever {
             lever.kill_and_wait();
         } else {
-            // SAFETY: the harness is the direct child of this test's Lever.
-            assert_eq!(unsafe { libc::kill(harness_pid as libc::pid_t, libc::SIGKILL) }, 0);
-            read_until(&mut peer, |f| f["event"] == "interrupted" && f["thread"] == writing);
+            // SAFETY: each harness is a direct child of this test's Lever.
+            for &harness_pid in &children {
+                assert_eq!(unsafe { libc::kill(harness_pid as libc::pid_t, libc::SIGKILL) }, 0);
+            }
+            let mut interrupted = std::collections::BTreeSet::new();
+            while interrupted.len() < 2 {
+                let frame = read_until(&mut peer, |f| f["event"] == "interrupted");
+                interrupted.insert(frame["thread"].as_str().unwrap().to_string());
+            }
+            assert!(interrupted.contains(&waiting) && interrupted.contains(&writing));
         }
-        wait_until("the old harness to die", || !alive(harness_pid));
+        for &harness_pid in &children {
+            wait_until("the old harness to die", || !alive(harness_pid));
+        }
         if kill_lever {
             lever = RunningLever::start_with_stub(&dir.0, uid, &script, Some(&rpc_log), None);
         }

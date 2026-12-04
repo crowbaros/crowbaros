@@ -1,25 +1,25 @@
 //! Harness event dispatch: maps each normalized [`HarnessEvent`] into state
 //! updates, SQLite writes, and outbound [`Effects`].
 
-use super::Service;
 use super::turns::TurnDispatch;
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, NO_MODEL_MESSAGE, PeerReply, UNSAVED_MESSAGE,
     UNSAVED_SESSION_MESSAGE, act_event_json, commands_json, default_cwd, efforts_reply_json, error_json,
     models_reply_json, store_failed, subagent_act_event_json, unix_now,
 };
+use super::{HarnessKey, Service};
 use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, SubagentActPatch};
 use serde_json::json;
 
 impl Service {
-    pub(super) fn apply_harness_event(&mut self, event: HarnessEvent, log: &mut Log) -> Effects {
+    pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
         match event {
             HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, None, log),
             HarnessEvent::SteerAnswered { steer, taken } => self.steer_answered(steer, taken, log),
-            HarnessEvent::Initialized => self.on_initialized(log),
-            HarnessEvent::InitializeFailed { message } => self.on_initialize_failed(&message, log),
+            HarnessEvent::Initialized => self.on_initialized(key, log),
+            HarnessEvent::InitializeFailed { message } => self.on_initialize_failed(key, &message, log),
             HarnessEvent::ModelsProbed(result) => self.on_models_probed(result, log),
             HarnessEvent::SessionReady {
                 thread_id,
@@ -95,7 +95,7 @@ impl Service {
                     log,
                 )
             }
-            HarnessEvent::PermissionWithdrawn { handle } => self.on_permission_withdrawn(handle, log),
+            HarnessEvent::PermissionWithdrawn { handle } => self.on_permission_withdrawn(key, handle, log),
             HarnessEvent::SubagentUpdated {
                 thread_id,
                 harness_subagent_id,
@@ -181,65 +181,68 @@ impl Service {
                 catalog,
             } => self.finish_history_loaded(&thread_id, history, catalog, log),
             HarnessEvent::HistoryLoadFailed { thread_id, message } => self.fail_history_load(&thread_id, &message),
-            HarnessEvent::SessionsListed(result) => self.on_sessions_listed(result, log),
+            HarnessEvent::SessionsListed(result) => self.on_sessions_listed(key, result, log),
             HarnessEvent::Exited => Effects::default(),
         }
     }
 
-    fn on_initialized(&mut self, log: &mut Log) -> Effects {
-        self.catalog.steering = self
-            .harness
-            .as_ref()
-            .is_some_and(|h| h.capabilities().supports_steering);
-        let waiting: Vec<String> = self
-            .turns
-            .working_turns
-            .iter()
-            .filter(|(_, t)| matches!(t.dispatch, TurnDispatch::WaitingForInit))
-            .map(|(tid, _)| tid.clone())
-            .collect();
+    fn on_initialized(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        if let Some(slot) = self.harnesses.get(key) {
+            self.catalog.steering = slot.harness.capabilities().supports_steering;
+        }
         let mut effects = Effects::default();
-        for tid in waiting {
-            effects.broadcasts.extend(self.dispatch_turn(&tid, log));
-        }
-        let needs_probe = std::mem::take(&mut self.catalog.probe_wanted)
-            || !self.catalog.pending_models.is_empty()
-            || self.catalog.pending_set_models.iter().any(|p| !p.in_flight_on_session);
-        if needs_probe && let Some(harness) = self.harness.as_mut() {
-            harness.probe_models(&default_cwd());
-        }
-        if let Some(harness) = self.harness.as_mut() {
-            for (_, model) in &self.catalog.pending_efforts {
-                harness.probe_efforts(&default_cwd(), model);
+        match key {
+            HarnessKey::Thread(tid) => {
+                let waiting = self
+                    .turns
+                    .working_turns
+                    .get(tid)
+                    .is_some_and(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit));
+                if waiting {
+                    effects.broadcasts.extend(self.dispatch_turn(tid, log));
+                }
+                effects.extend(self.dispatch_history_load_for(tid));
+                effects.extend(self.dispatch_deletes_for(key, log));
+            }
+            HarnessKey::Probe => {
+                let needs_probe = std::mem::take(&mut self.catalog.probe_wanted)
+                    || !self.catalog.pending_models.is_empty()
+                    || self.catalog.pending_set_models.iter().any(|p| !p.in_flight_on_session);
+                if needs_probe && let Some(harness) = self.probe_harness_mut() {
+                    harness.probe_models(&default_cwd());
+                }
+                let effort_models: Vec<String> = self.catalog.pending_efforts.iter().map(|(_, m)| m.clone()).collect();
+                if let Some(harness) = self.probe_harness_mut() {
+                    for model in effort_models {
+                        harness.probe_efforts(&default_cwd(), &model);
+                    }
+                }
+                effects.extend(self.dispatch_deletes_for(key, log));
             }
         }
-        effects.extend(self.dispatch_history_loads());
-        effects.extend(self.dispatch_deletes(log));
         effects
     }
 
-    fn on_initialize_failed(&mut self, message: &str, log: &mut Log) -> Effects {
+    fn on_initialize_failed(&mut self, key: &HarnessKey, message: &str, log: &mut Log) -> Effects {
         // What the harness said goes to the turns it fails, which are the
         // person's, and not into the log.
         let _ = log.write(Event::Error, "the harness could not be initialized");
-        let tids: Vec<(String, u64)> = self
-            .turns
-            .working_turns
-            .iter()
-            .map(|(tid, t)| (tid.clone(), t.turn))
-            .collect();
         let mut effects = Effects::default();
-        for (tid, turn) in tids {
-            effects.broadcasts.extend(self.fail_turn(&tid, turn, message, log));
+        if let Some(tid) = key.thread_id()
+            && let Some(turn) = self.turns.working_turns.get(tid).map(|t| t.turn)
+        {
+            effects.broadcasts.extend(self.fail_turn(tid, turn, message, log));
         }
-        effects.replies.extend(self.fail_pending_peer_requests(message));
-        self.stop_harness("after initialize failure", log);
+        effects
+            .replies
+            .extend(self.fail_pending_peer_requests_for(key, message));
+        effects.extend(self.kill_harness_slot(key, "it could not be initialized", log));
         effects
     }
 
     fn on_models_probed(&mut self, result: Result<ModelCatalog, String>, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        if self.harness_env_stale {
+        if self.any_env_stale() {
             let msg = "Lever is restarting the harness after the free hosted Models setting changed; try again when active turns finish.";
             for peer_id in self.catalog.pending_models.drain(..) {
                 effects.replies.push(PeerReply {
@@ -335,12 +338,34 @@ impl Service {
         if let Some(cat) = catalog {
             self.apply_model_catalog(cat, false, log, &mut effects);
         }
+        // Across separate per-thread harness processes, ensure no two threads
+        // ever share or steal a live or loading harness session ID.
+        if self.session_owned_or_loading_elsewhere(thread_id, session_id) {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.forget_session(thread_id);
+            }
+            let waiting = self
+                .turns
+                .working_turns
+                .get(thread_id)
+                .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
+                .map(|active| active.turn);
+            if let Some(turn) = waiting {
+                effects.broadcasts.extend(self.fail_turn(
+                    thread_id,
+                    turn,
+                    "The harness gave this thread a session another thread is using.",
+                    log,
+                ));
+            }
+            return effects;
+        }
         // The record must say the session is this thread's before Lever uses
         // it. Otherwise the record could still give its ID to the thread that
         // had it before, to load at a later start.
         if let Err(err) = self.store.set_harness_session_id(thread_id, session_id) {
             store_failed(log, &err);
-            if let Some(harness) = self.harness.as_mut() {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.forget_session(thread_id);
             }
             let waiting = self
@@ -374,15 +399,24 @@ impl Service {
             .get(thread_id)
             .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
             .and_then(|active| active.desired_model.clone());
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id)
-            && matches!(active.dispatch, TurnDispatch::WaitingForSession)
-            && let Some(harness) = self.harness.as_mut()
+        let waiting_turn = self
+            .turns
+            .working_turns
+            .get(thread_id)
+            .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
+            .map(|active| active.turn);
+        if let Some(turn) = waiting_turn
+            && self.thread_harness(thread_id).is_some()
         {
             if let Some(model) = desired_model
                 && current_model.as_deref() != Some(model.as_str())
             {
-                harness.set_session_model(thread_id, Some(active.turn), session_id, &model);
-                active.dispatch = TurnDispatch::WaitingForModel;
+                if let Some(harness) = self.thread_harness_mut(thread_id) {
+                    harness.set_session_model(thread_id, Some(turn), session_id, &model);
+                }
+                if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                    active.dispatch = TurnDispatch::WaitingForModel;
+                }
             } else {
                 if let Some(ref model) = current_model {
                     self.note_provider_models_seen(true, log);
@@ -564,7 +598,7 @@ impl Service {
         if let Some(catalog) = catalog {
             self.apply_model_catalog(catalog, false, log, &mut effects);
         }
-        if let Some(harness) = self.harness.as_ref()
+        if let Some(harness) = self.thread_harness(thread_id)
             && let Some(session_id) = harness.session_for_thread(thread_id)
             && let Some(model) = harness.session_current_model(session_id)
             && let Some(selector) = harness.session_effort(session_id)
@@ -693,7 +727,7 @@ impl Service {
             .map(|(peer_id, _)| *peer_id)
             .collect();
         self.catalog.pending_efforts.retain(|(_, wanted)| *wanted != model);
-        if self.harness_env_stale {
+        if self.any_env_stale() {
             let msg = "Lever is restarting the harness after the free hosted Models setting changed; try again when active turns finish.";
             for peer_id in waiting {
                 effects.replies.push(PeerReply {
@@ -751,12 +785,15 @@ impl Service {
         effects
     }
 
-    fn on_permission_withdrawn(&mut self, handle: u64, log: &mut Log) -> Effects {
+    fn on_permission_withdrawn(&mut self, key: &HarnessKey, handle: u64, log: &mut Log) -> Effects {
+        let Some(thread_id) = key.thread_id() else {
+            return Effects::default();
+        };
         let id = self
             .turns
             .waiting
             .iter()
-            .find(|(_, w)| w.handle == handle)
+            .find(|(_, w)| w.thread_id == thread_id && w.handle == handle)
             .map(|(id, _)| id.clone());
         let mut effects = Effects::default();
         if let Some(id) = id {

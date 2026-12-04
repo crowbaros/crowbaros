@@ -5,7 +5,7 @@
 use crowbar_lever::discovery::{Listing, SessionDiscoverer};
 use crowbar_lever::harness::{
     EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessFactory,
-    HarnessLaunchOptions,
+    HarnessLaunchOptions, HarnessSpawnError,
 };
 use crowbar_lever::mcp::McpServerSpec;
 use crowbar_lever::watcher::WatchSpec;
@@ -123,6 +123,10 @@ struct Inner {
     active_permissions: HashSet<u64>,
     probe_sessions: Vec<String>,
     mcp_servers: HashMap<String, Vec<McpServerSpec>>,
+    /// Thread IDs whose fake harness process should report `has_exited() == true`
+    /// even while stdout has not emitted `HarnessEvent::Exited` (simulating a
+    /// surviving child holding the stdout pipe open).
+    exited_threads: HashSet<String>,
     spawns: usize,
 }
 
@@ -310,6 +314,10 @@ impl FakeHarnessHandle {
     pub fn spawns(&self) -> usize {
         self.inner.lock().unwrap().spawns
     }
+
+    pub fn mark_exited(&self, thread_id: &str) {
+        self.inner.lock().unwrap().exited_threads.insert(thread_id.to_string());
+    }
 }
 
 pub struct FakeHarnessFactory {
@@ -317,34 +325,39 @@ pub struct FakeHarnessFactory {
 }
 
 impl HarnessFactory for FakeHarnessFactory {
-    fn spawn(&mut self, _config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dyn Harness>, String> {
+    fn spawn(
+        &mut self,
+        _config: &HarnessConfig,
+        options: HarnessLaunchOptions,
+    ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         let mut g = self.handle.inner.lock().unwrap();
         if let Some(err) = g.spawn_error.clone() {
-            return Err(err);
+            return Err(HarnessSpawnError::Harness(err));
         }
         g.spawns += 1;
-        g.initialized = false;
-        g.probing_models = false;
-        g.listing_sessions = false;
         g.fault = None;
-        g.events.clear();
-        g.thread_to_session.clear();
-        g.session_to_thread.clear();
-        g.subagent_sessions.clear();
-        g.launchers.clear();
-        g.retired_turns.clear();
-        g.session_models.clear();
-        g.session_modes.clear();
-        g.session_efforts.clear();
-        g.pending_mode_sets.clear();
-        g.pending_effort_sets.clear();
-        g.active_permissions.clear();
-        g.probe_sessions.clear();
+        if let Some(tid) = options.thread_id.as_deref() {
+            if let Some(sid) = g.thread_to_session.remove(tid) {
+                g.session_to_thread.remove(&sid);
+                g.session_models.remove(&sid);
+                g.session_modes.remove(&sid);
+                g.session_efforts.remove(&sid);
+            }
+            g.pending_mode_sets.remove(tid);
+            g.pending_effort_sets.remove(tid);
+        }
         g.calls.push(RecordedCall::Spawn {
             free_hosted_models: options.free_hosted_models,
         });
         Ok(Box::new(FakeHarness {
             handle: self.handle.clone(),
+            owner: options.thread_id,
+            initialized: false,
+            probing_models: false,
+            listing_sessions: false,
+            active_permissions: HashSet::new(),
+            active_steers: HashSet::new(),
+            active_deletes: HashSet::new(),
             thread_to_session: HashMap::new(),
             session_to_thread: HashMap::new(),
             launchers: HashMap::new(),
@@ -357,6 +370,13 @@ impl HarnessFactory for FakeHarnessFactory {
 
 pub struct FakeHarness {
     handle: FakeHarnessHandle,
+    owner: Option<String>,
+    initialized: bool,
+    probing_models: bool,
+    listing_sessions: bool,
+    active_permissions: HashSet<u64>,
+    active_steers: HashSet<u64>,
+    active_deletes: HashSet<String>,
     // Mirrors synced on `on_readable()` and mutations so `&self` getters
     // return real borrowed slices with zero `unsafe`.
     thread_to_session: HashMap<String, String>,
@@ -370,12 +390,61 @@ pub struct FakeHarness {
 impl FakeHarness {
     fn sync(&mut self) {
         let g = self.handle.inner.lock().unwrap();
-        self.thread_to_session = g.thread_to_session.clone();
-        self.session_to_thread = g.session_to_thread.clone();
+        if let Some(tid) = self.owner.as_deref() {
+            self.thread_to_session.clear();
+            self.session_to_thread.clear();
+            if let Some(sid) = g.thread_to_session.get(tid) {
+                self.thread_to_session.insert(tid.to_string(), sid.clone());
+                self.session_to_thread.insert(sid.clone(), tid.to_string());
+            }
+        } else {
+            self.thread_to_session.clear();
+            self.session_to_thread.clear();
+        }
         self.launchers = g.launchers.clone();
         self.session_models = g.session_models.clone();
         self.session_modes = g.session_modes.clone();
         self.session_efforts = g.session_efforts.clone();
+    }
+
+    fn event_belongs_to_self(&self, ev: &HarnessEvent) -> bool {
+        match ev {
+            HarnessEvent::Initialized | HarnessEvent::InitializeFailed { .. } => !self.initialized,
+            HarnessEvent::ModelsProbed(_) | HarnessEvent::EffortsProbed { .. } => self.owner.is_none(),
+            HarnessEvent::Commands { thread_id: None, .. } => self.owner.is_none(),
+            HarnessEvent::Commands {
+                thread_id: Some(tid), ..
+            } => self.owner.as_deref() == Some(tid.as_str()),
+            HarnessEvent::SessionsListed(_) => self.listing_sessions,
+            HarnessEvent::SessionDeleted { thread_id, .. } => {
+                self.active_deletes.contains(thread_id)
+                    || self.owner.as_deref() == Some(thread_id.as_str())
+                    || self.owner.is_none()
+            }
+            HarnessEvent::SteerAnswered { steer, .. } => self.active_steers.contains(steer),
+            HarnessEvent::PermissionWithdrawn { handle } => self.active_permissions.contains(handle),
+            HarnessEvent::SessionReady { thread_id, .. }
+            | HarnessEvent::SessionFailed { thread_id, .. }
+            | HarnessEvent::ModelSet { thread_id, .. }
+            | HarnessEvent::ModelSetFailed { thread_id, .. }
+            | HarnessEvent::CatalogUpdated { thread_id, .. }
+            | HarnessEvent::ModeSet { thread_id, .. }
+            | HarnessEvent::ModeSetFailed { thread_id, .. }
+            | HarnessEvent::EffortSet { thread_id, .. }
+            | HarnessEvent::EffortSetFailed { thread_id, .. }
+            | HarnessEvent::PermissionRequested { thread_id, .. }
+            | HarnessEvent::SubagentUpdated { thread_id, .. }
+            | HarnessEvent::SubagentMessage { thread_id, .. }
+            | HarnessEvent::SubagentAct { thread_id, .. }
+            | HarnessEvent::TextChunk { thread_id, .. }
+            | HarnessEvent::Act { thread_id, .. }
+            | HarnessEvent::TitleUpdated { thread_id, .. }
+            | HarnessEvent::UnknownUpdate { thread_id, .. }
+            | HarnessEvent::PromptFinished { thread_id, .. }
+            | HarnessEvent::HistoryLoaded { thread_id, .. }
+            | HarnessEvent::HistoryLoadFailed { thread_id, .. } => self.owner.as_deref() == Some(thread_id.as_str()),
+            HarnessEvent::Exited => true,
+        }
     }
 }
 
@@ -401,23 +470,59 @@ impl Harness for FakeHarness {
     }
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
-        let events: Vec<HarnessEvent> = {
+        let mut taken = Vec::new();
+        {
             let mut g = self.handle.inner.lock().unwrap();
-            let drained: Vec<HarnessEvent> = g.events.drain(..).collect();
-            for ev in &drained {
-                g.apply_event(ev);
+            let mut kept = VecDeque::new();
+            while let Some(ev) = g.events.pop_front() {
+                if self.event_belongs_to_self(&ev) {
+                    match &ev {
+                        HarnessEvent::Initialized => self.initialized = true,
+                        HarnessEvent::ModelsProbed(_) => self.probing_models = false,
+                        HarnessEvent::SessionsListed(_) => self.listing_sessions = false,
+                        HarnessEvent::PermissionRequested { handle, .. } => {
+                            self.active_permissions.insert(*handle);
+                        }
+                        HarnessEvent::PermissionWithdrawn { handle } => {
+                            self.active_permissions.remove(handle);
+                        }
+                        HarnessEvent::SteerAnswered { steer, .. } => {
+                            self.active_steers.remove(steer);
+                        }
+                        HarnessEvent::SessionDeleted { thread_id, .. } => {
+                            self.active_deletes.remove(thread_id);
+                        }
+                        _ => {}
+                    }
+                    g.apply_event(&ev);
+                    let is_exited = matches!(ev, HarnessEvent::Exited);
+                    taken.push(ev);
+                    if is_exited {
+                        kept.extend(g.events.drain(..));
+                        break;
+                    }
+                } else {
+                    kept.push_back(ev);
+                }
             }
-            drained
-        };
+            g.events = kept;
+        }
         self.sync();
-        events
+        taken
     }
 
     fn fault(&self) -> Option<&'static str> {
         self.handle.inner.lock().unwrap().fault
     }
 
-    fn kill_tree(self: Box<Self>) {
+    fn has_exited(&mut self) -> bool {
+        let Some(tid) = self.owner.as_deref() else {
+            return false;
+        };
+        self.handle.inner.lock().unwrap().exited_threads.remove(tid)
+    }
+
+    fn kill_tree(self: Box<Self>, _keep_pids: &[u32]) {
         self.handle.inner.lock().unwrap().calls.push(RecordedCall::KilledTree);
     }
 
@@ -426,7 +531,7 @@ impl Harness for FakeHarness {
     }
 
     fn is_initialized(&self) -> bool {
-        self.handle.inner.lock().unwrap().initialized
+        self.initialized
     }
 
     fn capabilities(&self) -> HarnessCapabilities {
@@ -434,11 +539,11 @@ impl Harness for FakeHarness {
         let caps = g.capabilities;
         HarnessCapabilities {
             supports_modes: caps.supports_modes,
-            supports_steering: g.initialized && caps.supports_steering,
-            supports_list_sessions: g.initialized && caps.supports_list_sessions,
-            supports_load_session: g.initialized && caps.supports_load_session,
-            supports_delete_session: g.initialized && caps.supports_delete_session,
-            supports_prompt_images: g.initialized && caps.supports_prompt_images,
+            supports_steering: self.initialized && caps.supports_steering,
+            supports_list_sessions: self.initialized && caps.supports_list_sessions,
+            supports_load_session: self.initialized && caps.supports_load_session,
+            supports_delete_session: self.initialized && caps.supports_delete_session,
+            supports_prompt_images: self.initialized && caps.supports_prompt_images,
             holds_prompt_during_subagent_request: caps.holds_prompt_during_subagent_request,
         }
     }
@@ -516,7 +621,7 @@ impl Harness for FakeHarness {
         _mcp_servers: &[McpServerSpec],
     ) -> bool {
         let mut g = self.handle.inner.lock().unwrap();
-        if !g.initialized || !g.capabilities.supports_load_session {
+        if !self.initialized || !g.capabilities.supports_load_session {
             return false;
         }
         g.calls.push(RecordedCall::LoadSessionHistory {
@@ -529,9 +634,10 @@ impl Harness for FakeHarness {
 
     fn delete_session(&mut self, thread_id: &str, session_id: &str) -> bool {
         let mut g = self.handle.inner.lock().unwrap();
-        if !g.initialized || !g.capabilities.supports_delete_session {
+        if !self.initialized || !g.capabilities.supports_delete_session {
             return false;
         }
+        self.active_deletes.insert(thread_id.to_string());
         g.calls.push(RecordedCall::DeleteSession {
             thread_id: thread_id.to_string(),
             session_id: session_id.to_string(),
@@ -597,7 +703,7 @@ impl Harness for FakeHarness {
 
     fn can_steer(&self, _session_id: &str) -> bool {
         let g = self.handle.inner.lock().unwrap();
-        g.initialized && g.capabilities.supports_steering && !g.decline_steer
+        self.initialized && g.capabilities.supports_steering && !g.decline_steer
     }
 
     fn steer(
@@ -610,9 +716,10 @@ impl Harness for FakeHarness {
         text: &str,
     ) {
         let mut g = self.handle.inner.lock().unwrap();
-        if !g.initialized || !g.capabilities.supports_steering || g.decline_steer {
+        if !self.initialized || !g.capabilities.supports_steering || g.decline_steer {
             return;
         }
+        self.active_steers.insert(steer);
         g.calls.push(RecordedCall::Steer {
             thread_id: thread_id.to_string(),
             steer,
@@ -636,6 +743,7 @@ impl Harness for FakeHarness {
 
     fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool {
         let mut g = self.handle.inner.lock().unwrap();
+        self.active_permissions.remove(&handle);
         let existed = g.active_permissions.remove(&handle);
         if existed {
             g.calls.push(RecordedCall::AnswerPermission {
@@ -647,10 +755,11 @@ impl Harness for FakeHarness {
     }
 
     fn probing_models(&self) -> bool {
-        self.handle.inner.lock().unwrap().probing_models
+        self.probing_models
     }
 
     fn probe_models(&mut self, cwd: &str) {
+        self.probing_models = true;
         let mut g = self.handle.inner.lock().unwrap();
         g.probing_models = true;
         g.calls.push(RecordedCall::ProbeModels { cwd: cwd.to_string() });
@@ -711,10 +820,11 @@ impl Harness for FakeHarness {
     }
 
     fn is_listing_sessions(&self) -> bool {
-        self.handle.inner.lock().unwrap().listing_sessions
+        self.listing_sessions
     }
 
     fn abandon_list_sessions(&mut self) {
+        self.listing_sessions = false;
         let mut g = self.handle.inner.lock().unwrap();
         g.listing_sessions = false;
         g.calls.push(RecordedCall::AbandonListSessions);
@@ -722,9 +832,10 @@ impl Harness for FakeHarness {
 
     fn list_sessions(&mut self) -> bool {
         let mut g = self.handle.inner.lock().unwrap();
-        if !g.initialized || !g.capabilities.supports_list_sessions {
+        if !self.initialized || !g.capabilities.supports_list_sessions {
             return false;
         }
+        self.listing_sessions = true;
         g.listing_sessions = true;
         g.calls.push(RecordedCall::ListSessions);
         true

@@ -1,12 +1,12 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
-use super::Service;
 use super::catalog::PendingSetModel;
 use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, UNSAVED_MESSAGE, error_json,
     error_outcome, store_failed, turn_shares_event_json, unix_now,
 };
+use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
@@ -170,6 +170,7 @@ pub(super) struct DeleteTarget {
 pub(super) struct PendingDelete {
     pub(super) peer_id: u64,
     pub(super) thread: String,
+    pub(super) harness_key: HarnessKey,
     pub(super) remaining: VecDeque<DeleteTarget>,
     pub(super) in_flight: Option<DeleteTarget>,
     pub(super) warning: Option<String>,
@@ -405,9 +406,9 @@ pub(super) struct TurnTracker {
     /// next message: a turn the harness begins on one is stopped as it
     /// begins, as what reports to it was.
     pub(super) held_stops: HashSet<String>,
-    /// The harness session IDs of the subagents heard of since the harness
-    /// last started.
-    pub(super) harness_children: HashSet<String>,
+    /// The harness session IDs of the subagents heard of per thread since that
+    /// thread's harness last started.
+    pub(super) harness_children: HashMap<String, HashSet<String>>,
     /// What `activity` last said: threads working, and threads waiting.
     pub(super) activity: (Vec<String>, Vec<String>),
     /// Last capture dimensions per `(thread_id, canonical_window_id)` for
@@ -424,15 +425,6 @@ pub(super) struct TurnTracker {
 }
 
 impl TurnTracker {
-    pub(super) fn has_active_work(&self) -> bool {
-        !self.pending_deletes.is_empty()
-            || !self.working_turns.is_empty()
-            || !self.working_subagents.is_empty()
-            || !self.waiting.is_empty()
-            || !self.waiting_shares.is_empty()
-            || !self.pending_steers.is_empty()
-    }
-
     /// Whether a thread has active work on its current harness session that
     /// prevents detaching or switching sessions right now.
     pub(super) fn has_live_session_work(&self, thread_id: &str) -> bool {
@@ -799,13 +791,52 @@ impl TurnTracker {
         }
     }
 
-    pub(super) fn clear_harness_ephemeral(&mut self) {
-        self.pending_session_resets.clear();
-        self.last_sent_desktop_context.clear();
-        self.desktop_context_floor.clear();
-        self.subagent_threads.clear();
-        self.held_stops.clear();
-        self.harness_children.clear();
+    pub(super) fn insert_harness_child(&mut self, thread_id: &str, child_sid: &str) -> bool {
+        self.harness_children
+            .entry(thread_id.to_string())
+            .or_default()
+            .insert(child_sid.to_string())
+    }
+
+    pub(super) fn contains_harness_child(&self, child_sid: &str) -> bool {
+        self.harness_children.values().any(|set| set.contains(child_sid))
+    }
+
+    pub(super) fn subagent_owned_by_other(&self, thread_id: &str, child_sid: &str) -> bool {
+        self.harness_children
+            .iter()
+            .any(|(tid, set)| tid != thread_id && set.contains(child_sid))
+            || self
+                .working_subagents
+                .values()
+                .any(|s| s.thread_id != thread_id && s.harness_session_id == child_sid)
+    }
+
+    pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
+        let has_delete = self.pending_deletes.iter().any(|p| p.harness_key == *key);
+        match key {
+            HarnessKey::Thread(tid) => {
+                self.working_turns.contains_key(tid)
+                    || self.has_working_subagent(tid)
+                    || self.has_waiting_request(tid)
+                    || self.waiting_shares.values().any(|w| w.thread_id == *tid)
+                    || self.has_pending_steer(tid)
+                    || has_delete
+            }
+            HarnessKey::Probe => has_delete,
+        }
+    }
+
+    pub(super) fn all_harness_children(&self) -> impl Iterator<Item = &String> {
+        self.harness_children.values().flat_map(|set| set.iter())
+    }
+
+    pub(super) fn clear_thread_harness_ephemeral(&mut self, thread_id: &str) {
+        self.pending_session_resets.remove(thread_id);
+        self.forget_desktop_context(thread_id);
+        self.subagent_threads.remove(thread_id);
+        self.held_stops.remove(thread_id);
+        self.harness_children.remove(thread_id);
     }
 
     pub(super) fn next_desktop_context_seq(&mut self) -> u64 {
@@ -854,14 +885,20 @@ impl TurnTracker {
         self.last_sent_desktop_context.retain(|(tid, _), _| tid != thread_id);
     }
 
-    pub(super) fn fail_pending_deletes(&mut self, message: &str, replies: &mut Vec<PeerReply>) {
+    pub(super) fn fail_pending_deletes_for(&mut self, key: &HarnessKey, message: &str, replies: &mut Vec<PeerReply>) {
+        let mut remaining = Vec::new();
         for pending in self.pending_deletes.drain(..) {
-            replies.push(PeerReply {
-                peer_id: pending.peer_id,
-                message: error_json("harness-error", message),
-                subscribe: None,
-            });
+            if pending.harness_key == *key {
+                replies.push(PeerReply {
+                    peer_id: pending.peer_id,
+                    message: error_json("harness-error", message),
+                    subscribe: None,
+                });
+            } else {
+                remaining.push(pending);
+            }
         }
+        self.pending_deletes = remaining;
     }
 
     /// Threads working (in their own turn or in a subagent), and threads with
@@ -1046,10 +1083,9 @@ impl Service {
         broadcasts
     }
 
-    /// A harness did not end a turn it was asked to stop. The turn ends as
-    /// stopped, and the harness ends with every process under it, so nothing
-    /// the turn started goes on. Every other turn it was working on is
-    /// interrupted.
+    /// A thread's harness did not end a turn it was asked to stop. The turn
+    /// ends as stopped, and that thread's harness ends with every process in
+    /// its group, leaving other threads running.
     pub(super) fn force_stop(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
         self.turns.working_turns.remove(thread_id);
         let mut effects = Effects::default();
@@ -1060,7 +1096,11 @@ impl Service {
             thread_id: thread_id.to_string(),
             message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
         });
-        effects.extend(self.kill_harness("it did not stop a turn when asked", log));
+        effects.extend(self.kill_harness_slot(
+            &HarnessKey::Thread(thread_id.to_string()),
+            "it did not stop a turn when asked",
+            log,
+        ));
         effects
     }
 
@@ -1174,15 +1214,14 @@ impl Service {
         if leaves_nothing {
             self.turns.held_stops.insert(thread_id.to_string());
         }
+        let has_working_turn = self.turns.working_turns.contains_key(thread_id);
         if !child_sessions_to_cancel.is_empty()
-            && let Some(harness) = self.harness.as_mut()
+            && let Some(harness) = self.thread_harness_mut(thread_id)
         {
             for child_sid in child_sessions_to_cancel {
                 harness.cancel_session(&child_sid);
             }
-            if !self.turns.working_turns.contains_key(thread_id)
-                && let Some(parent_sid) = harness.session_for_thread(thread_id).map(str::to_string)
-            {
+            if !has_working_turn && let Some(parent_sid) = harness.session_for_thread(thread_id).map(str::to_string) {
                 harness.cancel_session(&parent_sid);
             }
         }
@@ -1205,7 +1244,7 @@ impl Service {
                 if active.stop_asked.is_none() {
                     active.stop_asked = Some(Instant::now());
                 }
-                if let Some(harness) = self.harness.as_mut() {
+                if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.cancel_session(&sid);
                 }
                 Vec::new()
@@ -1221,7 +1260,7 @@ impl Service {
                     .modes_in_flight
                     .push((thread_id.to_string(), Instant::now()));
                 let mut ended = self.end_turn(thread_id, turn, "stopped", None, log);
-                self.refresh_idle_timer();
+                self.refresh_idle_timers();
                 ended.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
@@ -1247,7 +1286,7 @@ impl Service {
                     });
                 }
                 let mut ended = self.end_turn(thread_id, turn, "stopped", None, log);
-                self.refresh_idle_timer();
+                self.refresh_idle_timers();
                 ended.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({
@@ -1278,7 +1317,7 @@ impl Service {
             );
             if !blocked {
                 let retired_turn = self.turns.pending_session_resets.remove(thread_id).flatten();
-                if let Some(harness) = self.harness.as_mut() {
+                if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.detach_session(thread_id, retired_turn);
                 }
                 self.turns.forget_desktop_context(thread_id);
@@ -1286,53 +1325,69 @@ impl Service {
             }
         }
         let has_session = self
-            .harness
-            .as_ref()
+            .thread_harness(thread_id)
             .and_then(|h| h.session_for_thread(thread_id))
             .is_some();
         if has_session {
-            let Some(harness) = self.harness.as_mut() else {
+            let Some(session_id) = self
+                .thread_harness(thread_id)
+                .and_then(|h| h.session_for_thread(thread_id))
+                .map(str::to_string)
+            else {
                 return Vec::new();
             };
-            let Some(active) = self.turns.working_turns.get_mut(thread_id) else {
-                return Vec::new();
-            };
-            let Some(session_id) = harness.session_for_thread(thread_id).map(str::to_string) else {
-                return Vec::new();
-            };
-            if let Some(model) = active.desired_model.clone()
-                && harness.session_current_model(&session_id) != Some(model.as_str())
-            {
-                harness.set_session_model(thread_id, Some(active.turn), &session_id, &model);
-                active.dispatch = TurnDispatch::WaitingForModel;
+            let current_model = self
+                .thread_harness(thread_id)
+                .and_then(|h| h.session_current_model(&session_id))
+                .map(str::to_string);
+            let change = self.turns.working_turns.get(thread_id).and_then(|active| {
+                let model = active.desired_model.as_ref()?;
+                (current_model.as_deref() != Some(model.as_str())).then(|| (active.turn, model.clone()))
+            });
+            if let Some((turn, model)) = change {
+                if let Some(harness) = self.thread_harness_mut(thread_id) {
+                    harness.set_session_model(thread_id, Some(turn), &session_id, &model);
+                }
+                if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                    active.dispatch = TurnDispatch::WaitingForModel;
+                }
                 Vec::new()
             } else {
                 self.continue_turn(thread_id, log)
             }
         } else {
             let mcp_servers = self.mcp_servers_for_thread(thread_id);
-            let Some(harness) = self.harness.as_mut() else {
-                return Vec::new();
+            let (turn, cwd, existing_session_id) = {
+                let Some(active) = self.turns.working_turns.get(thread_id) else {
+                    return Vec::new();
+                };
+                (active.turn, active.cwd.clone(), active.existing_session_id.clone())
             };
-            let Some(active) = self.turns.working_turns.get_mut(thread_id) else {
+            // Never ask this thread's harness to load a session ID that another
+            // running thread's harness currently owns or is loading.
+            let effective_existing = match existing_session_id.as_deref() {
+                Some(sid) if !sid.is_empty() && self.session_owned_or_loading_elsewhere(thread_id, sid) => Some(""),
+                other => other,
+            };
+            let tool_ids = self.store.harness_call_ids(thread_id).ok();
+            let sub_ids = self.store.subagent_harness_session_ids(thread_id).ok();
+            let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return Vec::new();
             };
             // A harness that was started again has seen none of this
             // thread's acts or subagents, and may still name them.
-            if let Ok(ids) = self.store.harness_call_ids(thread_id) {
+            if let Some(ids) = tool_ids {
                 harness.remember_tool_ids(thread_id, ids);
             }
-            if let Ok(ids) = self.store.subagent_harness_session_ids(thread_id) {
+            if let Some(ids) = sub_ids {
                 harness.remember_subagent_ids(thread_id, ids);
             }
-            active.dispatch = TurnDispatch::WaitingForSession;
-            harness.ensure_session(
-                thread_id,
-                active.turn,
-                &active.cwd,
-                active.existing_session_id.as_deref(),
-                &mcp_servers,
-            );
+            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                active.dispatch = TurnDispatch::WaitingForSession;
+            }
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.ensure_session(thread_id, turn, &cwd, effective_existing, &mcp_servers);
+            }
             Vec::new()
         }
     }
@@ -1341,12 +1396,11 @@ impl Service {
     /// thread's mode, when the harness has modes and it is in another, and
     /// then the prompt is sent.
     pub(super) fn continue_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
-        let holds_prompt = self.holds_prompt_during_subagent_request();
+        let holds_prompt = self.holds_prompt_during_subagent_request(thread_id);
         let has_subagent_wait = self.turns.has_waiting_subagent_request(thread_id);
         let in_batch = self.in_harness_batch;
         let Some(session_id) = self
-            .harness
-            .as_ref()
+            .thread_harness(thread_id)
             .and_then(|h| h.session_for_thread(thread_id))
             .map(str::to_string)
         else {
@@ -1381,13 +1435,12 @@ impl Service {
         // The thread's effort, where the session's Model offers it and the
         // session is at another. One the Model does not offer is not asked.
         let effort = desired_effort.as_deref().filter(|wanted| {
-            self.harness
-                .as_ref()
+            self.thread_harness(thread_id)
                 .and_then(|h| h.session_effort(&session_id))
                 .is_some_and(|selector| selector.offers(wanted) && selector.current != *wanted)
         });
         if let Some(effort) = effort {
-            if let Some(harness) = self.harness.as_mut() {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.set_session_effort(thread_id, turn, &session_id, effort);
             }
             if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
@@ -1395,11 +1448,11 @@ impl Service {
             }
             return Vec::new();
         }
-        let needs_mode = self.harness.as_ref().is_some_and(|h| {
+        let needs_mode = self.thread_harness(thread_id).is_some_and(|h| {
             h.capabilities().supports_modes && h.session_current_mode(&session_id) != Some(mode.as_str())
         });
         if needs_mode {
-            if let Some(harness) = self.harness.as_mut() {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.set_session_mode(thread_id, Some(turn), &session_id, &mode);
             }
             if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
@@ -1438,7 +1491,7 @@ impl Service {
             context_parts.push(block.as_str());
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
-        if let Some(harness) = self.harness.as_mut() {
+        if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.send_prompt(
                 thread_id,
                 turn,
@@ -1508,7 +1561,7 @@ impl Service {
         self.turns.working_turns.remove(thread_id);
         self.turns.forget_desktop_context(thread_id);
         broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(message), log));
-        self.refresh_idle_timer();
+        self.refresh_idle_timers();
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: json!({
@@ -1596,14 +1649,14 @@ impl Service {
     /// Sends the prompts that waited on a subagent's request, once no
     /// subagent of their thread asks.
     pub(super) fn send_held_prompts(&mut self, log: &mut Log) -> Vec<Broadcast> {
-        let holds = self.holds_prompt_during_subagent_request();
         let ready: Vec<String> = self
             .turns
             .working_turns
             .iter()
             .filter(|(tid, active)| {
                 matches!(active.dispatch, TurnDispatch::WaitingForSubagentAnswer)
-                    && (!holds || !self.turns.has_waiting_subagent_request(tid))
+                    && (!self.holds_prompt_during_subagent_request(tid)
+                        || !self.turns.has_waiting_subagent_request(tid))
             })
             .map(|(tid, _)| tid.clone())
             .collect();
@@ -1738,8 +1791,7 @@ impl Service {
             return Some(active.turn);
         }
         let session_id = self
-            .harness
-            .as_ref()
+            .thread_harness(thread_id)
             .and_then(|h| h.session_for_thread(thread_id))
             .map(str::to_string);
         // A thread being deleted, or whose last end is still to be saved,
@@ -1749,7 +1801,10 @@ impl Service {
         // begin a turn for it, as the last end waits to be saved, is stopped
         // with the harness: there is no turn to stop it with.
         if opens && self.turns.held_stops.contains(thread_id) && self.journal.has_unsaved_turn_ending(thread_id) {
-            self.kill_wanted = Some("it went on under a Stop while Lever could not record a turn for it");
+            self.request_kill_for_thread(
+                thread_id,
+                "it went on under a Stop while Lever could not record a turn for it",
+            );
             return None;
         }
         let (true, Some(session_id)) = (
@@ -1764,7 +1819,10 @@ impl Service {
             Err(err) => {
                 store_failed(log, &err);
                 if self.turns.held_stops.contains(thread_id) {
-                    self.kill_wanted = Some("it went on under a Stop, and Lever could not read its thread");
+                    self.request_kill_for_thread(
+                        thread_id,
+                        "it went on under a Stop, and Lever could not read its thread",
+                    );
                     return None;
                 }
                 return self.turn_for_update(thread_id);
@@ -1797,7 +1855,10 @@ impl Service {
                     // is stopped though it cannot be recorded: with no turn to
                     // stop, the harness is.
                     if held {
-                        self.kill_wanted = Some("it went on under a Stop, and Lever could not record a turn for it");
+                        self.request_kill_for_thread(
+                            thread_id,
+                            "it went on under a Stop, and Lever could not record a turn for it",
+                        );
                         return None;
                     }
                     // What the harness says still goes to the newest turn.
@@ -1805,11 +1866,11 @@ impl Service {
                 }
             },
         };
-        self.idle_since = None;
+        self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
         if let Some(slot) = self.turns.pending_session_resets.get_mut(thread_id) {
             *slot = Some(turn);
         }
-        if held && let Some(harness) = self.harness.as_mut() {
+        if held && let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.cancel_session(&session_id);
         }
         self.turns.working_turns.insert(

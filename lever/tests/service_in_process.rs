@@ -627,6 +627,8 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
         },
     );
     handle.set_session_mode("s-deep", "ask-first");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
     handle.push_event(HarnessEvent::SessionReady {
         thread_id: tid.clone(),
         session_id: "s-deep".into(),
@@ -1979,15 +1981,7 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
     // Terminal (`is_person = true`) thread gets NO ambient push, yet CAN call `desktop_context` via MCP!
     let term_out = svc.handle_request(2, true, false, &json!({ "op": "send", "text": "from cli" }), &mut log);
     let term_tid = term_out.reply.unwrap()["thread"].as_str().unwrap().to_string();
-    handle.set_session_mode("s-term", "ask-first");
-    handle.push_event(HarnessEvent::SessionReady {
-        thread_id: term_tid.clone(),
-        session_id: "s-term".into(),
-        afresh: false,
-        catalog: None,
-        current_model: None,
-    });
-    svc.on_harness_readable(&mut log);
+    drive_init_and_session(&mut svc, &handle, &mut log, &term_tid, "s-term", "ask-first");
     let term_prompt = handle
         .take_calls()
         .into_iter()
@@ -1999,6 +1993,13 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
     assert!(term_prompt.is_none(), "terminal send must carry no ambient context");
 
     let term_servers = handle.mcp_servers_for(&term_tid);
+    let term_auth = term_servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == crowbar_lever::mcp::ENV_MCP_AUTH)
+        .unwrap()
+        .1
+        .clone();
     let term_session_tok = term_servers[0]
         .env
         .iter()
@@ -2012,7 +2013,7 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
         true,
         &json!({
             "op": "mcp-call",
-            "auth": auth,
+            "auth": term_auth,
             "session": term_session_tok,
             "tool": "desktop_context",
             "arguments": {}
@@ -3623,15 +3624,7 @@ fn clipboard_png_uses_native_image_block_when_supported_or_volatile_0600_file_ot
         .as_str()
         .unwrap()
         .to_string();
-    handle2.set_session_mode("s-noimg-ttl", "ask-first");
-    handle2.push_event(HarnessEvent::SessionReady {
-        thread_id: tid3.clone(),
-        session_id: "s-noimg-ttl".into(),
-        afresh: false,
-        catalog: None,
-        current_model: None,
-    });
-    svc2.on_harness_readable(&mut log2);
+    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid3, "s-noimg-ttl", "ask-first");
     let ctx3 = handle2
         .take_calls()
         .into_iter()
@@ -3937,15 +3930,7 @@ fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares()
     // Start a plain thread 2; reject share_thread on an existing thread.
     let send2 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "t2 turn 1" }), &mut log);
     let t2 = send2.reply.unwrap()["thread"].as_str().unwrap().to_string();
-    handle.set_session_mode("ses-q-2", "ask-first");
-    handle.push_event(HarnessEvent::SessionReady {
-        thread_id: t2.clone(),
-        session_id: "ses-q-2".into(),
-        afresh: false,
-        current_model: None,
-        catalog: None,
-    });
-    svc.on_harness_readable(&mut log);
+    drive_init_and_session(&mut svc, &handle, &mut log, &t2, "ses-q-2", "ask-first");
 
     let hijack_existing = svc.handle_request(
         1,
@@ -5406,12 +5391,17 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     );
     let tid2 = send_arch.reply.unwrap()["thread"].as_str().unwrap().to_string();
 
-    // Archive BEFORE harness initialization / session setup completes!
+    // Archive BEFORE harness initialization / session setup completes: Lever ends
+    // the thread's harness immediately and clears buffered share images so no
+    // late fallback PNG is written.
     let arch_out = svc2.handle_request(1, false, false, &json!({ "op": "archive", "thread": tid2 }), &mut log2);
     assert_eq!(arch_out.reply.unwrap()["reply"], "archived");
-
-    // Now finish harness setup so prompt dispatch runs.
-    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "ses-arch-1", "ask-first");
+    assert_eq!(
+        svc2.handle_request(1, false, false, &json!({ "op": "status" }), &mut log2)
+            .reply
+            .unwrap()["harness_started"],
+        false
+    );
     let prompt_calls = handle2.take_calls();
     let saw_saved_path = prompt_calls.iter().any(|c| match c {
         RecordedCall::SendPrompt { context, .. } => context.as_deref().is_some_and(|ctx| ctx.contains("saved at ")),
@@ -5423,7 +5413,8 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
     );
 
     // Also verify archiving while a steer carrying an attached image is in flight
-    // clears its buffered share image so an untaken steer never re-queues or writes it.
+    // ends the thread's harness and clears its buffered share image so an untaken
+    // steer never re-queues or writes it.
     let _ = svc2.handle_request(
         1,
         false,
@@ -5431,6 +5422,15 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         &json!({ "op": "archive", "thread": tid2, "archived": false }),
         &mut log2,
     );
+    let _ = svc2.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid2, "text": "work again" }),
+        &mut log2,
+    );
+    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "ses-arch-2", "ask-first");
+    let _ = handle2.take_calls();
     fulcrum2.grant_visual(&tid2, "window", "0x1", "once");
     let steer_out = svc2.handle_request(
         1,
@@ -5459,7 +5459,6 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         taken: Err("declined".into()),
     });
     svc2.on_harness_readable(&mut log2);
-    finish_turn(&mut svc2, &handle2, &mut log2, &tid2, 1);
     let after_calls = handle2.take_calls();
     let saw_late_steer_file = after_calls.iter().any(|c| match c {
         RecordedCall::SendPrompt { context, .. } => context.as_deref().is_some_and(|ctx| ctx.contains("saved at ")),
@@ -6869,4 +6868,305 @@ fn agent_clipboard_read_falls_back_to_the_pending_alias_its_input_used() {
             && calls.contains(&("read_selection:agent".to_string(), "pending:clip-1".to_string())),
         "{calls:?}"
     );
+}
+
+#[test]
+fn permission_withdrawal_scopes_to_withdrawing_thread_when_handles_collide() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let t1 = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "one" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &t1, "s-1", "ask-first");
+
+    let t2 = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "two" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &t2, "s-2", "ask-first");
+
+    // Both separate thread harnesses issue handle = 1.
+    handle.push_event(HarnessEvent::PermissionRequested {
+        thread_id: t1.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 1,
+        harness_call_id: "call-1".into(),
+        kind: Some("command".into()),
+        title: "echo one".into(),
+        detail: Some("echo one".into()),
+        path: None,
+        answers: vec![("once".into(), "Allow once".into())],
+    });
+    handle.push_event(HarnessEvent::PermissionRequested {
+        thread_id: t2.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 1,
+        harness_call_id: "call-2".into(),
+        kind: Some("command".into()),
+        title: "echo two".into(),
+        detail: Some("echo two".into()),
+        path: None,
+        answers: vec![("once".into(), "Allow once".into())],
+    });
+    svc.on_harness_readable(&mut log);
+
+    // Thread 2's harness withdraws handle 1: only thread 2's request is withdrawn.
+    handle.push_event(HarnessEvent::PermissionWithdrawn { handle: 1 });
+    let effects = svc.on_harness_readable_for(&crowbar_lever::service::HarnessKey::Thread(t2.clone()), &mut log);
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == t2 && b.message["event"] == "request" && b.message["state"] == "withdrawn"),
+        "expected thread 2's request to be withdrawn"
+    );
+    assert!(
+        !effects
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == t1 && b.message["state"] == "withdrawn"),
+        "thread 1's request must not be withdrawn by thread 2"
+    );
+
+    let r1 = svc
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": t1 }), &mut log)
+        .reply
+        .unwrap();
+    let r2 = svc
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": t2 }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(r1["turns"][0]["requests"][0]["state"], "waiting", "{r1}");
+    assert_eq!(r2["turns"][0]["requests"][0]["state"], "withdrawn", "{r2}");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn exited_harness_with_open_stdout_kills_tree_even_when_stale_and_drains_queue_to_fresh_harness() {
+    // Part A: `env_stale` is set while a turn is active, then the harness exits
+    // with a final PromptFinished still buffered and stdout held open by a child.
+    // `on_wake` must still kill the dead harness's tree rather than letting
+    // `reap_stale_and_idle_harnesses` gently `stop()` it.
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let tid = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "work" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-stale", "ask-first");
+    let _ = handle.take_calls();
+
+    // Toggle free-models while busy so the slot becomes `env_stale`.
+    let _ = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "free-models", "enabled": true }),
+        &mut log,
+    );
+
+    // Buffered PromptFinished arrives as the harness process itself exits
+    // (without EOF on stdout because a child still holds the pipe open).
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    handle.mark_exited(&tid);
+    let _ = svc.on_wake(&mut log);
+
+    let calls = handle.take_calls();
+    assert!(
+        calls.contains(&RecordedCall::KilledTree),
+        "exited stale harness must be torn down with kill_tree, not stop: {calls:?}"
+    );
+    assert!(
+        !calls.contains(&RecordedCall::Stopped),
+        "exited stale harness must not take the graceful stop path: {calls:?}"
+    );
+    svc.shutdown(&mut log).unwrap();
+
+    // Part B: A queued follow-up waits behind turn 1 when the harness finishes
+    // turn 1 and exits with stdout still open. `on_wake` must tear down the dead
+    // harness first and drain the queued follow-up onto a fresh harness process
+    // instead of dispatching it onto the dead one.
+    let dir2 = TempDir::new();
+    let mut caps = full_capabilities();
+    caps.supports_steering = false;
+    let (mut svc2, handle2, mut log2, _) = build_service(&dir2, caps, None);
+    let tid2 = svc2
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "turn 1" }), &mut log2)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc2, &handle2, &mut log2, &tid2, "s-q1", "ask-first");
+    let q_reply = svc2
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid2, "text": "queued turn 2" }),
+            &mut log2,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(q_reply["reply"], "queued");
+    assert_eq!(handle2.spawns(), 1);
+    let _ = handle2.take_calls();
+
+    handle2.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid2.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    handle2.mark_exited(&tid2);
+    let _ = svc2.on_wake(&mut log2);
+
+    let calls2 = handle2.take_calls();
+    assert!(calls2.contains(&RecordedCall::KilledTree), "{calls2:?}");
+    assert_eq!(
+        handle2.spawns(),
+        2,
+        "queued follow-up must spawn a fresh harness instead of dispatching to the dead one"
+    );
+    let rec = svc2
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid2 }), &mut log2)
+        .reply
+        .unwrap();
+    assert_eq!(rec["turns"].as_array().unwrap().len(), 2, "{rec}");
+    assert_eq!(rec["turns"][0]["state"], "done", "{rec}");
+    assert_eq!(rec["turns"][1]["state"], "working", "{rec}");
+    svc2.shutdown(&mut log2).unwrap();
+
+    // Part C: Same scenario driven through `on_harness_readable_for` directly
+    // (matching the live `poll()` path when stdout POLLIN and SIGCHLD arrive in
+    // the same poll cycle): `env_stale` must still take `KilledTree`, and a
+    // queued follow-up must spawn a fresh harness rather than targeting the
+    // dead one.
+    let dir3 = TempDir::new();
+    let mut caps3 = full_capabilities();
+    caps3.supports_steering = false;
+    let (mut svc3, handle3, mut log3, _) = build_service(&dir3, caps3, None);
+    let tid3 = svc3
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "turn 1" }), &mut log3)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc3, &handle3, &mut log3, &tid3, "s-poll", "ask-first");
+    let _ = svc3.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "free-models", "enabled": true }),
+        &mut log3,
+    );
+    let q3 = svc3
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid3, "text": "queued via readable" }),
+            &mut log3,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(q3["reply"], "queued");
+    assert_eq!(handle3.spawns(), 1);
+    let _ = handle3.take_calls();
+
+    handle3.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid3.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    handle3.mark_exited(&tid3);
+    let _ = svc3.on_harness_readable_for(&crowbar_lever::service::HarnessKey::Thread(tid3.clone()), &mut log3);
+
+    let calls3 = handle3.take_calls();
+    assert!(
+        calls3.contains(&RecordedCall::KilledTree),
+        "on_harness_readable_for must tear down an exited harness with kill_tree: {calls3:?}"
+    );
+    assert!(
+        !calls3.contains(&RecordedCall::Stopped),
+        "on_harness_readable_for must not gracefully stop an exited stale harness: {calls3:?}"
+    );
+    assert_eq!(
+        handle3.spawns(),
+        2,
+        "queued follow-up drained by on_harness_readable_for must spawn a fresh harness"
+    );
+    let rec3 = svc3
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid3 }), &mut log3)
+        .reply
+        .unwrap();
+    assert_eq!(rec3["turns"].as_array().unwrap().len(), 2, "{rec3}");
+    assert_eq!(rec3["turns"][0]["state"], "done", "{rec3}");
+    assert_eq!(rec3["turns"][1]["state"], "working", "{rec3}");
+    svc3.shutdown(&mut log3).unwrap();
+}
+
+#[test]
+fn archiving_a_thread_with_in_flight_steer_drops_it_instead_of_queueing() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let tid = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "work" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-steer-arch", "ask-first");
+    let _ = handle.take_calls();
+
+    // Send a steer while turn 1 is in flight (leaves a `'steering'` row + pending_steer).
+    let steer_out = svc.handle_request(
+        2,
+        true,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "mid-turn steer" }),
+        &mut log,
+    );
+    assert!(steer_out.reply.is_none(), "steer waits for harness reply");
+
+    // Archiving must drop the in-flight steer instead of converting it to `queued`.
+    let arch = svc.handle_request(1, true, false, &json!({ "op": "archive", "thread": tid }), &mut log);
+    assert_eq!(arch.reply.unwrap()["reply"], "archived");
+    assert!(
+        arch.broadcasts
+            .iter()
+            .any(|b| b.thread_id == tid && b.message["event"] == "queued" && b.message["state"] == "dropped"),
+        "expected dropped event for in-flight steer on archive"
+    );
+    assert!(
+        !arch
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == tid && b.message["event"] == "queued" && b.message["state"] == "queued"),
+        "archived thread must not emit a queued event for an in-flight steer"
+    );
+    let check_store = Store::open(&db_path, unix_now()).unwrap();
+    assert!(
+        check_store.queued_of(&tid, false).unwrap().is_empty(),
+        "no active queued message may remain after archiving"
+    );
+    svc.shutdown(&mut log).unwrap();
 }

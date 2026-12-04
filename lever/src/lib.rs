@@ -3,6 +3,7 @@
 //! the record of every thread in the person's home.
 
 pub mod acp;
+pub mod cgroup;
 pub mod channel;
 pub mod discovery;
 pub(crate) mod fulcrum;

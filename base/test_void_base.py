@@ -876,6 +876,8 @@ class LeverChecks(unittest.TestCase):
         self.assertIn('/usr/local/bin/crowbar-lever', lever_run)
         self.assertIn('--harness /usr/local/bin/opencode --harness-arg acp --harness-name OpenCode', lever_run)
         self.assertIn('--fulcrum-socket /run/crowbar-trusted/agent/compositor', lever_run)
+        self.assertIn('--cgroup-dir "$CGROUP_ROOT"', lever_run)
+        self.assertIn(boot_checks.LEVER_CGROUP, lever_run)
         self.assertIn(boot_checks.LEVER_SURFACE_SOCKET, lever_run)
         self.assertIn(boot_checks.LEVER_STATE, lever_run)
         shell_run = (rootfs.HERE / 'desktop/shell-run').read_text()
@@ -925,10 +927,12 @@ class LeverChecks(unittest.TestCase):
             'cmd-rc 0',
             f'cmd-out Command ran on stub-2 as: crowbar {image.PERSON_UID}',
             'opencode-working 2 450000',
+            'thread-cgroup yes',
             'config-unchanged yes',
             'idle-after none',
         ]) + '\n'
         self.assertTrue(boot_checks.opencode_stub_turn_ok(stub_ok))
+        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('thread-cgroup yes', 'thread-cgroup no')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('idle-before none', 'idle-before running')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('refused-rc 1', 'refused-rc 0')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('config-unchanged yes', 'config-unchanged no')))
@@ -1001,6 +1005,27 @@ class LeverChecks(unittest.TestCase):
         self.assertTrue(boot_checks.lever_is_small('4096\n'))
         self.assertFalse(boot_checks.lever_is_small(f'{50 * 1024}\n'))
         self.assertFalse(boot_checks.lever_is_small('0\n'))
+
+    def test_lever_cgroup_check(self):
+        uid = image.PERSON_UID
+        cg = boot_checks.LEVER_CGROUP
+        good = '\n'.join([
+            'proc-cgroup 0::/crowbar-lever/lever',
+            'root-controllers cpu memory pids',
+            'threads-controllers cpu memory pids',
+            f'owner {uid} {cg}',
+            f'owner {uid} {cg}/cgroup.procs',
+            f'owner {uid} {cg}/cgroup.subtree_control',
+            f'owner {uid} {cg}/cgroup.threads',
+            f'owner {uid} {cg}/lever',
+            f'owner {uid} {cg}/lever/cgroup.procs',
+            f'owner {uid} {cg}/threads',
+        ]) + '\n'
+        self.assertTrue(boot_checks.lever_cgroup_ready(good))
+        self.assertFalse(boot_checks.lever_cgroup_ready(good.replace('/crowbar-lever/lever', '/')))
+        self.assertFalse(boot_checks.lever_cgroup_ready(good.replace('threads-controllers cpu memory pids', 'threads-controllers memory')))
+        self.assertFalse(boot_checks.lever_cgroup_ready(good.replace(f'owner {uid} {cg}/threads', f'owner 0 {cg}/threads')))
+        self.assertFalse(boot_checks.lever_cgroup_ready(good.replace(f'owner {uid} {cg}/threads\n', '')))
 
 
 class PersonPathChecks(unittest.TestCase):

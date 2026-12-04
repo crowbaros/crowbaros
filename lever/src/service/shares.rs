@@ -745,8 +745,7 @@ impl Service {
                 .record_turn_share_fingerprint(thread_id, &img.kind, &img.image.data_base64);
         }
         let supports_images = self
-            .harness
-            .as_ref()
+            .thread_harness(thread_id)
             .is_some_and(|h| h.capabilities().supports_prompt_images);
         if supports_images {
             let mut prompt_images = Vec::with_capacity(images.len());

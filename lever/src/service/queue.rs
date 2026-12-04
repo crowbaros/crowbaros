@@ -46,7 +46,7 @@ impl Service {
     ) -> RequestOutcome {
         // A harness that cannot steer this session has the message wait behind
         // the turn. So does a thread whose subagent asks, for every harness (ADR 0037).
-        if !self.harness.as_ref().is_some_and(|h| h.can_steer(session_id))
+        if !self.thread_harness(thread_id).is_some_and(|h| h.can_steer(session_id))
             || self.turns.has_waiting_subagent_request(thread_id)
         {
             return self.queue_message(peer_id, is_person, thread_id, meta, text, shares, wanted, log);
@@ -119,7 +119,7 @@ impl Service {
             prompt_parts.push(block.as_str());
         }
         let steer_context = (!prompt_parts.is_empty()).then(|| prompt_parts.join("\n\n"));
-        if let Some(harness) = self.harness.as_mut() {
+        if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.steer(
                 thread_id,
                 steer,
@@ -426,6 +426,12 @@ impl Service {
         for thread_id in wanted {
             // A turn works: its end says whether what waits goes.
             if self.turns.working_turns.contains_key(&thread_id) {
+                self.turns.drain_wanted.remove(&thread_id);
+                continue;
+            }
+            // Never drain queued messages into an archived or deleted thread
+            // (archiving ends the thread's processes and must not respawn a harness).
+            if self.store.is_thread_archived(&thread_id).unwrap_or(false) {
                 self.turns.drain_wanted.remove(&thread_id);
                 continue;
             }

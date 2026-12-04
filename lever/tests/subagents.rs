@@ -803,8 +803,8 @@ fn a_subagent_id_from_a_harness_that_ended_routes_no_new_session_to_its_thread()
                         { "kind": "text", "text": "First." }
                     ]
                 },
-                { "match": "again", "steps": [{ "kind": "text", "text": "Again." }] },
-                { "match": "other", "steps": [{ "kind": "text", "text": "Other thread's answer." }] }
+                { "match": "other", "steps": [{ "kind": "text", "text": "Other thread's answer." }] },
+                { "match": "again", "steps": [{ "kind": "text", "text": "Again." }] }
             ]
         }),
     );
@@ -818,16 +818,26 @@ fn a_subagent_id_from_a_harness_that_ended_routes_no_new_session_to_its_thread()
         read_frame(&mut inspector).unwrap()["harness_started"] == false
     });
 
-    // A new harness: thread A's session is s-1 again, and thread B's is s-2.
-    let (_, again) = send(&mut peer, Some(&thread_a), "again");
-    read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == again);
-    let (thread_b, other) = send(&mut peer, None, "other");
+    // A new harness on thread B creates s-1, then moves to a project so its
+    // next session on the same harness gets s-2 (the ID of thread A's old subagent).
+    let (thread_b, again) = send(&mut peer, None, "again");
+    read_until(&mut peer, |v| {
+        v["event"] == "done" && v["thread"] == thread_b && v["turn"] == again
+    });
+    assert_eq!(
+        ask_lever(
+            &mut peer,
+            json!({ "op": "make-project", "thread": thread_b, "name": "reuse-id" })
+        )["reply"],
+        "project-made"
+    );
+    let (_, other) = send(&mut peer, Some(&thread_b), "other");
     read_until(&mut peer, |v| {
         v["event"] == "done" && v["thread"] == thread_b && v["turn"] == other
     });
 
     let rec_b = resume(&mut peer, &thread_b);
-    assert_eq!(rec_b["turns"][0]["answer"], "Other thread's answer.", "{rec_b}");
+    assert_eq!(rec_b["turns"][1]["answer"], "Other thread's answer.", "{rec_b}");
     let rec_a = resume(&mut peer, &thread_a);
     let subs = rec_a["turns"][0]["subagents"].as_array().unwrap();
     assert_eq!(subs.len(), 1);

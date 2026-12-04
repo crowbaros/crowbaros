@@ -1,7 +1,6 @@
 //! Peer request routing (`status`, `list`, `resume`, `watch`, `send`) and
 //! decomposed turn-initiation flow.
 
-use super::Service;
 use super::discovery::PendingSend;
 use super::shares::{AttachedSharePayload, parse_send_shares};
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
@@ -9,6 +8,7 @@ use super::wire::{
     ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, default_cwd, error_outcome,
     initial_title, store_failed, thread_record_json, thread_summary_json, unix_now,
 };
+use super::{HarnessKey, Service};
 use crate::channel::{Channel, DispatchResult, RequestDispatcher};
 use crate::fulcrum;
 use crate::handoff;
@@ -89,8 +89,8 @@ impl Service {
         outcome.broadcasts.extend(self.drain_queues(log));
         // An answer can free a prompt that waited on it.
         outcome.broadcasts.extend(self.send_held_prompts(log));
-        // An answer or a Stop can leave the harness with nothing to do.
-        self.refresh_idle_timer();
+        // An answer or a Stop can leave a harness with nothing to do.
+        self.refresh_idle_timers();
         outcome.broadcasts.extend(self.turns.activity_changed());
         outcome
     }
@@ -161,7 +161,7 @@ impl Service {
             reply: Some(json!({
                 "reply": "status",
                 "version": LEVER_VERSION,
-                "harness_started": self.harness.is_some(),
+                "harness_started": !self.harnesses.is_empty(),
                 "harnesses": harnesses,
                 "free_hosted_models": self.free_hosted_models(),
                 "models_chosen": self.models_chosen(),
@@ -525,7 +525,7 @@ impl Service {
         let Some(harness_name) = self.harness_config.as_ref().map(|c| c.name.clone()) else {
             return error_outcome("no-harness", "No harness is available.");
         };
-        if self.harness_env_stale {
+        if self.any_env_stale() {
             return error_outcome(
                 "working",
                 "Lever is restarting the harness after the free hosted Models setting changed; try again when active turns finish.",
@@ -674,7 +674,8 @@ impl Service {
         }
 
         let handoff_pending = handoff_prompt.is_some();
-        self.idle_since = None;
+        let thread_key = HarnessKey::Thread(target.thread_id.clone());
+        self.clear_idle_since(&thread_key);
         if !is_person || !attached.audits.is_empty() {
             self.turns.fulcrum_turn_active.insert(target.thread_id.clone());
         }
@@ -701,10 +702,8 @@ impl Service {
             },
         );
 
-        // Ensure the harness child is running, then dispatch session/prompt.
-        if self.harness.is_none()
-            && let Err(err) = self.start_harness(log)
-        {
+        // Ensure this thread's own harness process is running, then dispatch session/prompt.
+        if let Err(err) = self.ensure_harness(thread_key, log) {
             broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
             return RequestOutcome {
                 reply: Some(json!({ "reply": "sent", "thread": target.thread_id, "turn": turn })),
@@ -713,7 +712,10 @@ impl Service {
             };
         }
 
-        if self.harness.as_ref().is_some_and(|h| h.is_initialized()) {
+        if self
+            .thread_harness(&target.thread_id)
+            .is_some_and(|h| h.is_initialized())
+        {
             broadcasts.extend(self.dispatch_turn(&target.thread_id, log));
         }
 

@@ -23,6 +23,34 @@ chown "$PERSON:$PERSON" /var/log/crowbar-lever.log
 chmod 0600 /var/log/crowbar-lever.log
 install -d -o "$PERSON" -g "$PERSON" -m 0700 "/run/user/$PERSON_UID"
 install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-lever
+# Delegate Lever's control group subtree to the person and place Lever in its
+# own leaf beside `threads/` so Lever can create and clean up a control group
+# for each thread without root (ADR 0050). Best-effort: if delegation fails,
+# Lever still starts, logs why its control group could not be prepared, and
+# runs each thread on a process of its own.
+CGROUP_ROOT=/sys/fs/cgroup/crowbar-lever
+if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
+  if (
+    for ctrl in cpu memory pids; do
+      case " $(cat /sys/fs/cgroup/cgroup.controllers) " in
+        *" $ctrl "*) printf '+%s\n' "$ctrl" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true ;;
+      esac
+    done
+    mkdir -p "$CGROUP_ROOT" "$CGROUP_ROOT/lever" && \
+    chown "$PERSON:$PERSON" \
+      "$CGROUP_ROOT" \
+      "$CGROUP_ROOT/cgroup.procs" \
+      "$CGROUP_ROOT/cgroup.subtree_control" \
+      "$CGROUP_ROOT/cgroup.threads" \
+      "$CGROUP_ROOT/lever" \
+      "$CGROUP_ROOT/lever/cgroup.procs"
+  ); then
+    printf '%s\n' "$$" > "$CGROUP_ROOT/lever/cgroup.procs" || \
+      echo "crowbar-lever: could not move into $CGROUP_ROOT/lever; starting without control groups"
+  else
+    echo "crowbar-lever: could not delegate $CGROUP_ROOT; starting without control groups"
+  fi
+fi
 # chpst gives the person's own group alone unless it is told the rest.
 exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':')" \
   /usr/local/bin/crowbar-launcher as-app \
@@ -31,4 +59,5 @@ exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':')" \
   --surface-socket /run/crowbar-lever/surface --shell-uid "$SHELL_UID" \
   --person-socket "/run/user/$PERSON_UID/crowbar-lever/person" --person-uid "$PERSON_UID" \
   --fulcrum-socket /run/crowbar-trusted/agent/compositor \
+  --cgroup-dir "$CGROUP_ROOT" \
   --harness /usr/local/bin/opencode --harness-arg acp --harness-name OpenCode

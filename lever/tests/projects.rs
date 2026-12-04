@@ -712,7 +712,6 @@ fn deleting_a_moved_thread_deletes_retired_sessions_and_warns_when_unsupported()
         &dir.0,
         &json!({
             "delete_session": true,
-            "session_prefix": "ses-del-",
             "turns": [
                 { "steps": [{ "kind": "text", "text": "ok in {cwd}" }] }
             ]
@@ -725,7 +724,7 @@ fn deleting_a_moved_thread_deletes_retired_sessions_and_warns_when_unsupported()
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Thread 1: start turn (ses-del-1), move to project, delete immediately before any post-move turn.
+    // Thread 1: start turn, move to project, delete immediately before any post-move turn.
     write_frame(&mut client, &json!({ "op": "send", "text": "one" })).unwrap();
     let t1 = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["thread"] == t1);
@@ -742,7 +741,7 @@ fn deleting_a_moved_thread_deletes_retired_sessions_and_warns_when_unsupported()
     let del1 = read_until(&mut client, |f| f["reply"] == "deleted");
     assert!(del1["warning"].is_null(), "{del1}");
 
-    // Thread 2: start turn (ses-del-2), move to project, run post-move turn (ses-del-3), delete.
+    // Thread 2: start turn, move to project, run post-move turn, delete.
     write_frame(&mut client, &json!({ "op": "send", "text": "two" })).unwrap();
     let t2 = read_until(&mut client, |f| f["reply"] == "sent")["thread"]
         .as_str()
@@ -768,15 +767,22 @@ fn deleting_a_moved_thread_deletes_retired_sessions_and_warns_when_unsupported()
     assert!(del2["warning"].is_null(), "{del2}");
 
     let rpc_log = std::fs::read_to_string(dir.0.join("rpc.jsonl")).unwrap();
+    let prompted_sids: Vec<String> = rpc_log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["method"] == "session/prompt")
+        .filter_map(|v| v["params"]["sessionId"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(prompted_sids.len(), 3, "{prompted_sids:?}");
     let deleted_sids: Vec<String> = rpc_log
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|v| v["method"] == "session/delete")
         .filter_map(|v| v["params"]["sessionId"].as_str().map(str::to_string))
         .collect();
-    assert!(deleted_sids.contains(&"ses-del-1".to_string()), "{deleted_sids:?}");
-    assert!(deleted_sids.contains(&"ses-del-2".to_string()), "{deleted_sids:?}");
-    assert!(deleted_sids.contains(&"ses-del-3".to_string()), "{deleted_sids:?}");
+    for sid in &prompted_sids {
+        assert!(deleted_sids.contains(sid), "missing {sid} in {deleted_sids:?}");
+    }
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

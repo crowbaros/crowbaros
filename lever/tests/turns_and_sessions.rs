@@ -228,7 +228,7 @@ fn unknown_update_is_kept_as_json_and_shown_plainly_and_post_turn_updates_are_re
 }
 
 #[test]
-fn two_threads_work_concurrently_on_one_harness_and_stop_cancels_the_turn() {
+fn two_threads_work_concurrently_on_two_harnesses_and_stop_cancels_the_turn() {
     let dir = TempDir::new();
     let uid = my_uid();
     let script = dir.0.join("script.json");
@@ -315,7 +315,7 @@ fn two_threads_work_concurrently_on_one_harness_and_stop_cancels_the_turn() {
         }
     }
 
-    // Verify one harness process served both threads and received `session/cancel`.
+    // Verify two harness processes served the two threads and received `session/cancel`.
     let rpc_lines: Vec<Value> = std::fs::read_to_string(&rpc_log)
         .unwrap()
         .lines()
@@ -323,8 +323,8 @@ fn two_threads_work_concurrently_on_one_harness_and_stop_cancels_the_turn() {
         .collect();
     assert_eq!(
         rpc_lines.iter().filter(|m| m["method"] == "initialize").count(),
-        1,
-        "one harness process must serve every thread"
+        2,
+        "each thread must run on a harness process of its own"
     );
     assert_eq!(rpc_lines.iter().filter(|m| m["method"] == "session/new").count(), 2);
     assert_eq!(rpc_lines.iter().filter(|m| m["method"] == "session/prompt").count(), 2);
@@ -1252,48 +1252,60 @@ fn a_session_id_the_harness_gives_twice_is_one_threads_alone() {
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
     let mut peer = handshake(&lever.person);
 
-    // The first harness gives thread A session 1.
+    // The first harness gives thread A session 1, then ends.
     let (a, turn) = send(&mut peer, None, "A one");
     assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
-    end_the_harness(&mut peer);
+    end_thread_harness(&mut peer, &a);
 
-    // The second gives session 1 to thread B. Thread A cannot load it now:
-    // it is B's. A gets a session of its own, and a note that says so.
+    // Thread B's harness gives session 1 to thread B (which is now live on B).
+    // Thread A cannot load session 1 while B holds it; because A's own new
+    // harness also starts counting at 1 and hands out session 1 again, Lever
+    // refuses the duplicate across harnesses rather than sharing B's session.
     let (b, turn) = send(&mut peer, None, "B one");
     assert_eq!(text_of(&turn_events(&mut peer, &b, turn)), "B1.");
     let (_, turn) = send(&mut peer, Some(&a), "A two");
     let events = turn_events(&mut peer, &a, turn);
-    assert_eq!(text_of(&events), "A2.", "{events:?}");
+    let end = events.last().unwrap();
+    assert_eq!(end["event"], "failed", "{events:?}");
+    assert!(
+        end["message"].as_str().unwrap().contains("another thread is using"),
+        "{end}"
+    );
+
+    // B's next answer is still its own, untouched.
+    let (_, turn) = send(&mut peer, Some(&b), "B two");
+    assert_eq!(text_of(&turn_events(&mut peer, &b, turn)), "B2.");
+    let record_b = resume(&mut peer, &b);
+    assert_eq!(record_b["turns"].as_array().unwrap().len(), 2, "{record_b}");
+    assert_eq!(record_b["turns"][1]["answer"], "B2.", "{record_b}");
+    assert_eq!(record_b["turns"][1]["notes"], json!([]), "{record_b}");
+
+    // Once B's and A's harnesses end, A starts a fresh harness: A cannot load
+    // session 1 (it is shared with B in the record) so A starts afresh with a
+    // note and gets session 1; then a new thread C whose harness also hands out
+    // session 1 fails while A holds it.
+    assert_eq!(
+        ask_lever(&mut peer, json!({ "op": "archive", "thread": b }))["reply"],
+        "archived"
+    );
+    assert_eq!(
+        ask_lever(&mut peer, json!({ "op": "archive", "thread": a }))["reply"],
+        "archived"
+    );
+    assert_eq!(
+        ask_lever(&mut peer, json!({ "op": "archive", "thread": a, "archived": false }))["reply"],
+        "archived"
+    );
+    let (_, turn) = send(&mut peer, Some(&a), "A three");
+    let events = turn_events(&mut peer, &a, turn);
+    assert_eq!(text_of(&events), "A3.", "{events:?}");
     let note = events.iter().find(|event| event["event"] == "note").expect("a note");
     assert!(
         note["text"].as_str().unwrap().contains("began a new one"),
         "the thread must say its harness began afresh: {note}"
     );
-
-    // Each thread's next answer is its own.
-    let (_, turn) = send(&mut peer, Some(&b), "B two");
-    assert_eq!(text_of(&turn_events(&mut peer, &b, turn)), "B2.");
-    let record_a = resume(&mut peer, &a);
-    let record_b = resume(&mut peer, &b);
-    assert_eq!(record_a["turns"].as_array().unwrap().len(), 2, "{record_a}");
-    assert_eq!(record_a["turns"][1]["answer"], "A2.", "{record_a}");
-    assert_eq!(record_a["turns"][1]["notes"].as_array().unwrap().len(), 1, "{record_a}");
-    assert_eq!(record_b["turns"].as_array().unwrap().len(), 2, "{record_b}");
-    assert_eq!(record_b["turns"][1]["answer"], "B2.", "{record_b}");
-    assert_eq!(record_b["turns"][1]["notes"], json!([]), "{record_b}");
-    end_the_harness(&mut peer);
-
-    // The third loads A's own session, 2, and A goes on with no note. Then a
-    // new thread is given 1, which is free, and the next is given 2, which is
-    // A's: that thread's turn fails, and A keeps its session.
-    let (_, turn) = send(&mut peer, Some(&a), "A three");
-    let events = turn_events(&mut peer, &a, turn);
-    assert_eq!(text_of(&events), "A3.", "{events:?}");
-    assert!(events.iter().all(|event| event["event"] != "note"), "{events:?}");
     let (c, turn) = send(&mut peer, None, "C one");
-    assert_eq!(text_of(&turn_events(&mut peer, &c, turn)), "C1.");
-    let (d, turn) = send(&mut peer, None, "D one");
-    let events = turn_events(&mut peer, &d, turn);
+    let events = turn_events(&mut peer, &c, turn);
     let end = events.last().unwrap();
     assert_eq!(end["event"], "failed", "{events:?}");
     assert!(
@@ -1301,8 +1313,8 @@ fn a_session_id_the_harness_gives_twice_is_one_threads_alone() {
         "{end}"
     );
     let record_a = resume(&mut peer, &a);
-    assert_eq!(record_a["turns"].as_array().unwrap().len(), 3, "{record_a}");
-    assert_eq!(record_a["turns"][2]["answer"], "A3.", "{record_a}");
+    assert_eq!(record_a["turns"].as_array().unwrap().len(), 4, "{record_a}");
+    assert_eq!(record_a["turns"][3]["answer"], "A3.", "{record_a}");
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -1329,7 +1341,7 @@ fn a_thread_whose_session_cannot_be_loaded_says_its_harness_began_afresh() {
     let (thread, turn) = send(&mut peer, None, "One");
     let events = turn_events(&mut peer, &thread, turn);
     assert!(events.iter().all(|event| event["event"] != "note"), "{events:?}");
-    end_the_harness(&mut peer);
+    end_thread_harness(&mut peer, &thread);
 
     let (_, turn) = send(&mut peer, Some(&thread), "Two");
     let events = turn_events(&mut peer, &thread, turn);
@@ -1347,7 +1359,7 @@ fn a_thread_whose_session_cannot_be_loaded_says_its_harness_began_afresh() {
     );
     let record = resume(&mut peer, &thread);
     assert_eq!(record["turns"][0]["notes"], json!([]), "{record}");
-    assert_eq!(record["turns"][1]["notes"][0]["text"], said, "{record}");
+    assert_eq!(record["turns"][2]["notes"][0]["text"], said, "{record}");
     assert!(!std::fs::read_to_string(&rpc_log).unwrap().contains("session/load"));
 
     lever.signal(libc::SIGTERM);
@@ -1628,19 +1640,18 @@ fn a_session_id_the_record_has_for_two_threads_is_loaded_for_neither() {
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, Some(&rpc_log), None);
     let mut peer = handshake(&lever.person);
 
-    // One harness gives thread A session 1, and the next gives thread B the
-    // same ID. A sends nothing while that harness runs, so nothing in memory
-    // says the ID was A's once.
+    // One harness gives thread A session 1, and after it ends the next gives
+    // thread B the same ID, then ends too.
     let (a, turn) = send(&mut peer, None, "A one");
     assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
-    end_the_harness(&mut peer);
+    end_thread_harness(&mut peer, &a);
     let (b, turn) = send(&mut peer, None, "B one");
     assert_eq!(text_of(&turn_events(&mut peer, &b, turn)), "B1.");
-    end_the_harness(&mut peer);
+    end_thread_harness(&mut peer, &b);
 
     // What a harness holds under that ID now is B's, if it is anyone's. A
     // does not load it: A is given a new session, and a note that says so.
-    // That new session has the ID again, so B has lost it in turn.
+    // Once A's harness ends, that ID was given to A, so B has lost it in turn.
     for (thread, message, answer) in [(&a, "A two", "A2."), (&b, "B two", "B2.")] {
         let (_, turn) = send(&mut peer, Some(thread), message);
         let events = turn_events(&mut peer, thread, turn);
@@ -1650,6 +1661,7 @@ fn a_session_id_the_record_has_for_two_threads_is_loaded_for_neither() {
             1,
             "the thread must say its harness began afresh: {events:?}"
         );
+        end_thread_harness(&mut peer, thread);
     }
     let rpc_text = std::fs::read_to_string(&rpc_log).unwrap();
     assert!(
@@ -1682,11 +1694,11 @@ fn a_session_id_one_thread_is_loading_is_not_given_to_another() {
     let mut peer = handshake(&lever.person);
     let (a, turn) = send(&mut peer, None, "A one");
     assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
-    end_the_harness(&mut peer);
+    end_thread_harness(&mut peer, &a);
 
-    // The new harness is slow to load A's session, 1, and meanwhile gives
-    // the same ID to a new thread. That thread's turn fails: the session is
-    // A's, and while it loads Lever takes none of its updates.
+    // A's new harness is slow to load A's session, 1, and meanwhile B's
+    // harness gives the same ID to a new thread. That thread's turn fails:
+    // the session is A's, and while it loads Lever takes none of its updates.
     let (_, turn_a) = send(&mut peer, Some(&a), "A two");
     wait_until("the harness to be asked to load A's session", || {
         std::fs::read_to_string(&rpc_log)
@@ -1723,7 +1735,7 @@ fn a_session_id_one_thread_is_loading_is_not_given_to_another() {
     assert_eq!(a_text, "A2.");
     let record = resume(&mut peer, &a);
     assert_eq!(
-        record["turns"][1]["notes"],
+        record["turns"][2]["notes"],
         json!([]),
         "A loaded its own session: {record}"
     );
@@ -1978,7 +1990,7 @@ fn a_session_the_record_did_not_take_is_not_used() {
     let mut peer = handshake(&lever.person);
     let (a, turn) = send(&mut peer, None, "A one");
     assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
-    end_the_harness(&mut peer);
+    end_thread_harness(&mut peer, &a);
 
     // The next harness gives thread B the ID the record has for A, and the
     // database does not take the write that makes it B's. B's turn fails,
@@ -1993,10 +2005,11 @@ fn a_session_the_record_did_not_take_is_not_used() {
     db.execute_batch("DROP TRIGGER refused").unwrap();
     assert!(!std::fs::read_to_string(&rpc_log).unwrap().contains("B unsaved"));
 
-    // B's next turn is given a session the record takes, and A loads its own.
+    // B's next turn is given a session the record takes (acp-twice-2 on B's
+    // harness), and A loads its own (acp-twice-1).
     let (_, turn) = send(&mut peer, Some(&b), "B saved");
     assert_eq!(text_of(&turn_events(&mut peer, &b, turn)), "B1.");
-    end_the_harness(&mut peer);
+    end_thread_harness(&mut peer, &b);
     let (_, turn) = send(&mut peer, Some(&a), "A two");
     let events = turn_events(&mut peer, &a, turn);
     assert_eq!(text_of(&events), "A2.", "{events:?}");
@@ -2251,7 +2264,7 @@ fn a_harness_started_again_has_the_ids_of_earlier_acts_taken_out_of_what_it_says
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Act");
     assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Looked.");
-    end_the_harness(&mut peer);
+    end_thread_harness(&mut peer, &thread);
 
     // The new harness has shown Lever no act, and names the old one.
     let (_, turn) = send(&mut peer, Some(&thread), "Fail");
@@ -2259,7 +2272,7 @@ fn a_harness_started_again_has_the_ids_of_earlier_acts_taken_out_of_what_it_says
     assert_eq!(end["event"], "failed", "{end}");
     assert_eq!(end["message"], "Could not go on from [redacted].");
     let record = resume(&mut peer, &thread);
-    assert_eq!(record["turns"][1]["error"], "Could not go on from [redacted].");
+    assert_eq!(record["turns"][2]["error"], "Could not go on from [redacted].");
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

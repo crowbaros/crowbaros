@@ -56,6 +56,29 @@ pub struct HarnessLaunchOptions {
     /// Shared Lever MCP server specification for harnesses (such as OpenCode)
     /// that configure MCP servers at spawn time rather than per-session ACP.
     pub mcp_server: Option<McpServerSpec>,
+    /// Lever thread ID when this harness process serves a single thread.
+    pub thread_id: Option<String>,
+    /// Optional cgroup v2 directory (`threads/<thread_id>`) into which the
+    /// spawned harness process should be placed before `exec`.
+    pub cgroup_dir: Option<PathBuf>,
+}
+
+/// Error returned when spawning a harness fails, separating cgroup placement
+/// failures (which Lever logs and retries without a cgroup) from harness start
+/// failures.
+#[derive(Debug)]
+pub enum HarnessSpawnError {
+    Cgroup(std::io::Error),
+    Harness(String),
+}
+
+impl std::fmt::Display for HarnessSpawnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cgroup(err) => write!(f, "control group placement failed: {err}"),
+            Self::Harness(msg) => f.write_str(msg),
+        }
+    }
 }
 
 /// Structured declaration of what a running harness adapter supports.
@@ -395,6 +418,11 @@ pub enum HarnessEvent {
 pub trait Harness {
     /// OS process ID of the harness child, when backed by a child process.
     fn pid(&self) -> Option<u32>;
+    /// Kernel start time (in `/proc/<pid>/stat` ticks) of the harness child,
+    /// when backed by an OS process.
+    fn start_time(&self) -> Option<u64> {
+        None
+    }
     /// Readable file descriptor for `poll(2)`, when backed by an OS pipe/socket.
     fn stdout_fd(&self) -> Option<RawFd>;
     /// Writable file descriptor for `poll(2)` when buffered writes wait to flush.
@@ -407,8 +435,14 @@ pub trait Harness {
     fn on_readable(&mut self) -> Vec<HarnessEvent>;
     /// Non-empty when Lever itself is ending this harness due to a protocol fault.
     fn fault(&self) -> Option<&'static str>;
-    /// Ends the harness and every descendant process at once.
-    fn kill_tree(self: Box<Self>);
+    /// Non-blocking check for whether the underlying harness process itself has
+    /// exited (even when a surviving descendant still holds its stdout pipe open).
+    fn has_exited(&mut self) -> bool {
+        false
+    }
+    /// Ends the harness and every descendant process at once without touching
+    /// PIDs in `keep_pids` (other active harnesses).
+    fn kill_tree(self: Box<Self>, keep_pids: &[u32]);
     /// Gracefully stops and reaps the harness.
     fn stop(self: Box<Self>);
 
@@ -421,6 +455,10 @@ pub trait Harness {
     fn session_for_thread(&self, thread_id: &str) -> Option<&str>;
     /// Lever thread ID bound to `session_id`, if any.
     fn thread_for_session(&self, session_id: &str) -> Option<&str>;
+    /// Whether `session_id` is currently being loaded on this harness.
+    fn is_loading_session(&self, _session_id: &str) -> bool {
+        false
+    }
     /// Whether `session_id` is a known subagent/child session.
     fn is_subagent_session(&self, session_id: &str) -> bool;
     /// Session IDs currently owned by this harness (active threads + probes).
@@ -529,5 +567,9 @@ pub trait Harness {
 /// Production code wires protocol adapters (ACP today, Codex and Claude Code
 /// next); tests inject an in-memory fake factory for fast in-process testing.
 pub trait HarnessFactory {
-    fn spawn(&mut self, config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dyn Harness>, String>;
+    fn spawn(
+        &mut self,
+        config: &HarnessConfig,
+        options: HarnessLaunchOptions,
+    ) -> Result<Box<dyn Harness>, HarnessSpawnError>;
 }

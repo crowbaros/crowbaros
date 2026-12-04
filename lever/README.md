@@ -7,12 +7,17 @@ One runs on each machine from boot as the person's account, in the launcher's
 environment for apps, supervised by runit (`crowbar-lever`).
 
 Lever listens on its surface and person sockets, verifies peer identity with
-`SO_PEERCRED`, speaks Agent Client Protocol (ACP) version 1 over a child
+`SO_PEERCRED`, speaks Agent Client Protocol (ACP) version 1 over each child
 harness's standard input and output using its own JSON-RPC 2.0 loop and the
 pinned `agent-client-protocol-schema` crate (`=1.22.0`), keeps every thread in
-its private SQLite database, and runs many threads at once on one harness
-process. Lever starts the harness on demand when a thread needs it and stops it
-after 10 minutes with no thread working and no request waiting.
+its private SQLite database, and runs each active thread on a harness process
+and Linux control group (`threads/<thread_id>`) of its own
+([ADR 0050](../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)).
+Lever starts a thread's harness on demand when that thread needs it and stops it
+after 2 minutes (`--idle-timeout-ms`, default `120000`) with no work running
+and no request waiting on that thread. A short-lived harness process answers
+thread-less `models`, `efforts`, `commands`, and idle-thread `delete` queries
+and stops after at most 30 seconds idle.
 
 This workspace also holds:
 
@@ -39,6 +44,7 @@ crowbar-lever \
   --surface-socket <path> --shell-uid <uid> \
   --person-socket <path> --person-uid <uid> \
   [--fulcrum-socket <path>] \
+  [--cgroup-dir <path>] \
   [--harness <program> [--harness-arg <arg>]... [--harness-env <KEY=VALUE>]... [--harness-name <name>] [--harness-dialect <opencode-acp|generic-acp>] [--harness-watch <dir>]...] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>]
 ```
@@ -49,6 +55,7 @@ On Base:
 - `--surface-socket` is `/run/crowbar-lever/surface`, for `crowbar-shell`'s UID
 - `--person-socket` is `/run/user/1003/crowbar-lever/person`, for the person's UID
 - `--fulcrum-socket` is `/run/crowbar-trusted/agent/compositor`, Fulcrum's agent socket for desktop context
+- `--cgroup-dir` is `/sys/fs/cgroup/crowbar-lever`, delegated to the person by `base/desktop/lever-run` (with Lever itself placed in `/sys/fs/cgroup/crowbar-lever/lever` and each thread's harness spawned in `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`)
 - `--harness` is `/usr/local/bin/opencode` with `--harness-arg acp` and
   `--harness-name OpenCode`
 
@@ -60,19 +67,45 @@ for a pure ACP v1 harness without OpenCode extensions.
 
 When `--harness` is omitted, Lever runs
 with no harness configured and refuses `send` with `no-harness`. When
-`--harness` is given, Lever starts the harness child only when a thread or a
-Model query needs it and stops it after `--idle-timeout-ms` (default `600000`,
-10 minutes) with no working thread, waiting request, or pending Model query. The harness child
-runs in Lever's environment (on Base, the launcher's environment for apps) with
-OpenCode's self-update turned off and the Ask first agent added through
-`OPENCODE_CONFIG_CONTENT` (`"update":"disable"`, `"default_agent"`, and
-`"agent":{"crowbar-ask-first":{...}}`, merged with any existing keys) and
-`OPENCODE_DISABLE_FREE_MODELS=1` plus `OPENCODE_DISABLE_MODELS_FETCH=1` until
-the person enables OpenCode's free hosted Models. Lever writes nothing in the
-person's own OpenCode files. The harness child dies with Lever. Lever is the
-subreaper of what the harness starts: a process whose parent ends before it
-comes to Lever, which waits for it when it ends. One an earlier harness left
-running, as a server started in the background, is left to run.
+`--harness` is given, Lever starts a dedicated harness process for each thread
+when that thread needs it (and a short-lived harness process for `models`,
+`efforts`, `commands`, or deleting an idle thread's session), stopping each
+thread's harness after `--idle-timeout-ms` (default `120000`, 2 minutes) with
+no working turn, working subagent, waiting request, or pending Model/mode
+change on that thread, and stopping the short-lived query harness after at most
+`min(--idle-timeout-ms, 30000)` idle. When the next message arrives for a
+thread whose harness stopped, Lever starts a fresh harness for that thread and
+picks the session up again via `session/load`.
+
+Each thread's harness is spawned into its own Linux v2 control group
+`<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is
+`/sys/fs/cgroup/crowbar-lever`) and its own POSIX process group (`setpgid`), so
+every process that harness starts — and every process those start — stays in
+that thread's control group (unless it deliberately moves itself within the
+person's delegated subtree; control groups here are accounting and lifecycle,
+not a boundary against the person's own account). Where the control group
+cannot be prepared or entered, Lever logs why and still runs each thread on a
+harness process and POSIX process group of its own. Archiving a thread,
+deleting a thread, forcing a Stop that the harness ignores, or an unexpected
+harness exit ends every process in that thread's control group (via
+`cgroup.kill`, with a `cgroup.freeze` / `cgroup.procs` and POSIX process-group
+fallback) without affecting any other thread. A session the person started by
+hand in a terminal still appears as a thread through discovery, and Lever does
+not move or end its processes.
+
+Each harness child runs in Lever's environment (on Base, the launcher's
+environment for apps) with OpenCode's self-update turned off and the Ask first
+agent added through `OPENCODE_CONFIG_CONTENT` (`"update":"disable"`,
+`"default_agent"`, and `"agent":{"crowbar-ask-first":{...}}`, merged with any
+existing keys) and `OPENCODE_DISABLE_FREE_MODELS=1` plus
+`OPENCODE_DISABLE_MODELS_FETCH=1` until the person enables OpenCode's free
+hosted Models. Lever writes nothing in the person's own OpenCode files. Each
+harness child dies with Lever (`PR_SET_PDEATHSIG`). Lever is the subreaper of
+what its harnesses start and watches `SIGCHLD`: an exited harness or orphaned
+child is detected and reaped right away, even if a surviving descendant still
+holds standard output open. One an idle harness left running when it stopped
+gracefully for being idle is left to run until the thread is archived or
+deleted.
 
 Told to stop (`SIGTERM` or `SIGINT`), Lever closes its peer connections, stops
 any running harness child, marks any turn still working `interrupted`, removes
@@ -266,9 +299,9 @@ ACP today:
   Before each turn, Lever sets the session's mode to the thread's, with
   `session/set_config_option`, and a turn whose mode the harness refuses
   fails. A turn stopped while its mode is set leaves the thread working until
-  the harness answers, so the next turn knows the session's mode. A harness
-  that has not answered by `--stop-timeout-ms` is stopped with every process
-  under it, and its other turns are interrupted. When the
+  the harness answers, so the next turn knows the session's mode. A thread's
+  harness that has not answered by `--stop-timeout-ms` is stopped with every
+  process in its control group, without disturbing other threads. When the
   harness changes a session's mode itself while a turn's prompt runs, or
   between turns, the thread takes the new mode: OpenCode leaving Plan goes to
   `build`, so the thread is then in Full access.
@@ -391,18 +424,13 @@ ACP today:
   of its work settles so the next turn opens in the project folder.
 - **A Stop the harness does not carry out is carried out by Lever.** Lever
   sends `session/cancel` and waits up to `--stop-timeout-ms` (5 seconds) for
-  the turn to end. When it has not, Lever ends the turn as `stopped`, and stops
-  the harness with every process under it, so no command the turn started goes
-  on: each process is held still (`SIGSTOP`) and the tree read again until no
-  process is new, then all are killed, those whose parent had ended too. What
-  started before this harness did is not its, and goes on. Lever tells them
-  apart by when each started, so a process that an earlier harness's left
-  running starts after this harness did, and whose own parent then ends, is
-  taken for this harness's and ended with it. Every
-  other turn working on that harness is `interrupted`, or `stopped` if the
-  person had asked to stop it, and its requests are withdrawn. A harness that
-  ends by itself while a Stop waits on it is ended the same way, with every
-  process under it. The next message starts the harness again.
+  the turn to end. When it has not, Lever ends the turn as `stopped`, withdraws
+  its waiting requests, and stops that thread's harness with every process in
+  its control group (via `cgroup.kill`, with a POSIX process-group fallback
+  when control groups are unavailable), leaving other threads working on their
+  own harnesses undisturbed. A harness that ends by itself (whether or not a
+  Stop was waiting on it) ends every process in that thread's group the same
+  way. The next message on that thread starts a fresh harness again.
 - **Lever reads at most 256 KiB from the harness each time it wakes**, so a
   harness that never stops writing holds back neither Lever's peers nor a stop
   signal. A harness that writes more than 16 MiB with no line end is stopped,
@@ -590,7 +618,7 @@ Reply:
 ```
 
 - `version`: Lever's version string.
-- `harness_started`: `true` while the harness child process is running.
+- `harness_started`: `true` while any harness child process is running.
 - `harnesses`: configured harnesses as `{id, name}` entries (empty when no
   harness is configured).
 - `free_hosted_models`: `true` once the person has enabled OpenCode's free
@@ -755,8 +783,8 @@ Errors: `no-harness`, `no-thread`, `invalid-request`, `storage-error`.
 #### `list`
 
 Lists unarchived threads in Lever's database, newest activity first. Pass
-`archived: true` to include archived records. Archive changes visibility, not
-activity or the contents of the record.
+`archived: true` to include archived records. Archive hides a thread and ends
+its processes, while keeping the contents of the record.
 
 Request:
 
@@ -823,14 +851,18 @@ Replies and events:
 {"event":"deleted","thread":"t-example"}
 ```
 
-Archive hides the thread from ordinary lists and replies `archived`. It keeps
-all turns, including work still running. The record remains readable with
-`resume`; `archive` with `archived: false` restores its visibility.
+Archive hides the thread from ordinary lists, replies `archived`, and when
+archiving (`archived: true`), ends that thread's harness and every process in
+its control group (interrupting any turn still running and withdrawing any
+waiting request). It keeps all turns in SQLite so the record remains readable
+with `resume`; `archive` with `archived: false` restores its visibility.
 
 Delete refuses a working thread or pending Model change with `working`: stop
-it and wait first. Otherwise Lever initializes the harness if necessary and
-asks it for `session/delete` when it advertises that capability. On success,
-Lever removes the thread and its turns, acts, and notes, and replies `deleted`.
+it and wait first. Otherwise Lever asks the thread's harness (or a short-lived
+harness process if the thread's harness already stopped) for `session/delete`
+when it advertises that capability, then ends the thread's harness and every
+process in its control group, removes the thread and its turns, acts, and
+notes, and replies `deleted`.
 A harness error keeps the record and reports `harness-error`. When the harness
 has no delete capability, Lever deletes its own record and returns a `warning`
 that the harness's copy may remain. No history is loaded or prompt sent during

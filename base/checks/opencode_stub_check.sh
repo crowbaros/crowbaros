@@ -186,6 +186,17 @@ printf '%s\n' "$cmd_out" | sed 's/^/cmd-out /'
 
 oc_rss=$(ps -C opencode -o rss= 2>/dev/null | awk '{s+=$1; n+=1} END{printf "%d %d", n+0, s+0}')
 echo "opencode-working $oc_rss"
+thread_cg=no
+if [ -n "$tid" ] && [ -r "/sys/fs/cgroup/crowbar-lever/threads/$tid/cgroup.procs" ]; then
+    for p in $(cat "/sys/fs/cgroup/crowbar-lever/threads/$tid/cgroup.procs" 2>/dev/null); do
+        if [ "$(cat "/proc/$p/comm" 2>/dev/null)" = "opencode" ] \
+            && [ "$(cat "/proc/$p/cgroup" 2>/dev/null)" = "0::/crowbar-lever/threads/$tid" ]; then
+            thread_cg=yes
+            break
+        fi
+    done
+fi
+echo "thread-cgroup $thread_cg"
 
 cfg_after=$(sha256sum "$h/.config/opencode/opencode.json" | awk '{print $1}')
 if [ "$cfg_before" = "$cfg_after" ]; then

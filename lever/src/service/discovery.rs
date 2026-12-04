@@ -1,8 +1,8 @@
 //! External harness session discovery coordination, store settling, retry
 //! backoff, and on-demand history import for unopened discovered threads.
 
-use super::Service;
 use super::wire::{Broadcast, Effects, PeerReply, error_json, initial_title, store_failed, unix_now};
+use super::{HarnessKey, Service};
 use crate::discovery::{self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer};
 use crate::harness::{ExternalSession, ModelCatalog, SessionHistory};
 use crate::log::{Event, Log};
@@ -76,17 +76,14 @@ pub(super) struct DiscoveryCoordinator {
     schedule: DiscoverySchedule,
     debounce: Duration,
     store_seen: StoreSeen,
-    /// True while a live `session/list` RPC is in flight on `self.harness`.
-    pub(super) live_list_in_flight: bool,
+    /// Which running harness currently has a live `session/list` RPC in flight.
+    pub(super) live_list_owner: Option<HarnessKey>,
     /// When the live `session/list` in flight was asked.
     live_list_asked: Option<Instant>,
     /// How long a running harness has to answer a `session/list`.
     live_list_timeout: Duration,
-    /// True once the running harness left a `session/list` unanswered: until
-    /// it is gone, discovery lists with a one-shot harness instead.
-    live_list_unanswered: bool,
     /// True if another pass was asked for while a live `session/list` RPC
-    /// was already in flight on `self.harness`.
+    /// was already in flight.
     live_list_rescan_wanted: bool,
     /// How long a pass waits after Lever's database could not be read.
     read_retry: Duration,
@@ -113,6 +110,20 @@ pub(super) struct DiscoveryCoordinator {
 }
 
 impl DiscoveryCoordinator {
+    pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
+        if self.live_list_owner.as_ref() == Some(key) {
+            return true;
+        }
+        match key {
+            HarnessKey::Thread(tid) => {
+                self.is_loading_history(tid)
+                    || self.pending_resumes.iter().any(|(_, t)| t == tid)
+                    || self.has_pending_send(tid)
+            }
+            HarnessKey::Probe => false,
+        }
+    }
+
     pub(super) fn new(discoverer: Option<Box<dyn SessionDiscoverer>>, debounce: Duration) -> Self {
         let runner = discoverer.and_then(|d| DiscoveryRunner::new(d).ok());
         let watcher = runner
@@ -131,10 +142,9 @@ impl DiscoveryCoordinator {
             schedule,
             debounce,
             store_seen,
-            live_list_in_flight: false,
+            live_list_owner: None,
             live_list_asked: None,
             live_list_timeout: DEFAULT_LIVE_LIST_TIMEOUT,
-            live_list_unanswered: false,
             live_list_rescan_wanted: false,
             read_retry: DISCOVERY_READ_RETRY,
             listing_retry: DISCOVERY_READ_RETRY,
@@ -145,13 +155,6 @@ impl DiscoveryCoordinator {
             pending_resumes: Vec::new(),
             pending_sends: Vec::new(),
         }
-    }
-
-    pub(super) fn has_active_work(&self) -> bool {
-        !self.loading_history.is_empty()
-            || !self.pending_resumes.is_empty()
-            || !self.pending_sends.is_empty()
-            || self.live_list_in_flight
     }
 
     pub(super) fn has_pending_send(&self, thread_id: &str) -> bool {
@@ -185,27 +188,39 @@ impl DiscoveryCoordinator {
             .min()
     }
 
-    pub(super) fn clear_history_loads(&mut self) {
-        self.loading_history.clear();
-        self.dispatched_history.clear();
+    pub(super) fn clear_history_load_for(&mut self, thread_id: &str) {
+        self.loading_history.remove(thread_id);
+        self.dispatched_history.remove(thread_id);
     }
 
-    pub(super) fn fail_pending(&mut self, message: &str, replies: &mut Vec<PeerReply>) {
-        self.clear_history_loads();
-        for (peer_id, _) in self.pending_resumes.drain(..) {
-            replies.push(PeerReply {
-                peer_id,
-                message: error_json("harness-error", message),
-                subscribe: None,
-            });
+    pub(super) fn fail_pending_for_thread(&mut self, thread_id: &str, message: &str, replies: &mut Vec<PeerReply>) {
+        self.clear_history_load_for(thread_id);
+        let mut remaining_resumes = Vec::new();
+        for (peer_id, tid) in self.pending_resumes.drain(..) {
+            if tid == thread_id {
+                replies.push(PeerReply {
+                    peer_id,
+                    message: error_json("harness-error", message),
+                    subscribe: None,
+                });
+            } else {
+                remaining_resumes.push((peer_id, tid));
+            }
         }
+        self.pending_resumes = remaining_resumes;
+        let mut remaining_sends = Vec::new();
         for item in self.pending_sends.drain(..) {
-            replies.push(PeerReply {
-                peer_id: item.peer_id,
-                message: error_json("harness-error", message),
-                subscribe: None,
-            });
+            if item.thread_id == thread_id {
+                replies.push(PeerReply {
+                    peer_id: item.peer_id,
+                    message: error_json("harness-error", message),
+                    subscribe: None,
+                });
+            } else {
+                remaining_sends.push(item);
+            }
         }
+        self.pending_sends = remaining_sends;
     }
 
     pub(super) fn take_due(&mut self, now: Instant) -> bool {
@@ -273,12 +288,13 @@ impl Service {
     /// Whether a discovery pass is running: a one-shot listing or
     /// classification on the background thread, or a live `session/list`.
     fn discovery_busy(&self) -> bool {
-        self.discovery.live_list_in_flight || self.discovery.runner.as_ref().is_some_and(DiscoveryRunner::in_flight)
+        self.discovery.live_list_owner.is_some()
+            || self.discovery.runner.as_ref().is_some_and(DiscoveryRunner::in_flight)
     }
 
     /// A live `session/list` the harness has not answered in
     /// `live_list_timeout` is given up: the pass is lost, and discovery
-    /// lists with a one-shot harness while this one runs.
+    /// does not ask that harness again while it runs.
     pub(super) fn give_up_unanswered_live_list(&mut self, log: &mut Log) {
         if !self
             .discovery
@@ -287,14 +303,15 @@ impl Service {
         {
             return;
         }
-        if let Some(harness) = self.harness.as_mut() {
-            harness.abandon_list_sessions();
+        if let Some(owner) = self.discovery.live_list_owner.take()
+            && let Some(slot) = self.harnesses.get_mut(&owner)
+        {
+            slot.harness.abandon_list_sessions();
+            slot.live_list_unanswered = true;
         }
         let _ = log.write(Event::Error, "the harness did not answer a session listing");
         self.discovery.live_list_asked = None;
-        self.discovery.live_list_in_flight = false;
         self.discovery.live_list_rescan_wanted = false;
-        self.discovery.live_list_unanswered = true;
         self.discovery_pass_finished(true, PassEnd::Failed);
     }
 
@@ -302,8 +319,7 @@ impl Service {
     /// exited, is a lost pass: another runs after a quiet period.
     pub(super) fn lose_live_list(&mut self) {
         self.discovery.live_list_asked = None;
-        self.discovery.live_list_unanswered = false;
-        let lost = std::mem::take(&mut self.discovery.live_list_in_flight);
+        let lost = self.discovery.live_list_owner.take().is_some();
         let rescan = std::mem::take(&mut self.discovery.live_list_rescan_wanted);
         if lost || rescan {
             self.discovery_pass_finished(true, PassEnd::Failed);
@@ -406,19 +422,36 @@ impl Service {
             }
             Some(_) => {}
         }
-        // When Lever's own harness is already running and supports ACP
+        // When one of Lever's own harnesses is already running and supports ACP
         // `session/list`, ask it over the existing pipe instead of spawning a
-        // second harness process on every write Lever's own turns make.
-        if let Some(harness) = self.harness.as_mut()
-            && harness.capabilities().supports_list_sessions
-            && !self.discovery.live_list_unanswered
+        // one-shot harness process on every write Lever's own turns make.
+        if self.discovery.live_list_owner.is_some() {
+            self.discovery.live_list_rescan_wanted = true;
+            return;
+        }
+        let candidate = self
+            .harnesses
+            .iter()
+            .find(|(k, s)| {
+                **k == HarnessKey::Probe && s.harness.capabilities().supports_list_sessions && !s.live_list_unanswered
+            })
+            .or_else(|| {
+                self.harnesses
+                    .iter()
+                    .find(|(_, s)| s.harness.capabilities().supports_list_sessions && !s.live_list_unanswered)
+            })
+            .map(|(k, _)| k.clone());
+        if let Some(key) = candidate
+            && let Some(slot) = self.harnesses.get_mut(&key)
         {
-            if harness.is_listing_sessions() {
+            if slot.harness.is_listing_sessions() {
                 self.discovery.live_list_rescan_wanted = true;
             } else {
                 self.discovery.live_list_rescan_wanted = false;
-                self.discovery.live_list_in_flight = harness.list_sessions();
-                self.discovery.live_list_asked = self.discovery.live_list_in_flight.then(Instant::now);
+                if slot.harness.list_sessions() {
+                    self.discovery.live_list_owner = Some(key);
+                    self.discovery.live_list_asked = Some(Instant::now());
+                }
             }
             return;
         }
@@ -436,12 +469,16 @@ impl Service {
     /// Handles `HarnessEvent::SessionsListed`.
     pub(super) fn on_sessions_listed(
         &mut self,
+        key: &HarnessKey,
         result: Result<Vec<ExternalSession>, String>,
         log: &mut Log,
     ) -> Effects {
+        if self.discovery.live_list_owner.as_ref() != Some(key) {
+            return Effects::default();
+        }
         // What the listing wrote, it wrote before it answered.
         self.on_store_changed();
-        self.discovery.live_list_in_flight = false;
+        self.discovery.live_list_owner = None;
         self.discovery.live_list_asked = None;
         let rescan = std::mem::take(&mut self.discovery.live_list_rescan_wanted);
         let sessions = match result {
@@ -510,12 +547,12 @@ impl Service {
             }
         };
         self.discovery.read_retry = DISCOVERY_READ_RETRY;
-        if let Some(harness) = self.harness.as_ref() {
-            for sid in harness.own_session_ids() {
+        for slot in self.harnesses.values() {
+            for sid in slot.harness.own_session_ids() {
                 owned.insert(sid);
             }
         }
-        for cid in &self.turns.harness_children {
+        for cid in self.turns.all_harness_children() {
             ignored.insert(cid.clone());
         }
         Some(KnownSessions { owned, ignored, quiet })
@@ -566,10 +603,10 @@ impl Service {
             }
         };
         let live_own: HashSet<String> = self
-            .harness
-            .as_ref()
-            .map(|h| h.own_session_ids().into_iter().collect())
-            .unwrap_or_default();
+            .harnesses
+            .values()
+            .flat_map(|s| s.harness.own_session_ids())
+            .collect();
         let harness_name = self.harness_config.as_ref().map(|c| c.name.clone());
         let default_mode = self.default_mode();
         let now = unix_now();
@@ -598,7 +635,7 @@ impl Service {
                 }
                 continue;
             }
-            if known_ignored.contains(&sid) || self.turns.harness_children.contains(&sid) {
+            if known_ignored.contains(&sid) || self.turns.contains_harness_child(&sid) {
                 continue;
             }
             // Skip probe or in-flight sessions currently held by Lever's own
@@ -700,29 +737,34 @@ impl Service {
         if self.turns.deleting(thread_id) {
             return Err(("working", "This thread is being deleted.".to_string()));
         }
-        if self.harness_env_stale {
+        if self.any_env_stale() {
             return Err((
                 "working",
                 "Lever is restarting the harness after the free hosted Models setting changed; try again when active turns finish.".to_string(),
             ));
         }
-        if self.harness.is_none()
-            && let Err(err) = self.start_harness(log)
-        {
+        let key = HarnessKey::Thread(thread_id.to_string());
+        if let Err(err) = self.ensure_harness(key.clone(), log) {
             return Err(("harness-error", err));
         }
-        self.idle_since = None;
+        self.clear_idle_since(&key);
         self.discovery
             .loading_history
             .entry(thread_id.to_string())
             .or_insert_with(|| (session_id.to_string(), cwd.to_string()));
-        if self.harness.as_ref().is_some_and(|h| h.is_initialized())
+        if self.thread_harness(thread_id).is_some_and(|h| h.is_initialized())
             && !self.discovery.dispatched_history.contains(thread_id)
         {
+            if self.session_owned_or_loading_elsewhere(thread_id, session_id) {
+                self.discovery.loading_history.remove(thread_id);
+                return Err((
+                    "harness-error",
+                    "The harness does not support loading session history.".to_string(),
+                ));
+            }
             let mcp_servers = self.mcp_servers_for_thread(thread_id);
             let loaded = self
-                .harness
-                .as_mut()
+                .thread_harness_mut(thread_id)
                 .is_some_and(|h| h.load_session_history(thread_id, session_id, cwd, &mcp_servers));
             if !loaded {
                 self.discovery.loading_history.remove(thread_id);
@@ -736,30 +778,26 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn dispatch_history_loads(&mut self) -> Effects {
-        let mut effects = Effects::default();
-        let pending: Vec<(String, String, String)> = self
-            .discovery
-            .loading_history
-            .iter()
-            .filter(|(tid, _)| !self.discovery.dispatched_history.contains(*tid))
-            .map(|(tid, (sid, cwd))| (tid.clone(), sid.clone(), cwd.clone()))
-            .collect();
-        for (thread_id, session_id, cwd) in pending {
-            let mcp_servers = self.mcp_servers_for_thread(&thread_id);
-            let loaded = self
-                .harness
-                .as_mut()
-                .is_some_and(|h| h.load_session_history(&thread_id, &session_id, &cwd, &mcp_servers));
-            if loaded {
-                self.discovery.dispatched_history.insert(thread_id);
-            } else {
-                effects.extend(
-                    self.fail_history_load(&thread_id, "The harness does not support loading session history."),
-                );
-            }
+    pub(super) fn dispatch_history_load_for(&mut self, thread_id: &str) -> Effects {
+        if self.discovery.dispatched_history.contains(thread_id) {
+            return Effects::default();
         }
-        effects
+        let Some((session_id, cwd)) = self.discovery.loading_history.get(thread_id).cloned() else {
+            return Effects::default();
+        };
+        if self.session_owned_or_loading_elsewhere(thread_id, &session_id) {
+            return self.fail_history_load(thread_id, "The harness does not support loading session history.");
+        }
+        let mcp_servers = self.mcp_servers_for_thread(thread_id);
+        let loaded = self
+            .thread_harness_mut(thread_id)
+            .is_some_and(|h| h.load_session_history(thread_id, &session_id, &cwd, &mcp_servers));
+        if loaded {
+            self.discovery.dispatched_history.insert(thread_id.to_string());
+            Effects::default()
+        } else {
+            self.fail_history_load(thread_id, "The harness does not support loading session history.")
+        }
     }
 
     pub(super) fn finish_history_loaded(
@@ -794,7 +832,7 @@ impl Service {
         {
             store_failed(log, &err);
             // Not imported, so not yet the thread's: the next open loads it again.
-            if let Some(h) = self.harness.as_mut() {
+            if let Some(h) = self.thread_harness_mut(thread_id) {
                 h.forget_session(thread_id);
             }
             effects.extend(self.fail_history_waiters(thread_id, "storage-error", &err));
