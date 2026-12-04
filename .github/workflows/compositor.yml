@@ -37,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data libinput-dev \
-            libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri
+            libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri fonts-dejavu-core
 
       - name: Format
         run: cargo fmt --all --check

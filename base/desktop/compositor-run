@@ -23,6 +23,7 @@ install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-apps
 install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/agent
 install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/agent/threads
 install -d -o crowbar-compositor -g root -m 0700 /run/crowbar-trusted/unlock
+install -d -o crowbar-compositor -g root -m 0700 /run/crowbar-trusted/root-helper
 chown crowbar-compositor:crowbar-compositor /var/log/crowbar-compositor.log
 chown crowbar-compositor:crowbar-compositor /home/crowbar-compositor
 test -S /run/seatd.sock || exit 1
@@ -35,6 +36,7 @@ exec openvt -c 2 -s -f -w -- chpst -u crowbar-compositor:crowbar-compositor:_sea
   --apps-socket /run/crowbar-apps/wayland-0 --apps-uid 1003 \
   --agent-wayland-socket /run/crowbar-trusted/agent/wayland \
   --unlock-socket /run/crowbar-trusted/unlock/compositor --unlock-uid 0 \
+  --root-helper-socket /run/crowbar-trusted/root-helper/compositor --root-helper-uid 0 \
   --ctrl-alt-del-socket /run/crowbar-ctrl-alt-del/socket \
   --layout /home/crowbar-compositor/layout \
   --start-locked \

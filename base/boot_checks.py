@@ -890,6 +890,9 @@ def crowbar_describes_its_actions(out):
         (("power", "get"), False, False),
         (("power", "set"), True, False),
         (("snapshots", "list"), False, True),
+        (("software", "install"), True, True),
+        (("software", "remove"), True, True),
+        (("software", "update"), True, True),
     ]
     for key, mutates, needs_root in expected:
         entry = by_name.get(key)

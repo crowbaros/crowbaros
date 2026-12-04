@@ -43,8 +43,10 @@ SHELL_SOCKET = "/run/crowbar/compositor-shell/wayland"
 CONTROL_SOCKET = "/run/crowbar/compositor-shell/control"
 APPS_SOCKET = "/run/crowbar-apps/wayland-0"
 AGENT_WAYLAND_SOCKET = "/run/crowbar/compositor-agent/wayland"
-SHELL_DIR, APPS_DIR, AGENT_DIR = (
-    path.rsplit("/", 1)[0] for path in (SHELL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET)
+ROOT_HELPER_SOCKET = "/run/crowbar/compositor-root-helper/compositor"
+SHELL_DIR, APPS_DIR, AGENT_DIR, ROOT_HELPER_DIR = (
+    path.rsplit("/", 1)[0]
+    for path in (SHELL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET, ROOT_HELPER_SOCKET)
 )
 AGENT_THREADS_DIR = f"{AGENT_DIR}/threads"
 # LIBSEAT_BACKEND names the seat manager outright. Void builds libseat with an
@@ -333,7 +335,8 @@ def run_checks(ev, built):
                f"install -d -o {COMPOSITOR} -g {SHELL} -m 2750 {SHELL_DIR}; "
                f"install -d -o {COMPOSITOR} -g {PERSON} -m 2750 {APPS_DIR}; "
                f"install -d -o {COMPOSITOR} -g {PERSON} -m 2750 {AGENT_DIR}; "
-               f"install -d -o {COMPOSITOR} -g {PERSON} -m 2750 {AGENT_THREADS_DIR}")
+               f"install -d -o {COMPOSITOR} -g {PERSON} -m 2750 {AGENT_THREADS_DIR}; "
+               f"install -d -o {COMPOSITOR} -g root -m 0700 {ROOT_HELPER_DIR}")
         # The shell that becomes the compositor first lists the descriptors it was
         # started with, so that a later check can tell them from the ones the
         # compositor opened.
@@ -341,6 +344,7 @@ def run_checks(ev, built):
                f"'echo /proc/$$/fd/* >/tmp/started-with; exec crowbar-compositor --backend tty --shell-socket {SHELL_SOCKET} --shell-uid {SHELL_UID} "
                f"--shell-control-socket {CONTROL_SOCKET} --apps-socket {APPS_SOCKET} --apps-uid {PERSON_UID} "
                f"--agent-wayland-socket {AGENT_WAYLAND_SOCKET} "
+               f"--root-helper-socket {ROOT_HELPER_SOCKET} --root-helper-uid 0 "
                ">/tmp/compositor.log 2>&1'")
         up = wait_for(ev, "the compositor", lambda: "compositor is up" in ev.compositor_log())
         log = ev.compositor_log()
@@ -405,8 +409,8 @@ def run_checks(ev, built):
         ev.log("== the compositor's sockets: only the apps' and Lever manager sockets answer the person's account")
         sockets = ev.run("find / -xdev -type s 2>/dev/null; find /run /tmp /dev -type s 2>/dev/null").split()
         sockets = sorted(set(sockets))
-        ours = (SHELL_SOCKET, CONTROL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET)
-        ev.check("the compositor made its four sockets and no other",
+        ours = (SHELL_SOCKET, CONTROL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET, ROOT_HELPER_SOCKET)
+        ev.check("the compositor made its five sockets and no other",
                  all(path in sockets for path in ours)
                  and not ev.run("ls -A /run/user/1000").strip()
                  and not [path for path in sockets if "wayland" in path and path not in ours])
@@ -469,6 +473,50 @@ def run_checks(ev, built):
                  "ANSWERED" not in agent_wl_others and "asked" in agent_wl_others
                  and refused >= 2,
                  f"the compositor logged {refused}")
+        # Fulcrum's root-helper ask socket (ADR 0054): serves root (UID 0)
+        # alone, refuses the person and shell even when opened, and renders
+        # asks from root-owned system fonts.
+        try:
+            ev.run(f"chmod o+rx {ROOT_HELPER_DIR}; chmod o+rw {ROOT_HELPER_SOCKET}")
+            before = ev.compositor_log().count("refused a peer with the wrong user ID")
+            ask_probe = guest.ask_fulcrum(
+                ROOT_HELPER_SOCKET,
+                '{"op":"cancel","id":"none"}',
+            )
+            rh_non_root = ev.run(
+                f"for as in '{AS_APP}' 'chpst -u {SHELL}:{SHELL}'; do "
+                f"$as {ask_probe} 2>&1; done; echo asked",
+                check=False,
+            )
+        finally:
+            ev.run(f"chmod 0700 {ROOT_HELPER_DIR}; chmod 660 {ROOT_HELPER_SOCKET}")
+        refused = ev.compositor_log().count("refused a peer with the wrong user ID") - before
+        ev.check("non-root peers are refused at Fulcrum's root-helper ask socket",
+                 '"reply":' not in rh_non_root and "asked" in rh_non_root and refused >= 2,
+                 f"the compositor logged {refused}")
+        rh_roundtrip = ev.run(
+            "python3 -c '\n"
+            "import socket, struct, json\n"
+            f"s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect({ROOT_HELPER_SOCKET!r})\n"
+            "def send(obj):\n"
+            "    b = json.dumps(obj, separators=(\",\", \":\")).encode()\n"
+            "    s.sendall(struct.pack(\">I\", len(b)) + b)\n"
+            "def recv():\n"
+            "    h = s.recv(4); n = struct.unpack(\">I\", h)[0]; b = b\"\"\n"
+            "    while len(b) < n: b += s.recv(n - len(b))\n"
+            "    return json.loads(b.decode())\n"
+            "send({\"version\": 1}); assert recv() == {\"version\": 1}\n"
+            "send({\"op\": \"ask\", \"id\": \"check-1\", \"caller\": \"person\", \"act\": \"action: software install\\npackages: tree\"})\n"
+            "send({\"op\": \"cancel\", \"id\": \"check-1\"})\n"
+            "print(json.dumps(recv()))\n"
+            "'",
+            check=False,
+        )
+        ev.check("root raises and cancels an ask on Fulcrum's root-helper socket using root-owned system fonts",
+                 '"reply": "ok"' in rh_roundtrip
+                 and "loaded " in ev.compositor_log()
+                 and "root-owned system fonts for asks" in ev.compositor_log(),
+                 rh_roundtrip.strip())
 
         ev.log()
         ev.log("== what the shell is offered, and its control channel (wayland-info inside the guest)")

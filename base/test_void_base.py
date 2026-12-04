@@ -903,6 +903,10 @@ class RootHelperChecks(unittest.TestCase):
         self.assertIn('/usr/local/bin/crowbar-root-helper', text)
         self.assertIn(boot_checks.ROOT_HELPER_SOCKET, text)
         self.assertIn(boot_checks.LEVER_CGROUP, text)
+        self.assertIn('--fulcrum-socket /run/crowbar-trusted/root-helper/compositor', text)
+
+        compositor_run = (rootfs.HERE / 'desktop/compositor-run').read_text()
+        self.assertIn('--root-helper-socket /run/crowbar-trusted/root-helper/compositor --root-helper-uid 0', compositor_run)
 
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('for helper in unlock launcher shell-connect ctrl-alt-del snapshots root-helper; do', image_sh)
@@ -944,6 +948,12 @@ class RootHelperChecks(unittest.TestCase):
         catalog['actions'] = [a for a in catalog['actions'] if (a['thing'], a['act']) != ('snapshots', 'list')]
         missing_snap = 'path /usr/local/bin/crowbar\n' + json.dumps(catalog)
         self.assertFalse(boot_checks.crowbar_describes_its_actions(missing_snap))
+        catalog_no_sw = {
+            'schema_version': CrowbarActionsChecks.GOOD_CATALOG['schema_version'],
+            'actions': [dict(a) for a in CrowbarActionsChecks.GOOD_CATALOG['actions'] if a['thing'] != 'software'],
+        }
+        missing_sw = 'path /usr/local/bin/crowbar\n' + json.dumps(catalog_no_sw)
+        self.assertFalse(boot_checks.crowbar_describes_its_actions(missing_sw))
 
 
 class LeverChecks(unittest.TestCase):
@@ -2396,6 +2406,30 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'thing': 'snapshots',
                 'act': 'list',
                 'mutates': False,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'software',
+                'act': 'install',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'software',
+                'act': 'remove',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'software',
+                'act': 'update',
+                'mutates': True,
                 'needs_root': True,
                 'input_schema': {'type': 'object'},
                 'output_schema': {'type': 'object'},
