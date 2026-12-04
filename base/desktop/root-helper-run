@@ -13,4 +13,5 @@ install -d -o root -g "$PERSON_GID" -m 0750 /run/crowbar-root-helper
 exec /usr/local/bin/crowbar-root-helper \
   --socket /run/crowbar-root-helper/socket \
   --person-uid "$PERSON_UID" \
-  --cgroup-dir /sys/fs/cgroup/crowbar-lever
+  --cgroup-dir /sys/fs/cgroup/crowbar-lever \
+  --fulcrum-socket /run/crowbar-trusted/root-helper/compositor

@@ -287,16 +287,6 @@ fn main() {
         eprintln!("Open Packages as the person's account.");
         std::process::exit(1);
     }
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "--transaction") {
-        match crowbaros_software::transactions::terminal(&args[1..]) {
-            Ok(code) => std::process::exit(code),
-            Err(error) => {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
-    }
     Application::new().with_assets(gpui_component_assets::Assets).run(|cx| {
         bootstrap_component_app(cx);
         cx.bind_keys([

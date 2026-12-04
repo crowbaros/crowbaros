@@ -185,6 +185,28 @@ const COVERED_SURFACES: &[ParityRule] = &[
         forbidden_writes: &[(&["apps/studio-settings/src/storage.rs"], &["\"-n\""])],
         forbidden_files: &[],
     },
+    ParityRule {
+        surface: "Software — Packages (install, remove, update)",
+        actions: &[
+            ActionId::SoftwareInstall,
+            ActionId::SoftwareRemove,
+            ActionId::SoftwareUpdate,
+        ],
+        required_calls: &[(
+            "apps/software/src/transactions.rs",
+            &[
+                "use crowbar_actions::",
+                "software::install_at(",
+                "software::remove_at(",
+                "software::update_at(",
+            ],
+        )],
+        forbidden_writes: &[(
+            &["apps/software/src"],
+            &["/usr/bin/sudo", "/usr/bin/foot", "\"sudo\"", "--transaction"],
+        )],
+        forbidden_files: &[],
+    },
 ];
 
 fn repo_root() -> PathBuf {

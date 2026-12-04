@@ -114,6 +114,7 @@ impl State {
         });
         self.queue_redraw(number);
         self.emit_outputs_changed();
+        self.ask_on_outputs_changed();
         number
     }
 
@@ -165,6 +166,7 @@ impl State {
             self.update_outputs_of(surface);
         }
         self.update_fractional_scales();
+        self.ask_on_outputs_changed();
         self.queue_redraw_all();
     }
 
@@ -264,6 +266,7 @@ impl State {
             self.update_outputs_of(surface);
         }
         self.update_fractional_scales();
+        self.ask_on_outputs_changed();
         self.queue_redraw_all();
     }
 
@@ -337,6 +340,7 @@ impl State {
             self.update_outputs_of(surface);
         }
         self.update_fractional_scales();
+        self.ask_on_outputs_changed();
         self.queue_redraw_all();
     }
 

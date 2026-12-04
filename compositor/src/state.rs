@@ -154,6 +154,7 @@ pub struct State {
     pub(crate) captures: crate::capture::Captures,
     pub(crate) data: crate::data_device::DataDevices,
     pub(crate) dmabufs: crate::dmabuf::Dmabufs,
+    pub(crate) asks: crate::ask::Asks,
     /// Lazy GLES renderer used for offscreen/dma-buf captures when the active
     /// backend (such as `Headless` in GPU tests) does not own one.
     pub(crate) capture_renderer: Option<crate::render::Renderer>,
@@ -235,6 +236,7 @@ impl State {
             captures: Default::default(),
             data: crate::data_device::DataDevices::default(),
             dmabufs: crate::dmabuf::Dmabufs::default(),
+            asks: crate::ask::Asks::default(),
             capture_renderer: None,
         };
         state.add_table_globals();
@@ -382,6 +384,8 @@ impl State {
                 Token::Control(id) => self.control_ready(id, readiness),
                 Token::Clipboard => self.clipboard_ready(),
                 Token::ThreadListener(sock_id) => self.accept_thread_socket(sock_id),
+                Token::RootHelperListener => self.accept_root_helper(),
+                Token::RootHelper(id) => self.root_helper_ready(id, readiness),
                 Token::Held(surface) => self.release_held(surface),
                 Token::Backend(source) => {
                     if let Some(mut backend) = self.backend.take() {
@@ -409,6 +413,8 @@ impl State {
                 TimerKey::CaptureStreamPromote(session_id) => self.capture_stream_promote_timer(session_id),
                 TimerKey::CaptureStreamIdle(session_id) => self.capture_stream_idle_timer(session_id),
                 TimerKey::HumanHoldCheck => self.human_hold_timer_expired(),
+                TimerKey::AskDwell(generation) => self.ask_dwell_timer(generation),
+                TimerKey::AskProgress(generation) => self.ask_progress_timer(generation),
             }
         }
         self.agent_input_reconcile_owners();

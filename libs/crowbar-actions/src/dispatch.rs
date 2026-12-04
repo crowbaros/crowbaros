@@ -10,6 +10,8 @@ use crate::input::{self, Input, InputGetArgs, InputPaths, InputSetArgs};
 use crate::power::{self, Power, PowerGetArgs, PowerPaths, PowerSetArgs};
 use crate::root_helper;
 use crate::snapshots::{self, SnapshotInventory, SnapshotsListArgs};
+use crate::software::{self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareResult, SoftwareUpdateArgs};
+use crowbar_ipc::root_helper::OutputStream;
 use serde_json::Value;
 use std::path::Path;
 
@@ -59,10 +61,23 @@ pub fn run_json_with(
     paths: Option<&AppearancePaths>,
     root_helper_socket: &Path,
 ) -> Result<(ActionId, Value), ActionError> {
+    run_json_streaming_with(thing, act, args, paths, root_helper_socket, |_, _| {})
+}
+
+/// Execute a named OS action from a JSON arguments object, forwarding any
+/// live root-helper output chunks to `on_output`.
+pub fn run_json_streaming_with(
+    thing: &str,
+    act: &str,
+    args: Value,
+    paths: Option<&AppearancePaths>,
+    root_helper_socket: &Path,
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<(ActionId, Value), ActionError> {
     let input_paths = paths.map(|p| InputPaths::in_dir(p.config_dir().to_path_buf()));
     let power_paths = paths.map(|p| PowerPaths::in_dir(p.config_dir().to_path_buf()));
     let fulcrum = SocketFulcrumBridge::from_env();
-    run_json_in(
+    run_json_streaming_in(
         thing,
         act,
         args,
@@ -73,6 +88,7 @@ pub fn run_json_with(
             fulcrum: &fulcrum,
             root_helper_socket,
         },
+        on_output,
     )
 }
 
@@ -83,6 +99,19 @@ pub fn run_json_in(
     act: &str,
     args: Value,
     ctx: &DispatchContext<'_>,
+) -> Result<(ActionId, Value), ActionError> {
+    run_json_streaming_in(thing, act, args, ctx, |_, _| {})
+}
+
+/// Execute a named OS action from a JSON arguments object inside an explicit
+/// [`DispatchContext`], forwarding any live root-helper output chunks to
+/// `on_output`.
+pub fn run_json_streaming_in(
+    thing: &str,
+    act: &str,
+    args: Value,
+    ctx: &DispatchContext<'_>,
+    on_output: impl FnMut(OutputStream, &str),
 ) -> Result<(ActionId, Value), ActionError> {
     let Some(id) = ActionId::from_parts(thing, act) else {
         return Err(ActionError::invalid_input(format!(
@@ -181,6 +210,24 @@ pub fn run_json_in(
             let _: SnapshotsListArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for snapshots list: {e}")))?;
             let result = snapshots::list_at(ctx.root_helper_socket)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoftwareInstall => {
+            let parsed: SoftwareInstallArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software install: {e}")))?;
+            let result = software::install_at(ctx.root_helper_socket, &parsed.packages, parsed.sync, on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoftwareRemove => {
+            let parsed: SoftwareRemoveArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software remove: {e}")))?;
+            let result = software::remove_at(ctx.root_helper_socket, &parsed.packages, on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoftwareUpdate => {
+            let _: SoftwareUpdateArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software update: {e}")))?;
+            let result = software::update_at(ctx.root_helper_socket, on_output)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
     };
@@ -291,6 +338,18 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     }
                 }
                 lines.join("\n")
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::SoftwareInstall | ActionId::SoftwareRemove | ActionId::SoftwareUpdate => {
+            if let Ok(res) = serde_json::from_value::<SoftwareResult>(output.clone()) {
+                match res.action.as_str() {
+                    "install" => format!("Installed: {}", res.packages.join(", ")),
+                    "remove" => format!("Removed: {}", res.packages.join(", ")),
+                    "update" => "System updates applied.".to_string(),
+                    other => format!("Completed software {other}."),
+                }
             } else {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }

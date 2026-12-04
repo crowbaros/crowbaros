@@ -44,6 +44,11 @@ pub enum InputSource {
     Human,
     /// Synthetic input injected by an Agent pointer or keyboard.
     Agent,
+    /// Input from a source that is not a physical device. Nothing makes it
+    /// yet: Fulcrum serves no virtual keyboard or pointer protocol. It is
+    /// here so the seat already refuses such input wherever only the person's
+    /// own hand may act, as on an ask.
+    Virtual,
 }
 
 /// Target unlocked by a Share or Allowance.

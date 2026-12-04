@@ -4,7 +4,8 @@
 use crate::error::{ActionError, ErrorKind};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    MAX_REPLY_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, resolve_socket_path,
+    MAX_REPLY_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
+    resolve_socket_path,
 };
 use serde_json::Value;
 use std::io;
@@ -83,7 +84,7 @@ fn map_frame_error(err: FrameError, stage: &str) -> ActionError {
 }
 
 /// Sends one typed [`RootRequest`] to the root helper at `socket` and reads its
-/// terminal [`RootReply`].
+/// terminal [`RootReply`] (used for fast read-only queries with a 10 s timeout).
 pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionError> {
     let deadline = Instant::now() + CALL_TIMEOUT;
     let mut framed =
@@ -94,9 +95,57 @@ pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionErr
     framed
         .write_frame_before(request, deadline)
         .map_err(|e| map_frame_error(e, "request"))?;
+    loop {
+        match framed
+            .read_frame_before::<RootReply>(deadline)
+            .map_err(|e| map_frame_error(e, "reply"))?
+        {
+            RootReply::Output { .. } => continue,
+            terminal => return Ok(terminal),
+        }
+    }
+}
+
+/// Sends one typed [`RootRequest`] to the root helper at `socket`, streaming
+/// intermediate [`RootReply::Output`] frames to `on_output` with no reply
+/// timeout so interactive asks and long-running package transactions can finish.
+pub fn call_streaming(
+    socket: &Path,
+    request: &RootRequest,
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<RootReply, ActionError> {
+    call_streaming_with_handshake_timeout(socket, request, CALL_TIMEOUT, on_output)
+}
+
+fn call_streaming_with_handshake_timeout(
+    socket: &Path,
+    request: &RootRequest,
+    handshake_timeout: Duration,
+    mut on_output: impl FnMut(OutputStream, &str),
+) -> Result<RootReply, ActionError> {
+    let deadline = Instant::now() + handshake_timeout;
+    let mut framed =
+        FramedStream::connect_before(socket, MAX_REPLY_FRAME, deadline).map_err(|e| map_frame_error(e, "connect"))?;
     framed
-        .read_frame_before(deadline)
-        .map_err(|e| map_frame_error(e, "reply"))
+        .handshake_before(PROTOCOL_VERSION, deadline)
+        .map_err(|e| map_frame_error(e, "handshake"))?;
+    framed
+        .write_frame_before(request, deadline)
+        .map_err(|e| map_frame_error(e, "request"))?;
+    // Clear the handshake/request SO_RCVTIMEO so interactive asks and long
+    // package downloads never time out waiting for the person or XBPS.
+    framed
+        .set_read_timeout(None)
+        .map_err(|e| ActionError::io(format!("Root helper failed clearing read timeout: {e}")))?;
+    loop {
+        match framed
+            .read_frame::<RootReply>()
+            .map_err(|e| map_frame_error(e, "reply"))?
+        {
+            RootReply::Output { stream, text } => on_output(stream, &text),
+            terminal => return Ok(terminal),
+        }
+    }
 }
 
 /// Invokes a named typed OS action (`<thing> <act>`) through the root helper at
@@ -125,6 +174,120 @@ pub fn run_action_with_thread(
     match call(socket, &req)? {
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
-        RootReply::Status { .. } => Err(ActionError::internal("Unexpected status reply from the root helper.")),
+        RootReply::Status { .. } | RootReply::Output { .. } => {
+            Err(ActionError::internal("Unexpected reply from the root helper."))
+        }
+    }
+}
+
+/// Invokes a named typed mutating OS action through the root helper at
+/// `socket`, streaming command output chunks to `on_output` with no reply timeout.
+pub fn run_action_streaming(
+    socket: &Path,
+    thing: &str,
+    act: &str,
+    args: Value,
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<Value, ActionError> {
+    run_action_streaming_with_thread(socket, thing, act, args, thread_id_from_env(), on_output)
+}
+
+/// Same as [`run_action_streaming`] with an explicit optional `thread_id` tag.
+pub fn run_action_streaming_with_thread(
+    socket: &Path,
+    thing: &str,
+    act: &str,
+    args: Value,
+    thread_id: Option<String>,
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<Value, ActionError> {
+    let thread_id = thread_id.filter(|s| !s.is_empty());
+    let req = RootRequest::Act {
+        act: RootAct::Action {
+            thing: thing.to_string(),
+            act: act.to_string(),
+            args,
+        },
+        thread_id,
+    };
+    match call_streaming(socket, &req, on_output)? {
+        RootReply::Ok { result } => Ok(result),
+        RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
+        RootReply::Status { .. } | RootReply::Output { .. } => {
+            Err(ActionError::internal("Unexpected reply from the root helper."))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_ipc::frames;
+    use crowbar_ipc::root_helper::MAX_REQUEST_FRAME;
+    use serde_json::json;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn call_streaming_clears_handshake_timeout_for_slow_interactive_ask() {
+        let sock = PathBuf::from("/tmp").join(format!(
+            "cb-actions-rh-stream-{}-{}.sock",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+            let hello = framed.read_frame_bytes_before(deadline).unwrap();
+            assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+            framed
+                .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+                .unwrap();
+            let _req: RootRequest = framed.read_frame_before(deadline).unwrap();
+            // Sleep well past the 150 ms handshake timeout before emitting output and terminal reply.
+            std::thread::sleep(Duration::from_millis(320));
+            framed
+                .write_frame_before(
+                    &RootReply::Output {
+                        stream: OutputStream::Stdout,
+                        text: "ok\n".into(),
+                    },
+                    Instant::now() + Duration::from_secs(2),
+                )
+                .unwrap();
+            framed
+                .write_frame_before(
+                    &RootReply::Ok {
+                        result: json!({ "done": true }),
+                    },
+                    Instant::now() + Duration::from_secs(2),
+                )
+                .unwrap();
+        });
+
+        let mut chunks = Vec::new();
+        let reply = call_streaming_with_handshake_timeout(
+            &sock,
+            &RootRequest::Status { thread_id: None },
+            Duration::from_millis(150),
+            |stream, text| chunks.push((stream, text.to_string())),
+        )
+        .expect("call_streaming must not inherit handshake SO_RCVTIMEO");
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&sock);
+
+        assert_eq!(chunks, vec![(OutputStream::Stdout, "ok\n".to_string())]);
+        assert_eq!(
+            reply,
+            RootReply::Ok {
+                result: json!({ "done": true })
+            }
+        );
     }
 }

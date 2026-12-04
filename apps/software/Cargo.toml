@@ -11,13 +11,17 @@ ui = ["dep:gpui", "dep:gpui-component", "dep:gpui-component-assets", "dep:crowba
 
 [dependencies]
 async-channel = "2"
+crowbar-actions = { path = "../../libs/crowbar-actions" }
 roxmltree = "0.20"
-tempfile = "3"
 rustix = { version = "1", features = ["process"] }
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland"], optional = true }
 gpui-component = { version = "=0.5.1", optional = true }
 gpui-component-assets = { version = "=0.5.1", optional = true }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], optional = true }
+
+[dev-dependencies]
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
+serde_json = "1"
 
 [patch.crates-io]
 gpui = { path = "../shell/gpui-source" }

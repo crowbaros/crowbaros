@@ -1249,10 +1249,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "crowbar-actions"
+version = "0.1.0"
+dependencies = [
+ "crowbar-fs",
+ "crowbar-ipc",
+ "crowbar-theme",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crowbar-fs"
 version = "0.1.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "crowbar-ipc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1280,13 +1301,15 @@ name = "crowbaros-software"
 version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
+ "crowbar-actions",
+ "crowbar-ipc",
  "crowbar-ui",
  "gpui",
  "gpui-component",
  "gpui-component-assets",
  "roxmltree",
  "rustix 1.1.6",
- "tempfile",
+ "serde_json",
 ]
 
 [[package]]

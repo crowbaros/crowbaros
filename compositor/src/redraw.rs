@@ -185,6 +185,9 @@ impl State {
             // No display will say when the frame was shown, either.
             self.present(number, crate::presentation::Shown::now());
         }
+        if drawn == Drawn::Sent {
+            self.ask_frame_presented(number);
+        }
     }
 
     /// A backend says the display showed the frame it was sent, or that it
@@ -199,6 +202,7 @@ impl State {
             && let Some(draw) = output.flipping.take()
         {
             output.presented = draw;
+            self.ask_frame_presented(number);
         }
         self.present(number, shown);
         self.wait_over(number, None);

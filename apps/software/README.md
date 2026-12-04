@@ -23,20 +23,24 @@ For updates it compares the previous installed size with the replacement.
 Remote archive bytes are an upper bound before cache hits. XBPS calculates
 the final download and disk totals when it prepares the transaction.
 
-**Continue to confirmation** opens a Foot terminal. Base's existing wheel
-policy lets sudo authenticate the person there. XBPS resolves the transaction
-again, displays the final list, and waits for the person's answer. Answer
-`n` to cancel or `y` to apply. The terminal shows live XBPS progress.
-Packages mirrors the latest output and refreshes the installed inventory
-when the terminal exits, including after a partial failure.
+Choose **Install**, **Remove**, or **Apply updates** from the preview to call
+`crowbar-actions` (`software install`, `software remove`, or `software update`),
+which asks Base's root helper (`crowbar-root-helper`). Fulcrum draws the ask
+directly over the desktop with the exact XBPS command — no Foot terminal and no
+`sudo` password. Press `Ctrl+Alt+Enter` or click **Yes** after the half-second
+wait to run the transaction, or press `Escape` or click **No** to cancel. Live
+XBPS output streams straight from the root helper into the Packages window, and
+Packages refreshes the installed inventory when the transaction finishes,
+including after a partial failure.
 
 The app combines `xbps-query -l` and `-m` for the installed inventory.
 Repository search uses `xbps-query -Rs`. The update preview uses
 `xbps-install -Mun` so reading current indexes needs no privileges.
-Execution uses `xbps-install -Su` for updates. Recursive removal uses
-`xbps-remove -R`, which includes newly unused dependencies and refuses a
-removal that would break other installed packages. The GUI and terminal
-companion run as the person. Only sudo's transaction command runs as root.
+Execution runs through `crowbar-root-helper`, which executes `xbps-install -y`
+(or `-Sy`), `xbps-remove -Ry`, or `xbps-install -Suy` as root only after
+Fulcrum confirms the exact act bytes. Recursive removal includes newly unused
+dependencies and refuses a removal that would break other installed packages.
+The GUI runs as the person and never spawns a terminal or `sudo`.
 
 ## Build and run on Void
 

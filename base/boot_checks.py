@@ -863,8 +863,8 @@ def crowbar_install_refuses_root(out):
 def crowbar_describes_its_actions(out):
     """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
     `crowbar describe` prints a valid schema-1 catalog containing the
-    appearance, apps, input, power, and snapshot listing actions with their
-    types and mutation/root flags."""
+    appearance, apps, input, power, snapshot listing, and software actions
+    with their types and mutation/root flags."""
     first, sep, body = out.partition("\n")
     if first.strip() != "path /usr/local/bin/crowbar" or not sep:
         return False
@@ -892,6 +892,9 @@ def crowbar_describes_its_actions(out):
         (("power", "get"), False, False),
         (("power", "set"), True, False),
         (("snapshots", "list"), False, True),
+        (("software", "install"), True, True),
+        (("software", "remove"), True, True),
+        (("software", "update"), True, True),
     ]
     for key, mutates, needs_root in expected:
         entry = by_name.get(key)

@@ -4,14 +4,15 @@
 use crowbar_actions::appearance::{AppearancePaths, Theme, Wallpaper};
 use crowbar_actions::apps;
 use crowbar_actions::describe::{ActionId, describe};
-use crowbar_actions::dispatch::{DispatchContext, format_human, run_json_in};
+use crowbar_actions::dispatch::{DispatchContext, format_human, run_json_streaming_in};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::fulcrum::SocketFulcrumBridge;
 use crowbar_actions::input::{self, InputPaths};
 use crowbar_actions::power::{self, PowerPaths};
 use crowbar_actions::root_helper;
+use crowbar_ipc::root_helper::OutputStream;
 use serde_json::{Map, Value, json};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::str::FromStr;
 
@@ -71,6 +72,18 @@ fn action_help(id: ActionId) -> String {
         ),
         ActionId::SnapshotsList => format!(
             "Usage: crowbar snapshots list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareInstall => format!(
+            "Usage: crowbar software install <pkg>... [--sync <true|false>] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareRemove => format!(
+            "Usage: crowbar software remove <pkg>... [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareUpdate => format!(
+            "Usage: crowbar software update [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
     }
@@ -297,7 +310,22 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         fulcrum: &fulcrum,
         root_helper_socket: &socket,
     };
-    let (id, output) = run_json_in(thing, act, args_value, &ctx).map_err(|e| (e, json_requested))?;
+    let (id, output) = run_json_streaming_in(thing, act, args_value, &ctx, |stream, text| {
+        if json_requested {
+            return;
+        }
+        match stream {
+            OutputStream::Stdout => {
+                let mut out = io::stdout().lock();
+                let _ = out.write_all(text.as_bytes()).and_then(|_| out.flush());
+            }
+            OutputStream::Stderr => {
+                let mut err = io::stderr().lock();
+                let _ = err.write_all(text.as_bytes()).and_then(|_| err.flush());
+            }
+        }
+    })
+    .map_err(|e| (e, json_requested))?;
     if json_requested {
         let encoded = serde_json::to_string_pretty(&output)
             .map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
@@ -322,6 +350,66 @@ fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErr
                 )));
             }
             Ok(json!({}))
+        }
+        ActionId::SoftwareUpdate => {
+            if let Some(unexpected) = flags.first() {
+                return Err(ActionError::invalid_input(format!(
+                    "Unexpected argument '{unexpected}' for software update."
+                )));
+            }
+            Ok(json!({}))
+        }
+        ActionId::SoftwareInstall => {
+            let mut packages = Vec::new();
+            let mut sync: Option<bool> = None;
+            let mut i = 0;
+            while i < flags.len() {
+                let arg = &flags[i];
+                let (flag, inline_val) = split_flag(arg);
+                if flag == "--sync" {
+                    let val = if let Some(v) = inline_val {
+                        v.to_string()
+                    } else {
+                        i += 1;
+                        flags
+                            .get(i)
+                            .cloned()
+                            .ok_or_else(|| ActionError::invalid_input("Missing value for --sync."))?
+                    };
+                    sync = Some(parse_bool("--sync", &val)?);
+                } else if arg.starts_with('-') {
+                    return Err(ActionError::invalid_input(format!(
+                        "Unknown option '{arg}' for software install."
+                    )));
+                } else {
+                    packages.push(arg.clone());
+                }
+                i += 1;
+            }
+            if packages.is_empty() {
+                return Err(ActionError::invalid_input("Usage: crowbar software install <pkg>..."));
+            }
+            let mut map = Map::new();
+            map.insert("packages".to_string(), json!(packages));
+            if let Some(s) = sync {
+                map.insert("sync".to_string(), Value::Bool(s));
+            }
+            Ok(Value::Object(map))
+        }
+        ActionId::SoftwareRemove => {
+            let mut packages = Vec::new();
+            for arg in flags {
+                if arg.starts_with('-') {
+                    return Err(ActionError::invalid_input(format!(
+                        "Unknown option '{arg}' for software remove."
+                    )));
+                }
+                packages.push(arg.clone());
+            }
+            if packages.is_empty() {
+                return Err(ActionError::invalid_input("Usage: crowbar software remove <pkg>..."));
+            }
+            Ok(json!({ "packages": packages }))
         }
         ActionId::AppearanceSet => {
             let mut map = Map::new();

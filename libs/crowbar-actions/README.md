@@ -59,12 +59,25 @@ conventions:
        Btrfs system snapshots and any pending rollback through Base's root
        helper (`/run/crowbar-root-helper/socket`, or
        `CROWBAR_ROOT_HELPER_SOCKET` for tests) with no password and no ask.
+   - Software actions:
+     - `software install` (`mutates: true`, `needs_root: true`) — installs one
+       or more Void packages through Base's root helper behind Fulcrum's ask
+       (`crowbar software install <pkg>... [--sync true|false]`), streaming
+       XBPS output directly from the root helper to stdout/stderr in human mode
+       or returning a typed JSON result in `--json` mode.
+     - `software remove` (`mutates: true`, `needs_root: true`) — recursively
+       removes one or more Void packages (`xbps-remove -Ry`) through Base's
+       root helper behind Fulcrum's ask (`crowbar software remove <pkg>...`).
+     - `software update` (`mutates: true`, `needs_root: true`) — syncs
+       repositories and applies all pending system package updates
+       (`xbps-install -Suy`) through Base's root helper behind Fulcrum's ask.
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
      (for example `appearance_get`, `appearance_set`, `apps_list`, `apps_start`,
-     `input_get`, `input_set`, `power_get`, `power_set`, `snapshots_list`;
-     OpenCode prefixes the server name as `crowbar_appearance_get`,
-     `crowbar_apps_start`, and so on).
+     `input_get`, `input_set`, `power_get`, `power_set`, `snapshots_list`,
+     `software_install`, `software_remove`, `software_update`; OpenCode prefixes
+     the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
+     `crowbar_software_install`, and so on).
 3. **Description format (`crowbar describe`).** `crowbar describe` prints a
    versioned JSON catalog (`schema_version: 1`) to stdout:
 

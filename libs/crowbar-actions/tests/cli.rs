@@ -885,3 +885,151 @@ fn apps_list_and_start_work_for_cli_and_stdin_and_report_errors() {
     let err_json: Value = serde_json::from_slice(&missing.stderr).unwrap();
     assert_eq!(err_json["error"]["kind"], "unavailable");
 }
+
+#[test]
+fn software_install_and_remove_stream_output_and_support_json() {
+    use crowbar_ipc::frames::{self, FramedStream};
+    use crowbar_ipc::root_helper::{
+        ENV_SOCKET_PATH, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply,
+        RootRequest,
+    };
+    use serde_json::json;
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
+
+    let home = TempHome::new("software");
+    let sock_path = PathBuf::from("/tmp").join(format!(
+        "cb-cli-sw-{}-{}.sock",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_file(&sock_path);
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let server = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for idx in 0..3 {
+            let (stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+            let hello = framed.read_frame_bytes_before(deadline).unwrap();
+            assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+            framed
+                .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+                .unwrap();
+            let req: RootRequest = framed.read_frame_before(deadline).unwrap();
+            seen.push(req);
+            match idx {
+                0 => {
+                    framed
+                        .write_frame_before(
+                            &RootReply::Output {
+                                stream: OutputStream::Stdout,
+                                text: "Installing tree...\n".into(),
+                            },
+                            deadline,
+                        )
+                        .unwrap();
+                    framed
+                        .write_frame_before(
+                            &RootReply::Ok {
+                                result: json!({
+                                    "action": "install",
+                                    "packages": ["tree"],
+                                    "exit_code": 0
+                                }),
+                            },
+                            deadline,
+                        )
+                        .unwrap();
+                }
+                1 => {
+                    framed
+                        .write_frame_before(
+                            &RootReply::Ok {
+                                result: json!({
+                                    "action": "remove",
+                                    "packages": ["tree"],
+                                    "exit_code": 0
+                                }),
+                            },
+                            deadline,
+                        )
+                        .unwrap();
+                }
+                _ => {
+                    framed
+                        .write_frame_before(
+                            &RootReply::Error {
+                                code: RootErrorCode::PermissionDenied,
+                                message: "Refused at Fulcrum's ask.".into(),
+                            },
+                            deadline,
+                        )
+                        .unwrap();
+                }
+            }
+        }
+        seen
+    });
+
+    let sock_str = sock_path.to_str().unwrap();
+
+    // 1. Human install streams output and prints summary.
+    let install = home.run_with_env(&["software", "install", "tree"], None, &[(ENV_SOCKET_PATH, sock_str)]);
+    assert!(
+        install.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let out = String::from_utf8(install.stdout).unwrap();
+    assert!(out.contains("Installing tree..."), "{out}");
+    assert!(out.contains("Installed: tree"), "{out}");
+
+    // 2. JSON remove returns pure JSON on stdout.
+    let remove = home.run_with_env(
+        &["software", "remove", "tree", "--json"],
+        None,
+        &[(ENV_SOCKET_PATH, sock_str)],
+    );
+    assert!(remove.status.success());
+    let val: Value = serde_json::from_slice(&remove.stdout).unwrap();
+    assert_eq!(val["action"], "remove");
+    assert_eq!(val["packages"], json!(["tree"]));
+
+    // 3. Refused ask exits with PermissionDenied exit code.
+    let refused = home.run_with_env(
+        &["software", "install", "ripgrep", "--json"],
+        None,
+        &[(ENV_SOCKET_PATH, sock_str)],
+    );
+    assert_eq!(
+        refused.status.code(),
+        Some(i32::from(ErrorKind::PermissionDenied.exit_code()))
+    );
+
+    let seen = server.join().unwrap();
+    assert_eq!(
+        seen[0],
+        RootRequest::Act {
+            act: RootAct::Action {
+                thing: "software".into(),
+                act: "install".into(),
+                args: json!({ "packages": ["tree"] }),
+            },
+            thread_id: None,
+        }
+    );
+    assert_eq!(
+        seen[1],
+        RootRequest::Act {
+            act: RootAct::Action {
+                thing: "software".into(),
+                act: "remove".into(),
+                args: json!({ "packages": ["tree"] }),
+            },
+            thread_id: None,
+        }
+    );
+    let _ = fs::remove_file(&sock_path);
+}
