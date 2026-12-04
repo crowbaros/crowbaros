@@ -240,7 +240,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   under the scrim, and never the ask. The confirm chord (`Ctrl+Alt+Enter`) or
   a real click on **Yes**, pressed and let go, counts only after the ask has
   been shown unchanged and uncovered for 500 ms (and for a long scrolling
-  act, only after the end of the act has been scrolled into view for 500 ms);
+  act, only after the end of the act has been scrolled into view for 500 ms).
+  The 500 ms start when the ask's display has shown the frame that holds the
+  card, not when Fulcrum drew it, and an ask that follows another waits its
+  own;
   locking, switching to another virtual terminal, changing the act, or
   changing outputs restarts the 500 ms wait. `Escape` or a real click on
   **No** refuses immediately, and `Ctrl+Alt+Enter` never reaches any client.

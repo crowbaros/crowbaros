@@ -771,6 +771,166 @@ fn asks_waiting_behind_the_one_shown_are_bounded() {
     assert!(reply.contains(r#""reply":"error""#), "{reply}");
 }
 
+/// A display that takes each frame and never says it was shown, until the
+/// test says so with `State::frame_shown`.
+struct SlowDisplay;
+
+impl crowbar_compositor::backend::Backend for SlowDisplay {
+    fn draw(&mut self, state: &crowbar_compositor::State, output: u64) -> crowbar_compositor::backend::Drawn {
+        match state.render_output(output) {
+            Some(_) => crowbar_compositor::backend::Drawn::Flip,
+            None => crowbar_compositor::backend::Drawn::Nothing,
+        }
+    }
+}
+
+#[test]
+fn the_wait_starts_when_a_display_shows_the_ask_not_when_it_is_drawn() {
+    let compositor = Compositor::start_with(own_uid(), own_uid(), |state| {
+        state.add_output("TEST-1", crate::common::OUTPUT_SIZE, 60_000);
+        state.set_backend(SlowDisplay);
+    });
+    let socket = compositor.dir.join("root-helper");
+    let path = socket.clone();
+    compositor.with(move |state| state.listen_for_root_helper(&path, own_uid()).unwrap());
+    let show_frame = || {
+        compositor.with(|state| {
+            let number = state.outputs()[0].number;
+            state.frame_shown(number);
+        })
+    };
+    // Whatever was on its way before the ask is shown, so the next frame is
+    // the first that can hold the card.
+    show_frame();
+
+    let mut rh = RootHelperClient::connect(&socket);
+    rh.send(r#"{"op":"ask","id":"slow","caller":"person","act":"action: software install\npackages: jq"}"#);
+    wait_for_ask(&compositor);
+
+    // The card is drawn and on its way, and the display has not shown it:
+    // however long that takes, no time counts toward the half second.
+    thread::sleep(ASK_DWELL + Duration::from_millis(150));
+    assert!(!compositor.with(|s| s.ask_test_state().unwrap().ready));
+    press_confirm_chord(&compositor, InputSource::Human);
+    assert!(
+        rh.try_recv(Duration::from_millis(80)).is_none(),
+        "a yes counted for an ask no display had shown"
+    );
+
+    // The display shows it: the wait starts now, and is a whole half second.
+    show_frame();
+    press_confirm_chord(&compositor, InputSource::Human);
+    assert!(
+        rh.try_recv(Duration::from_millis(80)).is_none(),
+        "a yes counted as soon as the ask was shown"
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !compositor.with(|s| s.ask_test_state().unwrap().ready) {
+        assert!(Instant::now() < deadline, "the ask never became ready");
+        show_frame();
+        thread::sleep(Duration::from_millis(20));
+    }
+    press_confirm_chord(&compositor, InputSource::Human);
+    assert!(rh.recv().contains(r#""decision":"yes""#));
+}
+
+#[test]
+fn an_ask_that_follows_another_waits_its_own_half_second() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut rh = RootHelperClient::connect(&socket);
+    for id in ["first", "second"] {
+        rh.send(&format!(
+            r#"{{"op":"ask","id":"{id}","caller":"person","act":"action: software install\npackages: {id}"}}"#
+        ));
+    }
+    assert_eq!(wait_for_ask_ready(&compositor).id, "first");
+
+    // The chord answers the first, and with Ctrl and Alt still down Enter is
+    // pressed again at once, then Yes is clicked: the second has only just
+    // appeared, and neither counts for it.
+    let second = compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_CTRL, true, 1);
+        state.handle_key_from(InputSource::Human, KEY_ALT, true, 2);
+        state.handle_key_from(InputSource::Human, KEY_ENTER, true, 3);
+        state.handle_key_from(InputSource::Human, KEY_ENTER, false, 4);
+        let second = state.ask_test_state().expect("the second ask follows the first");
+        assert_eq!(second.id, "second");
+        assert!(!second.ready, "the second ask took the first one's wait");
+        state.handle_key_from(InputSource::Human, KEY_ENTER, true, 5);
+        state.handle_key_from(InputSource::Human, KEY_ENTER, false, 6);
+        state.handle_key_from(InputSource::Human, KEY_ALT, false, 7);
+        state.handle_key_from(InputSource::Human, KEY_CTRL, false, 8);
+        second
+    });
+    click_rect(&compositor, second.yes_rect, InputSource::Human);
+    let first_reply = rh.recv();
+    assert!(first_reply.contains(r#""id":"first""#), "{first_reply}");
+    assert!(first_reply.contains(r#""decision":"yes""#), "{first_reply}");
+    assert!(
+        rh.try_recv(Duration::from_millis(100)).is_none(),
+        "the second ask was answered before its own half second"
+    );
+    assert_eq!(
+        compositor.with(|s| s.ask_test_state().map(|ask| ask.id)),
+        Some("second".into())
+    );
+
+    // After its own wait, the person's click counts.
+    wait_for_ask_ready(&compositor);
+    click_rect(&compositor, second.yes_rect, InputSource::Human);
+    let second_reply = rh.recv();
+    assert!(second_reply.contains(r#""id":"second""#), "{second_reply}");
+    assert!(second_reply.contains(r#""decision":"yes""#), "{second_reply}");
+    wait_for_no_ask(&compositor);
+}
+
+#[test]
+fn no_client_has_the_keyboard_back_when_the_desktop_unlocks_under_an_ask() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    app.open_toplevel("app", "test.app", (200, 120), 0xffc0_2020).unwrap();
+    compositor.click(80, 80);
+    app.roundtrip().unwrap();
+    app.take_keys().unwrap();
+
+    let mut rh = RootHelperClient::connect(&socket);
+    rh.send(r#"{"op":"ask","id":"locked","caller":"person","act":"action: software install\npackages: jq"}"#);
+    wait_for_ask(&compositor);
+    app.roundtrip().unwrap();
+    assert_eq!(app.take_keys().unwrap(), vec![KeyEvent::Leave]);
+
+    control.send(r#"{"op":"lock"}"#);
+    assert_eq!(control.message(), r#"{"event":"locked"}"#);
+    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+    control.send(r#"{"op":"unlock"}"#);
+    assert_eq!(control.message(), r#"{"event":"unlocked"}"#);
+    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+
+    // The ask is still open, so the app hears nothing: not the keyboard
+    // coming back, and no key the person types at the ask.
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_A, true, 1);
+        state.handle_key_from(InputSource::Human, KEY_A, false, 2);
+    });
+    app.roundtrip().unwrap();
+    assert_eq!(
+        app.take_keys().unwrap(),
+        Vec::new(),
+        "the app heard the keyboard under an ask"
+    );
+
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_ESC, true, 3);
+        state.handle_key_from(InputSource::Human, KEY_ESC, false, 4);
+    });
+    assert!(rh.recv().contains(r#""decision":"no""#));
+    wait_for_no_ask(&compositor);
+    app.roundtrip().unwrap();
+    assert_eq!(app.take_keys().unwrap(), vec![KeyEvent::Enter { keys: Vec::new() }]);
+}
+
 /// Copies `rect` of the first output through `wlr-screencopy`, as premultiplied ARGB.
 fn screencopy(compositor: &Compositor, rect: crowbar_compositor::geometry::Rect) -> Vec<u32> {
     use fulcrum_wire::{

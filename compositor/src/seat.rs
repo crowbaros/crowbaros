@@ -805,6 +805,14 @@ impl State {
         self.refresh_keyboard_focus();
         self.leave_pointer_focus();
         self.reset_cursor();
+        // The client under a button still held heard `leave` just now, so
+        // the button is no longer held anywhere: its release reaches no one,
+        // and the pointer finds a window again as soon as the ask ends.
+        for button in std::mem::take(&mut self.seat.buttons) {
+            if !self.seat.withheld_buttons.contains(&button) {
+                self.seat.withheld_buttons.push(button);
+            }
+        }
     }
 
     pub(crate) fn has_drag_press(&self, origin: SurfaceId, serial: u32) -> bool {

@@ -54,8 +54,9 @@ const MAX_FULCRUM_ACT_BYTES: usize = 128 * 1024;
 const MAX_STDERR_TAIL_BYTES: usize = 4096;
 
 static NEXT_ASK_ID: AtomicU64 = AtomicU64::new(1);
-/// Serializes confirmed XBPS commands inside the root helper so concurrent
-/// package transactions never collide on XBPS's package database lock.
+/// Held for the whole of one confirmed act or batch, so two callers' package
+/// transactions never meet on XBPS's package database lock and no other act
+/// runs between two acts of a batch the person said yes to as one.
 static XBPS_EXEC_LOCK: Mutex<()> = Mutex::new(());
 
 /// Parsed CLI configuration for `crowbar-root-helper`.
@@ -613,7 +614,6 @@ fn run_xbps_command(
     act: &ResolvedAct,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, (RootErrorCode, String)> {
-    let _guard = XBPS_EXEC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (program, args) = act.command_spec();
     let mut child = Command::new(program)
         .args(&args)
@@ -946,6 +946,7 @@ fn execute_plan_behind_ask(
         }
     }
 
+    let _running = XBPS_EXEC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match plan {
         ResolvedPlan::Single(act) => match backend.run_resolved_act(&act, emit_output) {
             Ok(result) => (RootReply::Ok { result }, op, "ok".to_string()),

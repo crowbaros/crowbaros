@@ -193,7 +193,12 @@ struct ActiveAsk {
     scroll_y: i32,
     /// Maximum scroll offset in logical pixels (`0` when the whole act fits).
     max_scroll: i32,
-    /// When the ask became visible, unchanged, uncovered, and at its end.
+    /// The draw of the ask's display that first holds the card as it is now.
+    /// The wait starts when the display has shown that frame, not when the
+    /// card was drawn into its image.
+    shown_from: Option<u64>,
+    /// When a display first showed the ask unchanged, uncovered, and at its
+    /// end.
     dwell_started: Option<Instant>,
     dwell_generation: u64,
     dwell_timer: Option<TimerId>,
@@ -583,6 +588,7 @@ impl State {
             caller: pending.caller,
             scroll_y: 0,
             max_scroll: 0,
+            shown_from: None,
             dwell_started: None,
             dwell_generation: 0,
             dwell_timer: None,
@@ -637,6 +643,7 @@ impl State {
         if let Some(timer) = active.progress_timer.take() {
             self.event_loop.cancel_timer(timer);
         }
+        active.shown_from = None;
         active.dwell_started = None;
         active.ready = false;
         // A press on Yes belongs to the wait it was made in.
@@ -659,28 +666,61 @@ impl State {
             self.render_active_ask_card(Instant::now());
             return;
         }
-        if active.dwell_started.is_none() {
-            active.dwell_generation = active.dwell_generation.wrapping_add(1);
-            let generation = active.dwell_generation;
-            // Render the updated card first, then start the 500 ms dwell clock
-            // so rendering time never shortens the person's half-second wait.
-            let start = Instant::now();
-            active.dwell_started = Some(start);
-            active.ready = false;
-            self.render_active_ask_card(start);
-            let actual_start = Instant::now();
-            let dwell_timer = self
-                .event_loop
-                .set_timer(actual_start + ASK_DWELL, TimerKey::AskDwell(generation));
-            let progress_timer = self
-                .event_loop
-                .set_timer(actual_start + ASK_PROGRESS_TICK, TimerKey::AskProgress(generation));
-            if let Some(active) = self.asks.active.as_mut() {
-                active.dwell_started = Some(actual_start);
-                active.dwell_timer = Some(dwell_timer);
-                active.progress_timer = Some(progress_timer);
-            }
+        if active.dwell_started.is_some() || active.shown_from.is_some() {
+            return;
         }
+        // The half second is time the person could see the card. So the
+        // clock starts when the display has shown a frame drawn from here on
+        // (`ask_frame_presented`), not now: a frame that is slow to reach the
+        // display, or never does, takes nothing from the wait.
+        let output = active.output_number;
+        let next_draw = self
+            .outputs
+            .iter()
+            .find(|candidate| Some(candidate.number) == output)
+            .map(|output| output.draws + 1);
+        if let Some(active) = self.asks.active.as_mut() {
+            active.shown_from = next_draw;
+            active.ready = false;
+        }
+        self.render_active_ask_card(Instant::now());
+        self.queue_redraw_all();
+    }
+
+    /// The display `number` has shown a frame. If it is the first to hold the
+    /// ask as it is now, the half-second wait starts here.
+    pub(crate) fn ask_frame_presented(&mut self, number: u64) {
+        if self.locked() || self.asks.covered {
+            return;
+        }
+        let presented = self
+            .outputs
+            .iter()
+            .find(|output| output.number == number)
+            .map_or(0, |output| output.presented);
+        let Some(active) = self.asks.active.as_mut() else {
+            return;
+        };
+        if active.output_number != Some(number)
+            || active.dwell_started.is_some()
+            || active.shown_from.is_none_or(|draw| presented < draw)
+        {
+            return;
+        }
+        active.shown_from = None;
+        active.dwell_generation = active.dwell_generation.wrapping_add(1);
+        let generation = active.dwell_generation;
+        let start = Instant::now();
+        active.dwell_started = Some(start);
+        active.ready = false;
+        active.dwell_timer = Some(
+            self.event_loop
+                .set_timer(start + ASK_DWELL, TimerKey::AskDwell(generation)),
+        );
+        active.progress_timer = Some(
+            self.event_loop
+                .set_timer(start + ASK_PROGRESS_TICK, TimerKey::AskProgress(generation)),
+        );
     }
 
     pub(crate) fn ask_dwell_timer(&mut self, generation: u64) {
