@@ -73,6 +73,11 @@ from outside: keys and the pointer through QEMU, and a second monitor plugged
 into QEMU's second virtio-gpu connector. Every pull request that changes how
 the compositor serves clients runs it.
 
+Void’s `grim` captures the output and a region as the lab account. The check
+compares the probe window’s known color and every pixel of the crop, then
+locks Fulcrum and checks that both requests fail without returning any pixels.
+The run directory holds `grim-output.png` and `grim-region.png`.
+
 The compositor has two kinds of client, and the check connects each the way
 it allows ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)):
 

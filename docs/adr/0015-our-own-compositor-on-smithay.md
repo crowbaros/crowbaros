@@ -12,7 +12,7 @@ The compositor is where three rules of [ADR 0014](../archive/substrate-vision/ad
 2. **The confirm gesture never reaches a Tool.** The compositor takes the key press itself and forwards it to no client.
 3. **System chrome cannot be imitated or covered.** The compositor decides what is drawn above what, knows which principal owns each surface, and draws the marking of a preview and of an ask itself.
 
-It also gates screen capture and the clipboard per principal, so no pixels and no pasted value leave a surface without the person's say.
+Fulcrum gates the Agent's captures and clipboard access on the person's shares. Ordinary apps and the shell can take screenshots of an unlocked display through standard Wayland screencopy.
 
 The evidence is in the [compositor research](../research/compositor-smithay.md). The decision rests on these findings from it:
 

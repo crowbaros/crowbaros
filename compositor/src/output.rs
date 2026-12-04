@@ -11,9 +11,16 @@
 //! `wl_output.scale`, and the scale itself as its surface's preferred
 //! fractional scale.
 
-use fulcrum_wire::protocol::wayland::wl_output;
+use fulcrum_wire::protocol::{
+    wayland::{wl_display, wl_output},
+    xdg_output_unstable_v1::{zxdg_output_manager_v1, zxdg_output_v1},
+};
 
-use crate::{State, client::ClientId, globals::GlobalKind};
+use crate::{
+    State,
+    client::{Client, ClientId, ObjectKind, ProtocolError},
+    globals::GlobalKind,
+};
 
 /// The `wl_output` version Fulcrum offers: name and description included.
 pub const OUTPUT_VERSION: u32 = 4;
@@ -242,6 +249,7 @@ impl State {
             return;
         }
         output.position = position;
+        self.send_xdg_output_changes(number);
         let bound: Vec<(ClientId, u32)> = self
             .clients
             .iter()
@@ -298,6 +306,7 @@ impl State {
             }
         }
         for number in &changed {
+            self.send_xdg_output_changes(*number);
             let bound: Vec<(ClientId, u32)> = self
                 .clients
                 .iter()
@@ -329,6 +338,68 @@ impl State {
         }
         self.update_fractional_scales();
         self.queue_redraw_all();
+    }
+
+    pub(crate) fn xdg_output_manager_request(
+        &mut self,
+        client_id: ClientId,
+        object: u32,
+        version: u32,
+        request: zxdg_output_manager_v1::Request,
+    ) -> Result<(), ProtocolError> {
+        let zxdg_output_manager_v1::Request::GetXdgOutput { id, output } = request else {
+            return Ok(());
+        };
+        let client = self.clients.get_mut(&client_id).expect("client dispatching");
+        let Some(ObjectKind::Output(number)) = client.objects.get(&output.0).map(|o| &o.kind) else {
+            return Err(ProtocolError {
+                object,
+                code: wl_display::error::INVALID_OBJECT,
+                message: "xdg-output requires a wl_output".into(),
+            });
+        };
+        let number = *number;
+        client.create(
+            id,
+            std::borrow::Cow::Borrowed(zxdg_output_v1::NAME),
+            Some(&zxdg_output_v1::INFO),
+            version,
+            ObjectKind::XdgOutput(number),
+        )?;
+        if let Some(output) = self.outputs.iter().find(|o| o.number == number) {
+            if version >= 2 {
+                client.send(
+                    id.0,
+                    zxdg_output_v1::Event::Name {
+                        name: output.name.clone(),
+                    },
+                );
+                client.send(
+                    id.0,
+                    zxdg_output_v1::Event::Description {
+                        description: format!("CrowbarOS {}", output.name),
+                    },
+                );
+            }
+            send_xdg_geometry(client, id.0, output);
+        }
+        Ok(())
+    }
+
+    fn send_xdg_output_changes(&mut self, number: u64) {
+        let Some(output) = self.outputs.iter().find(|o| o.number == number) else {
+            return;
+        };
+        for client in self.clients.values_mut() {
+            let bound: Vec<_> = client
+                .objects
+                .iter()
+                .filter_map(|(&id, obj)| matches!(obj.kind, ObjectKind::XdgOutput(n) if n == number).then_some(id))
+                .collect();
+            for id in bound {
+                send_xdg_geometry(client, id, output);
+            }
+        }
     }
 
     /// Tells a client's `wl_output` what the output is: when it is bound,
@@ -384,4 +455,12 @@ impl State {
             client.send(object, wl_output::Event::Done);
         }
     }
+}
+
+fn send_xdg_geometry(client: &mut Client, object: u32, output: &Output) {
+    let (x, y) = output.position;
+    let (width, height) = output.logical_size();
+    client.send(object, zxdg_output_v1::Event::LogicalPosition { x, y });
+    client.send(object, zxdg_output_v1::Event::LogicalSize { width, height });
+    client.send(object, zxdg_output_v1::Event::Done);
 }

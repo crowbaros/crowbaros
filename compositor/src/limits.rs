@@ -85,6 +85,8 @@ pub const CLIENT_PIXEL_BYTES: usize = 512 * 1024 * 1024;
 pub const CLIENT_EXPORTS: usize = 256;
 /// Per-thread Wayland sockets Lever may hold open at once (ADR 0047).
 pub const MAX_THREAD_SOCKETS: usize = 64;
+/// Outstanding desktop screencopy frame objects per connection.
+pub const CLIENT_SCREENCOPY_FRAMES: usize = 16;
 /// Active `ext_image_copy_capture_session_v1` objects one client may hold at once.
 pub const CLIENT_CAPTURE_SESSIONS: usize = 16;
 /// Active `ext_image_capture_source_v1` objects one client may hold at once.

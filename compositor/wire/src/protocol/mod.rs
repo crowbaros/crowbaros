@@ -16,7 +16,9 @@ pub mod primary_selection_unstable_v1;
 pub mod viewporter;
 pub mod wayland;
 pub mod wlr_layer_shell_unstable_v1;
+pub mod wlr_screencopy_unstable_v1;
 pub mod xdg_foreign_unstable_v2;
+pub mod xdg_output_unstable_v1;
 pub mod xdg_shell;
 
 use crate::codec::InterfaceInfo;
@@ -83,10 +85,14 @@ pub static INTERFACES: &[&InterfaceInfo] = &[
     &wayland::wl_fixes::INFO,
     &wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::INFO,
     &wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::INFO,
+    &wlr_screencopy_unstable_v1::zwlr_screencopy_manager_v1::INFO,
+    &wlr_screencopy_unstable_v1::zwlr_screencopy_frame_v1::INFO,
     &xdg_foreign_unstable_v2::zxdg_exporter_v2::INFO,
     &xdg_foreign_unstable_v2::zxdg_importer_v2::INFO,
     &xdg_foreign_unstable_v2::zxdg_exported_v2::INFO,
     &xdg_foreign_unstable_v2::zxdg_imported_v2::INFO,
+    &xdg_output_unstable_v1::zxdg_output_manager_v1::INFO,
+    &xdg_output_unstable_v1::zxdg_output_v1::INFO,
     &xdg_shell::xdg_wm_base::INFO,
     &xdg_shell::xdg_positioner::INFO,
     &xdg_shell::xdg_surface::INFO,
@@ -231,6 +237,10 @@ pub fn reencode(
         ("zwlr_layer_shell_v1", false) => wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_layer_surface_v1", true) => wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_layer_surface_v1", false) => wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_screencopy_manager_v1", true) => wlr_screencopy_unstable_v1::zwlr_screencopy_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_screencopy_manager_v1", false) => wlr_screencopy_unstable_v1::zwlr_screencopy_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_screencopy_frame_v1", true) => wlr_screencopy_unstable_v1::zwlr_screencopy_frame_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwlr_screencopy_frame_v1", false) => wlr_screencopy_unstable_v1::zwlr_screencopy_frame_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_exporter_v2", true) => xdg_foreign_unstable_v2::zxdg_exporter_v2::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_exporter_v2", false) => xdg_foreign_unstable_v2::zxdg_exporter_v2::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_importer_v2", true) => xdg_foreign_unstable_v2::zxdg_importer_v2::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
@@ -239,6 +249,10 @@ pub fn reencode(
         ("zxdg_exported_v2", false) => xdg_foreign_unstable_v2::zxdg_exported_v2::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_imported_v2", true) => xdg_foreign_unstable_v2::zxdg_imported_v2::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_imported_v2", false) => xdg_foreign_unstable_v2::zxdg_imported_v2::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zxdg_output_manager_v1", true) => xdg_output_unstable_v1::zxdg_output_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zxdg_output_manager_v1", false) => xdg_output_unstable_v1::zxdg_output_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zxdg_output_v1", true) => xdg_output_unstable_v1::zxdg_output_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zxdg_output_v1", false) => xdg_output_unstable_v1::zxdg_output_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("xdg_wm_base", true) => xdg_shell::xdg_wm_base::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("xdg_wm_base", false) => xdg_shell::xdg_wm_base::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("xdg_positioner", true) => xdg_shell::xdg_positioner::Request::decode(opcode, args).map(|message| message.encode(&mut out)),

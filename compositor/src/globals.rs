@@ -48,6 +48,8 @@ pub(crate) enum GlobalKind {
     ForeignToplevelList,
     OutputCaptureSourceManager,
     ToplevelCaptureSourceManager,
+    XdgOutputManager,
+    ScreencopyManager,
     CopyCaptureManager,
     /// A global a test added, of an interface Fulcrum may not even know.
     Planted,
@@ -231,6 +233,8 @@ impl State {
             GlobalKind::ForeignToplevelList => ObjectKind::ForeignToplevelList(0),
             GlobalKind::OutputCaptureSourceManager => ObjectKind::OutputCaptureSourceManager,
             GlobalKind::ToplevelCaptureSourceManager => ObjectKind::ToplevelCaptureSourceManager,
+            GlobalKind::XdgOutputManager => ObjectKind::XdgOutputManager,
+            GlobalKind::ScreencopyManager => ObjectKind::ScreencopyManager,
             GlobalKind::CopyCaptureManager => ObjectKind::CopyCaptureManager,
             GlobalKind::Planted => {
                 self.planted_binds += 1;

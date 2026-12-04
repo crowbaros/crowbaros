@@ -21,6 +21,7 @@ import argparse
 import json
 import re
 import shlex
+import subprocess
 import time
 
 import evidence
@@ -70,8 +71,9 @@ AS_CLIENT = f"{AS_APP} WAYLAND_DISPLAY={APPS_SOCKET}"
 # the same lists.
 EVERY_CLIENT = {"wl_compositor", "wl_data_device_manager", "wl_output", "wl_seat", "wl_shm",
                 "wl_subcompositor", "wp_cursor_shape_manager_v1", "wp_fractional_scale_manager_v1",
-                "wp_presentation", "wp_viewporter", "xdg_wm_base", "zwp_idle_inhibit_manager_v1",
-                "zwp_primary_selection_device_manager_v1", "zxdg_exporter_v2", "zxdg_importer_v2"}
+                "zwlr_screencopy_manager_v1", "wp_presentation", "wp_viewporter", "xdg_wm_base", "zwp_idle_inhibit_manager_v1",
+                "zwp_primary_selection_device_manager_v1", "zxdg_exporter_v2", "zxdg_importer_v2",
+                "zxdg_output_manager_v1"}
 GPU = {"wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1"}
 APP_ROW = EVERY_CLIENT | GPU
 SHELL_ALONE = {"zwlr_layer_shell_v1"}
@@ -249,6 +251,52 @@ def main():
         ev.log(f"log: {ev.path}")
         ev.close()
     return 1 if failed else 0
+
+
+def check_screencopy(ev):
+    """Drive Void's grim on the apps socket while the probe window is visible."""
+    def capture(selection):
+        command = f"{AS_CLIENT} timeout 10 grim {selection} -"
+        ev.log(f"guest$ {command}")
+        return subprocess.run(ev.vm.ssh_args() + [command], capture_output=True, timeout=20)
+
+    def pixels(selection, name):
+        result = capture(selection)
+        if result.returncode:
+            raise RuntimeError(f"grim failed ({result.returncode}): {result.stderr.decode(errors='replace')}")
+        image = ev.vm.work / f"grim-{name}.png"
+        image.write_bytes(result.stdout)
+        return guest.png_pixels(image)
+
+    width, height, rows = pixels("-o Virtual-1", "output")
+    sample = rows[100][300:303].hex()
+    ev.check("grim captures the visible probe window through the apps socket",
+             (width, height, sample) == (1280, 960, "1e6f8c"), f"{width}x{height}, pixel (100,100) #{sample}")
+
+    # Include the background and the window so a crop from the wrong origin fails.
+    x, y, w, h = 32, 32, 160, 120
+    rw, rh, region = pixels(f"-g '{x},{y} {w}x{h}'", "region")
+    expected = [row[3*x:3*(x+w)] for row in rows[y:y+h]]
+    ev.check("grim captures the selected region at its output coordinates",
+             (rw, rh) == (w, h) and region == expected and expected[0][:3] != rows[100][300:303],
+             f"{rw}x{rh} at ({x},{y}), compared every RGB pixel")
+
+    def control(op):
+        command = guest.ask_framed(CONTROL_SOCKET, {"op": op}, strict=True)
+        return json.loads(ev.run(f"chpst -u {SHELL}:{SHELL} {command}"))
+
+    try:
+        if control("lock").get("reply") != "ok" or control("snapshot").get("locked") is not True:
+            raise RuntimeError("Fulcrum did not confirm the desktop locked")
+        for selection in ("-o Virtual-1", f"-g '{x},{y} {w}x{h}'"):
+            result = capture(selection)
+            detail = result.stderr.decode(errors="replace").strip()
+            ev.check(f"grim refuses {selection} on the locked desktop",
+                     result.returncode == 1 and not result.stdout and "failed to copy" in detail.lower(),
+                     f"exit {result.returncode}, {len(result.stdout)} bytes, {detail}")
+    finally:
+        if control("unlock").get("reply") != "ok" or control("snapshot").get("locked") is not False:
+            raise RuntimeError("Fulcrum did not confirm the desktop unlocked")
 
 
 def run_checks(ev, built):
@@ -447,7 +495,7 @@ def run_checks(ev, built):
                  ", ".join(sorted((shell - SHELL_ALONE) ^ client)))
 
         ev.log()
-        ev.log("== an app asks for layer shell, session lock, security contexts, capture, and agent manager, which it is refused")
+        ev.log("== an app asks for layer shell, session lock, security contexts, thread capture, and agent manager, which it is refused")
         forbidden = apps_refused()
         ev.check("none of them is offered to it", not set(forbidden) & client,
                  ", ".join(sorted(set(forbidden) & client)))
@@ -463,6 +511,7 @@ def run_checks(ev, built):
         ev.run(f"({AS_CLIENT} crowbar-probe keylog first >/tmp/keylog-1.out 2>&1 &); true")
         wait_for(ev, "the first window", lambda: "window mapped" in vm.ssh(
             "cat /tmp/keylog-1.out 2>/dev/null", check=False).stdout)
+        check_screencopy(ev)
         qmp.screendump(vm.work / f"compositor-{ev.stamp}-1-first-output.png", 0)
         qmp.key("a", True)
         qmp.key("a", False)

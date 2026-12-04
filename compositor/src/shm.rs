@@ -369,6 +369,14 @@ impl State {
             && (buffer.format == format::ARGB8888 || buffer.format == format::XRGB8888)
     }
 
+    pub(crate) fn matches_screencopy_buffer(&self, id: BufferId, size: (i32, i32)) -> bool {
+        self.is_valid_shm_capture_buffer(id, size)
+            && self
+                .buffers
+                .get(&id)
+                .is_some_and(|b| b.format == format::ARGB8888 && Some(b.stride) == size.0.checked_mul(4))
+    }
+
     /// Writes a rendered capture [`Image`] into a client-supplied shared-memory
     /// `wl_buffer`.
     pub(crate) fn write_capture_buffer(&self, buffer_id: BufferId, image: &Image) -> std::io::Result<()> {

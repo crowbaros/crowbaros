@@ -148,7 +148,7 @@ struct WindowVisMeta {
     title: String,
 }
 
-fn monotonic_timestamp() -> (u32, u32, u32) {
+pub(crate) fn monotonic_timestamp() -> (u32, u32, u32) {
     let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     let secs = ts.tv_sec.max(0) as u64;
     let nsec = ts.tv_nsec.clamp(0, 999_999_999) as u32;

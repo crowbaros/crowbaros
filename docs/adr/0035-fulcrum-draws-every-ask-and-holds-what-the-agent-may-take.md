@@ -32,7 +32,7 @@ Research for [#232](https://github.com/crowbaros/crowbaros/issues/232) compared 
   - the clipboard.
 - **A display change by the Agent reverts after 15 seconds** unless the person keeps it with a Keep button. Fulcrum draws Keep, and verifies the click as it does a yes. The Agent cannot keep the change itself.
 - **Fulcrum starts no apps for the Harness.** The Harness starts them itself, as the person, at the apps' socket.
-- **A capture is one request** for a display or a window. It is answered with the pixels in a sealed memfd, and leaves out the drawer, the mark, and the ask card. No client is offered a Wayland capture protocol.
+- **A capture is one request** for a display or a window. It is answered with the pixels in a sealed memfd, and leaves out the drawer, the mark, and the ask card. Ordinary apps and the shell may capture an unlocked output through wlr-screencopy. The Agent's captures require its own authority. [ADR 0047](0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md) moves their transport to each thread's share-gated Wayland socket.
 - **The clipboard is one request**, answered with a file descriptor holding the selection.
 
 ### Asks, shares, YOLO mode, and root

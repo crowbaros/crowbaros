@@ -6,10 +6,9 @@ use crate::common;
 
 use common::Compositor;
 
-/// What every client is offered: every global the test compositor makes
-/// but layer shell. The test compositor names a GPU, so linux-dmabuf is among them; explicit sync
-/// needs a real render node.
-const EVERY_CLIENT: [&str; 16] = [
+/// Globals shared by ordinary apps and the shell. The test compositor names a GPU,
+/// so linux-dmabuf is among them. Explicit sync needs a real render node.
+const EVERY_CLIENT: [&str; 18] = [
     "wl_compositor",
     "wl_data_device_manager",
     "wl_output",
@@ -21,11 +20,13 @@ const EVERY_CLIENT: [&str; 16] = [
     "wp_presentation",
     "wp_viewporter",
     "xdg_wm_base",
+    "zwlr_screencopy_manager_v1",
     "zwp_idle_inhibit_manager_v1",
     "zwp_linux_dmabuf_v1",
     "zwp_primary_selection_device_manager_v1",
     "zxdg_exporter_v2",
     "zxdg_importer_v2",
+    "zxdg_output_manager_v1",
 ];
 
 fn sorted(mut names: Vec<&'static str>) -> Vec<&'static str> {
@@ -92,6 +93,7 @@ fn lever_and_thread_sockets_offer_only_their_policy_globals() {
     let thread_probe = common::connect(&thread_sock.path).expect("thread socket accepts person uid");
 
     let mut expected = EVERY_CLIENT.to_vec();
+    expected.retain(|name| *name != "zwlr_screencopy_manager_v1");
     expected.extend([
         "crowbar_agent_context_v1",
         "crowbar_agent_ops_v1",

@@ -111,6 +111,10 @@ pub(crate) enum ObjectKind {
     ToplevelCaptureSourceManager,
     /// `ext_image_capture_source_v1`.
     CaptureSource(crate::capture::CaptureSourceId),
+    XdgOutputManager,
+    XdgOutput(u64),
+    ScreencopyManager,
+    ScreencopyFrame(Option<crate::screencopy::Frame>),
     /// `ext_image_copy_capture_manager_v1`.
     CopyCaptureManager,
     /// `ext_image_copy_capture_session_v1`.

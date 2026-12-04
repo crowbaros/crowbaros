@@ -55,6 +55,7 @@ mod primary_selection;
 mod redraw;
 pub mod render;
 mod scene;
+mod screencopy;
 mod seat;
 pub mod shares;
 mod shm;
