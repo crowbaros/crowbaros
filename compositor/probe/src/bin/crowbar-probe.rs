@@ -22,6 +22,8 @@ by a name in XDG_RUNTIME_DIR.
   inputlog [TITLE]   Open a window and print every keyboard and pointer button event it gets.
   layer              Try to create a layer surface and say what happened.
   agent-surface      Open a crowbaros-agent overlay surface and stay mapped until closed.
+  agent-driver WAYLAND_SOCK CTL_SOCK
+                     Connect to Fulcrum's Agent Wayland socket and serve test ops on CTL_SOCK.
   guess INTERFACE... Ask for each interface by guessing its global number,
                      without being offered it. Fails if any bind is accepted.
 
@@ -48,6 +50,9 @@ fn main() {
         Some("inputlog") => inputlog(args.get(1).map(String::as_str).unwrap_or("crowbar-probe inputlog")),
         Some("layer") => layer(),
         Some("agent-surface") => agent_surface(),
+        Some("agent-driver") if args.len() == 3 => {
+            probe::agent_driver::run(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]))
+        }
         Some("guess") if args.len() > 1 => guess(&args[1..]),
         Some("copy") if args.len() == 2 => app(Role::Copy(args[1].clone())),
         Some("paste") if args.len() == 1 => app(Role::Paste),

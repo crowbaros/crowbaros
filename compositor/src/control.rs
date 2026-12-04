@@ -1,7 +1,7 @@
 //! The shell's control channel: how the shell learns which windows exist and
 //! on which workspace, asks the compositor to show a workspace or a window,
 //! and moves the keyboard to the Agent's surface and back (see `agent.rs`).
-//! The unlock authority's socket and the Harness's socket (`--agent-socket`) are served here too.
+//! The unlock authority's socket is served here too.
 //!
 //! Each is a path socket of its own, checked against one user ID as the
 //! shell's Wayland socket is (ADR 0032). Both speak the framing in

@@ -41,10 +41,9 @@ DESKTOP_SERVICES = (
 SHELL_SOCKET = "/run/crowbar/compositor-shell/wayland"
 CONTROL_SOCKET = "/run/crowbar/compositor-shell/control"
 APPS_SOCKET = "/run/crowbar-apps/wayland-0"
-AGENT_SOCKET = "/run/crowbar/compositor-agent/compositor"
 AGENT_WAYLAND_SOCKET = "/run/crowbar/compositor-agent/wayland"
 SHELL_DIR, APPS_DIR, AGENT_DIR = (
-    path.rsplit("/", 1)[0] for path in (SHELL_SOCKET, APPS_SOCKET, AGENT_SOCKET)
+    path.rsplit("/", 1)[0] for path in (SHELL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET)
 )
 AGENT_THREADS_DIR = f"{AGENT_DIR}/threads"
 # LIBSEAT_BACKEND names the seat manager outright. Void builds libseat with an
@@ -76,13 +75,15 @@ EVERY_CLIENT = {"wl_compositor", "wl_data_device_manager", "wl_output", "wl_seat
 GPU = {"wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1"}
 APP_ROW = EVERY_CLIENT | GPU
 SHELL_ALONE = {"zwlr_layer_shell_v1"}
-LEVER_ROW = {"crowbar_agent_manager_v1"}
+LEVER_ROW = {"crowbar_agent_manager_v1", "crowbar_agent_context_v1"}
 CAPTURE_AND_AGENT = {
     "ext_foreign_toplevel_list_v1",
     "ext_image_copy_capture_manager_v1",
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
     "crowbar_agent_manager_v1",
+    "crowbar_agent_context_v1",
+    "crowbar_agent_ops_v1",
 }
 APPS_REFUSED_EXPECTED = {"zwlr_layer_shell_v1", "ext_session_lock_manager_v1",
                          "wp_security_context_manager_v1"} | CAPTURE_AND_AGENT
@@ -91,7 +92,6 @@ SHELL_REFUSED_EXPECTED = {"wp_security_context_manager_v1"} | CAPTURE_AND_AGENT
 # Asks the shell's control channel for a snapshot, and prints the reply:
 # nothing when the compositor closes the connection without one.
 ASK_CONTROL = guest.ask_fulcrum(CONTROL_SOCKET, '{"op":"snapshot"}')
-ASK_AGENT = guest.ask_fulcrum(AGENT_SOCKET, '{"op":"snapshot"}')
 
 
 def _policy_list(const_name, expected):
@@ -292,7 +292,7 @@ def run_checks(ev, built):
         ev.run(f"openvt -c 2 -s -f -- {AS_COMPOSITOR} sh -c "
                f"'echo /proc/$$/fd/* >/tmp/started-with; exec crowbar-compositor --backend tty --shell-socket {SHELL_SOCKET} --shell-uid {SHELL_UID} "
                f"--shell-control-socket {CONTROL_SOCKET} --apps-socket {APPS_SOCKET} --apps-uid {PERSON_UID} "
-               f"--agent-socket {AGENT_SOCKET} --agent-wayland-socket {AGENT_WAYLAND_SOCKET} "
+               f"--agent-wayland-socket {AGENT_WAYLAND_SOCKET} "
                ">/tmp/compositor.log 2>&1'")
         up = wait_for(ev, "the compositor", lambda: "compositor is up" in ev.compositor_log())
         log = ev.compositor_log()
@@ -357,8 +357,8 @@ def run_checks(ev, built):
         ev.log("== the compositor's sockets: only the apps' and Lever manager sockets answer the person's account")
         sockets = ev.run("find / -xdev -type s 2>/dev/null; find /run /tmp /dev -type s 2>/dev/null").split()
         sockets = sorted(set(sockets))
-        ours = (SHELL_SOCKET, CONTROL_SOCKET, APPS_SOCKET, AGENT_SOCKET, AGENT_WAYLAND_SOCKET)
-        ev.check("the compositor made its five sockets and no other",
+        ours = (SHELL_SOCKET, CONTROL_SOCKET, APPS_SOCKET, AGENT_WAYLAND_SOCKET)
+        ev.check("the compositor made its four sockets and no other",
                  all(path in sockets for path in ours)
                  and not ev.run("ls -A /run/user/1000").strip()
                  and not [path for path in sockets if "wayland" in path and path not in ours])
@@ -402,30 +402,24 @@ def run_checks(ev, built):
         refused = ev.compositor_log().count("refused a peer with the wrong user ID") - before
         ev.check("a peer that is not the person, root or the shell, is refused at the apps' socket",
                  "ANSWERED" not in others and "asked" in others and refused >= 2, f"the compositor logged {refused}")
-        # Fulcrum's Harness sockets: serve the person's user ID alone, and
-        # refuse root and the shell even with their paths exposed.
-        agent_snap = ev.run(f"{AS_APP} {ASK_AGENT} 2>&1", check=False)
-        ev.check("the person's user ID is served on Fulcrum's Harness socket",
-                 '"reply":"snapshot"' in agent_snap, agent_snap.strip())
+        # Fulcrum's Agent Wayland manager socket: serves the person's user ID
+        # alone, and refuses root and the shell even with its path exposed.
         lever_wl = interfaces(ev.run(f"{AS_APP} WAYLAND_DISPLAY={AGENT_WAYLAND_SOCKET} wayland-info | grep ^interface"))
         exactly(ev, "Lever's manager connection", lever_wl, LEVER_ROW)
         try:
-            ev.run(f"chmod o+rx {AGENT_DIR}; chmod o+rw {AGENT_SOCKET} {AGENT_WAYLAND_SOCKET}")
+            ev.run(f"chmod o+rx {AGENT_DIR}; chmod o+rw {AGENT_WAYLAND_SOCKET}")
             before = ev.compositor_log().count("refused a peer with the wrong user ID")
-            agent_root = ev.run(f"{ASK_AGENT} 2>&1", check=False)
-            agent_shell = ev.run(f"chpst -u {SHELL}:{SHELL} {ASK_AGENT} 2>&1", check=False)
             agent_wl_others = ev.run(
                 f"for as in '' 'chpst -u {SHELL}:{SHELL}'; do $as env WAYLAND_DISPLAY={AGENT_WAYLAND_SOCKET} "
                 "timeout 3 crowbar-probe globals >/dev/null 2>&1 && echo ANSWERED \"$as\"; done; echo asked",
                 check=False,
             )
         finally:
-            ev.run(f"chmod 2750 {AGENT_DIR}; chmod 660 {AGENT_SOCKET} {AGENT_WAYLAND_SOCKET}")
+            ev.run(f"chmod 2750 {AGENT_DIR}; chmod 660 {AGENT_WAYLAND_SOCKET}")
         refused = ev.compositor_log().count("refused a peer with the wrong user ID") - before
-        ev.check("a peer that is not the person, root or the shell, is refused at Fulcrum's Harness sockets",
-                 "snapshot" not in agent_root and "snapshot" not in agent_shell
-                 and "ANSWERED" not in agent_wl_others and "asked" in agent_wl_others
-                 and refused >= 4,
+        ev.check("a peer that is not the person, root or the shell, is refused at Fulcrum's Agent Wayland socket",
+                 "ANSWERED" not in agent_wl_others and "asked" in agent_wl_others
+                 and refused >= 2,
                  f"the compositor logged {refused}")
 
         ev.log()
@@ -592,55 +586,19 @@ def run_checks(ev, built):
         qmp.close()
 
 
-AGENT_DRIVER = """
-import json, os, socket, struct, sys
-
-def send_frame(sock, payload):
-    sock.sendall(struct.pack(">I", len(payload)) + payload)
-
-def read_frame(f):
-    hdr = f.read(4)
-    if len(hdr) < 4:
-        raise EOFError("eof")
-    n = struct.unpack(">I", hdr)[0]
-    body = f.read(n)
-    if len(body) < n:
-        raise EOFError("short")
-    return body
-
-agent = socket.socket(socket.AF_UNIX)
-agent.connect(sys.argv[1])
-agent_f = agent.makefile("rb")
-send_frame(agent, b'{"version":1}')
-if read_frame(agent_f) != b'{"version":1}':
-    raise RuntimeError("bad handshake")
-
-ctl_path = sys.argv[2]
-if os.path.exists(ctl_path):
-    os.unlink(ctl_path)
-srv = socket.socket(socket.AF_UNIX)
-srv.bind(ctl_path)
-os.chmod(ctl_path, 0o666)
-srv.listen(4)
-print("driver ready", flush=True)
-
-while True:
-    conn, _ = srv.accept()
-    with conn:
-        req = conn.recv(65536).strip()
-        if not req:
-            continue
-        if req == b"QUIT":
-            conn.sendall(b'{"reply":"bye"}\\n')
-            break
-        send_frame(agent, req)
-        while True:
-            msg = read_frame(agent_f)
-            parsed = json.loads(msg)
-            if not (isinstance(parsed, dict) and "event" in parsed and "reply" not in parsed):
-                conn.sendall(msg + b"\\n")
-                break
-"""
+def format_driver_cmd(payload):
+    if isinstance(payload, str):
+        return payload
+    op = payload["op"]
+    if op == "snapshot":
+        return "snapshot"
+    if op == "input_click":
+        return f"input_click {payload['thread']} {payload['id']} {payload['x']} {payload['y']} {payload['wait_ms']}"
+    if op == "input_key":
+        return f"input_key {payload['thread']} {payload['id']} {payload['key']} {payload['wait_ms']}"
+    if op == "input_text":
+        return f"input_text {payload['thread']} {payload['id']} {payload['wait_ms']} {payload['text']}"
+    raise ValueError(f"unsupported driver op: {op}")
 
 
 def run_agent_input_checks(ev, qmp):
@@ -654,7 +612,7 @@ def run_agent_input_checks(ev, qmp):
         return json.loads(out.strip())
 
     def ask_agent_driver(payload):
-        body = payload if isinstance(payload, str) else json.dumps(payload)
+        body = format_driver_cmd(payload)
         code = (
             "import socket, sys\n"
             "s = socket.socket(socket.AF_UNIX)\n"
@@ -667,7 +625,7 @@ def run_agent_input_checks(ev, qmp):
         return json.loads(out.strip())
 
     def start_agent_driver(payload, out_path):
-        body = payload if isinstance(payload, str) else json.dumps(payload)
+        body = format_driver_cmd(payload)
         code = (
             "import socket, sys\n"
             "s = socket.socket(socket.AF_UNIX)\n"
@@ -689,12 +647,11 @@ def run_agent_input_checks(ev, qmp):
     ev.run("pkill -f '[c]rowbar-probe' || true; rm -f /tmp/agent-shared.out /tmp/agent-person.out "
            "/tmp/agent-surface.out /tmp/agent-driver.out /tmp/agent-driver.sock")
     try:
-        ev.run(f"cat >/tmp/agent-driver.py <<'EOF'\n{AGENT_DRIVER}\nEOF")
-        ev.run(f"({AS_APP} python3 /tmp/agent-driver.py {AGENT_SOCKET} /tmp/agent-driver.sock "
+        ev.run(f"({AS_APP} crowbar-probe agent-driver {AGENT_WAYLAND_SOCKET} /tmp/agent-driver.sock "
                ">/tmp/agent-driver.out 2>&1 &); true")
-        driver_up = wait_for(ev, "the persistent Agent driver",
+        driver_up = wait_for(ev, "the persistent Wayland Agent driver",
                              lambda: "driver ready" in vm.ssh("cat /tmp/agent-driver.out 2>/dev/null", check=False).stdout)
-        ev.check("the persistent Agent socket connects", bool(driver_up))
+        ev.check("the persistent Wayland Agent driver connects", bool(driver_up))
 
         ev.run(f"({AS_CLIENT} crowbar-probe inputlog agent-shared >/tmp/agent-shared.out 2>&1 &); true")
         wait_for(ev, "shared inputlog window",
@@ -921,7 +878,7 @@ def run_agent_input_checks(ev, qmp):
                  and "key 36 pressed" in shared_after_resume,
                  json.dumps({"resume": resume_reply, "key": resumed_key_reply}))
     finally:
-        vm.ssh("pkill -f '[/]tmp/agent-driver.py' || true; pkill -f '[c]rowbar-probe' || true", check=False)
+        vm.ssh("pkill -f '[c]rowbar-probe' || true", check=False)
 
 
 if __name__ == "__main__":

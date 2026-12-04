@@ -2747,8 +2747,7 @@ impl State {
     }
 
     // -------------------------------------------------------------------------
-    // Shared Agent input ops (called by Wayland `crowbar_agent_ops_v1` and,
-    // until cutover, legacy JSON `--agent-socket`)
+    // Shared Agent input ops (called by Wayland `crowbar_agent_ops_v1`)
     // -------------------------------------------------------------------------
 
     pub(crate) fn agent_input_pointer_move_op(
