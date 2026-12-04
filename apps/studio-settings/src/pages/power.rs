@@ -36,12 +36,14 @@ impl From<Power> for PowerData {
 /// Pure, GPUI-independent state machine for the Power & Lock page.
 pub struct PowerState {
     pub async_state: AsyncState<PowerData>,
+    pending_external_snapshot: Option<PowerSnapshot>,
 }
 
 impl PowerState {
     pub fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
+            pending_external_snapshot: None,
         }
     }
 
@@ -95,8 +97,13 @@ impl PowerState {
     /// Reconciles an external power change reported by
     /// `crowbar_actions::watch::PowerWatcher` (for example from `crowbar` or
     /// the Agent). Returns `true` when visible state changed.
+    ///
+    /// If a refresh or apply is currently in flight, remembers the latest
+    /// snapshot so [`Self::take_needs_external_refresh`] can trigger a follow-up
+    /// read once the in-flight operation finishes.
     pub fn apply_external_snapshot(&mut self, snapshot: PowerSnapshot) -> bool {
         if self.async_state.is_in_flight() {
+            self.pending_external_snapshot = Some(snapshot);
             return false;
         }
         match snapshot.settings {
@@ -125,6 +132,22 @@ impl PowerState {
             }
         }
         false
+    }
+
+    /// Returns `true` when a watcher snapshot arrived while a refresh or apply
+    /// was in flight and disagrees with the now-committed state (or failed to
+    /// parse), indicating the page should re-read `power get`.
+    pub fn take_needs_external_refresh(&mut self) -> bool {
+        let Some(snapshot) = self.pending_external_snapshot.take() else {
+            return false;
+        };
+        match snapshot.settings {
+            Ok(saved) => {
+                let next = saved.unwrap_or_default();
+                self.async_state.value().is_none_or(|cur| cur.settings != next)
+            }
+            Err(_) => true,
+        }
     }
 
     pub fn footer_status(&self) -> String {
@@ -184,6 +207,9 @@ impl PowerPage {
                     }
                     Err(err) => log::warn!("STUDIO event=power-apply-failed {err}"),
                 }
+                if this.pages.power.state.take_needs_external_refresh() {
+                    this.pages.power.refresh(cx);
+                }
                 cx.notify();
             });
         })
@@ -223,6 +249,9 @@ impl SettingsPage for PowerPage {
                     Err(err) => log::warn!("STUDIO event=power-load-failed {err}"),
                 }
                 this.pages.power.state.finish_refresh(result);
+                if this.pages.power.state.take_needs_external_refresh() {
+                    this.pages.power.refresh(cx);
+                }
                 cx.notify();
             });
         })
@@ -488,6 +517,24 @@ mod tests {
         assert_eq!(state.current().suspend_after_secs, 7200);
         assert!(state.async_state.error().is_none());
         assert_eq!(state.footer_status(), "Lock: 30 minutes · Suspend: 2 hours");
+
+        // Watcher snapshot arriving while a refresh is in flight must not be lost.
+        assert!(state.begin_refresh());
+        let concurrent = PowerSnapshot {
+            settings: Ok(Some(PowerSettings {
+                schema_version: 1,
+                lock_after_secs: 120,
+                suspend_after_secs: 900,
+            })),
+        };
+        assert!(!state.apply_external_snapshot(concurrent));
+        let stale = power::get_with(&paths, &bridge).map_err(|e| e.message);
+        state.finish_refresh(stale);
+        assert!(
+            state.take_needs_external_refresh(),
+            "in-flight watcher update must schedule a follow-up refresh"
+        );
+        assert!(!state.take_needs_external_refresh());
 
         drop(watch_handle);
     }

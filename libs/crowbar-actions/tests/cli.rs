@@ -469,17 +469,33 @@ fn input_and_power_get_set_work_offline_reject_bad_values_and_preserve_files() {
     let before_input = fs::read(home.input_json()).unwrap();
     let before_power = fs::read(home.power_json()).unwrap();
 
-    // Bad input and power values exit 2 (invalid-input) and change neither file.
+    // Bad input and power values (including unknown XKB layouts and explicit JSON nulls)
+    // exit 2 (invalid-input) and change neither file.
     for args in [
         vec!["input", "set", "--layout", "BAD!", "--json"],
+        vec!["input", "set", "--layout", "definitely-not-a-layout", "--json"],
         vec!["input", "set", "--repeat-rate", "5", "--json"],
         vec!["input", "set", "--repeat-delay", "2000", "--json"],
         vec!["input", "set", "--pointer-speed", "99", "--json"],
         vec!["input", "set", "--json", "--input", "{}"],
+        vec![
+            "input",
+            "set",
+            "--json",
+            "--input",
+            r#"{"repeat_rate":null,"pointer_speed":3}"#,
+        ],
         vec!["power", "set", "--lock-after-secs", "99999", "--json"],
         vec!["power", "set", "--suspend-after-secs", "20000", "--json"],
         vec!["power", "set", "--lock-after-secs", "-5", "--json"],
         vec!["power", "set", "--json", "--input", "{}"],
+        vec![
+            "power",
+            "set",
+            "--json",
+            "--input",
+            r#"{"lock_after_secs":null,"suspend_after_secs":600}"#,
+        ],
     ] {
         let out = home.run(&args, None);
         assert_eq!(

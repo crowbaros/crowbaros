@@ -71,6 +71,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
             &[
                 "appearance.json",
                 "appearance.lock",
+                "appearance_path(",
+                "custom_wallpaper_path(",
                 "current-theme.json",
                 "theme.ini",
                 "colors.css",
@@ -92,7 +94,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ("apps/studio-settings/src/main.rs", &["InputWatcher"]),
         ],
         forbidden_writes: &[
-            (ALL_DESKTOP_SURFACES, &["input.json", "input.lock"]),
+            (
+                ALL_DESKTOP_SURFACES,
+                &["input.json", "input.lock", "input_path(", "InputPaths::input_path"],
+            ),
             (
                 &["apps/studio-settings/src"],
                 &[
@@ -100,6 +105,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "\"configure_input\"",
                     "load_input_config",
                     "configure_input",
+                    "lock_path(",
                 ],
             ),
         ],
@@ -113,7 +119,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ("apps/studio-settings/src/main.rs", &["PowerWatcher"]),
         ],
         forbidden_writes: &[
-            (ALL_DESKTOP_SURFACES, &["power.json", "power.lock"]),
+            (
+                ALL_DESKTOP_SURFACES,
+                &["power.json", "power.lock", "power_path(", "PowerPaths::power_path"],
+            ),
             (
                 &["apps/studio-settings/src"],
                 &[
@@ -121,6 +130,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "\"configure_power\"",
                     "load_power_config",
                     "configure_power",
+                    "lock_path(",
                 ],
             ),
         ],
@@ -489,10 +499,10 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
     fs::write(fake_root.join("apps/monitor/src/main.rs"), "fn main() {}\n").unwrap();
     fs::write(fake_root.join("apps/shell/src/main.rs"), "fn main() {}\n").unwrap();
 
-    // Regression 1: Input page writes input.json directly again.
+    // Regression 1a: Input page writes input.json directly again.
     fs::write(
         fake_root.join("apps/studio-settings/src/pages/input.rs"),
-        "use crowbar_actions::input;\npub fn rogue() { let _ = \"input.json\"; }\n",
+        "use crowbar_actions::input;\npub fn rogue() { let _ = std::fs::write(\"input.json\", \"{}\"); }\n",
     )
     .unwrap();
     let input_rule = COVERED_SURFACES
@@ -505,10 +515,22 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
         "Input parity rule must fail when input.rs writes input.json: {input_violations:?}"
     );
 
-    // Regression 2: Power page writes power.json directly again.
+    // Regression 1b: Input page writes directly via InputPaths::input_path().
+    fs::write(
+        fake_root.join("apps/studio-settings/src/pages/input.rs"),
+        "use crowbar_actions::input::InputPaths;\npub fn rogue(p: &InputPaths) { let _ = std::fs::write(p.input_path(), \"{}\"); }\n",
+    )
+    .unwrap();
+    let input_accessor_violations = check_rule_against(&fake_root, input_rule);
+    assert!(
+        input_accessor_violations.iter().any(|v| v.contains("input_path(")),
+        "Input parity rule must fail when input.rs writes via input_path(): {input_accessor_violations:?}"
+    );
+
+    // Regression 2a: Power page writes power.json directly again.
     fs::write(
         fake_root.join("apps/studio-settings/src/pages/power.rs"),
-        "use crowbar_actions::power;\npub fn rogue() { let _ = \"power.json\"; }\n",
+        "use crowbar_actions::power;\npub fn rogue() { let _ = crowbar_fs::write_private_atomic(std::path::Path::new(\"power.json\"), b\"{}\"); }\n",
     )
     .unwrap();
     let power_rule = COVERED_SURFACES
@@ -519,6 +541,18 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
     assert!(
         power_violations.iter().any(|v| v.contains("power.json")),
         "Power parity rule must fail when power.rs writes power.json: {power_violations:?}"
+    );
+
+    // Regression 2b: Power page writes directly via PowerPaths::power_path().
+    fs::write(
+        fake_root.join("apps/studio-settings/src/pages/power.rs"),
+        "use crowbar_actions::power::PowerPaths;\npub fn rogue(p: &PowerPaths) { let _ = crowbar_fs::write_private_atomic(&p.power_path(), b\"{}\"); }\n",
+    )
+    .unwrap();
+    let power_accessor_violations = check_rule_against(&fake_root, power_rule);
+    assert!(
+        power_accessor_violations.iter().any(|v| v.contains("power_path(")),
+        "Power parity rule must fail when power.rs writes via power_path(): {power_accessor_violations:?}"
     );
 
     let _ = fs::remove_dir_all(&fake_root);

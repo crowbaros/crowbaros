@@ -96,7 +96,46 @@ pub fn validate_layout(layout: &str) -> Result<(), ActionError> {
             "Invalid keyboard layout '{layout}': must be 1 to {MAX_LAYOUT_LEN} lowercase ASCII letters, digits, '-' or '_'."
         )));
     }
+    if !is_known_xkb_layout(layout) {
+        return Err(ActionError::invalid_input(format!(
+            "Unknown keyboard layout '{layout}': not listed in installed XKB layouts."
+        )));
+    }
     Ok(())
+}
+
+fn xkb_evdev_lst_path() -> PathBuf {
+    let root = std::env::var_os("XKB_CONFIG_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/usr/share/X11/xkb"));
+    root.join("rules/evdev.lst")
+}
+
+/// Checks whether `layout` is listed under `! layout` in XKB's `rules/evdev.lst`,
+/// falling back to the built-in [`LAYOUTS`] presets if `evdev.lst` is absent.
+fn is_known_xkb_layout(layout: &str) -> bool {
+    let Ok(contents) = fs::read_to_string(xkb_evdev_lst_path()) else {
+        return LAYOUTS.iter().any(|(code, _)| *code == layout);
+    };
+    let mut in_layout_section = false;
+    let mut saw_layout_section = false;
+    for line in contents.lines() {
+        if let Some(section) = line.strip_prefix('!') {
+            in_layout_section = section.trim() == "layout";
+            if in_layout_section {
+                saw_layout_section = true;
+            }
+            continue;
+        }
+        if in_layout_section && line.split_whitespace().next() == Some(layout) {
+            return true;
+        }
+    }
+    if !saw_layout_section {
+        return LAYOUTS.iter().any(|(code, _)| *code == layout);
+    }
+    false
 }
 
 pub fn validate_repeat_rate(rate: i32) -> Result<(), ActionError> {
@@ -166,19 +205,27 @@ impl Input {
 #[serde(deny_unknown_fields)]
 pub struct InputGetArgs {}
 
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// Typed arguments for `input set`. At least one field must be specified.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputSetArgs {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub layout: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub repeat_rate: Option<i32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub repeat_delay: Option<i32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub pointer_speed: Option<i32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub natural_scroll: Option<bool>,
 }
 
@@ -609,6 +656,10 @@ mod tests {
                 ..Default::default()
             },
             InputSetArgs {
+                layout: Some("definitely-not-a-layout".into()),
+                ..Default::default()
+            },
+            InputSetArgs {
                 layout: Some("a".repeat(33)),
                 ..Default::default()
             },
@@ -662,13 +713,13 @@ mod tests {
         let rejecting = FakeBridge {
             state: Mutex::new(ok_bridge.state.lock().unwrap().clone()),
             configured: true,
-            reject_with: Some("invalid keyboard layout \"zzz\"".into()),
+            reject_with: Some("invalid keyboard layout \"se\"".into()),
             unavailable: false,
         };
         let err = set_with(
             &fx.paths,
             &InputSetArgs {
-                layout: Some("zzz".into()),
+                layout: Some("se".into()),
                 ..Default::default()
             },
             &rejecting,
@@ -715,5 +766,21 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.kind, ErrorKind::IoError);
         assert_eq!(bridge.state.lock().unwrap().layout, "us");
+    }
+
+    #[test]
+    fn explicit_null_field_is_rejected_by_deserializer() {
+        for raw in [
+            r#"{"layout":null,"pointer_speed":3}"#,
+            r#"{"repeat_rate":null,"pointer_speed":3}"#,
+            r#"{"repeat_delay":null,"pointer_speed":3}"#,
+            r#"{"pointer_speed":null,"layout":"gb"}"#,
+            r#"{"natural_scroll":null,"layout":"gb"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<InputSetArgs>(raw).is_err(),
+                "explicit null must be rejected: {raw}"
+            );
+        }
     }
 }

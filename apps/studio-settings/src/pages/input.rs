@@ -36,12 +36,14 @@ impl From<Input> for InputData {
 /// Pure, GPUI-independent state machine for the Input page.
 pub struct InputState {
     pub async_state: AsyncState<InputData>,
+    pending_external_snapshot: Option<InputSnapshot>,
 }
 
 impl InputState {
     pub fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
+            pending_external_snapshot: None,
         }
     }
 
@@ -95,8 +97,13 @@ impl InputState {
     /// Reconciles an external input change reported by
     /// `crowbar_actions::watch::InputWatcher` (for example from `crowbar` or
     /// the Agent). Returns `true` when visible state changed.
+    ///
+    /// If a refresh or apply is currently in flight, remembers the latest
+    /// snapshot so [`Self::take_needs_external_refresh`] can trigger a follow-up
+    /// read once the in-flight operation finishes.
     pub fn apply_external_snapshot(&mut self, snapshot: InputSnapshot) -> bool {
         if self.async_state.is_in_flight() {
+            self.pending_external_snapshot = Some(snapshot);
             return false;
         }
         match snapshot.settings {
@@ -125,6 +132,22 @@ impl InputState {
             }
         }
         false
+    }
+
+    /// Returns `true` when a watcher snapshot arrived while a refresh or apply
+    /// was in flight and disagrees with the now-committed state (or failed to
+    /// parse), indicating the page should re-read `input get`.
+    pub fn take_needs_external_refresh(&mut self) -> bool {
+        let Some(snapshot) = self.pending_external_snapshot.take() else {
+            return false;
+        };
+        match snapshot.settings {
+            Ok(saved) => {
+                let next = saved.unwrap_or_default();
+                self.async_state.value().is_none_or(|cur| cur.settings != next)
+            }
+            Err(_) => true,
+        }
     }
 
     pub fn footer_status(&self) -> String {
@@ -190,6 +213,9 @@ impl InputPage {
                     }
                     Err(err) => log::warn!("STUDIO event=input-apply-failed {err}"),
                 }
+                if this.pages.input.state.take_needs_external_refresh() {
+                    this.pages.input.refresh(cx);
+                }
                 cx.notify();
             });
         })
@@ -232,6 +258,9 @@ impl SettingsPage for InputPage {
                     Err(err) => log::warn!("STUDIO event=input-load-failed {err}"),
                 }
                 this.pages.input.state.finish_refresh(result);
+                if this.pages.input.state.take_needs_external_refresh() {
+                    this.pages.input.refresh(cx);
+                }
                 cx.notify();
             });
         })
@@ -685,6 +714,49 @@ mod tests {
         assert_eq!(state.current().pointer_speed, 4);
         assert!(state.async_state.error().is_none());
         assert_eq!(state.footer_status(), "Layout gb · 50 keys/s · Natural scroll on");
+
+        // Watcher snapshot arriving while a refresh is in flight must not be lost:
+        // once the stale refresh finishes, take_needs_external_refresh() requests a re-read.
+        assert!(state.begin_refresh());
+        let concurrent = InputSnapshot {
+            settings: Ok(Some(InputSettings {
+                layout: "fr".into(),
+                ..state.current()
+            })),
+        };
+        assert!(!state.apply_external_snapshot(concurrent));
+        // Stale refresh finishes with old "gb" state.
+        let stale = input::get_with(&paths, &offline).map_err(|e| e.message);
+        state.finish_refresh(stale);
+        assert!(
+            state.take_needs_external_refresh(),
+            "in-flight watcher update must schedule a follow-up refresh"
+        );
+        assert!(!state.take_needs_external_refresh());
+
+        // Watcher echo matching our just-applied state does NOT trigger a redundant refresh.
+        assert!(state.begin_apply());
+        let own_echo = InputSnapshot {
+            settings: Ok(Some(InputSettings {
+                layout: "se".into(),
+                ..state.current()
+            })),
+        };
+        assert!(!state.apply_external_snapshot(own_echo));
+        let applied_se = input::set_with(
+            &paths,
+            &InputSetArgs {
+                layout: Some("se".into()),
+                ..Default::default()
+            },
+            &offline,
+        )
+        .map_err(|e| e.message);
+        state.finish_apply(applied_se).unwrap();
+        assert!(
+            !state.take_needs_external_refresh(),
+            "matching own-write echo must not schedule a redundant refresh"
+        );
 
         drop(watch_handle);
     }

@@ -145,13 +145,21 @@ impl Power {
 #[serde(deny_unknown_fields)]
 pub struct PowerGetArgs {}
 
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// Typed arguments for `power set`. At least one field must be specified.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PowerSetArgs {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub lock_after_secs: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub suspend_after_secs: Option<u32>,
 }
 
@@ -600,5 +608,18 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::Unavailable);
         assert!(err.message.contains("bridge refused timer"));
         assert_eq!(fs::read(fx.paths.power_path()).unwrap(), before);
+    }
+
+    #[test]
+    fn explicit_null_field_is_rejected_by_deserializer() {
+        for raw in [
+            r#"{"lock_after_secs":null,"suspend_after_secs":600}"#,
+            r#"{"suspend_after_secs":null,"lock_after_secs":300}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<PowerSetArgs>(raw).is_err(),
+                "explicit null must be rejected: {raw}"
+            );
+        }
     }
 }
