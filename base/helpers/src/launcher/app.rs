@@ -15,6 +15,10 @@ const WAYLAND_DISPLAY: &str = "wayland-0";
 pub(crate) const LOCALE: &str = "/etc/locale.conf";
 /// How long `gio launch` may take to start an app.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(8);
+/// Most file or link arguments one launch request may pass to `gio launch`.
+pub(crate) const MAX_LAUNCH_ARGS: usize = 64;
+/// Longest single file or link argument passed to `gio launch`, in bytes.
+pub(crate) const MAX_LAUNCH_ARG_BYTES: usize = 4096;
 
 /// The desktop entry at this full path, if it is a file.
 pub fn desktop_path(value: &str) -> Result<PathBuf, String> {
@@ -26,6 +30,27 @@ pub fn desktop_path(value: &str) -> Result<PathBuf, String> {
         return Err("A desktop entry must be a file".into());
     }
     Ok(path)
+}
+
+/// Validates optional file or URI arguments forwarded to `gio launch`.
+pub fn validate_launch_args(args: &[String]) -> Result<(), String> {
+    if args.len() > MAX_LAUNCH_ARGS {
+        return Err(format!(
+            "At most {MAX_LAUNCH_ARGS} file or link arguments may be passed"
+        ));
+    }
+    for arg in args {
+        if arg.is_empty() {
+            return Err("A file or link argument must not be empty".into());
+        }
+        if arg.len() > MAX_LAUNCH_ARG_BYTES {
+            return Err("A file or link argument is too long".into());
+        }
+        if arg.contains('\0') {
+            return Err("A file or link argument must not contain a NUL byte".into());
+        }
+    }
+    Ok(())
 }
 
 /// The system's `LANG`, as Void's locale.conf sets it, or C.UTF-8.
@@ -90,11 +115,16 @@ pub(crate) fn app_command(program: &str, person: &Account, locale: &str) -> Comm
     command
 }
 
-/// `gio launch` for this entry, as the launcher itself, so as the person,
-/// with the person's environment and nothing of the launcher's.
-pub(super) fn launch_command(entry: &Path, person: &Account) -> Command {
+/// `gio launch` for this entry and optional file/link arguments, as the
+/// launcher itself, so as the person, with the person's environment and
+/// nothing of the launcher's.
+pub(super) fn launch_command(entry: &Path, args: &[String], person: &Account) -> Command {
     let mut command = app_command("/usr/bin/gio", person, &system_locale(Path::new(LOCALE)));
-    command.arg("launch").arg(entry).stdin(Stdio::null());
+    command.arg("launch");
+    if !args.is_empty() {
+        command.arg("--");
+    }
+    command.arg(entry).args(args).stdin(Stdio::null());
     command
 }
 

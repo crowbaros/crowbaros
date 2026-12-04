@@ -1,16 +1,20 @@
-//! The launcher service, `crowbar-launcher`: it starts the apps the shell asks
-//! for, as the person.
+//! The launcher service, `crowbar-launcher`: it starts the apps the shell or
+//! the person asks for, as the person.
 //!
-//! runit starts it as root. It binds its socket in a directory root owns, so
-//! no app can take the socket's place, and then becomes the person's account,
-//! with its groups, before it reads a request. Every app it starts runs as
-//! the person, with their home, at the compositor's socket for apps (ADR
-//! 0032), as an app would on any desktop. It takes requests only from the
-//! shell's user ID. Read-only requests give the shell the person's saved
-//! appearance, Input, and Power preferences and bounded wallpaper pixels from
-//! fixed filenames, and the person's launcher entries with the icons launcher
-//! entries name, drawn into bounded pixels (ADR 0040). Quick-control requests
-//! drive audio, Wi-Fi, Bluetooth, backlight, themes (ADR 0038), and power.
+//! runit starts it as root. It binds the shell's socket in a directory root
+//! owns, so no app can take the socket's place, and then becomes the person's
+//! account, with its groups, before it reads a request. Every app it starts
+//! runs as the person, with their home, at the compositor's socket for apps
+//! (ADR 0032), outside any Lever thread's control group (ADR 0050), as an app
+//! would on any desktop. On the shell's socket it takes requests only from the
+//! shell's user ID: launching apps, read-only preferences and bounded
+//! wallpaper pixels from fixed filenames, the person's launcher entries with
+//! drawn icons (ADR 0040), and quick controls (audio, Wi-Fi, Bluetooth,
+//! backlight, themes, power). On a second socket inside the person's private
+//! runtime directory (`/run/user/<uid>/crowbar-launcher/socket`), it takes
+//! `launch` requests (with optional file or link arguments) from the person's
+//! user ID alone, so `crowbar apps start` (ADR 0049) starts apps as the
+//! person's apps from a terminal, console, SSH, or Lever thread tool call.
 //!
 //! Before it serves, it starts the person's session bus (ADR 0041), and it
 //! keeps it running.
@@ -26,15 +30,24 @@ use crate::sys::{self, Account};
 use quick_controls::PowerAction;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 const SOCKET: &str = "/run/crowbar-launch/socket";
 const SHELL: &str = "crowbar-shell";
+/// Longest request line accepted on the person's launch socket, newline included.
+const MAX_PERSON_REQUEST: usize = 16 * 1024;
+
+/// Where the person's own programs (such as `crowbar apps start`) reach the
+/// launcher service, inside the person's private runtime directory.
+pub fn person_socket(uid: u32) -> PathBuf {
+    PathBuf::from(format!("/run/user/{uid}/crowbar-launcher/socket"))
+}
 
 /// Captured result of running a short-lived tool command (`wpctl`, `dbus-send`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +117,8 @@ enum Request {
     LauncherEntries {},
     Launch {
         desktop: String,
+        #[serde(default)]
+        args: Vec<String>,
     },
     QuickStatus {},
     SetVolume {
@@ -129,6 +144,28 @@ enum Request {
     Power {
         action: PowerAction,
     },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum PersonRequest {
+    Launch {
+        desktop: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
+}
+
+fn run_launch_request(
+    desktop: &str,
+    args: &[String],
+    person: &Account,
+    runner: &mut dyn CommandRunner,
+) -> Result<Value, String> {
+    let entry = app::desktop_path(desktop)?;
+    app::validate_launch_args(args)?;
+    runner.launch(&mut app::launch_command(&entry, args, person))?;
+    Ok(json!({"ok": true}))
 }
 
 fn dispatch(
@@ -161,11 +198,7 @@ fn dispatch(
         Request::LauncherEntries {} => {
             launcher_entries::reply(&launcher_entries::Places::for_person(person), &app::app_path(person))
         }
-        Request::Launch { desktop } => {
-            let entry = app::desktop_path(&desktop)?;
-            runner.launch(&mut app::launch_command(&entry, person))?;
-            Ok(json!({"ok": true}))
-        }
+        Request::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
         Request::QuickStatus {} => Ok(quick_controls::quick_status(person, backlight_root, runner)),
         Request::SetVolume { percent } => quick_controls::set_volume(person, percent, runner),
         Request::StepVolume { delta } => quick_controls::step_volume(person, delta, runner),
@@ -210,7 +243,27 @@ pub fn answer(
     reply.unwrap_or_else(request::refusal)
 }
 
-/// Answers one connection on the launcher's socket.
+/// The reply to one connection on the person's launch socket. Only the
+/// person's account is served, and only `launch` requests are accepted.
+pub fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &mut dyn CommandRunner) -> Value {
+    let reply = (|| {
+        if peer != person.uid {
+            return Err("Only the person's account may make a request".to_string());
+        }
+        let line = request::read_line(stream, MAX_PERSON_REQUEST)?;
+        let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
+        if !raw.is_object() {
+            return Err("A request must be a JSON object".to_string());
+        }
+        let parsed: PersonRequest = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+        match parsed {
+            PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
+        }
+    })();
+    reply.unwrap_or_else(request::refusal)
+}
+
+/// Answers one connection on the launcher's shell socket.
 pub fn serve_one(
     listener: &UnixListener,
     shell_uid: u32,
@@ -228,6 +281,35 @@ pub fn serve_one(
         Err(error) => request::refusal(error),
     };
     let _ = connection.write_all(format!("{reply}\n").as_bytes());
+}
+
+/// Answers one connection on the launcher's person socket.
+pub fn serve_one_person(listener: &UnixListener, person: &Account, runner: &mut dyn CommandRunner) {
+    let Ok((mut connection, _)) = listener.accept() else {
+        return;
+    };
+    let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
+    let reply = match sys::peer_uid(&connection) {
+        Ok(peer) => answer_person(peer, &mut connection, person, runner),
+        Err(error) => request::refusal(error),
+    };
+    let _ = connection.write_all(format!("{reply}\n").as_bytes());
+}
+
+/// Binds the person's private launch socket (`0700` directory, `0600` socket).
+fn listen_person(path: &Path) -> io::Result<UnixListener> {
+    if let Some(parent) = path.parent() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
 }
 
 /// `crowbar-launcher`, as runit starts it, or `crowbar-launcher as-app`, as
@@ -257,6 +339,15 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let listener = sys::listen_as(Path::new(SOCKET), 0, shell.gid).map_err(|e| e.to_string())?;
     sys::become_account(&person).map_err(|e| format!("The launcher could not become the person: {e}"))?;
     start_session_bus(&person);
+    let person_listener = listen_person(&person_socket(person.uid))
+        .map_err(|e| format!("The launcher could not bind the person socket: {e}"))?;
+    let person_for_thread = person.clone();
+    std::thread::spawn(move || {
+        let mut runner = SystemRunner;
+        loop {
+            serve_one_person(&person_listener, &person_for_thread, &mut runner);
+        }
+    });
     let mut runner = SystemRunner;
     let backlight = Path::new(quick_controls::BACKLIGHT_ROOT);
     loop {
@@ -1493,5 +1584,133 @@ mod tests {
         );
         assert_eq!(non_shell["ok"], false);
         assert!(ran_non_shell.is_empty());
+    }
+
+    #[test]
+    fn launch_with_file_and_link_args_passes_separator_and_validates_bounds() {
+        let home = Home::new();
+        let backlight = TempDir::new();
+        let alex = person(home.path());
+        let entry = home.path().join("editor.desktop");
+        std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+
+        let line = format!(
+            "{}\n",
+            json!({
+                "op": "launch",
+                "desktop": entry,
+                "args": ["-dash.txt", "https://example.org"]
+            })
+        );
+        let mut runner = FakeRunner::new();
+        let reply = answer(
+            SHELL_UID,
+            SHELL_UID,
+            &mut line.as_bytes(),
+            &alex,
+            &backlight.0,
+            &mut runner,
+        );
+        assert_eq!(reply, json!({"ok": true}));
+        assert_eq!(runner.launched.len(), 1);
+        assert_eq!(runner.launched[0].program, "/usr/bin/gio");
+        assert_eq!(
+            runner.launched[0].args,
+            [
+                "launch",
+                "--",
+                entry.to_str().unwrap(),
+                "-dash.txt",
+                "https://example.org"
+            ]
+        );
+
+        // Invalid args are refused before running anything.
+        let too_many: Vec<String> = (0..=app::MAX_LAUNCH_ARGS).map(|i| format!("/tmp/f{i}")).collect();
+        let oversized = "a".repeat(app::MAX_LAUNCH_ARG_BYTES + 1);
+        for bad_args in [json!([""]), json!(["bad\0arg"]), json!(too_many), json!([oversized])] {
+            let mut runner = FakeRunner::new();
+            let req = format!("{}\n", json!({"op": "launch", "desktop": entry, "args": bad_args}));
+            let reply = answer_person(alex.uid, &mut req.as_bytes(), &alex, &mut runner);
+            assert_eq!(reply["ok"], false, "{bad_args:?}");
+            assert!(runner.launched.is_empty());
+        }
+    }
+
+    #[test]
+    fn person_socket_serves_only_person_launch_and_refuses_shell_ops_and_other_uids() {
+        let home = Home::new();
+        let alex = person(home.path());
+        let entry = home.path().join("foot.desktop");
+        std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+
+        // Person can launch with and without args.
+        let mut runner = FakeRunner::new();
+        let req = format!(
+            "{}\n",
+            json!({"op": "launch", "desktop": entry, "args": ["/home/alex/file.txt"]})
+        );
+        let reply = answer_person(alex.uid, &mut req.as_bytes(), &alex, &mut runner);
+        assert_eq!(reply, json!({"ok": true}));
+        assert_eq!(runner.launched.len(), 1);
+        assert_eq!(
+            runner.launched[0].args,
+            ["launch", "--", entry.to_str().unwrap(), "/home/alex/file.txt"]
+        );
+
+        // Non-person peers are refused.
+        for peer in [0, SHELL_UID, alex.uid + 1] {
+            if peer == alex.uid {
+                continue;
+            }
+            let mut runner = FakeRunner::new();
+            let reply = answer_person(peer, &mut req.as_bytes(), &alex, &mut runner);
+            assert_eq!(
+                reply,
+                json!({"ok": false, "error": "Only the person's account may make a request"})
+            );
+            assert!(runner.launched.is_empty());
+        }
+
+        // Shell-only ops and extra fields are refused on the person socket.
+        for bad in [
+            json!({"op": "appearance"}),
+            json!({"op": "launcher_entries"}),
+            json!({"op": "power", "action": "reboot"}),
+            json!({"op": "apply_theme", "id": "nord"}),
+            json!({"op": "launch", "desktop": entry, "extra": true}),
+        ] {
+            let mut runner = FakeRunner::new();
+            let line = format!("{bad}\n");
+            let reply = answer_person(alex.uid, &mut line.as_bytes(), &alex, &mut runner);
+            assert_eq!(reply["ok"], false, "{bad}");
+            assert!(runner.launched.is_empty());
+        }
+
+        // Real socket binding sets 0700 directory and 0600 socket and serves over UnixStream.
+        let sock_dir = PathBuf::from("/tmp").join(format!("cb-hlp-person-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sock_dir);
+        let sock = sock_dir.join("socket");
+        let listener = listen_person(&sock).unwrap();
+        assert_eq!(
+            std::fs::metadata(&sock_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
+        let entry_path = entry.clone();
+        let sock_for_client = sock.clone();
+        let client = std::thread::spawn(move || {
+            let mut stream = std::os::unix::net::UnixStream::connect(&sock_for_client).unwrap();
+            let req = format!("{}\n", json!({"op": "launch", "desktop": entry_path}));
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            stream.read_to_string(&mut out).unwrap();
+            serde_json::from_str::<Value>(&out).unwrap()
+        });
+        let mut runner = FakeRunner::new();
+        serve_one_person(&listener, &alex, &mut runner);
+        assert_eq!(client.join().unwrap(), json!({"ok": true}));
+        assert_eq!(runner.launched.len(), 1);
+        let _ = std::fs::remove_dir_all(&sock_dir);
     }
 }
