@@ -431,8 +431,8 @@ struct FollowedProcess {
     /// The thread's harness. Its children are the thread's, and its own end
     /// is not an event.
     harness: bool,
-    /// A pidfd said the process is over. It is followed until the kernel's
-    /// events are next read, since a fork of its own may still wait there.
+    /// The process is over. It is followed until the kernel's events are
+    /// next read to their end, since a fork of its own may still wait there.
     over: bool,
 }
 
@@ -712,7 +712,7 @@ impl WaitCoordinator {
         self.stop_following_processes_that_are_over();
     }
 
-    /// Notes that a pidfd said `pid` is over.
+    /// Notes that `pid` is over: a pidfd said so, or the kernel's exit event.
     fn process_is_over(&mut self, thread_id: &str, pid: u32) {
         if let Some(process) = self.followed.get_mut(thread_id).and_then(|p| p.get_mut(&pid)) {
             process.over = true;
@@ -720,7 +720,7 @@ impl WaitCoordinator {
     }
 
     /// Run once the kernel's events are read dry: every fork by a process
-    /// that a pidfd said was over before the read has been applied by now.
+    /// that was over has been applied by now.
     fn stop_following_processes_that_are_over(&mut self) {
         for processes in self.followed.values_mut() {
             processes.retain(|_, process| !process.over);
@@ -779,18 +779,15 @@ impl WaitCoordinator {
                 // rest are, and until then what they fork is the thread's. A
                 // pidfd says when it is over, and with what status.
                 if !harness && !is_mcp_bridge_process(pid, command.as_deref()) && sys::has_other_threads(pid) {
-                    let mut held = false;
+                    let holds = |wait: &ActiveWait| wait.watched_pids.iter().any(|wp| wp.pidfd.pid() == pid);
+                    let mut held = self.active.iter().any(holds);
                     let mut gone = false;
                     for wait in self
                         .active
                         .iter_mut()
                         .filter(|wait| wait.thread_id == thread_id && wait.matcher.is_unfiltered_process())
                     {
-                        if wait.watched_pids.iter().any(|wp| wp.pidfd.pid() == pid) {
-                            held = true;
-                            continue;
-                        }
-                        if wait.watched_pids.len() >= MAX_PIDFDS_PER_WAIT {
+                        if holds(wait) || wait.watched_pids.len() >= MAX_PIDFDS_PER_WAIT {
                             continue;
                         }
                         match PidFd::open(pid) {
@@ -815,17 +812,13 @@ impl WaitCoordinator {
                         return;
                     }
                 }
-                self.stop_following_process(&thread_id, pid);
+                // Followed to the end of this read: a fork by one of its
+                // other threads may come after its first thread's exit.
+                self.process_is_over(&thread_id, pid);
                 if !harness && !is_mcp_bridge_process(pid, command.as_deref()) {
                     self.record_process_exit(&thread_id, pid, start_time, command, status);
                 }
             }
-        }
-    }
-
-    fn stop_following_process(&mut self, thread_id: &str, pid: u32) {
-        if let Some(processes) = self.followed.get_mut(thread_id) {
-            processes.remove(&pid);
         }
     }
 
@@ -2669,8 +2662,10 @@ mod tests {
             coord.find_buffered_process_match("t-1", &any).map(|ev| ev.pid),
             Some(grandchild)
         );
-        // A process that ended is followed no longer, so its ID, used again
-        // by a process that is not the thread's, records nothing.
+        // A process that ended is followed no longer once the read is done,
+        // so its ID, used again by a process that is not the thread's,
+        // records nothing.
+        coord.stop_following_processes_that_are_over();
         coord.apply_proc_event(exit(grandchild, 9));
         assert_eq!(coord.process_events["t-1"].len(), 3);
         // So does the ID of a process whose exit was never read, once a
@@ -2682,12 +2677,14 @@ mod tests {
         coord.apply_proc_event(exit(parent, 9));
         assert_eq!(coord.process_events["t-1"].len(), 3);
 
-        // A process a pidfd said is over is followed until the kernel's
-        // events are read, so a child it forked and waited for is still the
-        // thread's.
+        // A process that is over, by a pidfd's word and then by the kernel's
+        // exit event for its first thread, is followed until the events are
+        // read to their end, so a child one of its other threads forked
+        // before the process ended is still the thread's.
         let (late_parent, late_child) = (NO_SUCH_PID + 7, NO_SUCH_PID + 8);
         coord.follow_processes("t-1", Some(harness), &[late_parent]);
         coord.process_is_over("t-1", late_parent);
+        coord.apply_proc_event(exit(late_parent, 0));
         coord.apply_proc_event(ProcEvent::Fork {
             parent: late_parent,
             child: late_child,
