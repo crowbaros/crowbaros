@@ -2,9 +2,11 @@ name: CI
 
 # Every pull request and every push to main runs this workflow, so "CI passed"
 # is always reported: it is the one check main's ruleset requires (ADR 0033).
-# It also runs on main as each week starts, with every job: that run installs
-# the week's Void root and saves it, so the week's first pull requests restore
-# it, and it shows what a week of Void's updates did to main.
+# A pull request runs the quick checks: the lab scripts, and each Rust
+# project's format, lint, and tests. Base boots only on main, after each merge
+# that changes what goes into the image, and as each week starts, with every
+# job: that run installs the week's Void root and saves it, and shows what a
+# week of Void's updates did to main (ADR 0055).
 # A required check that a path filter skips would leave a pull request
 # waiting on it forever, so the filtering happens in the `changes` job
 # instead, and each job runs only when the change needs it. A change to docs
@@ -25,6 +27,14 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# CI builds each project once and keeps nothing, so it needs neither
+# incremental builds nor debug info, which take most of a test build's time
+# to write and link.
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+
 jobs:
   changes:
     name: What changed
@@ -33,8 +43,6 @@ jobs:
     outputs:
       code: ${{ steps.classify.outputs.code }}
       compositor: ${{ steps.classify.outputs.compositor }}
-      lever: ${{ steps.classify.outputs.lever }}
-      install: ${{ steps.classify.outputs.install }}
       boot: ${{ steps.classify.outputs.boot }}
     steps:
       - name: Checkout
@@ -45,8 +53,8 @@ jobs:
 
       # Docs are any Markdown file, docs/, compositor/docs/, .impeccable/, and
       # LICENSE. Everything else is code. The boot check covers what goes into
-      # Base's image: base/, the compositor, Lever, crowbar-install, the shell,
-      # Files, and Studio Settings.
+      # Base's image: base/, the compositor, Lever, crowbar-install, the libs,
+      # and the apps Base ships. The boot job itself skips every pull request.
       # A moved file counts at both its paths (`--no-renames`): Git names a
       # move by where the file went, and code moved into docs/ is still a
       # change to the code. Each path is read as it is, ended by a NUL
@@ -73,7 +81,7 @@ jobs:
           else
             git ls-files -z > "$files"
           fi
-          code=false compositor=false lever=false install=false boot=false
+          code=false compositor=false boot=false
           while IFS= read -r -d '' f; do
             case "$f" in
               *.md|docs/*|compositor/docs/*|.impeccable/*|LICENSE) continue ;;
@@ -88,16 +96,10 @@ jobs:
               compositor/*|.github/workflows/compositor.yml) compositor=true ;;
             esac
             case "$f" in
-              lever/*|libs/crowbar-ipc/*|compositor/wire/*|.github/workflows/ci.yml) lever=true ;;
-            esac
-            case "$f" in
-              crowbar-install/*|.github/workflows/ci.yml) install=true ;;
-            esac
-            case "$f" in
               base/*|compositor/*|lever/*|crowbar-install/*|libs/*|apps/shell/*|apps/files/*|apps/editor/*|apps/monitor/*|apps/viewer/*|apps/calc/*|apps/software/*|apps/theme-studio/*|apps/studio-settings/*|.github/workflows/ci.yml) boot=true ;;
             esac
           done < "$files"
-          printf 'code=%s\ncompositor=%s\nlever=%s\ninstall=%s\nboot=%s\n' "$code" "$compositor" "$lever" "$install" "$boot" | tee -a "$GITHUB_OUTPUT"
+          printf 'code=%s\ncompositor=%s\nboot=%s\n' "$code" "$compositor" "$boot" | tee -a "$GITHUB_OUTPUT"
 
   check:
     name: Lab scripts
@@ -123,38 +125,25 @@ jobs:
           python3 -m unittest discover -s .github/workflows -p "test_*.py"
           python3 -m unittest discover -s apps/shell/packaging -p "test_*.py"
 
-  theme:
-    name: Theme library (libs/crowbar-theme)
+  # Lever, crowbar-install, Base's services, and the libraries with no GPUI.
+  # The helpers' and the portal's bus tests start the runner's own
+  # dbus-daemon, which they do only where asked: never on a person's desktop
+  # by chance.
+  rust:
+    name: Rust (${{ matrix.project }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [lever, crowbar-install, base/helpers, base/portal, base/notify, libs/crowbar-ipc, libs/crowbar-fs, libs/crowbar-actions, libs/crowbar-theme]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      CROWBAR_HOST_BUS_TESTS: "1"
     defaults:
       run:
-        working-directory: libs/crowbar-theme
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-
-      - name: Test
-        run: cargo test --locked --features images
-
-  ipc:
-    name: IPC library (libs/crowbar-ipc)
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: libs/crowbar-ipc
+        working-directory: ${{ matrix.project }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -166,69 +155,22 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
 
-      - name: Test
+      - name: Lint
         run: |
           cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-
-  fs:
-    name: FS library (libs/crowbar-fs)
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: libs/crowbar-fs
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
+          cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Test
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+        run: cargo test --locked --all-features
 
-  actions:
-    name: Actions library (libs/crowbar-actions)
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: libs/crowbar-actions
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
-
-      - name: Test
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-
+  # The GPUI apps and their libraries. Every feature is on, so the shell's
+  # drawer gallery, which Base never builds, is linted and tested here.
   shell:
     name: Interface (${{ matrix.project }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:
+      fail-fast: false
       matrix:
         project: [apps/shell, apps/files, apps/editor, apps/monitor, apps/viewer, apps/calc, libs/crowbar-calc, apps/software, apps/theme-studio, apps/studio-settings, libs/crowbar-ui]
     runs-on: ubuntu-24.04
@@ -265,151 +207,10 @@ jobs:
       - name: Lint
         run: |
           cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Test
-        run: cargo test --locked
-
-      - name: Test all features
-        if: matrix.project == 'libs/crowbar-ui'
         run: cargo test --locked --all-features
-
-      # The shell's drawer gallery is built only with its feature, which Base
-      # never builds, so it is linted and tested here or nowhere.
-      - name: Drawer gallery
-        if: matrix.project == 'apps/shell'
-        run: |
-          cargo clippy --locked --all-targets --features gallery -- -D warnings
-          cargo test --locked --features gallery
-
-  # Base's desktop helpers: the unlock helper, the launcher, the shell's
-  # connection, and Ctrl+Alt+Del. Their tests serve real sockets and hash
-  # with libcrypt, which the runner has. Then the portal's appearance
-  # backend, whose tests serve it on a private bus of their own.
-  helpers:
-    name: Desktop helpers
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: base/helpers
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
-
-      - name: Test
-        # One test starts the runner's own dbus-daemon, which it does only
-        # where asked: never on a person's desktop by chance.
-        env:
-          CROWBAR_HOST_BUS_TESTS: "1"
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-
-      - name: Test the portal's backend
-        working-directory: base/portal
-        # Its bus tests start a dbus-daemon of their own, so they run only
-        # where asked, as here on GitHub's runner.
-        env:
-          CROWBAR_HOST_BUS_TESTS: "1"
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-
-  # The person's notification service (ADR 0041). Its tests serve real
-  # sockets, and need no bus.
-  notify:
-    name: Notification service
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: base/notify
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
-
-      - name: Test
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-
-  # Lever, the Rust service that drives the person's harnesses (ADR 0036).
-  lever:
-    name: Lever
-    needs: changes
-    if: needs.changes.outputs.lever == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: lever
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
-
-      - name: Test
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-
-  # crowbar-install, which installs a vendor app from its vendor's own
-  # release (ADR 0040). Its tests serve a stand-in release on the loopback
-  # address, and download nothing from a vendor.
-  install:
-    name: crowbar-install
-    needs: changes
-    if: needs.changes.outputs.install == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: crowbar-install
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
-
-      - name: Test
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
 
   # The compositor's own workflow (ADR 0031), run when its code changes.
   compositor:
@@ -421,13 +222,15 @@ jobs:
   # Base's boot check, the same command a person runs: build Base and its
   # desktop, boot the image under UEFI with KVM, check it, and power it off.
   # GitHub's runners offer /dev/kvm, but GitHub does not support a VM inside
-  # them (ADR 0033). The Void packages, the crates, and the desktop's Cargo
-  # build are cached from main, so a run reinstalls the Void roots from the
-  # cached packages and rebuilds only what changed.
+  # them (ADR 0033). It runs on main alone (ADR 0055): a pull request is
+  # checked by the quick jobs, and a boot that fails on main is fixed first.
+  # The Void packages, the crates, and the desktop's Cargo build are cached
+  # from main's last boot, so a run reinstalls the Void roots from the cached
+  # packages and rebuilds only what changed.
   boot:
     name: Base boots
     needs: changes
-    if: needs.changes.outputs.boot == 'true'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -587,11 +390,9 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
-      # Only main saves, on a push or as the week starts, so every pull
-      # request starts from main's build and the caches stay inside the
-      # repository's 10 GB.
+      # Only main boots, so only main saves, on a push or as the week starts.
       - name: Save the Void packages
-        if: github.event_name != 'pull_request' && steps.packages.outputs.cache-hit != 'true'
+        if: steps.packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/crowbaros/void
@@ -600,11 +401,11 @@ jobs:
       # Saved only when the check passed, so a cached root is one Base booted
       # from.
       - name: Pack the Void root
-        if: github.event_name != 'pull_request' && steps.root.outputs.cache-hit != 'true'
+        if: steps.root.outputs.cache-hit != 'true'
         run: python3 base/void_base.py root save ~/.cache/crowbaros/root.tar.zst
 
       - name: Save the Void root
-        if: github.event_name != 'pull_request' && steps.root.outputs.cache-hit != 'true'
+        if: steps.root.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/crowbaros/root.tar.zst
@@ -612,7 +413,7 @@ jobs:
 
       # The week's run may find the build of its own commit already saved.
       - name: Save the desktop's build
-        if: github.event_name != 'pull_request' && steps.build.outputs.cache-hit != 'true'
+        if: steps.build.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -622,9 +423,9 @@ jobs:
           key: ${{ steps.build.outputs.cache-primary-key }}
 
   # Every boot on main saves the desktop's build under its own commit, about
-  # 0.7 GB each time. Past 10 GB GitHub drops the caches used longest ago,
+  # 2.7 GB each time. Past 10 GB GitHub drops the caches used longest ago,
   # which may be the Void root or the packages. So main keeps its newest two
-  # builds: two, for a pull request that is restoring one as the next is
+  # builds: two, for a run on main that is restoring one as the next is
   # saved. Two runs on main may delete the same build, and the one that
   # finds it gone goes on; a delete that fails for any other reason leaves
   # more builds than main keeps, which fails the job. Three may be left, as
@@ -658,7 +459,7 @@ jobs:
   gate:
     name: CI passed
     if: always()
-    needs: [changes, check, theme, ipc, fs, actions, shell, helpers, notify, lever, install, compositor, boot]
+    needs: [changes, check, rust, shell, compositor, boot]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

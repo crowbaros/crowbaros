@@ -85,130 +85,135 @@ class Changes(unittest.TestCase):
         head = self.commit({'docs/VISION.md': 'The vision, amended\n', 'README.md': 'CrowbarOS, again\n',
                             'lever/README.md': 'Lever docs\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'false', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'false'})
+                         {'code': 'false', 'compositor': 'false', 'boot': 'false'})
 
     def test_a_lab_script_needs_the_code_jobs_alone(self):
         head = self.commit({'lab/void/guest.py': 'print("another guest")\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'false'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'false'})
 
     def test_the_compositor_needs_its_job_and_the_boot(self):
         head = self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'true', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
 
-    def test_lever_needs_its_job_and_the_boot(self):
+    def test_lever_needs_the_code_jobs_and_the_boot(self):
         head = self.commit({'lever/src/main.rs': 'fn main() { loop {} }\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'true', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
 
     def test_files_app_needs_the_code_jobs_and_the_boot(self):
         head = self.commit({'apps/files/src/main.rs': 'fn main() {}\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
 
     def test_monitor_needs_the_code_jobs_and_the_boot(self):
         head = self.commit({'apps/monitor/src/main.rs': 'fn main() {}\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
 
     def test_viewer_needs_the_code_jobs_and_the_boot(self):
         head = self.commit({'apps/viewer/src/main.rs': 'fn main() {}\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
 
     def test_calculator_needs_interface_and_boot_jobs(self):
         head = self.commit({'apps/calc/src/main.rs': 'fn main() {}\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
         self.assertIn('apps/calc, libs/crowbar-calc', WORKFLOW.read_text())
 
     def test_packages_needs_interface_and_boot_jobs(self):
         head = self.commit({'apps/software/src/main.rs': 'fn main() {}\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
         matrix = next(line for line in WORKFLOW.read_text().splitlines() if 'project: [apps/shell' in line)
         self.assertIn('apps/software', matrix)
 
     def test_shared_libs_need_the_code_jobs_and_the_boot(self):
         head = self.commit({'libs/crowbar-theme/src/lib.rs': 'pub fn ok() {}\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
 
-    def test_crowbar_ipc_needs_code_lever_and_boot_jobs(self):
+    def test_crowbar_ipc_needs_the_code_jobs_and_the_boot(self):
         head = self.commit({'libs/crowbar-ipc/src/lib.rs': 'pub fn ok() {}\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'true', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
 
-    def test_compositor_wire_needs_code_compositor_lever_and_boot_jobs(self):
+    def test_compositor_wire_needs_code_compositor_and_boot_jobs(self):
         head = self.commit({'compositor/wire/src/lib.rs': 'pub fn ok() {}\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'true', 'lever': 'true', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
 
     def test_base_needs_the_code_jobs_and_the_boot(self):
         head = self.commit({'base/host/image.sh': 'set -eu\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
 
-    def test_crowbar_install_needs_its_job_and_the_boot(self):
+    def test_crowbar_install_needs_the_code_jobs_and_the_boot(self):
         head = self.commit({'crowbar-install/src/main.rs': 'fn main() { loop {} }\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'true', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
         recipe = self.commit({'crowbar-install/recipes/codex.toml': 'format = "tarball"\n'})
-        self.assertEqual(self.needs(base=head, head=recipe)['install'], 'true')
+        self.assertEqual(self.needs(base=head, head=recipe)['code'], 'true')
         readme = self.commit({'crowbar-install/README.md': 'The README\n'})
         self.assertEqual(self.needs(base=recipe, head=readme),
-                         {'code': 'false', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'false'})
+                         {'code': 'false', 'compositor': 'false', 'boot': 'false'})
 
-    def test_a_change_to_ci_runs_the_crowbar_install_job(self):
+    def test_a_change_to_ci_runs_the_code_jobs_and_the_boot(self):
         head = self.commit({'.github/workflows/ci.yml': 'name: CI\n'})
-        self.assertEqual(self.needs(base=self.first, head=head)['install'], 'true')
-        text = WORKFLOW.read_text()
-        self.assertIn('name: crowbar-install', text)
-        self.assertIn("if: needs.changes.outputs.install == 'true'", text)
-        self.assertIn('working-directory: crowbar-install', text)
-        # The Base boot's build cache is keyed on its Cargo.lock, as Base builds it.
-        self.assertEqual(text.count("'crowbar-install/Cargo.lock'"), 2)
+        self.assertEqual(self.needs(base=self.first, head=head),
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
 
-    def test_ci_has_lever_job_and_no_harness_job_or_agent_output(self):
+    def test_every_rust_project_without_gpui_has_a_job(self):
         text = WORKFLOW.read_text()
         self.assertNotIn('name: Harness', text)
         self.assertNotIn('outputs.agent', text)
         self.assertNotIn('base/void_base.py agent', text)
-        self.assertIn('name: Lever', text)
-        self.assertIn('name: Theme library (libs/crowbar-theme)', text)
-        self.assertIn('name: IPC library (libs/crowbar-ipc)', text)
-        self.assertIn('name: FS library (libs/crowbar-fs)', text)
-        self.assertIn('name: Actions library (libs/crowbar-actions)', text)
+        matrix = next(line for line in text.splitlines() if 'project: [lever' in line)
+        projects = matrix.split('[', 1)[1].rstrip(']').split(', ')
+        self.assertEqual(sorted(projects), sorted([
+            'lever', 'crowbar-install', 'base/helpers', 'base/portal', 'base/notify',
+            'libs/crowbar-ipc', 'libs/crowbar-fs', 'libs/crowbar-actions', 'libs/crowbar-theme']))
+        # The Base boot's build cache is keyed on each Cargo.lock Base builds.
+        self.assertEqual(text.count("'crowbar-install/Cargo.lock'"), 2)
         self.assertEqual(text.count("'libs/crowbar-actions/Cargo.lock'"), 2)
-        self.assertIn('libs/crowbar-ui', text)
-        self.assertIn("if: needs.changes.outputs.lever == 'true'", text)
-        self.assertIn('working-directory: lever', text)
-        self.assertIn('needs: [changes, check, theme, ipc, fs, actions, shell, helpers, notify, lever, install, compositor, boot]',
-                      text)
-        self.assertIn('working-directory: base/notify', text)
+        self.assertIn('needs: [changes, check, rust, shell, compositor, boot]', text)
 
-    def test_every_interface_project_is_linted_before_its_tests(self):
-        # The Lint step has no condition, so no project in the matrix skips it.
+    def test_a_pull_request_never_boots(self):
+        # Base boots on main and as each week starts (ADR 0055).
+        self.assertIn("    name: Base boots\n    needs: changes\n"
+                      "    if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'\n",
+                      WORKFLOW.read_text())
+
+    def test_every_rust_project_is_linted_before_its_tests_with_every_feature(self):
+        # The steps have no condition, so no project in either matrix skips
+        # them. Every feature is on, so the shell's drawer gallery and
+        # crowbar-ui's gpui-component are linted and tested too.
         text = WORKFLOW.read_text()
         self.assertNotIn('matrix.lint', text)
-        self.assertIn('--component clippy,rustfmt', text)
-        self.assertEqual(step_script('Lint'),
-                         'cargo fmt --check\ncargo clippy --locked --all-targets -- -D warnings\n')
-        self.assertLess(text.index('      - name: Lint\n        run: |\n'),
-                        text.index('      - name: Test\n        run: cargo test --locked\n'))
-
+        self.assertEqual(text.count('--component clippy,rustfmt'), 2)
+        steps = ('      - name: Lint\n'
+                 '        run: |\n'
+                 '          cargo fmt --check\n'
+                 '          cargo clippy --locked --all-targets --all-features -- -D warnings\n'
+                 '\n'
+                 '      - name: Test\n'
+                 '        run: cargo test --locked --all-features\n')
+        self.assertEqual(text.count(steps), 2)
+        self.assertEqual(text.count('- name: Lint\n'), 2)
+        self.assertEqual(text.count('- name: Test\n'), 2)
     def test_code_moved_into_docs_is_still_a_change_to_the_code(self):
         # Git names a moved file by where it went. Read that way, Base losing
         # a file to docs/ was a change to docs alone, and no job ran.
         head = self.commit(moves=[('base/void_base.py', 'docs/void_base.py')])
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
 
     def test_a_push_that_moves_code_into_docs_is_read_the_same(self):
         after = self.commit(moves=[('compositor/src/main.rs', 'compositor/docs/main.rs')])
         self.assertEqual(self.needs(before=self.first, after=after),
-                         {'code': 'true', 'compositor': 'true', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
 
     def test_a_file_git_would_name_in_quotes_is_read_by_its_path(self):
         # Git puts a name with a letter outside ASCII, a quote, or a
@@ -219,17 +224,17 @@ class Changes(unittest.TestCase):
                 before = self.git('rev-parse', 'HEAD')
                 added = self.commit({f'compositor/src/{name}': 'fn main() {}\n' * 20})
                 self.assertEqual(self.needs(base=before, head=added),
-                                 {'code': 'true', 'compositor': 'true', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                                 {'code': 'true', 'compositor': 'true', 'boot': 'true'})
                 moved = self.commit(moves=[(f'compositor/src/{name}', f'docs/{name}.md')])
                 self.assertEqual(self.needs(before=added, after=moved),
-                                 {'code': 'true', 'compositor': 'true', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                                 {'code': 'true', 'compositor': 'true', 'boot': 'true'})
 
     def test_a_file_whose_name_is_not_text_is_read_by_its_path(self):
         # A name that ends partway through a UTF-8 character. Read as text,
         # the byte could take the NUL after it, and the file with it.
         head = self.commit({os.fsdecode(b'base/half-a-letter-\xc2'): 'print("Base")\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'false', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'false', 'boot': 'true'})
         self.assertIn('code: base/half-a-letter-?\n', self.log)
 
     def test_no_files_name_writes_what_the_runner_would_read_as_a_command(self):
@@ -241,7 +246,7 @@ class Changes(unittest.TestCase):
                             'compositor/src/b\n##[set-output name=code;]false': 'fn main() {}\n',
                             '::add-mask::false': 'a file at the top, named as a command\n'})
         self.assertEqual(self.needs(base=self.first, head=head),
-                         {'code': 'true', 'compositor': 'true', 'lever': 'false', 'install': 'false', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
         self.assertIn('code: compositor/src/a???add-mask??true\n', self.log)
         self.assertIn('code: ??add-mask??false\n', self.log)
         self.assertNotIn('::', self.log)
@@ -254,12 +259,12 @@ class Changes(unittest.TestCase):
 
     def test_a_push_with_no_commit_before_it_runs_every_job(self):
         self.assertEqual(self.needs(before='0' * 40, after=self.first),
-                         {'code': 'true', 'compositor': 'true', 'lever': 'true', 'install': 'true', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
 
     def test_the_weeks_run_runs_every_job(self):
         head = self.commit({'docs/VISION.md': 'The vision, amended\n'})
         self.assertEqual(self.needs(event='schedule', after=head),
-                         {'code': 'true', 'compositor': 'true', 'lever': 'true', 'install': 'true', 'boot': 'true'})
+                         {'code': 'true', 'compositor': 'true', 'boot': 'true'})
 
 
 # The old time the step gives a file, and a stand-in for prepare-gpui.py.

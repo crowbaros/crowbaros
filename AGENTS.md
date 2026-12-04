@@ -55,35 +55,38 @@ sides hold.
   first fixes it, before other work. Its `changes` job decides which jobs
   a change needs, and `CI passed` passes when they all do. `CI passed` is the
   one check `main`'s ruleset requires. A change to docs alone runs only those
-  two. Run the jobs' commands before you push code.
-- CI runs a `Lever` job for any change to `lever/`, `libs/crowbar-ipc/`, or
-  `compositor/wire/`: `cargo fmt --check`,
-  `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked`
-  in `lever/`. `CI passed` needs it.
-- CI runs a `crowbar-install` job for any change to `crowbar-install/`: the
-  same three commands in `crowbar-install/`. `CI passed` needs it.
-- CI runs an `Actions library (libs/crowbar-actions)` job on every code change:
-  `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and
-  `cargo test --locked` in `libs/crowbar-actions/`. `CI passed` needs it.
-- CI's `Interface` job runs `cargo fmt --check` and
-  `cargo clippy --locked --all-targets -- -D warnings` before the tests for
-  every project in its matrix. A project added there must pass both.
-- CI boots Base. Its `Base boots` job runs `base/void_base.py check` on
-  GitHub's runner, with KVM, for any change to `base/`, `compositor/`,
-  `lever/`, `crowbar-install/`, `libs/`, `apps/shell/`, `apps/files/`, `apps/editor/`, `apps/monitor/`, `apps/viewer/`, `apps/calc/`, `apps/software/`, `apps/theme-studio/`, or `apps/studio-settings/`. Its logs are the run's
-  `base-boot-logs` artifact. Run the check yourself when you want to see a boot
-  before you push; you need not report it. GitHub does not support a VM inside
-  its runners, so if the job stops working, run the check yourself, show its
-  `.lab/base/boot-<time>.log`, and open an issue.
+  two.
+- Before you push code, run the format check, lint, and tests below in each
+  project you changed, and in any project that calls an API you changed. CI
+  runs them in every project, so leave the rest to it. Don't build Base, or
+  a project you did not touch, to check a change CI covers.
+- On every code change, CI runs `cargo fmt --check`,
+  `cargo clippy --locked --all-targets --all-features -- -D warnings`, and
+  `cargo test --locked --all-features` for each Rust project: the `Rust`
+  matrix for Lever, crowbar-install, Base's services, and the libraries
+  without GPUI, and the `Interface` matrix for the GPUI apps and their
+  libraries. A project added to either must pass all three. The compositor
+  has its own `Compositor` job.
+- CI boots Base on `main` alone, never on a pull request
+  ([ADR 0055](docs/adr/0055-base-boots-in-ci-on-main-alone.md)). Its
+  `Base boots` job runs `base/void_base.py check` on GitHub's runner, with
+  KVM, after a merge that changes `base/`, `compositor/`, `lever/`,
+  `crowbar-install/`, `libs/`, or an app Base ships, and as each week starts.
+  Its logs are the run's `base-boot-logs` artifact. A boot that fails on
+  `main` is fixed first, as above. An agent runs the check itself only when
+  the person it works for asks, and need not report it. GitHub does not
+  support a VM inside its runners, so if the job stops working, run the check
+  yourself, show its `.lab/base/boot-<time>.log`, and open an issue.
 - A bug fix comes with a test that fails without the fix.
 - CI cannot draw a window or run the graphical guest, so these checks are
-  yours to run and report in the pull request:
+  yours to run and report in the pull request. A change that matches no row,
+  such as a refactor or a new test, needs none of them:
 
 | Change touches | Run | Show |
 | --- | --- | --- |
 | The compositor check or guest driver in `lab/void/` | `lab/void/compositor_check.py` | The evidence log it writes |
 | How the compositor serves clients: [`compositor/`](compositor/README.md) | `lab/void/compositor_check.py` | The evidence log it writes |
-| `apps/` | The app's Void build and run steps in its README | Before and after captures; a short recording for motion |
+| What an app in `apps/` shows, or how it moves | The app, built and run as its README's Void steps say | Before and after captures; a short recording for motion |
 
 - The desktop check, `lab/void/desktop_check.py`, boots Base's desktop in the
   graphical guest and drives the shell, Lever, and the apps. No change
@@ -102,8 +105,6 @@ sides hold.
   `git diff --stat <that commit>..origin/main -- <the paths>`. If it prints
   nothing, the evidence stands. Say in the pull request which `main` commit it
   ran on.
-- After you merge a change that needed one of these checks, run that check
-  once on `main`. Nothing waits on it. If it fails, fix `main` first, as above.
 
 ## The repository is public
 

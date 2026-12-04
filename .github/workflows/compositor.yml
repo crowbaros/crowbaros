@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+# As in ci.yml, whose settings a called workflow does not get.
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+
 jobs:
   compositor:
     name: Compositor

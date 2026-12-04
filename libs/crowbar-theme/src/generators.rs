@@ -102,11 +102,12 @@ pub fn render_foot_ini(active: &ActiveTheme) -> String {
     let _ = writeln!(body, "selection-background={}", hex_bare(c.line));
     let _ = writeln!(body, "selection-foreground={}", hex_bare(c.text));
     let _ = writeln!(body, "urls={}", hex_bare(c.focus));
-    for i in 0..8 {
-        let _ = writeln!(body, "regular{i}={}", hex_bare(c.ansi[i]));
+    let (regular, bright) = c.ansi.split_at(8);
+    for (i, &color) in regular.iter().enumerate() {
+        let _ = writeln!(body, "regular{i}={}", hex_bare(color));
     }
-    for i in 0..8 {
-        let _ = writeln!(body, "bright{i}={}", hex_bare(c.ansi[i + 8]));
+    for (i, &color) in bright.iter().enumerate() {
+        let _ = writeln!(body, "bright{i}={}", hex_bare(color));
     }
 
     let mut out = String::with_capacity(1400);

@@ -1,6 +1,7 @@
 #!/bin/sh
-# Build and test the desktop (Fulcrum and the GPUI apps) against Void's own
-# libraries, inside the Void build root. Runs as fake root in a user and mount
+# Build the desktop (Fulcrum and the GPUI apps) against Void's own libraries,
+# inside the Void build root. Each project's tests run in CI on every pull
+# request, so they are not run again here. Runs as fake root in a user and mount
 # namespace (`unshare -r -m`), so nothing here needs sudo and no mount outlives
 # the script.
 # Inputs: B (build root), SRC (repository root), TARGET (cargo target dir),
@@ -26,6 +27,5 @@ chroot "$B" /usr/bin/env -i HOME=/root PATH=/usr/bin:/usr/sbin \
       project=${entry%%:*}
       export CARGO_TARGET_DIR="/target/${entry#*:}"
       cargo build --release --locked --offline --manifest-path "/src/$project/Cargo.toml"
-      cargo test --release --locked --offline --manifest-path "/src/$project/Cargo.toml"
     done
   '
