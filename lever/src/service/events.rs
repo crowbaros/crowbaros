@@ -1081,6 +1081,11 @@ impl Service {
             "The turn ended before the terminal read finished.",
             true,
         );
+        broadcasts.extend(self.cancel_waits(
+            |tid, t, _| tid == thread_id && t == turn,
+            "The turn ended before the wait finished.",
+            true,
+        ));
         self.captures
             .cancel_for_turn(thread_id, Some(turn), "The turn ended before the capture finished.");
         match outcome {

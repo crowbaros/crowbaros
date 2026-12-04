@@ -20,7 +20,7 @@ use rustix::{
 };
 use std::{
     io::Cursor,
-    os::fd::OwnedFd,
+    os::fd::{OwnedFd, RawFd},
     path::Path,
     time::{Duration, Instant},
 };
@@ -314,6 +314,113 @@ pub fn send_input_op_on_socket(
             crowbar_agent_op_v1::Event::Done { drawn } => Ok(InputDonePayload { drawn: drawn != 0 }),
             crowbar_agent_op_v1::Event::Refused { reason, message } => Err(map_op_refusal(reason, message)),
         };
+    }
+}
+
+/// Non-blocking in-flight `crowbar_agent_ops_v1.wait` operation on a thread's
+/// Wayland socket so Lever's poll loop stays responsive to Stop while Fulcrum
+/// waits up to `wait_ms` for a window to draw.
+pub struct PendingDrawWait {
+    raw: RawWayland,
+    op_id: u32,
+    deadline: Instant,
+}
+
+impl PendingDrawWait {
+    /// Connects to `socket_path`, binds `crowbar_agent_ops_v1`, and sends
+    /// `wait(window_id, wait_ms)` without blocking for the draw completion.
+    pub fn start(socket_path: &Path, window_id: &str, wait_ms: u32, timeout: Duration) -> Result<Self, FulcrumError> {
+        let now = Instant::now();
+        let deadline = now + timeout;
+        let connect_deadline = now + Duration::from_secs(2).min(timeout);
+        let (mut raw, ops_id) = connect_thread_ops(socket_path, connect_deadline)?;
+        let op_id = raw.alloc_id();
+        raw.send(
+            ops_id,
+            crowbar_agent_ops_v1::Request::Wait {
+                id: NewId(op_id),
+                window_id: window_id.to_string(),
+                wait_ms,
+            },
+            connect_deadline,
+        )
+        .map_err(map_wire_send_error)?;
+        Ok(Self { raw, op_id, deadline })
+    }
+
+    pub fn raw_fd(&self) -> RawFd {
+        self.raw.raw_fd()
+    }
+
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    /// Briefly waits up to `wait` for an immediate reply (e.g. instant refusal
+    /// or a fast mock) before parking on Lever's main poll loop.
+    pub fn poll_briefly(&mut self, wait: Duration) -> Option<Result<InputDonePayload, FulcrumError>> {
+        if let Some(res) = self.try_finish() {
+            return Some(res);
+        }
+        let mut pfd = [libc::pollfd {
+            fd: self.raw.raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        let ms = wait.as_millis().min(i32::MAX as u128) as libc::c_int;
+        let _ = crate::sys::poll(&mut pfd, ms);
+        self.try_finish()
+    }
+
+    /// Non-blockingly drains available events and returns the op result once
+    /// Fulcrum replies, closes the connection, or `deadline` elapses.
+    pub fn try_finish(&mut self) -> Option<Result<InputDonePayload, FulcrumError>> {
+        match self.raw.drain_available() {
+            Ok(messages) => {
+                for msg in messages {
+                    if msg.header.object != self.op_id {
+                        continue;
+                    }
+                    let mut reader = ArgReader::new(&msg.body, self.raw.fds());
+                    let decoded = crowbar_agent_op_v1::Event::decode(msg.header.opcode, &mut reader)
+                        .map_err(|e| FulcrumError::Unavailable(format!("Malformed input op reply from Fulcrum: {e}")));
+                    let _ = self.raw.send(
+                        self.op_id,
+                        crowbar_agent_op_v1::Request::Destroy,
+                        Instant::now() + Duration::from_millis(50),
+                    );
+                    return Some(match decoded {
+                        Ok(crowbar_agent_op_v1::Event::Done { drawn }) => Ok(InputDonePayload { drawn: drawn != 0 }),
+                        Ok(crowbar_agent_op_v1::Event::Refused { reason, message }) => {
+                            Err(map_op_refusal(reason, message))
+                        }
+                        Err(err) => Err(err),
+                    });
+                }
+            }
+            Err(err) => return Some(Err(FulcrumError::Unavailable(err.to_string()))),
+        }
+        if self.raw.is_peer_closed() {
+            return Some(Err(FulcrumError::Unavailable(
+                "Fulcrum closed the thread Wayland socket before answering wait.".to_string(),
+            )));
+        }
+        if Instant::now() >= self.deadline {
+            self.cancel();
+            return Some(Err(FulcrumError::Unavailable(
+                "Timed out waiting for Fulcrum input op reply.".to_string(),
+            )));
+        }
+        None
+    }
+
+    /// Cancels the pending wait op in Fulcrum (`crowbar_agent_op_v1.destroy`).
+    pub fn cancel(&mut self) {
+        let _ = self.raw.send(
+            self.op_id,
+            crowbar_agent_op_v1::Request::Destroy,
+            Instant::now() + Duration::from_millis(20),
+        );
     }
 }
 

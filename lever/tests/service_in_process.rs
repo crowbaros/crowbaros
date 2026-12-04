@@ -11295,3 +11295,84 @@ fn volatile_share_image_write_failure_drops_capture_baseline() {
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn prompt_completion_cancels_parked_in_turn_wait() {
+    let dir = TempDir::new();
+    let project = dir.0.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let (mut svc, handle, mut log, _db_path) = build_service(&dir, full_capabilities(), None);
+
+    let send_out = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({ "op": "send", "text": "wait for process", "project": project.to_string_lossy() }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let tid = send_out["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-wait-end", "ask-first");
+
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    let wait_peer_id = 77;
+    let wait_out = svc.handle_request(
+        wait_peer_id,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "wait",
+            "arguments": {
+                "on": "process_exited",
+                "timeout_ms": 60_000
+            }
+        }),
+        &mut log,
+    );
+    assert!(
+        wait_out.reply.is_none(),
+        "event wait must park asynchronously: {:?}",
+        wait_out.reply
+    );
+
+    // The harness finishes the turn while the MCP bridge peer is still open.
+    handle.push_events([HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    }]);
+    let eff = svc.on_harness_readable(&mut log);
+
+    let mut all_replies = eff.replies;
+    all_replies.extend(svc.take_peer_replies());
+    let wait_reply = all_replies
+        .iter()
+        .find(|r| r.peer_id == wait_peer_id)
+        .expect("parked wait must receive cancellation reply when prompt finishes");
+    assert_eq!(wait_reply.message["ok"], false);
+    assert!(
+        wait_reply.message["text"].as_str().unwrap_or("").contains("turn ended"),
+        "expected turn-ended cancellation text, got: {}",
+        wait_reply.message
+    );
+    let broadcast_msgs: Vec<_> = eff.broadcasts.iter().map(|b| &b.message).collect();
+    assert!(
+        broadcast_msgs
+            .iter()
+            .any(|m| m["event"] == "act" && m["kind"] == "wait" && m["state"] == "failed"),
+        "expected cancelled wait act broadcast, got: {broadcast_msgs:?}"
+    );
+    // No lingering parked wait should keep the thread's idle timer blocked.
+    let wake = svc.on_wake(&mut log);
+    assert!(
+        !wake.replies.iter().any(|r| r.peer_id == wait_peer_id),
+        "wait must already be removed after prompt completion"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+}

@@ -424,27 +424,34 @@ ACP today:
   - `window_opened` / `window_closed` match optional `id`, `app_id`
     (case-insensitive exact), or `title` (case-insensitive substring) on
     windows visible in that thread's own desktop context (`crowbar_agent_context_v1`
-    on the thread's Fulcrum Wayland socket, falling back to Lever's manager
-    context only when a thread socket does not offer it), returning only
-    desktop-context metadata (`id`, `app_id`, `title`, `workspace`) — never
-    window contents — and never delivering events for windows the thread cannot
-    see.
-  - `window_drawn` (or shorthand `wait(id, wait_ms?, capture?)`) waits through
-    Fulcrum's share-gated `crowbar_agent_ops_v1.wait` up to 5 s and supports
-    inline `capture: true`.
+    on the thread's Fulcrum Wayland socket, primed before each turn is
+    dispatched so early window openings are not lost, and failing closed
+    without falling back to Lever's manager context if the thread watcher
+    cannot be established), returning only desktop-context metadata (`id`,
+    `app_id`, `title`, `workspace`) — never window contents — and never
+    delivering events for windows the thread cannot see.
+  - `window_drawn` (or shorthand `wait(id, wait_ms?, capture?)`) waits
+    asynchronously on Lever's `poll(2)` loop through Fulcrum's share-gated
+    `crowbar_agent_ops_v1.wait` up to 5 s (cancelling immediately on Stop) and
+    supports inline `capture: true`.
   - `process_exited` waits for a non-harness process in the calling thread's
-    own control group (ADR 0050; falling back to its POSIX process group when
-    control groups are unavailable), optionally filtered by `pid` or `command`,
-    using subreaper `waitpid` harvesting and non-blocking Linux `pidfd`s
-    (`PIDFD_GET_INFO` / `/proc/<pid>/stat` fallback) so Lever returns the exact
-    `exit_code` or terminating `signal` (`signal_name`) and refuses PIDs
-    outside the calling thread's group.
-  Event waits run asynchronously on Lever's `poll(2)` loop (capped at 180 s,
-  default 30 s, bounded to 64 buffered events per kind/thread and 8 active waits
-  per thread), return `{ "matched": false, "timed_out": true, ... }` when the
-  time runs out, end immediately with an error when a Stop (`stop` or
-  `stop-all`) stops the turn, and remain allowed by default in Ask first
-  (`crowbar_wait`) because waiting changes nothing. Captures and input tools continue
+    own control group (ADR 0050 — authoritative when control groups are active,
+    consulting POSIX process groups only for recorded fallback launches),
+    optionally filtered by `pid` or `command`, using subreaper `waitpid`
+    harvesting (for detached descendants) and non-blocking Linux `pidfd`s
+    (`PIDFD_GET_INFO` / `/proc/<pid>/stat` fallback, which also reads exit
+    status after a child is reaped by its own parent) so Lever returns the
+    exact `exit_code` or terminating `signal` (`signal_name`) and refuses PIDs
+    outside the calling thread's group. Because Lever runs unprivileged without
+    a global kernel process-event monitor, a short-lived child that both starts
+    and is reaped by its own parent between rescans during an already-parked
+    unfiltered wait is not observed.
+  All in-turn waits run asynchronously on Lever's `poll(2)` loop (event waits
+  capped at 180 s, default 30 s, bounded to 64 buffered events per kind/thread
+  and 8 active waits per thread), return `{ "matched": false, "timed_out": true, ... }`
+  when the time runs out, end immediately with an error when Stop (`stop` or
+  `stop-all`) or turn completion ends the turn, and remain allowed by default
+  in Ask first (`crowbar_wait`) because waiting changes nothing. Captures and input tools continue
   working on a shared window after the person switches to another workspace
   (Fulcrum progresses the hidden window off screen at full speed while still
   refusing while locked). Every input tool requires a

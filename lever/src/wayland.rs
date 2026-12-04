@@ -246,7 +246,7 @@ impl RawWayland {
         }
     }
 
-    fn drain_available(&mut self) -> Result<Vec<Incoming>, WireError> {
+    pub(crate) fn drain_available(&mut self) -> Result<Vec<Incoming>, WireError> {
         let mut out = Vec::new();
         loop {
             while let Some(msg) = self.conn.next_message().map_err(ConnectionError::Decode)? {
@@ -719,15 +719,6 @@ impl FulcrumWaylandManager {
             self.drop_connection();
             self.last_connect_attempt = None;
         }
-    }
-
-    /// Takes any incremental window open/close events accumulated on Lever's
-    /// persistent `crowbar_agent_context_v1` connection since the last call.
-    pub fn take_window_events(&mut self) -> Vec<WindowEvent> {
-        self.conn
-            .as_mut()
-            .map(|c| c.context.take_window_events())
-            .unwrap_or_default()
     }
 
     fn sync_manager_conn(conn: &mut ManagerConn, deadline: Instant) -> Result<(), SocketCreateError> {

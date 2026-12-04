@@ -1525,6 +1525,11 @@ impl Service {
             context_parts.push(block.as_str());
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
+        // Establish the thread's scoped window-event baseline right before
+        // dispatching the turn so any window the thread opens before its first
+        // `wait(on: "window_opened")` call is recorded rather than absorbed
+        // into a late initial snapshot.
+        self.prime_turn_waits(thread_id);
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.send_prompt(
                 thread_id,

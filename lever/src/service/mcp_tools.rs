@@ -973,14 +973,6 @@ fn parse_input_tool_args(tool: &str, arguments: &Value) -> Result<PendingInputOp
                 capture: parse_capture()?,
             })
         }
-        mcp::TOOL_WAIT => {
-            check_allowed(&["id", "wait_ms", "capture"])?;
-            Ok(PendingInputOp::Wait {
-                id,
-                wait_ms: parse_wait_ms()?,
-                capture: parse_capture()?,
-            })
-        }
         mcp::TOOL_ZOOM => {
             check_allowed(&["id", "x", "y", "width", "height"])?;
             let x = parse_i32("x")?;
@@ -1013,7 +1005,6 @@ mod tests {
             (mcp::TOOL_CLICK, json!({ "id": "HDMI-A-2", "x": 10, "y": 20 })),
             (mcp::TOOL_TYPE, json!({ "id": "HDMI-A-2", "text": "hi" })),
             (mcp::TOOL_KEY, json!({ "id": "DP-1", "key": "Return" })),
-            (mcp::TOOL_WAIT, json!({ "id": "HDMI-A-2", "wait_ms": 100 })),
             (mcp::TOOL_TYPE, json!({ "id": "0x", "text": "hi" })),
             (mcp::TOOL_KEY, json!({ "id": "0xZZ", "key": "Return" })),
             (
@@ -1030,6 +1021,5 @@ mod tests {
         }
         assert!(parse_input_tool_args(mcp::TOOL_TYPE, &json!({ "id": "0x2a", "text": "ok" })).is_ok());
         assert!(parse_input_tool_args(mcp::TOOL_KEY, &json!({ "id": "0x2a", "key": "Return" })).is_ok());
-        assert!(parse_input_tool_args(mcp::TOOL_WAIT, &json!({ "id": "0x2a" })).is_ok());
     }
 }

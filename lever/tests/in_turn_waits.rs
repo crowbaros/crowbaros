@@ -5,7 +5,8 @@ mod common;
 
 use common::*;
 use fulcrum_wire::protocol::crowbar_agent_v1::{
-    crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1,
+    crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_op_v1, crowbar_agent_ops_v1,
+    crowbar_thread_socket_v1,
 };
 use fulcrum_wire::protocol::wayland::{wl_callback, wl_display, wl_registry};
 use fulcrum_wire::{ArgReader, ArgWriter, Connection, ConnectionError, DynamicNewId, Encode, NewId};
@@ -38,6 +39,13 @@ struct FakeFulcrumState {
     bound_thread_watchers: HashSet<String>,
     /// Whether the manager connection bound `crowbar_agent_context_v1`.
     manager_context_bound: bool,
+    /// When true, thread sockets omit `crowbar_agent_context_v1` to simulate a
+    /// scoped watcher setup failure.
+    omit_thread_context: bool,
+    /// Count of `crowbar_agent_ops_v1.wait` requests received on thread sockets.
+    draw_waits_started: usize,
+    /// Count of `crowbar_agent_op_v1.destroy` requests received while a draw wait was parked.
+    draw_waits_destroyed: usize,
     stop: bool,
 }
 
@@ -86,6 +94,9 @@ impl FakeFulcrum {
             version: 1,
             bound_thread_watchers: HashSet::new(),
             manager_context_bound: false,
+            omit_thread_context: false,
+            draw_waits_started: 0,
+            draw_waits_destroyed: 0,
             stop: false,
         }));
         let state_bg = Arc::clone(&state);
@@ -148,6 +159,20 @@ impl FakeFulcrum {
 
     fn close_window(&self, id: &str) {
         self.state.lock().unwrap().close_window(id);
+    }
+
+    fn set_omit_thread_context(&self, omit: bool) {
+        self.state.lock().unwrap().omit_thread_context = omit;
+    }
+
+    fn wait_draw_waits_started(&self, expected: usize) {
+        wait_until(&format!("{expected} draw wait(s) started"), || {
+            self.state.lock().unwrap().draw_waits_started >= expected
+        });
+    }
+
+    fn draw_waits_destroyed(&self) -> usize {
+        self.state.lock().unwrap().draw_waits_destroyed
     }
 }
 
@@ -365,6 +390,8 @@ fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Arc<Mutex<Fak
     let mut conn = Connection::new(stream).unwrap();
     let mut registry_id: Option<u32> = None;
     let mut context_id: Option<u32> = None;
+    let mut ops_id: Option<u32> = None;
+    let mut pending_draw_op: Option<(u32, Instant)> = None;
     let mut last_ver: u64 = 0;
     let mut sent_windows: HashMap<String, FakeWindow> = HashMap::new();
 
@@ -385,12 +412,24 @@ fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Arc<Mutex<Fak
                         }
                         wl_display::Request::GetRegistry { registry } => {
                             registry_id = Some(registry.0);
+                            let omit_ctx = state.lock().unwrap().omit_thread_context;
+                            if !omit_ctx {
+                                wl_send(
+                                    &mut conn,
+                                    registry.0,
+                                    wl_registry::Event::Global {
+                                        name: 1,
+                                        interface: crowbar_agent_context_v1::NAME.into(),
+                                        version: 1,
+                                    },
+                                );
+                            }
                             wl_send(
                                 &mut conn,
                                 registry.0,
                                 wl_registry::Event::Global {
-                                    name: 1,
-                                    interface: crowbar_agent_context_v1::NAME.into(),
+                                    name: 2,
+                                    interface: crowbar_agent_ops_v1::NAME.into(),
                                     version: 1,
                                 },
                             );
@@ -402,28 +441,31 @@ fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Arc<Mutex<Fak
                     id: DynamicNewId { interface, id, .. },
                     ..
                 }) = wl_registry::Request::decode(msg.header.opcode, &mut reader)
-                    && interface == crowbar_agent_context_v1::NAME
                 {
-                    context_id = Some(id);
-                    let (ver, wins) = {
-                        let mut st = state.lock().unwrap();
-                        let ver = st.version;
-                        let wins = st.windows_for(Some(&thread_id));
-                        st.bound_thread_watchers.insert(thread_id.clone());
-                        (ver, wins)
-                    };
-                    wl_send(
-                        &mut conn,
-                        id,
-                        crowbar_agent_context_v1::Event::State {
-                            workspace: 1,
-                            active_window: wins.first().map(|w| w.id.clone()),
-                            locked: 0,
-                            pointer_display: Some("DP-1".into()),
-                        },
-                    );
-                    emit_context_batch(&mut conn, id, &mut sent_windows, &wins);
-                    last_ver = ver;
+                    if interface == crowbar_agent_context_v1::NAME {
+                        context_id = Some(id);
+                        let (ver, wins) = {
+                            let mut st = state.lock().unwrap();
+                            let ver = st.version;
+                            let wins = st.windows_for(Some(&thread_id));
+                            st.bound_thread_watchers.insert(thread_id.clone());
+                            (ver, wins)
+                        };
+                        wl_send(
+                            &mut conn,
+                            id,
+                            crowbar_agent_context_v1::Event::State {
+                                workspace: 1,
+                                active_window: wins.first().map(|w| w.id.clone()),
+                                locked: 0,
+                                pointer_display: Some("DP-1".into()),
+                            },
+                        );
+                        emit_context_batch(&mut conn, id, &mut sent_windows, &wins);
+                        last_ver = ver;
+                    } else if interface == crowbar_agent_ops_v1::NAME {
+                        ops_id = Some(id);
+                    }
                 }
             } else if context_id == Some(obj)
                 && let Ok(crowbar_agent_context_v1::Request::Refresh) =
@@ -435,7 +477,28 @@ fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Arc<Mutex<Fak
                 };
                 emit_context_batch(&mut conn, obj, &mut sent_windows, &wins);
                 last_ver = ver;
+            } else if ops_id == Some(obj)
+                && let Ok(crowbar_agent_ops_v1::Request::Wait {
+                    id: NewId(op_id),
+                    wait_ms,
+                    ..
+                }) = crowbar_agent_ops_v1::Request::decode(msg.header.opcode, &mut reader)
+            {
+                state.lock().unwrap().draw_waits_started += 1;
+                pending_draw_op = Some((op_id, Instant::now() + Duration::from_millis(u64::from(wait_ms))));
+            } else if pending_draw_op.is_some_and(|(op_id, _)| op_id == obj)
+                && let Ok(crowbar_agent_op_v1::Request::Destroy) =
+                    crowbar_agent_op_v1::Request::decode(msg.header.opcode, &mut reader)
+            {
+                pending_draw_op = None;
+                state.lock().unwrap().draw_waits_destroyed += 1;
             }
+        }
+        if let Some((op_id, deadline)) = pending_draw_op
+            && Instant::now() >= deadline
+        {
+            pending_draw_op = None;
+            wl_send(&mut conn, op_id, crowbar_agent_op_v1::Event::Done { drawn: 0 });
         }
         if let Some(ctx_id) = context_id {
             let (ver, wins) = {
@@ -1050,6 +1113,317 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
     let events3 = turn_events(&mut peer, &tid, turn3);
     assert_eq!(events3.last().unwrap()["event"], "stopped");
     assert!(started.elapsed() < Duration::from_secs(3));
+
+    lever.kill_and_wait();
+}
+
+#[test]
+fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(
+        &dir.0,
+        vec![FakeWindow {
+            id: "0x1".into(),
+            app_id: "foot".into(),
+            title: "shared".into(),
+            workspace: 1,
+        }],
+    );
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                {
+                    "match": "draw-legacy",
+                    "steps": [
+                        {
+                            "kind": "mcp_call",
+                            "id": "call-draw-legacy",
+                            "tool": "wait",
+                            "arguments": {
+                                "id": "0x1",
+                                "wait_ms": 5000
+                            },
+                            "reply": "LEGACY={mcp_result}"
+                        }
+                    ]
+                },
+                {
+                    "match": "draw-explicit",
+                    "steps": [
+                        {
+                            "kind": "mcp_call",
+                            "id": "call-draw-explicit",
+                            "tool": "wait",
+                            "arguments": {
+                                "on": "window_drawn",
+                                "id": "0x1",
+                                "timeout_ms": 5000
+                            },
+                            "reply": "EXPLICIT={mcp_result}"
+                        }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let mut lever = start_lever_with_fulcrum(&dir.0, &script, Some(&fulcrum.socket));
+    let mut peer = handshake(&lever.person);
+    let mut admin = handshake(&lever.person);
+
+    // 1. Legacy shorthand `wait(id, wait_ms=5000)` must not block Lever's loop
+    //    and must cancel immediately when Stop arrives.
+    let (tid, turn1) = send(&mut peer, None, "draw-legacy");
+    fulcrum.wait_draw_waits_started(1);
+    let stop1 = Instant::now();
+    assert_eq!(
+        ask_lever(&mut admin, json!({ "op": "stop", "thread": tid })),
+        json!({ "reply": "ok" })
+    );
+    let events1 = turn_events(&mut peer, &tid, turn1);
+    assert_eq!(events1.last().unwrap()["event"], "stopped");
+    assert!(
+        stop1.elapsed() < Duration::from_secs(2),
+        "Stop must preempt a 5s legacy draw wait immediately, took {:?}",
+        stop1.elapsed()
+    );
+    wait_until("first draw wait destroyed in Fulcrum", || {
+        fulcrum.draw_waits_destroyed() >= 1
+    });
+
+    // 2. Explicit `wait(on="window_drawn", id, timeout_ms=5000)` must also
+    //    cancel immediately when Stop arrives.
+    let (_, turn2) = send(&mut peer, Some(&tid), "draw-explicit");
+    fulcrum.wait_draw_waits_started(2);
+    let stop2 = Instant::now();
+    assert_eq!(
+        ask_lever(&mut admin, json!({ "op": "stop", "thread": tid })),
+        json!({ "reply": "ok" })
+    );
+    let events2 = turn_events(&mut peer, &tid, turn2);
+    assert_eq!(events2.last().unwrap()["event"], "stopped");
+    assert!(
+        stop2.elapsed() < Duration::from_secs(2),
+        "Stop must preempt a 5s explicit window_drawn wait immediately, took {:?}",
+        stop2.elapsed()
+    );
+    wait_until("second draw wait destroyed in Fulcrum", || {
+        fulcrum.draw_waits_destroyed() >= 2
+    });
+
+    lever.kill_and_wait();
+}
+
+#[test]
+fn watcher_failure_fails_closed_and_never_delivers_manager_only_window_event() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
+    // Simulate a thread socket that fails scoped context watcher setup while
+    // the manager context connection still sees all windows.
+    fulcrum.set_omit_thread_context(true);
+
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                {
+                    "match": "fail-closed",
+                    "steps": [
+                        { "kind": "pause_ms", "ms": 80 },
+                        {
+                            "kind": "mcp_call",
+                            "id": "call-fail-closed",
+                            "tool": "wait",
+                            "arguments": {
+                                "on": "window_opened",
+                                "id": "0x88",
+                                "timeout_ms": 1500
+                            },
+                            "reply": "RES={mcp_result}"
+                        }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let mut lever = start_lever_with_fulcrum(&dir.0, &script, Some(&fulcrum.socket));
+    let mut peer = handshake(&lever.person);
+
+    let (tid, turn) = send(&mut peer, None, "fail-closed");
+    // Open a manager-only window (visible to no thread) while the turn runs.
+    fulcrum.open_window_for_threads("0x88", "private-app", "manager-only", 1, &[]);
+
+    let events = turn_events(&mut peer, &tid, turn);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let text = text_of(&events);
+    assert!(
+        text.contains("Window events are not available right now"),
+        "expected fail-closed error when scoped thread watcher cannot be established, got: {text}"
+    );
+    assert!(
+        !text.contains("manager-only") && !text.contains("\"matched\":true"),
+        "must never deliver manager-only window event on watcher failure: {text}"
+    );
+
+    lever.kill_and_wait();
+}
+
+#[test]
+fn window_opened_before_first_wait_call_in_turn_still_matches() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                {
+                    "match": "open-then-wait",
+                    "steps": [
+                        { "kind": "pause_ms", "ms": 180 },
+                        {
+                            "kind": "mcp_call",
+                            "id": "call-late-wait",
+                            "tool": "wait",
+                            "arguments": {
+                                "on": "window_opened",
+                                "id": "0x55",
+                                "timeout_ms": 500
+                            },
+                            "reply": "EARLY={mcp_result}"
+                        }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let mut lever = start_lever_with_fulcrum(&dir.0, &script, Some(&fulcrum.socket));
+    let mut peer = handshake(&lever.person);
+
+    let (tid, turn) = send(&mut peer, None, "open-then-wait");
+    // Lever primes the thread's scoped context watcher right before dispatching
+    // the turn's prompt, so it is already bound while the turn sleeps in
+    // `pause_ms` before its first `wait` call.
+    fulcrum.wait_thread_watcher_bound(&tid);
+    fulcrum.open_window("0x55", "foot", "launched early in turn", 1);
+
+    let events = turn_events(&mut peer, &tid, turn);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let text = text_of(&events);
+    let res: Value = serde_json::from_str(text.strip_prefix("EARLY=").expect(&text))
+        .unwrap_or_else(|e| panic!("bad json ({e}): {text}"));
+    assert_eq!(
+        res["matched"], true,
+        "window opened earlier in the turn before first wait must still match: {res}"
+    );
+    assert_eq!(res["event"], "window_opened");
+    assert_eq!(res["window"]["id"], "0x55");
+
+    lever.kill_and_wait();
+}
+
+#[test]
+fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_immediate_exit() {
+    let dir = TempDir::new();
+    let pid_reaped = dir.0.join("reaped.pid");
+    let pid_zombie = dir.0.join("zombie.pid");
+
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                {
+                    "match": "parent-reaped",
+                    "steps": [
+                        {
+                            "kind": "spawn",
+                            "pid_file": dir.0.join("parent.pid").to_str().unwrap(),
+                            "detach": false,
+                            // Parent shell spawns a child, records its PID, and
+                            // actively calls `wait $c` to reap it itself (so it
+                            // never becomes an orphan for Lever's subreaper).
+                            "command": format!(
+                                "(sleep 0.45; exit 33) & c=$!; echo $c > '{}'; wait $c; sleep 0.5",
+                                pid_reaped.display()
+                            )
+                        },
+                        { "kind": "pause_ms", "ms": 40 },
+                        {
+                            "kind": "mcp_call",
+                            "id": "call-parent-reaped",
+                            "tool": "wait",
+                            "pid_from_file": pid_reaped.to_str().unwrap(),
+                            "arguments": {
+                                "on": "process_exited",
+                                "timeout_ms": 5000
+                            },
+                            "reply": "REAPED={mcp_result}"
+                        }
+                    ]
+                },
+                {
+                    "match": "mismatch-immediate",
+                    "steps": [
+                        {
+                            "kind": "spawn",
+                            "pid_file": pid_zombie.to_str().unwrap(),
+                            "detach": false,
+                            "command": "exit 5"
+                        },
+                        { "kind": "pause_ms", "ms": 120 },
+                        {
+                            "kind": "mcp_call",
+                            "id": "call-mismatch",
+                            "tool": "wait",
+                            "pid_from_file": pid_zombie.to_str().unwrap(),
+                            "arguments": {
+                                "on": "process_exited",
+                                "command": "cargo-does-not-match",
+                                "timeout_ms": 80
+                            },
+                            "reply": "MISMATCH={mcp_result}"
+                        }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let mut lever = start_lever_with_fulcrum(&dir.0, &script, None);
+    let mut peer = handshake(&lever.person);
+
+    // 1. A child actively reaped by its own parent wakes `wait(on="process_exited")`
+    //    with exact exit code 33 via `pidfd` + `PIDFD_GET_INFO`.
+    let (tid, turn1) = send(&mut peer, None, "parent-reaped");
+    let events1 = turn_events(&mut peer, &tid, turn1);
+    assert_eq!(events1.last().unwrap()["event"], "done");
+    let text1 = text_of(&events1);
+    let res1: Value = serde_json::from_str(text1.strip_prefix("REAPED=").expect(&text1))
+        .unwrap_or_else(|e| panic!("bad json ({e}): {text1}"));
+    let expected_pid: u64 = std::fs::read_to_string(&pid_reaped).unwrap().trim().parse().unwrap();
+    assert_eq!(res1["matched"], true);
+    assert_eq!(res1["process"]["pid"], expected_pid);
+    assert_eq!(res1["process"]["exit_code"], 33);
+
+    // 2. An already-exited zombie PID whose command does not match `command`
+    //    must NOT fabricate a match; it must time out cleanly.
+    let (_, turn2) = send(&mut peer, Some(&tid), "mismatch-immediate");
+    let events2 = turn_events(&mut peer, &tid, turn2);
+    assert_eq!(events2.last().unwrap()["event"], "done");
+    let text2 = text_of(&events2);
+    let res2: Value = serde_json::from_str(text2.strip_prefix("MISMATCH=").expect(&text2))
+        .unwrap_or_else(|e| panic!("bad json ({e}): {text2}"));
+    assert_eq!(
+        res2["matched"], false,
+        "immediate exit with non-matching command filter must not fabricate a match: {res2}"
+    );
+    assert_eq!(res2["timed_out"], true);
 
     lever.kill_and_wait();
 }
