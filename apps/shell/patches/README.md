@@ -154,10 +154,19 @@ source loses it.
 
 ## A run's background is as tall as its letters
 
-`gpui-0.2.2-run-backgrounds.patch`, applied last, is ours. GPUI 0.2.2 fills
+`gpui-0.2.2-run-backgrounds.patch` is ours. GPUI 0.2.2 fills
 the background of a run of text to the whole height of its line, so code in a
 sentence that wrapped showed as one block: its piece on one line touched its
 piece on the next. With the patch the background is as tall as the line's
 letters, its ascent and descent, and has a small radius, so each line's piece
 stands alone. Only the drawer's code in a sentence gives a run a background.
 The shell's `tests/gpui_source.rs` fails when the prepared source loses it.
+
+## File selections on Wayland
+
+`gpui-0.2.2-file-clipboard.patch` lets a clipboard owner offer several MIME
+representations of the same selection. A receiver can request a particular
+format and read its stream on a worker. Files uses this to exchange file URIs
+and cut markers with other windows. Its ordinary text and image inputs still
+use GPUI's existing clipboard reader. The shell's `tests/gpui_clipboard.rs`
+checks the offered types and the corresponding bytes.

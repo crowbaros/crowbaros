@@ -1,0 +1,136 @@
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -268,6 +268,10 @@
+     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+     fn read_from_primary(&self) -> Option<ClipboardItem>;
+     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
++    fn open_clipboard_mime(&self, _mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        None
++    }
++
+
+     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>>;
+     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>>;
+@@ -1534,6 +1538,9 @@
+     String(ClipboardString),
+     /// An image entry
+     Image(Image),
++    /// An encoded representation offered by a Wayland clipboard source.
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    Mime(&'static str, Vec<u8>),
+ }
+
+ impl ClipboardItem {
+@@ -1595,6 +1602,11 @@
+             }
+             _ => None,
+         }
++    }
++
++    /// Offer several representations of the same clipboard selection.
++    pub fn from_entries(entries: Vec<ClipboardEntry>) -> Self {
++        Self { entries }
+     }
+
+     /// Get the item's entries
+--- a/src/platform/linux/platform.rs
++++ b/src/platform/linux/platform.rs
+@@ -70,6 +70,10 @@
+     fn write_to_clipboard(&self, item: ClipboardItem);
+     fn read_from_primary(&self) -> Option<ClipboardItem>;
+     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
++    fn open_clipboard_mime(&self, _mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        None
++    }
++
+     fn active_window(&self) -> Option<AnyWindowHandle>;
+     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>>;
+     fn run(&self);
+@@ -587,6 +591,10 @@
+
+     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+         self.read_from_clipboard()
++    }
++
++    fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        LinuxClient::open_clipboard_mime(self, mime)
+     }
+
+     fn add_recent_document(&self, _path: &Path) {}
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1054,6 +1054,11 @@
+         self.platform.read_from_clipboard()
+     }
+
++    /// Open a format as (owned by this process, stream). Read the stream on a worker.
++    pub fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        self.platform.open_clipboard_mime(mime)
++    }
++
+     /// Writes credentials to the platform keychain.
+     pub fn write_credentials(
+         &self,
+--- a/src/platform/linux/wayland/clipboard/data.rs
++++ b/src/platform/linux/wayland/clipboard/data.rs
+@@ -16,6 +16,11 @@
+                     if !types.contains(&mime) {
+                         types.push(mime);
+                     }
++                }
++            }
++            ClipboardEntry::Mime(mime, _) => {
++                if !types.contains(mime) {
++                    types.push(*mime);
+                 }
+             }
+             ClipboardEntry::Image(image) => {
+@@ -49,6 +54,7 @@
+     }
+
+     entries.iter().find_map(|entry| match entry {
++        ClipboardEntry::Mime(mime, bytes) if *mime == mime_type => Some(bytes.clone()),
+         ClipboardEntry::Image(image) if image.format().mime_type() == mime_type => {
+             Some(image.bytes().to_vec())
+         }
+--- a/src/platform/linux/wayland/clipboard.rs
++++ b/src/platform/linux/wayland/clipboard.rs
+@@ -202,6 +202,25 @@
+         {
+             self.send_internal(fd, text.as_bytes().to_owned());
+         }
++    }
++
++    pub fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        use std::os::fd::AsFd;
++        use std::os::unix::net::UnixStream;
++
++        let offer = self.current_offer.as_ref()?;
++        if !offer.has_mime_type(mime) {
++            return None;
++        }
++        if offer.has_mime_type(&self.self_mime) {
++            let bytes = data::bytes_for_mime(self.contents.as_ref()?.entries(), mime, &self.self_mime)?;
++            return Some((true, Box::new(std::io::Cursor::new(bytes))));
++        }
++        let (reader, writer) = UnixStream::pair().ok()?;
++        reader.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok()?;
++        offer.inner.receive(mime.to_owned(), writer.as_fd());
++        self.connection.flush().ok()?;
++        Some((false, Box::new(reader)))
+     }
+
+     pub fn read(&mut self) -> Option<ClipboardItem> {
+--- a/src/platform/linux/wayland/client.rs
++++ b/src/platform/linux/wayland/client.rs
+@@ -847,6 +847,10 @@
+         self.0.borrow_mut().clipboard.read_primary()
+     }
+
++    fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        self.0.borrow().clipboard.open_clipboard_mime(mime)
++    }
++
+     fn read_from_clipboard(&self) -> Option<crate::ClipboardItem> {
+         self.0.borrow_mut().clipboard.read()
+     }

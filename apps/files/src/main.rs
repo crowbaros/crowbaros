@@ -6,6 +6,7 @@ mod fs_model;
 mod launcher;
 mod state;
 mod theme;
+mod transfer;
 mod views;
 
 use assets::Assets;
@@ -760,9 +761,22 @@ impl FilesApp {
     }
 
     pub(crate) fn paste_into_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(job) = self.controller.start_paste() {
-            self.spawn_mutation(job, cx);
+        for mime in [transfer::FILES_CUT, transfer::GNOME_FILES, transfer::URI_LIST] {
+            if let Some((owned, reader)) = cx.open_clipboard_mime(mime) {
+                let job = if owned && mime == transfer::FILES_CUT {
+                    // A completed or dismissed local cut is spent even while we still own the selection.
+                    self.controller.start_paste()
+                } else {
+                    self.controller.start_clipboard_read(mime, reader)
+                };
+                if let Some(job) = job {
+                    self.spawn_mutation(job, cx);
+                }
+                cx.notify();
+                return;
+            }
         }
+        self.controller.error = Some("The clipboard contains no files.".into());
         cx.notify();
     }
 
@@ -994,26 +1008,33 @@ impl FilesApp {
         );
     }
 
+    fn publish_clipboard(&self, cx: &mut Context<Self>) {
+        if let Some(clip) = &self.controller.clipboard {
+            cx.write_to_clipboard(transfer::offer(clip));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn copy_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
         self.controller.copy_entry(entry);
-        cx.notify();
+        self.publish_clipboard(cx);
     }
 
     pub(crate) fn on_copy(&mut self, _: &CopyItem, _: &mut Window, cx: &mut Context<Self>) {
         if self.controller.copy_selected() {
-            cx.notify();
+            self.publish_clipboard(cx);
         }
     }
 
     pub(crate) fn cut_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
         if self.controller.cut_entry(entry) {
-            cx.notify();
+            self.publish_clipboard(cx);
         }
     }
 
     pub(crate) fn on_cut(&mut self, _: &CutItem, _: &mut Window, cx: &mut Context<Self>) {
         if self.controller.cut_selected() {
-            cx.notify();
+            self.publish_clipboard(cx);
         }
     }
 

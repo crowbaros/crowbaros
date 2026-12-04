@@ -360,6 +360,15 @@ impl LaunchJob {
 }
 
 enum MutationKind {
+    ReadClipboard {
+        mime: &'static str,
+        reader: Box<dyn std::io::Read + Send>,
+        dst_dir: PathBuf,
+    },
+    CopyPaths {
+        sources: Vec<PathBuf>,
+        dst_dir: PathBuf,
+    },
     Archive {
         action: archive::Action,
         sources: Vec<PathBuf>,
@@ -438,45 +447,78 @@ impl MutationResult {
     }
 }
 
+fn copy_paths(pane_id: u64, sources: &[PathBuf], dst_dir: &Path) -> MutationResult {
+    let count = sources.len();
+    let mut last = None;
+    for (copied, src) in sources.iter().enumerate() {
+        match fs_model::copy_entry(src, dst_dir) {
+            Ok(dest) => last = Some(dest),
+            Err(err) => {
+                return MutationResult::err(pane_id, format!("Copied {copied} of {count} items. {err}"));
+            }
+        }
+    }
+    let status = if count == 1 {
+        format!(
+            "Copied {}",
+            last.as_deref()
+                .and_then(Path::file_name)
+                .unwrap_or_default()
+                .to_string_lossy()
+        )
+    } else {
+        format!("Copied {count} items")
+    };
+    MutationResult::ok(pane_id, status, last)
+}
+
+fn paste_entry(pane_id: u64, clip: FileClipboard, dst_dir: &Path) -> MutationResult {
+    if !clip.may_paste(fs_model::item_identity(&clip.path)) {
+        let msg = format!(
+            "“{}” is not what was cut any more; nothing was moved. Cut it again to move it.",
+            clip.path.display()
+        );
+        return MutationResult::err(pane_id, msg).with_clear_clipboard(Some(clip));
+    }
+    let (result, cut_spent) = match clip.op {
+        ClipboardOp::Copy => (fs_model::copy_entry(&clip.path, dst_dir), false),
+        ClipboardOp::Cut => match fs_model::move_entry(&clip.path, dst_dir) {
+            Ok(dest) => (Ok(dest), true),
+            // A move that published a copy but kept its original is spent all the same:
+            // pasted again, it would make a second copy. One that moved nothing can be
+            // tried again.
+            Err(failure) => (Err(failure.message), failure.copied),
+        },
+    };
+    let clear_clip = cut_spent.then_some(clip.clone());
+    match result {
+        Ok(dest) => {
+            let status = format!(
+                "{} {}",
+                if clip.op == ClipboardOp::Copy {
+                    "Copied"
+                } else {
+                    "Moved"
+                },
+                dest.file_name().and_then(|n| n.to_str()).unwrap_or("")
+            );
+            MutationResult::ok(pane_id, status, Some(dest)).with_clear_clipboard(clear_clip)
+        }
+        Err(e) => MutationResult::err(pane_id, e).with_clear_clipboard(clear_clip),
+    }
+}
+
 impl MutationJob {
     pub fn run(self) -> MutationResult {
         let pane_id = self.pane_id;
         match self.kind {
-            MutationKind::Paste { clip, dst_dir } => {
-                if !clip.may_paste(fs_model::item_identity(&clip.path)) {
-                    let msg = format!(
-                        "“{}” is not what was cut any more; nothing was moved. Cut it again to move it.",
-                        clip.path.display()
-                    );
-                    return MutationResult::err(pane_id, msg).with_clear_clipboard(Some(clip));
-                }
-                let (result, cut_spent) = match clip.op {
-                    ClipboardOp::Copy => (fs_model::copy_entry(&clip.path, &dst_dir), false),
-                    ClipboardOp::Cut => match fs_model::move_entry(&clip.path, &dst_dir) {
-                        Ok(dest) => (Ok(dest), true),
-                        // A move that published a copy but kept its original is spent all the same:
-                        // pasted again, it would make a second copy. One that moved nothing can be
-                        // tried again.
-                        Err(failure) => (Err(failure.message), failure.copied),
-                    },
-                };
-                let clear_clip = cut_spent.then_some(clip.clone());
-                match result {
-                    Ok(dest) => {
-                        let status = format!(
-                            "{} {}",
-                            if clip.op == ClipboardOp::Copy {
-                                "Copied"
-                            } else {
-                                "Moved"
-                            },
-                            dest.file_name().and_then(|n| n.to_str()).unwrap_or("")
-                        );
-                        MutationResult::ok(pane_id, status, Some(dest)).with_clear_clipboard(clear_clip)
-                    }
-                    Err(e) => MutationResult::err(pane_id, e).with_clear_clipboard(clear_clip),
-                }
-            }
+            MutationKind::ReadClipboard { mime, reader, dst_dir } => match crate::transfer::read(mime, reader) {
+                Ok(crate::transfer::Transfer::Copy(sources)) => copy_paths(pane_id, &sources, &dst_dir),
+                Ok(crate::transfer::Transfer::Cut(clip)) => paste_entry(pane_id, clip, &dst_dir),
+                Err(error) => MutationResult::err(pane_id, error),
+            },
+            MutationKind::CopyPaths { sources, dst_dir } => copy_paths(pane_id, &sources, &dst_dir),
+            MutationKind::Paste { clip, dst_dir } => paste_entry(pane_id, clip, &dst_dir),
             MutationKind::Archive {
                 action,
                 sources,
@@ -1140,6 +1182,35 @@ impl FilesController {
         })
     }
 
+    pub fn start_copy_paths(&mut self, sources: &[PathBuf], dst_dir: PathBuf) -> Option<MutationJob> {
+        if sources.is_empty() {
+            return None;
+        }
+        if sources.iter().any(|src| !src.is_absolute()) {
+            self.error = Some("Only local files with absolute paths can be copied.".into());
+            return None;
+        }
+        self.begin_mutation(
+            "Copying…",
+            MutationKind::CopyPaths {
+                sources: sources.to_vec(),
+                dst_dir,
+            },
+        )
+    }
+
+    pub fn start_clipboard_read(
+        &mut self,
+        mime: &'static str,
+        reader: Box<dyn std::io::Read + Send>,
+    ) -> Option<MutationJob> {
+        let Some(dst_dir) = self.pane().location.directory().map(Path::to_path_buf) else {
+            self.error = Some("Switch to a folder to paste here.".into());
+            return None;
+        };
+        self.begin_mutation("Pasting…", MutationKind::ReadClipboard { mime, reader, dst_dir })
+    }
+
     pub fn start_paste(&mut self) -> Option<MutationJob> {
         let clip = self.clipboard.clone()?;
         if self.active_operation.is_some() {
@@ -1698,6 +1769,80 @@ mod tests {
         let job = ctrl_err.open_terminal_here();
         ctrl_err.apply_launch_result(job.run());
         assert_eq!(ctrl_err.error.as_deref(), Some("xdg-open missing"));
+    }
+
+    #[test]
+    fn two_files_controllers_transfer_a_cut_and_refuse_a_replacement() {
+        use crate::transfer::{FILES_CUT, offer};
+        let dir = TempDir::new("two-windows");
+        let destination = dir.path().join("target");
+        fs::create_dir(&destination).unwrap();
+        let source = dir.path().join("example");
+        fs::write(&source, "original").unwrap();
+        let window = |path: &Path| {
+            let (mut ctrl, init, _) = FilesController::new(
+                dir.path().into(),
+                SavedState::default(),
+                path.into(),
+                MockLauncher::ok(),
+            );
+            ctrl.apply_initial_open(init.run());
+            ctrl
+        };
+        let mut from = window(&source);
+        let mut to = window(&destination);
+        assert!(from.cut_selected());
+        let item = offer(from.clipboard.as_ref().unwrap());
+        let bytes = item
+            .into_entries()
+            .find_map(|e| match e {
+                gpui::ClipboardEntry::Mime(FILES_CUT, data) => Some(data),
+                _ => None,
+            })
+            .unwrap();
+        let paste = |ctrl: &mut FilesController| {
+            let stream = Box::new(std::io::Cursor::new(bytes.clone()));
+            let job = ctrl.start_clipboard_read(FILES_CUT, stream).unwrap();
+            let reload = ctrl.apply_mutation_result(job.run()).unwrap();
+            drain_reload(ctrl, reload);
+        };
+        paste(&mut to);
+        assert!(!source.exists());
+        assert_eq!(fs::read(destination.join("example")).unwrap(), b"original");
+        fs::write(&source, "replacement").unwrap();
+        paste(&mut to);
+        assert!(to.error.as_ref().unwrap().contains("not what was cut"));
+        assert_eq!(fs::read(&source).unwrap(), b"replacement");
+    }
+
+    #[test]
+    fn dropped_files_use_the_target_folder_and_report_partial_completion() {
+        let dir = TempDir::new("drop");
+        let destination = dir.path().join("folder");
+        fs::create_dir(&destination).unwrap();
+        let src = dir.path().join("example");
+        fs::write(&src, "original").unwrap();
+        fs::write(destination.join("example"), "keep").unwrap();
+        let (mut ctrl, init, _) = FilesController::new(
+            dir.path().into(),
+            SavedState::default(),
+            dir.path().into(),
+            MockLauncher::ok(),
+        );
+        ctrl.apply_initial_open(init.run());
+        let job = ctrl
+            .start_copy_paths(&[src.clone(), dir.path().join("missing")], destination.clone())
+            .unwrap();
+        assert!(
+            ctrl.start_copy_paths(std::slice::from_ref(&src), destination.clone())
+                .is_none()
+        );
+        let reload = ctrl.apply_mutation_result(job.run()).unwrap();
+        drain_reload(&mut ctrl, reload);
+        assert!(ctrl.error.as_ref().unwrap().contains("Copied 1 of 2"));
+        assert_eq!(fs::read(destination.join("example")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(destination).unwrap().count(), 2);
+        assert_eq!(fs::read(src).unwrap(), b"original");
     }
 
     #[test]
