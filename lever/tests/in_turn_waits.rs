@@ -51,6 +51,11 @@ struct FakeFulcrumState {
     stall_thread_handshake: bool,
     /// Count of thread socket connections that received `wl_display.sync` while stalled.
     stalled_handshakes: usize,
+    /// When true, thread sockets are bound with backlog=1 and `serve_thread_socket`
+    /// stops calling `accept()` while `pause_thread_accept` is set.
+    small_thread_backlog: bool,
+    pause_thread_accept: bool,
+    thread_socket_paths: HashMap<String, PathBuf>,
     stop: bool,
 }
 
@@ -104,6 +109,9 @@ impl FakeFulcrum {
             draw_waits_destroyed: 0,
             stall_thread_handshake: false,
             stalled_handshakes: 0,
+            small_thread_backlog: false,
+            pause_thread_accept: false,
+            thread_socket_paths: HashMap::new(),
             stop: false,
         }));
         let state_bg = Arc::clone(&state);
@@ -191,6 +199,84 @@ impl FakeFulcrum {
             self.state.lock().unwrap().stalled_handshakes >= 1
         });
     }
+
+    fn set_small_thread_backlog(&self, enabled: bool) {
+        self.state.lock().unwrap().small_thread_backlog = enabled;
+    }
+
+    fn set_pause_thread_accept(&self, paused: bool) {
+        self.state.lock().unwrap().pause_thread_accept = paused;
+    }
+
+    fn thread_socket_path(&self, thread_id: &str) -> PathBuf {
+        wait_until(&format!("thread socket path for {thread_id}"), || {
+            self.state.lock().unwrap().thread_socket_paths.contains_key(thread_id)
+        });
+        self.state.lock().unwrap().thread_socket_paths[thread_id].clone()
+    }
+}
+
+fn bind_unix_listener(path: &Path, backlog: i32) -> UnixListener {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, &src) in addr.sun_path.iter_mut().zip(bytes.iter()) {
+        *dst = src as libc::c_char;
+    }
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        )
+    };
+    assert!(fd >= 0, "socket failed");
+    let addr_len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
+    let rc = unsafe { libc::bind(fd, (&addr as *const libc::sockaddr_un).cast(), addr_len) };
+    assert_eq!(rc, 0, "bind failed: {}", std::io::Error::last_os_error());
+    let rc = unsafe { libc::listen(fd, backlog) };
+    assert_eq!(rc, 0, "listen failed: {}", std::io::Error::last_os_error());
+    unsafe { UnixListener::from_raw_fd(fd) }
+}
+
+fn fill_unix_accept_queue(path: &Path) -> Vec<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, &src) in addr.sun_path.iter_mut().zip(bytes.iter()) {
+        *dst = src as libc::c_char;
+    }
+    let addr_len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
+    let mut held = Vec::new();
+    for _ in 0..64 {
+        let fd = unsafe {
+            libc::socket(
+                libc::AF_UNIX,
+                libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                0,
+            )
+        };
+        assert!(fd >= 0);
+        let rc = unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), addr_len) };
+        if rc == 0 {
+            held.push(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) });
+        } else {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::WouldBlock,
+                "expected WouldBlock once accept queue is full, got {err}"
+            );
+            break;
+        }
+    }
+    assert!(!held.is_empty(), "must have filled at least one queued connection");
+    held
 }
 
 impl Drop for FakeFulcrum {
@@ -334,8 +420,18 @@ fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state: Arc<Mutex<
                             let sock_path = thread_dir.join(format!("t-{next_sock_num}"));
                             next_sock_num += 1;
                             let _ = std::fs::remove_file(&sock_path);
-                            let tlistener = UnixListener::bind(&sock_path).unwrap();
-                            tlistener.set_nonblocking(true).unwrap();
+                            let tlistener = if state.lock().unwrap().small_thread_backlog {
+                                bind_unix_listener(&sock_path, 1)
+                            } else {
+                                let l = UnixListener::bind(&sock_path).unwrap();
+                                l.set_nonblocking(true).unwrap();
+                                l
+                            };
+                            state
+                                .lock()
+                                .unwrap()
+                                .thread_socket_paths
+                                .insert(thread_id.clone(), sock_path.clone());
                             let st = Arc::clone(&state);
                             let tid = thread_id.clone();
                             thread_workers.push(std::thread::spawn(move || serve_thread_socket(tlistener, tid, st)));
@@ -385,6 +481,10 @@ fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state: Arc<Mutex<
 fn serve_thread_socket(listener: UnixListener, thread_id: String, state: Arc<Mutex<FakeFulcrumState>>) {
     let mut conns: Vec<JoinHandle<()>> = Vec::new();
     while !state.lock().unwrap().stop {
+        if state.lock().unwrap().pause_thread_accept {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 let st = Arc::clone(&state);
@@ -1471,6 +1571,149 @@ fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_i
         "immediate exit with non-matching command filter must not fabricate a match: {res2}"
     );
     assert_eq!(res2["timed_out"], true);
+
+    lever.kill_and_wait();
+}
+
+#[test]
+fn stop_preempts_draw_wait_while_thread_socket_accept_queue_is_full() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(
+        &dir.0,
+        vec![FakeWindow {
+            id: "0x1".into(),
+            app_id: "foot".into(),
+            title: "shared".into(),
+            workspace: 1,
+        }],
+    );
+    fulcrum.set_small_thread_backlog(true);
+
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                {
+                    "match": "prime-thread",
+                    "steps": [{ "kind": "text", "text": "ready" }]
+                },
+                {
+                    "match": "draw-full-queue",
+                    "steps": [
+                        {
+                            "kind": "mcp_call",
+                            "id": "call-draw-full",
+                            "tool": "wait",
+                            "arguments": {
+                                "id": "0x1",
+                                "wait_ms": 5000
+                            },
+                            "reply": "DRAW={mcp_result}"
+                        }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let mut lever = start_lever_with_fulcrum(&dir.0, &script, Some(&fulcrum.socket));
+    let mut peer = handshake(&lever.person);
+    let mut admin = handshake(&lever.person);
+
+    // Turn 1 establishes the thread's Wayland socket and context watcher.
+    let (tid, turn1) = send(&mut peer, None, "prime-thread");
+    let events1 = turn_events(&mut peer, &tid, turn1);
+    assert_eq!(events1.last().unwrap()["event"], "done");
+    let sock_path = fulcrum.thread_socket_path(&tid);
+
+    // Pause accepting on the thread socket and completely fill its accept queue
+    // so any blocking `UnixStream::connect` would hang indefinitely.
+    fulcrum.set_pause_thread_accept(true);
+    std::thread::sleep(Duration::from_millis(20));
+    let _filled = fill_unix_accept_queue(&sock_path);
+
+    let (_, turn2) = send(&mut peer, Some(&tid), "draw-full-queue");
+    std::thread::sleep(Duration::from_millis(80));
+
+    let stop_started = Instant::now();
+    assert_eq!(
+        ask_lever(&mut admin, json!({ "op": "stop", "thread": tid })),
+        json!({ "reply": "ok" })
+    );
+    let events2 = turn_events(&mut peer, &tid, turn2);
+    assert_eq!(events2.last().unwrap()["event"], "stopped");
+    assert!(
+        stop_started.elapsed() < Duration::from_secs(2),
+        "Stop must preempt a draw wait even when the thread socket accept queue is full, took {:?}",
+        stop_started.elapsed()
+    );
+
+    lever.kill_and_wait();
+}
+
+#[test]
+fn window_wait_reports_baseline_incomplete_when_turn_priming_failed() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
+    // Fail scoped watcher priming when the turn is dispatched, while keeping
+    // prompt dispatch available.
+    fulcrum.set_omit_thread_context(true);
+
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                {
+                    "match": "late-bind",
+                    "steps": [
+                        { "kind": "pause_ms", "ms": 200 },
+                        {
+                            "kind": "mcp_call",
+                            "id": "call-late-bind",
+                            "tool": "wait",
+                            "arguments": {
+                                "on": "window_opened",
+                                "id": "0x66",
+                                "timeout_ms": 120
+                            },
+                            "reply": "LATE={mcp_result}"
+                        }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let mut lever = start_lever_with_fulcrum(&dir.0, &script, Some(&fulcrum.socket));
+    let mut peer = handshake(&lever.person);
+
+    let (tid, turn) = send(&mut peer, None, "late-bind");
+    // Open window 0x66 early in the turn while priming failed, then restore
+    // thread context availability before the stub's `wait` call runs.
+    std::thread::sleep(Duration::from_millis(60));
+    fulcrum.open_window("0x66", "foot", "opened-before-late-bind", 1);
+    fulcrum.set_omit_thread_context(false);
+
+    let events = turn_events(&mut peer, &tid, turn);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let text = text_of(&events);
+    let res: Value = serde_json::from_str(text.strip_prefix("LATE=").expect(&text))
+        .unwrap_or_else(|e| panic!("bad json ({e}): {text}"));
+    assert_eq!(res["matched"], false);
+    assert_eq!(res["timed_out"], true);
+    assert_eq!(
+        res["baseline_incomplete"], true,
+        "timeout after failed pre-turn priming must report baseline_incomplete: {res}"
+    );
+    assert!(
+        res["note"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not active when this turn started"),
+        "expected history-gap note on late-bound timeout: {res}"
+    );
 
     lever.kill_and_wait();
 }

@@ -109,9 +109,63 @@ pub(crate) struct RawWayland {
     pub(crate) globals: Vec<Global>,
 }
 
+fn connect_unix_nonblocking(path: &Path) -> std::io::Result<UnixStream> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: `sockaddr_un` is a POD C struct.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    if bytes.is_empty() || bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid unix socket path",
+        ));
+    }
+    for (dst, &src) in addr.sun_path.iter_mut().zip(bytes.iter()) {
+        *dst = src as libc::c_char;
+    }
+    // SAFETY: creating a nonblocking CLOEXEC AF_UNIX stream socket.
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let addr_len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
+    // SAFETY: `fd` is a valid AF_UNIX socket and `addr` is initialized for `addr_len` bytes.
+    let rc = unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), addr_len) };
+    if rc < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EINPROGRESS) {
+            // SAFETY: `fd` is owned here and not yet wrapped in `UnixStream`.
+            unsafe { libc::close(fd) };
+            return Err(err);
+        }
+    }
+    // SAFETY: `fd` is a valid socket owned exclusively here.
+    Ok(unsafe { UnixStream::from_raw_fd(fd) })
+}
+
 impl RawWayland {
     pub(crate) fn connect(path: &Path, deadline: Instant) -> Result<Self, WireError> {
         let stream = UnixStream::connect(path).map_err(|e| WireError::Connection(ConnectionError::Io(e)))?;
+        Self::from_stream(stream, deadline)
+    }
+
+    /// Connects to a Wayland Unix socket using `SOCK_NONBLOCK`, returning
+    /// `WireError::Connection(ConnectionError::Io(WouldBlock))` immediately if
+    /// the peer's accept queue is full rather than blocking the caller's loop.
+    pub(crate) fn connect_nonblocking(path: &Path, deadline: Instant) -> Result<Self, WireError> {
+        let stream = connect_unix_nonblocking(path).map_err(|e| WireError::Connection(ConnectionError::Io(e)))?;
+        Self::from_stream(stream, deadline)
+    }
+
+    fn from_stream(stream: UnixStream, deadline: Instant) -> Result<Self, WireError> {
         let conn = Connection::new(stream).map_err(|e| WireError::Connection(ConnectionError::Io(e)))?;
         let mut raw = Self {
             conn,

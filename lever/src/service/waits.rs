@@ -432,6 +432,10 @@ struct ActiveWait {
     matcher: EventMatcher,
     started_at: Instant,
     deadline: Duration,
+    /// True for a window wait when this thread's scoped context watcher was not
+    /// established before the turn started, so early-turn window events before
+    /// the late bind could have been absorbed into its initial snapshot.
+    baseline_incomplete: bool,
     /// Watched `pidfd`s for `process_exited` waits.
     watched_pids: Vec<WatchedPid>,
     /// Last time Lever scanned the thread's control group / process group for
@@ -487,6 +491,9 @@ pub(super) struct WaitCoordinator {
     /// is dispatched; unfiltered and window waits only match events with
     /// `seq > turn_start_seq[thread_id]`.
     turn_start_seq: HashMap<String, u64>,
+    /// Threads whose scoped `crowbar_agent_context_v1` watcher was established
+    /// before their current turn was dispatched (complete turn window baseline).
+    turn_window_primed: HashSet<String>,
     /// Exact window event sequence numbers already delivered to a wait for each
     /// thread, so resolving one parked wait never discards earlier unmatched
     /// events for another concurrent wait.
@@ -494,6 +501,10 @@ pub(super) struct WaitCoordinator {
     /// Exact process event sequence numbers already delivered to a wait for
     /// each thread.
     consumed_process_seqs: HashMap<String, HashSet<u64>>,
+    /// Process instances `(pid, start_time)` already delivered for each thread,
+    /// kept independently of the 64-event ring buffer so an unreaped zombie can
+    /// never be delivered a second time after newer exits evict its buffer slot.
+    delivered_process_instances: HashMap<String, HashSet<(u32, u64)>>,
     /// Active in-turn event waits parked awaiting an event, timeout, or Stop.
     active: Vec<ActiveWait>,
     /// Active in-turn `window_drawn` waits parked awaiting Fulcrum or Stop.
@@ -544,7 +555,9 @@ impl WaitCoordinator {
             }
         }
         for draw in &self.active_draws {
-            fds.push(draw.pending.raw_fd());
+            if let Some(fd) = draw.pending.raw_fd() {
+                fds.push(fd);
+            }
         }
         fds
     }
@@ -580,10 +593,19 @@ impl WaitCoordinator {
     /// Advances `thread_id`'s turn baseline when a new turn is about to be
     /// dispatched so earlier turns' events never falsely match unfiltered or
     /// window waits in the new turn.
-    pub(super) fn on_turn_started(&mut self, thread_id: &str) {
+    pub(super) fn on_turn_started(&mut self, thread_id: &str, window_primed: bool) {
         let seq = self.next_seq;
         self.turn_start_seq.insert(thread_id.to_string(), seq);
         self.consumed_window_seqs.remove(thread_id);
+        if window_primed {
+            self.turn_window_primed.insert(thread_id.to_string());
+        } else {
+            self.turn_window_primed.remove(thread_id);
+        }
+    }
+
+    fn is_window_baseline_primed(&self, thread_id: &str) -> bool {
+        self.turn_window_primed.contains(thread_id)
     }
 
     /// Drops per-thread watchers, buffers, and baselines when a thread is
@@ -593,8 +615,10 @@ impl WaitCoordinator {
         self.thread_window_events.remove(thread_id);
         self.process_events.remove(thread_id);
         self.turn_start_seq.remove(thread_id);
+        self.turn_window_primed.remove(thread_id);
         self.consumed_window_seqs.remove(thread_id);
         self.consumed_process_seqs.remove(thread_id);
+        self.delivered_process_instances.remove(thread_id);
     }
 
     /// Drops all per-thread Fulcrum context watchers when Fulcrum restarts or
@@ -603,6 +627,7 @@ impl WaitCoordinator {
         self.thread_watchers.clear();
         self.thread_window_events.clear();
         self.consumed_window_seqs.clear();
+        self.turn_window_primed.clear();
     }
 
     fn record_thread_window_events(&mut self, thread_id: &str, events: Vec<WindowEvent>) {
@@ -636,18 +661,34 @@ impl WaitCoordinator {
         command: Option<String>,
         status: ProcessExitStatus,
     ) {
+        // Suppress re-observing an already-delivered process instance `(pid,
+        // start_time)` even after 64+ newer exits evicted it from the ring
+        // buffer (prevents an unreaped zombie from ever being delivered twice).
+        if let Some(st) = start_time
+            && self
+                .delivered_process_instances
+                .get(thread_id)
+                .is_some_and(|set| set.contains(&(pid, st)))
+        {
+            return;
+        }
+        let consumed = self.consumed_process_seqs.get(thread_id);
         let buf = self.process_events.entry(thread_id.to_string()).or_default();
-        // Deduplicate by process instance `(pid, start_time)` across BOTH
-        // unconsumed and already-consumed entries: an unreaped zombie observed
-        // again never gets a new sequence number and cannot be delivered twice,
-        // while a genuinely recycled PID with a different `start_time` gets a
-        // fresh event.
+        // Deduplicate against an existing buffered event:
+        // - For an already-consumed entry, require positive identity evidence
+        //   (`Some(a) == Some(b)`) so a consumed `start_time: None` exit never
+        //   suppresses a later process that reuses the PID.
+        // - For an unconsumed entry (e.g. subreaper + pidfd observing the same
+        //   pending exit), merge richer status/command unless start_times differ.
         if let Some(existing) = buf.iter_mut().rev().find(|e| {
-            e.pid == pid
-                && match (e.start_time, start_time) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => true,
-                }
+            if e.pid != pid {
+                return false;
+            }
+            let is_consumed = consumed.is_some_and(|s| s.contains(&e.seq));
+            match (e.start_time, start_time) {
+                (Some(a), Some(b)) => a == b,
+                _ => !is_consumed,
+            }
         }) {
             if existing.start_time.is_none() && start_time.is_some() {
                 existing.start_time = start_time;
@@ -731,6 +772,19 @@ impl WaitCoordinator {
             .entry(thread_id.to_string())
             .or_default()
             .insert(found.seq);
+        if let Some(st) = found.start_time {
+            let delivered = self
+                .delivered_process_instances
+                .entry(thread_id.to_string())
+                .or_default();
+            delivered.insert((found.pid, st));
+            // Keep delivered-instance memory bounded by dropping entries whose
+            // process has already been reaped from `/proc` while retaining every
+            // still-observable unreaped zombie.
+            if delivered.len() > MAX_BUFFERED_EVENTS * 4 {
+                delivered.retain(|&(pid, start)| sys::start_time(pid) == Some(start));
+            }
+        }
         Some(found)
     }
 }
@@ -787,13 +841,20 @@ fn format_process_event_json(ev: &SequencedProcessEvent) -> Value {
     })
 }
 
-fn format_timeout_json(matcher: &EventMatcher, waited_ms: u64) -> Value {
-    json!({
+fn format_timeout_json(matcher: &EventMatcher, waited_ms: u64, baseline_incomplete: bool) -> Value {
+    let mut obj = json!({
         "matched": false,
         "timed_out": true,
         "event": matcher.kind_name(),
         "waited_ms": waited_ms,
-    })
+    });
+    if baseline_incomplete {
+        obj["baseline_incomplete"] = json!(true);
+        obj["note"] = json!(
+            "Window events were not active when this turn started; a window opened or closed earlier in this turn before this wait may have been missed."
+        );
+    }
+    obj
 }
 
 fn format_event_act_detail(ev: &Value) -> String {
@@ -841,10 +902,12 @@ impl Service {
     /// first `wait(on: "window_opened")` call are captured rather than absorbed
     /// into a late initial snapshot.
     pub(super) fn prime_turn_waits(&mut self, thread_id: &str) {
-        let _ = self.ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_CONNECT_TIMEOUT);
+        let primed = self
+            .ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_CONNECT_TIMEOUT)
+            .is_ok();
         self.drain_thread_watchers();
         self.harvest_reaped_orphans();
-        self.waits.on_turn_started(thread_id);
+        self.waits.on_turn_started(thread_id, primed);
     }
 
     /// Handles a `wait` MCP tool call: routes `window_drawn` (including the
@@ -1241,8 +1304,9 @@ impl Service {
                     broadcasts,
                 };
             }
+            let baseline_incomplete = !self.waits.is_window_baseline_primed(thread_id);
             if spec.timeout.is_zero() {
-                let payload = format_timeout_json(&spec.matcher, 0);
+                let payload = format_timeout_json(&spec.matcher, 0, baseline_incomplete);
                 let detail = format_event_act_detail(&payload);
                 let broadcasts =
                     self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
@@ -1260,6 +1324,7 @@ impl Service {
                 matcher: spec.matcher,
                 started_at: Instant::now(),
                 deadline: spec.timeout,
+                baseline_incomplete,
                 watched_pids: Vec::new(),
                 last_process_scan: Instant::now(),
             });
@@ -1391,7 +1456,7 @@ impl Service {
         }
 
         if spec.timeout.is_zero() {
-            let payload = format_timeout_json(&spec.matcher, 0);
+            let payload = format_timeout_json(&spec.matcher, 0, false);
             let detail = format_event_act_detail(&payload);
             let broadcasts =
                 self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
@@ -1410,6 +1475,7 @@ impl Service {
             matcher: spec.matcher,
             started_at: Instant::now(),
             deadline: spec.timeout,
+            baseline_incomplete: false,
             watched_pids,
             last_process_scan: Instant::now(),
         });
@@ -1684,7 +1750,7 @@ impl Service {
                 });
             } else if wait.is_overdue() {
                 let waited_ms = wait.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                let payload = format_timeout_json(&wait.matcher, waited_ms);
+                let payload = format_timeout_json(&wait.matcher, waited_ms, wait.baseline_incomplete);
                 let detail = format_event_act_detail(&payload);
                 effects.broadcasts.extend(self.record_wait_act(
                     &wait.thread_id,
@@ -2029,7 +2095,7 @@ mod tests {
     #[test]
     fn out_of_order_matches_consume_only_matched_event_without_discarding_earlier_events() {
         let mut coord = WaitCoordinator::default();
-        coord.on_turn_started("t-1");
+        coord.on_turn_started("t-1", true);
 
         let win_a = DesktopWindow {
             id: "0x1".to_string(),
@@ -2148,5 +2214,72 @@ mod tests {
             .find_buffered_process_match("t-1", &match_pid_101)
             .expect("recycled PID with different start_time must deliver");
         assert_eq!(recycled.status.exit_code, Some(7));
+
+        // S7: Even after 70 newer exits evict `(pid=101, start_time=2000)` from
+        // the 64-entry ring buffer, re-observing that same unreaped zombie must
+        // NOT deliver it again.
+        for extra_pid in 1000..1070u32 {
+            coord.record_process_exit(
+                "t-1",
+                extra_pid,
+                Some(3000 + u64::from(extra_pid)),
+                Some("noise".to_string()),
+                ProcessExitStatus {
+                    exit_code: Some(0),
+                    signal: None,
+                },
+            );
+        }
+        coord.record_process_exit(
+            "t-1",
+            101,
+            Some(2000),
+            Some("alpha".to_string()),
+            ProcessExitStatus {
+                exit_code: Some(7),
+                signal: None,
+            },
+        );
+        assert!(
+            coord.find_buffered_process_match("t-1", &match_pid_101).is_none(),
+            "delivered zombie must remain suppressed even after buffer eviction"
+        );
+
+        // S13: A consumed exit with unknown `start_time: None` (e.g. ESRCH) must
+        // NOT suppress a later process that reuses the same PID with a known
+        // `start_time`.
+        let match_pid_202 = EventMatcher::ProcessExited {
+            pid: Some(202),
+            command: None,
+        };
+        coord.record_process_exit(
+            "t-1",
+            202,
+            None,
+            Some("old".to_string()),
+            ProcessExitStatus {
+                exit_code: None,
+                signal: None,
+            },
+        );
+        assert_eq!(
+            coord.find_buffered_process_match("t-1", &match_pid_202).unwrap().pid,
+            202
+        );
+        coord.record_process_exit(
+            "t-1",
+            202,
+            Some(9999),
+            Some("reused".to_string()),
+            ProcessExitStatus {
+                exit_code: Some(11),
+                signal: None,
+            },
+        );
+        let reused = coord
+            .find_buffered_process_match("t-1", &match_pid_202)
+            .expect("unknown-to-known PID reuse must not be suppressed by consumed None entry");
+        assert_eq!(reused.status.exit_code, Some(11));
+        assert_eq!(reused.command.as_deref(), Some("reused"));
     }
 }
