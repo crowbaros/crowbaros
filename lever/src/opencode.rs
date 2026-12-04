@@ -201,11 +201,16 @@ fn matches_wildcard(input: &str, pattern: &str) -> bool {
 /// read-only `crowbar_desktop_context` by default, except where the person's
 /// own rules say otherwise. Concrete tool keys are emitted after `crowbar_*`
 /// so explicit rules and per-tool defaults take precedence over `crowbar_*`.
+#[cfg(test)]
 pub fn ask_first_permission(documents: &[Value]) -> Value {
-    ask_first_permission_for(documents, ASK_FIRST_AGENT)
+    ask_first_permission_for_with_actions(documents, ASK_FIRST_AGENT, &[])
 }
 
-fn ask_first_permission_for(documents: &[Value], agent_name: &str) -> Value {
+fn ask_first_permission_for_with_actions(
+    documents: &[Value],
+    agent_name: &str,
+    actions: &[crate::actions::ActionPermission],
+) -> Value {
     let mut permission = Map::new();
     permission.insert("bash".to_string(), rules_for(documents, agent_name, "shell"));
     permission.insert("edit".to_string(), rules_for(documents, agent_name, "edit"));
@@ -234,6 +239,20 @@ fn ask_first_permission_for(documents: &[Value], agent_name: &str) -> Value {
     ] {
         let key = format!("{}_{tool}", crate::mcp::MCP_SERVER_NAME);
         permission.insert(key.clone(), rules_for_default_allow(documents, agent_name, &key));
+    }
+    for action in actions {
+        let key = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, action.tool_name);
+        // Per ADR 0049 and ADR 0054, root actions are gated by Fulcrum's ask
+        // through the root helper in every mode (so the harness does not ask a
+        // second time), while non-root mutating actions follow the thread's mode.
+        // Note: no action sets `needs_root: true` yet, and none should until
+        // ADR 0054's root helper is in place.
+        let rules = if action.mutates && !action.needs_root {
+            rules_for(documents, agent_name, &key)
+        } else {
+            rules_for_default_allow(documents, agent_name, &key)
+        };
+        permission.insert(key, rules);
     }
     Value::Object(permission)
 }
@@ -427,8 +446,11 @@ pub fn build_harness_env_with_mcp(
     (env_set, env_remove)
 }
 
-fn ask_first_primary_permission(person: &[Value]) -> Value {
-    let mut permission = ask_first_permission(person).as_object().cloned().unwrap_or_default();
+fn ask_first_primary_permission(person: &[Value], actions: &[crate::actions::ActionPermission]) -> Value {
+    let mut permission = ask_first_permission_for_with_actions(person, ASK_FIRST_AGENT, actions)
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     let mut subagent = rules_for(person, ASK_FIRST_AGENT, "subagent")
         .as_object()
         .cloned()
@@ -451,8 +473,8 @@ fn ask_first_primary_permission(person: &[Value]) -> Value {
     Value::Object(permission)
 }
 
-fn ask_first_general_subagent_permission(person: &[Value]) -> Value {
-    let mut permission = ask_first_permission_for(person, ASK_FIRST_GENERAL_SUBAGENT)
+fn ask_first_general_subagent_permission(person: &[Value], actions: &[crate::actions::ActionPermission]) -> Value {
+    let mut permission = ask_first_permission_for_with_actions(person, ASK_FIRST_GENERAL_SUBAGENT, actions)
         .as_object()
         .cloned()
         .unwrap_or_default();
@@ -543,13 +565,14 @@ pub fn opencode_config_content_with_mcp(
     };
     map.insert("update".to_string(), json!("disable"));
     map.insert("default_agent".to_string(), json!(ASK_FIRST_AGENT));
+    let action_permissions = mcp_server.map(|s| s.action_permissions.as_slice()).unwrap_or(&[]);
     let mut agents = map.get("agent").and_then(Value::as_object).cloned().unwrap_or_default();
     agents.insert(
         ASK_FIRST_AGENT.to_string(),
         json!({
             "mode": "primary",
             "description": "Asks before it runs a command or edits a file.",
-            "permission": ask_first_primary_permission(person_docs),
+            "permission": ask_first_primary_permission(person_docs, action_permissions),
         }),
     );
     agents.insert(
@@ -557,7 +580,7 @@ pub fn opencode_config_content_with_mcp(
         json!({
             "mode": "subagent",
             "description": "General-purpose agent for researching complex questions and executing multi-step tasks.",
-            "permission": ask_first_general_subagent_permission(person_docs),
+            "permission": ask_first_general_subagent_permission(person_docs, action_permissions),
         }),
     );
     agents.insert(
@@ -1886,6 +1909,53 @@ mod tests {
         assert!(
             crowbar["environment"].get("CROWBAR_MCP_SESSION").is_none(),
             "empty per-session token should be omitted on shared OpenCode server"
+        );
+    }
+
+    #[test]
+    fn opencode_ask_first_allows_readonly_and_root_os_actions_and_asks_for_non_root_mutating_ones() {
+        let spec = McpServerSpec::crowbar(
+            PathBuf::from("/usr/local/bin/crowbar-lever"),
+            Path::new("/tmp/tools.sock"),
+            "secret-auth",
+            "",
+        )
+        .with_action_permissions(vec![
+            crate::actions::ActionPermission {
+                tool_name: "appearance_get".to_string(),
+                mutates: false,
+                needs_root: false,
+            },
+            crate::actions::ActionPermission {
+                tool_name: "appearance_set".to_string(),
+                mutates: true,
+                needs_root: false,
+            },
+            crate::actions::ActionPermission {
+                tool_name: "software_install".to_string(),
+                mutates: true,
+                needs_root: true,
+            },
+        ]);
+        let out: Value =
+            serde_json::from_str(&opencode_config_content_with_mcp(None, &[], Some(&spec))).expect("valid JSON");
+        let perm = &out["agent"][ASK_FIRST_AGENT]["permission"];
+        assert_eq!(perm["crowbar_appearance_get"], json!({ "*": "allow" }));
+        assert_eq!(perm["crowbar_appearance_set"], json!({ "*": "ask" }));
+        assert_eq!(perm["crowbar_software_install"], json!({ "*": "allow" }));
+
+        let sub_perm = &out["agent"][ASK_FIRST_GENERAL_SUBAGENT]["permission"];
+        assert_eq!(sub_perm["crowbar_appearance_get"], json!({ "*": "allow" }));
+        assert_eq!(sub_perm["crowbar_appearance_set"], json!({ "*": "ask" }));
+        assert_eq!(sub_perm["crowbar_software_install"], json!({ "*": "allow" }));
+
+        // Person's explicit deny still overrides the default allow on read-only actions.
+        let person = [json!({ "permission": { "crowbar_appearance_get": "deny" } })];
+        let out_deny: Value =
+            serde_json::from_str(&opencode_config_content_with_mcp(None, &person, Some(&spec))).expect("valid JSON");
+        assert_eq!(
+            out_deny["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_appearance_get"],
+            json!({ "*": "deny" })
         );
     }
 }

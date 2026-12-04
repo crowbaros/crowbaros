@@ -1,0 +1,106 @@
+# `crowbar-actions` and the `crowbar` command
+
+The library of CrowbarOS OS actions and the `crowbar` command that exposes them
+at a terminal, at a console, over SSH, and to Lever's tool server
+([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)).
+
+## Decisions settled by the first slice (#552)
+
+Future slices (the remaining Studio Settings pages, apps/windows/workspaces,
+`crowbar-install`, `crowbar-snapshots`, services, and system acts) follow these
+conventions:
+
+1. **Crate location and packaging.** The library and CLI live together in
+   `libs/crowbar-actions/`:
+   - Library target: `crowbar_actions`, linked directly by CrowbarOS apps
+     (such as `apps/studio-settings`).
+   - Binary target: `crowbar`, installed by Base at `/usr/local/bin/crowbar`.
+   - Zero heavyweight CLI dependencies: arguments and JSON schemas are defined
+     in plain Rust alongside each action's typed structs.
+2. **Action names.** Every action has a two-word lowercase name:
+   `<thing> <act>` (kebab-case words).
+   - Appearance actions:
+     - `appearance get` (`mutates: false`, `needs_root: false`)
+     - `appearance set` (`mutates: true`, `needs_root: false`)
+   - When Lever turns an action into an MCP tool on its `crowbar` tool server,
+     the tool name is `<thing>_<act>` with hyphens normalized to underscores
+     (for example `appearance_get`, `appearance_set`; OpenCode prefixes the
+     server name as `crowbar_appearance_get` and `crowbar_appearance_set`).
+3. **Description format (`crowbar describe`).** `crowbar describe` prints a
+   versioned JSON catalog (`schema_version: 1`) to stdout:
+
+   ```json
+   {
+     "schema_version": 1,
+     "actions": [
+       {
+         "thing": "appearance",
+         "act": "get",
+         "summary": "...",
+         "description": "...",
+         "mutates": false,
+         "needs_root": false,
+         "input_schema": { "type": "object", "properties": {}, "additionalProperties": false },
+         "output_schema": { "type": "object", "properties": { ... }, "required": [ ... ], "additionalProperties": false }
+       }
+     ]
+   }
+   ```
+
+   - `input_schema` and `output_schema` are standard JSON Schema objects so
+     Lever hands `input_schema` directly to MCP `tools/list` without per-action
+     code.
+   - `ActionId::ALL` is the exhaustive source of truth for both `describe()`
+     and CLI dispatch; unit and integration tests fail if an action is missing
+     from `describe()`.
+   - Generic invocation for programs and Lever: `crowbar <thing> <act> --json --input -`
+     reads the JSON arguments object from stdin (up to 256 KiB), prints the
+     typed JSON answer to stdout on exit `0`, or prints
+     `{"error":{"kind":"...","message":"..."}}` to stderr on non-zero exit.
+   - Exit codes:
+     - `0`: success
+     - `2`: `invalid-input`
+     - `3`: `conflict`
+     - `4`: `unavailable`
+     - `5`: `permission-denied`
+     - `6`: `corrupt-state`
+     - `1`: `io-error` / `internal`
+4. **How a program with a setting on screen learns that it changed.**
+   `crowbar_actions::watch` provides an event-driven Linux `inotify` watcher
+   (`DirFileWatcher` and `AppearanceWatcher`) with automatic ancestor directory
+   promotion (for fresh accounts whose config folder does not exist yet) and a
+   fixed 60 ms coalescing window from the first event (so paired atomic renames
+   such as `appearance.json` + `current-theme.json` trigger one reload).
+   Programs do not need to be told by the caller, and idle windows do no
+   polling.
+
+## Appearance files and reduced motion
+
+`appearance get` and `appearance set` read and write the person's existing
+appearance files under `$XDG_CONFIG_HOME/crowbaros` (or `~/.config/crowbaros`):
+
+- `appearance.json`: strict schema-1 JSON (`schema_version`, `theme`,
+  `wallpaper`, `studio`, `reduced_motion`), written under `appearance.lock`
+  with a mode-`0600` temp file and atomic rename.
+- `current-theme.json`, `foot/theme.ini` (and `foot/foot.ini` if absent), and
+  `gtk-3.0/colors.css` / `gtk-4.0/colors.css` (and `gtk.css` if absent), synced
+  through `crowbar-theme`'s `ThemeStore`. A `reduced_motion`-only change skips
+  rewriting `crowbar-theme` files when `current-theme.json` already exists, a
+  `studio`-only change preserves an active custom theme, and setting `theme` or
+  a built-in `wallpaper` syncs to the selected built-in theme.
+- `wallpaper.raw`: removed only when a built-in `wallpaper` is explicitly set;
+  preserved when only `theme`, `studio`, or `reduced_motion` changes.
+
+Fulcrum has no window or workspace animations and exposes no reduced-motion
+IPC. The `crowbar` command uses `NoAnimations` so it works identically on the
+desktop, at a console, and over SSH; Studio Settings passes its `Session`
+adapter so legacy non-CrowbarOS development sessions keep working while Base
+uses `NoAnimations`.
+
+## Build and test
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```

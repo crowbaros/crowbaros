@@ -779,6 +779,9 @@ pub enum ClientRequest {
     SetDefaultMode {
         mode: String,
     },
+    McpListTools {
+        auth: String,
+    },
     McpCall {
         auth: String,
         session: String,
@@ -882,6 +885,10 @@ pub enum Reply {
     },
     DefaultMode {
         mode: String,
+    },
+    McpTools {
+        #[serde(default)]
+        tools: Vec<Value>,
     },
     McpResult {
         ok: bool,

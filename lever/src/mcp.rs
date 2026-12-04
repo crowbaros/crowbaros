@@ -81,6 +81,9 @@ pub struct McpServerSpec {
     pub command: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Discovered OS action tools served by Lever, used by harness config
+    /// builders such as OpenCode's `ask-first` rules.
+    pub action_permissions: Vec<crate::actions::ActionPermission>,
 }
 
 impl McpServerSpec {
@@ -97,8 +100,30 @@ impl McpServerSpec {
                 (ENV_MCP_AUTH.to_string(), auth_token.to_string()),
                 (ENV_MCP_SESSION.to_string(), session_token.to_string()),
             ],
+            action_permissions: Vec::new(),
         }
     }
+
+    /// Attaches discovered OS action permission metadata.
+    pub fn with_action_permissions(mut self, permissions: Vec<crate::actions::ActionPermission>) -> Self {
+        self.action_permissions = permissions;
+        self
+    }
+}
+
+/// Whether `name` is one of Lever's built-in MCP tool names.
+pub fn is_builtin_tool(name: &str) -> bool {
+    tool_definitions()
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|t| t.get("name").and_then(Value::as_str) == Some(name)))
+}
+
+/// Returns Lever's built-in MCP tool definitions followed by any dynamic OS action
+/// tools discovered from `crowbar describe`.
+pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {
+    let mut tools = tool_definitions().as_array().cloned().unwrap_or_default();
+    tools.extend(extra.iter().cloned());
+    Value::Array(tools)
 }
 
 /// Returns the MCP `tools/list` tool definitions served by Lever.
@@ -490,10 +515,13 @@ pub fn run_stdio_bridge() -> Result<(), String> {
 
     let stdin = io::stdin();
     let stdout = io::stdout();
-    serve_stdio_with_meta_key(
+    let list_socket = socket.clone();
+    let list_auth = auth.clone();
+    serve_stdio_with_tools(
         stdin.lock(),
         stdout.lock(),
         meta_session_key.as_deref(),
+        move || fetch_lever_extra_tools(Path::new(&list_socket), &list_auth),
         |tool, arguments, meta_session| {
             call_lever_tool(Path::new(&socket), &auth, &session, tool, arguments, meta_session)
         },
@@ -523,13 +551,31 @@ where
 /// on `tools/call` requests.
 pub fn serve_stdio_with_meta_key<R, W, F>(
     reader: R,
+    writer: W,
+    extra_meta_session_key: Option<&str>,
+    on_tool_call: F,
+) -> Result<(), String>
+where
+    R: BufRead,
+    W: Write,
+    F: FnMut(&str, &Value, Option<&str>) -> ToolCallOutcome,
+{
+    serve_stdio_with_tools(reader, writer, extra_meta_session_key, Vec::new, on_tool_call)
+}
+
+/// Like [`serve_stdio_with_meta_key`], also fetching dynamic OS action tool
+/// definitions from `on_list_extra_tools` on every `tools/list` request.
+pub fn serve_stdio_with_tools<R, W, L, F>(
+    reader: R,
     mut writer: W,
     extra_meta_session_key: Option<&str>,
+    mut on_list_extra_tools: L,
     mut on_tool_call: F,
 ) -> Result<(), String>
 where
     R: BufRead,
     W: Write,
+    L: FnMut() -> Vec<Value>,
     F: FnMut(&str, &Value, Option<&str>) -> ToolCallOutcome,
 {
     for line in reader.lines() {
@@ -595,13 +641,16 @@ where
                 "id": id,
                 "result": {}
             }),
-            "tools/list" => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "tools": tool_definitions()
-                }
-            }),
+            "tools/list" => {
+                let extra = on_list_extra_tools();
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": tool_definitions_with_extra(&extra)
+                    }
+                })
+            }
             "tools/call" => {
                 let Some(tool_name) = params.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
                     write_json_line(
@@ -658,6 +707,38 @@ fn write_json_line<W: Write>(writer: &mut W, value: &Value) -> Result<(), String
         .write_all(&bytes)
         .and_then(|()| writer.flush())
         .map_err(|e| format!("failed to write MCP stdout: {e}"))
+}
+
+fn fetch_lever_extra_tools(socket_path: &Path, auth: &str) -> Vec<Value> {
+    let mut stream = match UnixStream::connect(socket_path) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("crowbar-mcp: failed to connect to Lever for OS actions: {err}");
+            return Vec::new();
+        }
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    if let Err(err) = frames::state_version(&mut stream, PROTOCOL_VERSION as u32, DEFAULT_MAX_FRAME) {
+        eprintln!("crowbar-mcp: failed protocol handshake while listing OS actions: {err}");
+        return Vec::new();
+    }
+    let req = ClientRequest::McpListTools { auth: auth.to_string() };
+    if let Err(err) = frames::write_frame(&mut stream, &req) {
+        eprintln!("crowbar-mcp: failed to send mcp-list-tools request: {err}");
+        return Vec::new();
+    }
+    match frames::read_frame::<Reply>(&mut stream, LARGE_MAX_FRAME) {
+        Ok(Reply::McpTools { tools }) => tools,
+        Ok(other) => {
+            eprintln!("crowbar-mcp: unexpected reply while listing OS actions: {other:?}");
+            Vec::new()
+        }
+        Err(err) => {
+            eprintln!("crowbar-mcp: failed to read OS actions reply from Lever: {err}");
+            Vec::new()
+        }
+    }
 }
 
 fn call_lever_tool(

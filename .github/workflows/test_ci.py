@@ -174,10 +174,12 @@ class Changes(unittest.TestCase):
         self.assertIn('name: Theme library (libs/crowbar-theme)', text)
         self.assertIn('name: IPC library (libs/crowbar-ipc)', text)
         self.assertIn('name: FS library (libs/crowbar-fs)', text)
+        self.assertIn('name: Actions library (libs/crowbar-actions)', text)
+        self.assertEqual(text.count("'libs/crowbar-actions/Cargo.lock'"), 2)
         self.assertIn('libs/crowbar-ui', text)
         self.assertIn("if: needs.changes.outputs.lever == 'true'", text)
         self.assertIn('working-directory: lever', text)
-        self.assertIn('needs: [changes, check, theme, ipc, fs, shell, helpers, notify, lever, install, compositor, boot]',
+        self.assertIn('needs: [changes, check, theme, ipc, fs, actions, shell, helpers, notify, lever, install, compositor, boot]',
                       text)
         self.assertIn('working-directory: base/notify', text)
 

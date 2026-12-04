@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: MIT
+//! CrowbarOS OS actions library (ADR 0049).
+//!
+//! Every act the OS offers has a two-word name (`<thing> <act>`), typed
+//! arguments, a typed answer, and mutation/privilege metadata. Apps link this
+//! crate directly; the `crowbar` command is a thin face on it; Lever makes the
+//! Agent's tools from `crowbar describe`.
+
+pub mod appearance;
+pub mod describe;
+pub mod dispatch;
+pub mod error;
+pub mod watch;
+
+pub use describe::{ActionDescriptor, ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, describe};
+pub use error::{ActionError, ErrorKind};

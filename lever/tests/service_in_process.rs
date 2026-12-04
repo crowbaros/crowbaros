@@ -7170,3 +7170,140 @@ fn archiving_a_thread_with_in_flight_steer_drops_it_instead_of_queueing() {
     );
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn on_demand_mcp_list_tools_refresh_marks_running_harness_stale() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    let bin = dir.0.join("crowbar");
+    let write_bin = |actions_json: &str| {
+        let tmp = bin.with_extension("tmp");
+        let body = format!("#!/bin/sh\necho '{actions_json}'\n");
+        std::fs::write(&tmp, body).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&tmp, &bin).unwrap();
+    };
+    write_bin(
+        r#"{"schema_version":1,"actions":[{"thing":"appearance","act":"get","summary":"Read","description":"Read","mutates":false,"needs_root":false,"input_schema":{"type":"object","properties":{}}}]}"#,
+    );
+
+    let (mut svc, handle, mut log, _db) = build_service(&dir, full_capabilities(), None);
+    svc.set_crowbar_bin_for_test(bin.clone());
+
+    let send = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "hello" }), &mut log);
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-act-1", "ask-first");
+    let (auth, _session_tok) = mcp_credentials(&handle, &tid);
+
+    // Finish the turn so the harness is idle (still alive).
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let _ = svc.on_harness_readable(&mut log);
+    assert_eq!(handle.spawns(), 1);
+
+    // Replace the crowbar binary with a new action, and hit `mcp-list-tools`
+    // BEFORE `on_actions_changed()` drains inotify.
+    write_bin(
+        r#"{"schema_version":1,"actions":[{"thing":"appearance","act":"get","summary":"Read","description":"Read","mutates":false,"needs_root":false,"input_schema":{"type":"object","properties":{}}},{"thing":"appearance","act":"set","summary":"Set","description":"Set","mutates":true,"needs_root":false,"input_schema":{"type":"object","properties":{}}}]}"#,
+    );
+    let list_out = svc.handle_request(
+        2,
+        false,
+        true,
+        &json!({ "op": "mcp-list-tools", "auth": auth }),
+        &mut log,
+    );
+    let tools = list_out.reply.unwrap()["tools"].as_array().unwrap().len();
+    assert_eq!(tools, 2);
+
+    // Because `mcp-list-tools` refreshed a changed catalog while a harness was
+    // running, `on_wake` must recycle the idle harness so the next turn spawns
+    // a fresh harness with updated permissions.
+    let _ = svc.on_wake(&mut log);
+    let _ = svc.handle_request(
+        3,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "after reload" }),
+        &mut log,
+    );
+    assert_eq!(
+        handle.spawns(),
+        2,
+        "on-demand refresh in mcp-list-tools must mark running harness stale and trigger respawn"
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn spawning_another_thread_harness_after_crowbar_change_marks_existing_harness_stale() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    let bin = dir.0.join("crowbar");
+    let write_bin = |actions_json: &str| {
+        let tmp = bin.with_extension("tmp");
+        let body = format!("#!/bin/sh\necho '{actions_json}'\n");
+        std::fs::write(&tmp, body).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&tmp, &bin).unwrap();
+    };
+    write_bin(
+        r#"{"schema_version":1,"actions":[{"thing":"appearance","act":"get","summary":"Read","description":"Read","mutates":false,"needs_root":false,"input_schema":{"type":"object","properties":{}}}]}"#,
+    );
+
+    let (mut svc, handle, mut log, _db) = build_service(&dir, full_capabilities(), None);
+    svc.set_crowbar_bin_for_test(bin.clone());
+
+    // Thread 1 starts a harness and finishes its turn (now idle).
+    let t1 = svc
+        .handle_request(1, false, false, &json!({ "op": "send", "text": "hello t1" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &t1, "ses-t1", "ask-first");
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: t1.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let _ = svc.on_harness_readable(&mut log);
+    assert_eq!(handle.spawns(), 1);
+
+    // Replace `crowbar` on disk, then start thread 2's harness BEFORE `on_actions_changed()` runs.
+    write_bin(
+        r#"{"schema_version":1,"actions":[{"thing":"appearance","act":"get","summary":"Read","description":"Read","mutates":false,"needs_root":false,"input_schema":{"type":"object","properties":{}}},{"thing":"appearance","act":"set","summary":"Set","description":"Set","mutates":true,"needs_root":false,"input_schema":{"type":"object","properties":{}}}]}"#,
+    );
+    let _t2 = svc
+        .handle_request(2, false, false, &json!({ "op": "send", "text": "hello t2" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(handle.spawns(), 2);
+
+    // `ensure_harness` refreshed the catalog for thread 2 and must have marked
+    // thread 1's existing harness stale so `on_wake` recycles it and a follow-up
+    // turn on thread 1 spawns a fresh harness with updated permissions.
+    let _ = svc.on_wake(&mut log);
+    let _ = svc.handle_request(
+        3,
+        false,
+        false,
+        &json!({ "op": "send", "thread": t1, "text": "after reload t1" }),
+        &mut log,
+    );
+    assert_eq!(
+        handle.spawns(),
+        3,
+        "refresh during another thread's harness spawn must mark existing harnesses stale"
+    );
+    svc.shutdown(&mut log).unwrap();
+}

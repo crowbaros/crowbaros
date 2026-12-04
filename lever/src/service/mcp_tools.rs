@@ -42,19 +42,21 @@ impl McpTools {
     /// Registers a per-harness MCP auth token for `key` and returns the
     /// spawn-time shared MCP server spec (for thread harnesses; `Probe` needs
     /// no MCP server).
-    pub(super) fn register_harness(&mut self, key: &HarnessKey) -> Option<McpServerSpec> {
+    pub(super) fn register_harness(
+        &mut self,
+        key: &HarnessKey,
+        action_permissions: Vec<crate::actions::ActionPermission>,
+    ) -> Option<McpServerSpec> {
         let HarnessKey::Thread(tid) = key else {
             return None;
         };
         let auth = sys::random_hex(16);
         self.sessions.retain(|_, owner| owner != tid);
         self.harness_auth.insert(key.clone(), auth.clone());
-        Some(McpServerSpec::crowbar(
-            self.self_exe.clone(),
-            &self.tool_socket,
-            &auth,
-            "",
-        ))
+        Some(
+            McpServerSpec::crowbar(self.self_exe.clone(), &self.tool_socket, &auth, "")
+                .with_action_permissions(action_permissions),
+        )
     }
 
     pub(super) fn remove_harness(&mut self, key: &HarnessKey) {
@@ -71,7 +73,11 @@ impl McpTools {
     /// Builds the harness-agnostic MCP server configuration for `thread_id`,
     /// minting a per-session token bound to `thread_id` while keeping that
     /// thread's harness-lifetime auth secret in the bridge's environment.
-    pub(super) fn servers_for_thread(&mut self, thread_id: &str) -> Vec<McpServerSpec> {
+    pub(super) fn servers_for_thread(
+        &mut self,
+        thread_id: &str,
+        action_permissions: Vec<crate::actions::ActionPermission>,
+    ) -> Vec<McpServerSpec> {
         let key = HarnessKey::Thread(thread_id.to_string());
         let Some(auth) = self.harness_auth.get(&key).cloned() else {
             return Vec::new();
@@ -87,7 +93,10 @@ impl McpTools {
                 tok
             });
         let exe = self.self_exe.clone();
-        vec![McpServerSpec::crowbar(exe, &self.tool_socket, &auth, &session_token)]
+        vec![
+            McpServerSpec::crowbar(exe, &self.tool_socket, &auth, &session_token)
+                .with_action_permissions(action_permissions),
+        ]
     }
 
     /// Authenticates `auth` in constant time across active harness tokens and
@@ -123,7 +132,30 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 impl Service {
     pub(super) fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<McpServerSpec> {
-        self.mcp.servers_for_thread(thread_id)
+        let perms = self.actions.permission_specs();
+        self.mcp.servers_for_thread(thread_id, perms)
+    }
+
+    /// Handles `op: "mcp-list-tools"` from `crowbar-lever mcp-bridge` over
+    /// Lever's private tool Unix socket, returning all dynamic OS action tools
+    /// discovered from `crowbar describe`.
+    pub(super) fn handle_mcp_list_tools(&mut self, value: &Value) -> RequestOutcome {
+        let Some(obj) = value.as_object() else {
+            return error_outcome("invalid-request", "Expected a JSON object.");
+        };
+        let auth = obj.get("auth").and_then(Value::as_str).unwrap_or("");
+        if self.mcp.authenticate(auth).is_none() {
+            return error_outcome("unauthorized", "MCP bridge authentication failed.");
+        }
+        self.refresh_actions();
+        RequestOutcome {
+            reply: Some(json!({
+                "reply": "mcp-tools",
+                "tools": self.actions.mcp_tool_definitions(),
+            })),
+            subscribe: None,
+            broadcasts: Vec::new(),
+        }
     }
 
     /// Handles `op: "list-dirs"` for the shell's inline project folder picker
@@ -569,7 +601,35 @@ impl Service {
                 };
                 self.handle_mcp_input_tool(peer_id, &thread_id, turn, subagent_id, tool, op)
             }
-            other => mcp_error(&format!("Unknown tool: {other}")),
+            other => {
+                super::refresh_actions_catalog(&mut self.actions, &mut self.harnesses);
+                let Some(action) = self.actions.get(other).cloned() else {
+                    return mcp_error(&format!("Unknown tool: {other}"));
+                };
+                if is_subagent {
+                    let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
+                        self.turns
+                            .working_subagents
+                            .values()
+                            .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
+                    });
+                    if !live_sub {
+                        return mcp_error("Could not identify an active subagent for this tool call.");
+                    }
+                } else if let Err(msg) = require_active_main_turn("This turn was stopped.") {
+                    return mcp_error(&msg);
+                }
+                let (ok, text) = self.actions.invoke(&action, arguments);
+                RequestOutcome {
+                    reply: Some(json!({
+                        "reply": "mcp-result",
+                        "ok": ok,
+                        "text": text,
+                    })),
+                    subscribe: None,
+                    broadcasts: Vec::new(),
+                }
+            }
         }
     }
 

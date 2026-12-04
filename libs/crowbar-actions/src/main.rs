@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: MIT
+//! The `crowbar` command: thin CLI face on `crowbar-actions` (ADR 0049).
+
+use crowbar_actions::appearance::{AppearancePaths, Theme, Wallpaper};
+use crowbar_actions::describe::{ActionId, describe};
+use crowbar_actions::dispatch::{format_human, run_json};
+use crowbar_actions::error::ActionError;
+use serde_json::{Map, Value, json};
+use std::io::{self, Read};
+use std::process::ExitCode;
+use std::str::FromStr;
+
+const MAX_INPUT_BYTES: u64 = 256 * 1024;
+
+fn usage() -> String {
+    let mut out = String::from(
+        "Usage:\n\
+         \x20 crowbar describe\n\
+         \x20 crowbar <thing> <act> [--json] [--input <json|->] [options]\n\
+         \x20 crowbar --version | --help\n\n\
+         Actions:\n",
+    );
+    for action in describe().actions {
+        out.push_str(&format!("  {} {:<12} {}\n", action.thing, action.act, action.summary));
+    }
+    out
+}
+
+fn action_help(id: ActionId) -> String {
+    let desc = crowbar_actions::describe::descriptor_for(id);
+    match id {
+        ActionId::AppearanceGet => format!("Usage: crowbar appearance get [--json]\n\n{}\n", desc.description),
+        ActionId::AppearanceSet => format!(
+            "Usage: crowbar appearance set [--theme <dark|light|warm-paper>] \\\n\
+             \x20                            [--wallpaper <signal-feather|nightwatch|quiet-signal>] \\\n\
+             \x20                            [--studio <true|false>] \\\n\
+             \x20                            [--reduced-motion <true|false>] \\\n\
+             \x20                            [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+    }
+}
+
+fn parse_bool(flag: &str, value: &str) -> Result<bool, ActionError> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(ActionError::invalid_input(format!(
+            "Invalid boolean for {flag}: '{other}'. Expected 'true' or 'false'."
+        ))),
+    }
+}
+
+fn read_stdin_json() -> Result<Value, ActionError> {
+    let mut buf = Vec::new();
+    io::stdin()
+        .take(MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| ActionError::io(format!("Failed to read --input from stdin: {e}")))?;
+    if buf.len() as u64 > MAX_INPUT_BYTES {
+        return Err(ActionError::invalid_input("JSON input exceeds the 256 KiB limit."));
+    }
+    serde_json::from_slice(&buf).map_err(|e| ActionError::invalid_input(format!("Invalid JSON input: {e}")))
+}
+
+fn split_flag(arg: &str) -> (&str, Option<&str>) {
+    match arg.split_once('=') {
+        Some((k, v)) => (k, Some(v)),
+        None => (arg, None),
+    }
+}
+
+fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
+    let json_requested = raw_args.iter().any(|a| a == "--json");
+    if raw_args.is_empty() {
+        return Err((ActionError::invalid_input(usage().trim_end()), json_requested));
+    }
+
+    // Separate leading global flags before positional subcommand words.
+    let mut positionals: Vec<String> = Vec::new();
+    let mut rest: Vec<String> = Vec::new();
+    let mut want_help = false;
+    let mut want_version = false;
+    let mut input_arg: Option<String> = None;
+    let mut seen_action_flag = false;
+
+    let mut i = 0;
+    while i < raw_args.len() {
+        let arg = &raw_args[i];
+        let (flag, inline_val) = split_flag(arg);
+        match flag {
+            "--json" if inline_val.is_none() => {
+                i += 1;
+            }
+            "--help" | "-h" if inline_val.is_none() => {
+                want_help = true;
+                i += 1;
+            }
+            "--version" | "-V" if inline_val.is_none() => {
+                want_version = true;
+                i += 1;
+            }
+            "--input" => {
+                let val = if let Some(v) = inline_val {
+                    v.to_string()
+                } else {
+                    i += 1;
+                    let Some(next) = raw_args.get(i) else {
+                        return Err((ActionError::invalid_input("Missing value for --input."), json_requested));
+                    };
+                    next.clone()
+                };
+                if input_arg.is_some() {
+                    return Err((
+                        ActionError::invalid_input("--input may only be specified once."),
+                        json_requested,
+                    ));
+                }
+                input_arg = Some(val);
+                i += 1;
+            }
+            _ => {
+                if arg.starts_with('-') {
+                    seen_action_flag = true;
+                }
+                let is_subcommand_word = !seen_action_flag
+                    && ((positionals.is_empty() && arg == "describe")
+                        || (positionals.len() < 2
+                            && !arg.starts_with('-')
+                            && positionals.first().map(String::as_str) != Some("describe")));
+                if is_subcommand_word {
+                    positionals.push(arg.clone());
+                } else {
+                    rest.push(arg.clone());
+                }
+                i += 1;
+            }
+        }
+    }
+
+    if want_version {
+        if !positionals.is_empty() || !rest.is_empty() || input_arg.is_some() {
+            return Err((
+                ActionError::invalid_input("--version takes no other arguments."),
+                json_requested,
+            ));
+        }
+        return Ok((format!("crowbar {}", env!("CARGO_PKG_VERSION")), json_requested));
+    }
+
+    if want_help {
+        if positionals.len() == 2
+            && let Some(id) = ActionId::from_parts(&positionals[0], &positionals[1])
+        {
+            return Ok((action_help(id).trim_end().to_string(), false));
+        }
+        return Ok((usage().trim_end().to_string(), false));
+    }
+
+    if positionals.first().map(String::as_str) == Some("describe") {
+        if positionals.len() != 1 || !rest.is_empty() || input_arg.is_some() {
+            return Err((
+                ActionError::invalid_input("crowbar describe takes no arguments."),
+                json_requested,
+            ));
+        }
+        let encoded = serde_json::to_string_pretty(&describe())
+            .map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
+        return Ok((encoded, true));
+    }
+
+    if positionals.len() < 2 {
+        return Err((
+            ActionError::invalid_input(format!(
+                "Expected '<thing> <act>' or 'describe'.\n\n{}",
+                usage().trim_end()
+            )),
+            json_requested,
+        ));
+    }
+
+    let thing = &positionals[0];
+    let act = &positionals[1];
+    let Some(id) = ActionId::from_parts(thing, act) else {
+        return Err((
+            ActionError::invalid_input(format!(
+                "Unknown action '{thing} {act}'. Run 'crowbar describe' to list available actions."
+            )),
+            json_requested,
+        ));
+    };
+
+    let args_value = if let Some(raw_input) = input_arg {
+        if !rest.is_empty() {
+            return Err((
+                ActionError::invalid_input("Do not mix --input with action flags."),
+                json_requested,
+            ));
+        }
+        if raw_input == "-" {
+            read_stdin_json().map_err(|e| (e, json_requested))?
+        } else {
+            serde_json::from_str(&raw_input).map_err(|e| {
+                (
+                    ActionError::invalid_input(format!("Invalid JSON input: {e}")),
+                    json_requested,
+                )
+            })?
+        }
+    } else {
+        parse_action_flags(id, &rest).map_err(|e| (e, json_requested))?
+    };
+
+    let paths = AppearancePaths::for_user().map_err(|e| (e, json_requested))?;
+    let (id, output) = run_json(thing, act, args_value, &paths).map_err(|e| (e, json_requested))?;
+    if json_requested {
+        let encoded = serde_json::to_string_pretty(&output)
+            .map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
+        Ok((encoded, true))
+    } else {
+        Ok((format_human(id, &output), false))
+    }
+}
+
+fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
+    match id {
+        ActionId::AppearanceGet => {
+            if let Some(unexpected) = flags.first() {
+                return Err(ActionError::invalid_input(format!(
+                    "Unexpected argument '{unexpected}' for appearance get."
+                )));
+            }
+            Ok(json!({}))
+        }
+        ActionId::AppearanceSet => {
+            let mut map = Map::new();
+            let mut i = 0;
+            while i < flags.len() {
+                let (flag, inline_val) = split_flag(&flags[i]);
+                let take_val = |i: &mut usize| -> Result<String, ActionError> {
+                    if let Some(v) = inline_val {
+                        Ok(v.to_string())
+                    } else {
+                        *i += 1;
+                        flags
+                            .get(*i)
+                            .cloned()
+                            .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+                    }
+                };
+                match flag {
+                    "--theme" => {
+                        let val = take_val(&mut i)?;
+                        let theme = Theme::from_str(&val)?;
+                        map.insert("theme".to_string(), Value::from(theme.slug()));
+                    }
+                    "--wallpaper" => {
+                        let val = take_val(&mut i)?;
+                        let wp = Wallpaper::from_str(&val)?;
+                        map.insert("wallpaper".to_string(), Value::from(wp.slug()));
+                    }
+                    "--studio" => {
+                        let val = take_val(&mut i)?;
+                        map.insert("studio".to_string(), Value::from(parse_bool(flag, &val)?));
+                    }
+                    "--reduced-motion" => {
+                        let val = take_val(&mut i)?;
+                        map.insert("reduced_motion".to_string(), Value::from(parse_bool(flag, &val)?));
+                    }
+                    other => {
+                        return Err(ActionError::invalid_input(format!(
+                            "Unknown option '{other}' for appearance set."
+                        )));
+                    }
+                }
+                i += 1;
+            }
+            Ok(Value::Object(map))
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok((output, _)) => {
+            println!("{output}");
+            ExitCode::SUCCESS
+        }
+        Err((err, json_mode)) => {
+            if json_mode {
+                let payload = json!({
+                    "error": {
+                        "kind": err.kind.as_str(),
+                        "message": err.message,
+                    }
+                });
+                eprintln!("{payload}");
+            } else {
+                eprintln!("crowbar: {}: {}", err.kind, err.message);
+            }
+            ExitCode::from(err.exit_code())
+        }
+    }
+}

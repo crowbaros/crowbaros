@@ -19,11 +19,11 @@ use crate::default_apps::DefaultAppsPaths;
 use crate::fulcrum::{FulcrumControl, SocketFulcrumControl};
 use crate::network::{NetworkBackend, SystemNetworkBackend};
 use crate::session;
-use crate::settings::{Motion, Store};
 use crate::sound::{AudioBackend, SystemAudioBackend};
 use crate::storage::{self as storage_info, StorageReport};
 use crate::system_info::{self, SystemSummary};
 use crate::theme::Palette;
+use crowbar_actions::appearance::{AppearancePaths, Motion};
 use gpui::{Context, Div, Window};
 use std::sync::Arc;
 
@@ -185,9 +185,9 @@ pub struct Pages {
 }
 
 impl Pages {
-    pub fn new(store: Store, backends: Backends, window: &mut Window, cx: &mut Context<Settings>) -> Self {
+    pub fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Settings>) -> Self {
         Self {
-            appearance: appearance::AppearancePage::new(store, backends.motion_connect, cx),
+            appearance: appearance::AppearancePage::new(paths, backends.motion_connect, cx),
             displays: displays::DisplaysPage::new(Arc::clone(&backends.fulcrum), cx),
             network: network::NetworkPage::new(backends.network, window, cx),
             sound: sound::SoundPage::new(backends.audio, cx),

@@ -10,15 +10,16 @@ mod network;
 mod pages;
 mod power_config;
 mod session;
-mod settings;
 mod sound;
 mod storage;
 mod system_info;
 mod theme;
 
+use crowbar_actions::appearance::{self, AppearancePaths};
+use crowbar_actions::watch::{AppearanceWatchHandle, AppearanceWatcher};
 use crowbar_ui::{
-    DraftGuard, FONT_UI, SIDEBAR_WIDTH, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar, spawn_theme_watcher,
-    status_footer, titlebar,
+    DraftGuard, FONT_UI, SIDEBAR_WIDTH, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar, status_footer,
+    titlebar,
 };
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, KeyBinding, TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -26,7 +27,6 @@ use gpui::{
 };
 use pages::common::{page_action_button, page_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages};
-use settings::Store;
 
 actions!(studio, [Next, Previous, Save, Undo, Reload, Quit, CancelClose]);
 
@@ -40,26 +40,46 @@ pub struct Settings {
     footer_refresh_focus: FocusHandle,
     undo_focus: FocusHandle,
     save_focus: FocusHandle,
+    _appearance_watch: Option<AppearanceWatchHandle>,
     pub page: PageId,
     pub pages: Pages,
     pub close_guard: DraftGuard,
 }
 
 impl Settings {
-    fn new(store: Store, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("Studio Settings");
-        let pages = Pages::new(store, backends, window, cx);
+        let (tx, rx) = async_channel::unbounded();
+        let watch_handle =
+            match AppearanceWatcher::spawn_with(paths.clone(), move |snapshot| tx.send_blocking(snapshot).is_ok()) {
+                Ok(handle) => {
+                    cx.spawn(async move |this, cx| {
+                        while let Ok(snapshot) = rx.recv().await {
+                            let updated = this.update(cx, |this, cx| {
+                                let appearance_unsaved = this.pages.appearance.state.has_unsaved_edits();
+                                let appearance_busy = this.pages.appearance.state.busy;
+                                this.pages.appearance.state.apply_external_snapshot(
+                                    snapshot,
+                                    appearance_unsaved,
+                                    appearance_busy,
+                                );
+                                cx.notify();
+                            });
+                            if updated.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    Some(handle)
+                }
+                Err(err) => {
+                    log::warn!("STUDIO event=appearance-watch-failed {err}");
+                    None
+                }
+            };
+        let pages = Pages::new(paths, backends, window, cx);
         window.focus(pages.appearance.initial_focus());
-
-        spawn_theme_watcher(cx, |this, active, cx| {
-            let any_unsaved = this.pages.has_unsaved_edits();
-            let appearance_busy = this.pages.appearance.state.busy;
-            this.pages
-                .appearance
-                .state
-                .apply_external_theme(active, any_unsaved, appearance_busy);
-            cx.notify();
-        });
 
         Self {
             root: cx.focus_handle(),
@@ -71,6 +91,7 @@ impl Settings {
             footer_refresh_focus: tab_focus(cx),
             undo_focus: tab_focus(cx),
             save_focus: tab_focus(cx),
+            _appearance_watch: watch_handle,
             page: PageId::Appearance,
             pages,
             close_guard: DraftGuard::default(),
@@ -365,12 +386,16 @@ fn cli() -> Result<bool, String> {
             "crowbaros-studio-settings {} (GPUI 0.2.2; Wayland)",
             env!("CARGO_PKG_VERSION")
         ),
-        [arg] if arg == "--print-settings" => println!(
-            "{}",
-            serde_json::to_string_pretty(&Store::for_user()?.load()?.unwrap_or_default()).map_err(|e| e.to_string())?
-        ),
+        [arg] if arg == "--print-settings" => {
+            let paths = AppearancePaths::for_user().map_err(|e| e.message)?;
+            let prefs = appearance::load_preferences(&paths)
+                .map_err(|e| e.message)?
+                .unwrap_or_default();
+            println!("{}", serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?);
+        }
         [arg] if arg == "--apply-session" => {
-            if let Some(p) = Store::for_user()?.load()? {
+            let paths = AppearancePaths::for_user().map_err(|e| e.message)?;
+            if let Some(p) = appearance::load_preferences(&paths).map_err(|e| e.message)? {
                 session::restore_motion(p.reduced_motion)?;
             }
         }
@@ -391,7 +416,7 @@ fn main() {
         }
         _ => (),
     }
-    let store = Store::for_user().unwrap_or_else(|e| {
+    let paths = AppearancePaths::for_user().unwrap_or_else(|e| {
         eprintln!("Studio Settings: {e}");
         std::process::exit(1)
     });
@@ -419,7 +444,7 @@ fn main() {
                 ..Default::default()
             },
             |w, cx| {
-                let entity = cx.new(|cx| Settings::new(store, Backends::system(), w, cx));
+                let entity = cx.new(|cx| Settings::new(paths, Backends::system(), w, cx));
                 let weak = entity.downgrade();
                 w.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |this, cx| this.request_window_close(window, cx))

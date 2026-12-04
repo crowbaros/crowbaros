@@ -61,6 +61,9 @@ sides hold.
   `cargo test --locked` in `lever/`. `CI passed` needs it.
 - CI runs a `crowbar-install` job for any change to `crowbar-install/`: the
   same three commands in `crowbar-install/`. `CI passed` needs it.
+- CI runs an `Actions library (libs/crowbar-actions)` job on every code change:
+  `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and
+  `cargo test --locked` in `libs/crowbar-actions/`. `CI passed` needs it.
 - CI's `Interface` job runs `cargo fmt --check` and
   `cargo clippy --locked --all-targets -- -D warnings` before the tests for
   every project in its matrix. A project added there must pass both.
