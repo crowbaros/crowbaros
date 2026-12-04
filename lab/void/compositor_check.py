@@ -220,7 +220,7 @@ def main():
         all_built = guest.build_base(build_log, build=args.build)
         built = {name: all_built[name] for name in COMPOSITOR_BINARIES}
         for name, digest in built.items():
-            ev.log(f"binary {name}: sha256 {digest} (" + ("built and tested in Base's Void build root)"
+            ev.log(f"binary {name}: sha256 {digest} (" + ("built in Base's Void build root)"
                                                          if args.build else "as the last build left it)"))
         vm.start()
         vm.wait_ssh()
