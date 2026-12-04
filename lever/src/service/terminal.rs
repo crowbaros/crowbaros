@@ -82,10 +82,6 @@ impl Default for TerminalReadTracker {
 }
 
 impl TerminalReadTracker {
-    pub(super) fn has_active_work(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| !a.abandoned) || !self.queued.is_empty()
-    }
-
     pub(super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
         self.active
             .as_ref()
@@ -116,6 +112,35 @@ impl TerminalReadTracker {
 /// Returns `true` when `app_id` belongs to `foot`.
 pub(super) fn is_foot_app_id(app_id: &str) -> bool {
     matches!(app_id.trim().to_ascii_lowercase().as_str(), "foot" | "footclient")
+}
+
+/// Returns `true` when a `key` tool specification matches one of the two
+/// `foot` pipe chords (`Control+Print` or `Control+Shift+Print`, under any of
+/// Fulcrum's modifier/key synonyms). Refused while a `read_terminal` is in
+/// flight so another thread's `key` tool cannot inject a helper frame into the
+/// active read.
+pub(super) fn is_foot_pipe_chord(spec: &str) -> bool {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let parts: Vec<&str> = trimmed.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+    if parts.len() < 2 {
+        return false;
+    }
+    let main_key = parts.last().unwrap().to_ascii_lowercase();
+    if !matches!(main_key.as_str(), "print" | "sys_req") {
+        return false;
+    }
+    let mut has_ctrl = false;
+    for part in &parts[..parts.len() - 1] {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" | "control_l" | "lctrl" => has_ctrl = true,
+            "shift" | "shift_l" | "lshift" => {}
+            _ => return false,
+        }
+    }
+    has_ctrl
 }
 
 fn chord_for_scope(scope: &str) -> &'static str {
@@ -241,6 +266,10 @@ impl Service {
         }
     }
 
+    /// Probes whether `thread_id` currently holds a `use_window` grant on
+    /// `window_id` before queueing behind an in-flight read. Uses a zero-ms
+    /// `input_wait` op so no keystroke is sent; if the person has stepped in on
+    /// that window, Fulcrum returns `stepped-in` and the read fails cleanly.
     fn verify_foot_use_share(&mut self, thread_id: &str, window_id: &str) -> Result<(), FulcrumError> {
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
         let Some(client) = self.fulcrum.as_mut() else {
@@ -662,20 +691,29 @@ impl Service {
         }
     }
 
-    /// Expires an unanswered in-flight `foot` read once its deadline passes and
-    /// starts the next queued read if any.
+    /// Expires an unanswered in-flight `foot` read once its deadline passes.
+    /// A live read that times out enters the short `abandoned` drain period
+    /// before advancing the queue, so a late helper frame from that window is
+    /// discarded rather than paired with the next queued `foot` window. Once
+    /// the drain window expires, the next queued read starts.
     pub(super) fn expire_terminal_reads(&mut self) -> Vec<Broadcast> {
         if !self.terminal_reads.active_is_overdue() {
             return Vec::new();
         }
-        let active = self.terminal_reads.active.take().unwrap();
+        let mut active = self.terminal_reads.active.take().unwrap();
         if !active.abandoned {
             let msg = timeout_error(&active.req.window_id, &active.req.scope);
+            self.turns.heard_from(&active.req.thread_id);
             self.pending_peer_replies.push(PeerReply {
                 peer_id: active.req.peer_id,
                 message: mcp_result_json(false, msg, None),
                 subscribe: None,
             });
+            active.abandoned = true;
+            let drain = ABANDONED_DRAIN_TIMEOUT.min(self.terminal_reads.timeout);
+            active.deadline = active.started_at.elapsed().saturating_add(drain);
+            self.terminal_reads.active = Some(active);
+            return Vec::new();
         }
         self.advance_terminal_read_queue()
     }
@@ -694,6 +732,7 @@ impl Service {
         while let Some(req) = self.terminal_reads.queued.pop_front() {
             if which(&req) {
                 if notify_peers {
+                    self.turns.heard_from(&req.thread_id);
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: req.peer_id,
                         message: mcp_result_json(false, reason.to_string(), None),
@@ -715,6 +754,7 @@ impl Service {
             let elapsed = active.started_at.elapsed();
             active.deadline = active.deadline.min(elapsed.saturating_add(drain));
             if notify_peers {
+                self.turns.heard_from(&active.req.thread_id);
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: active.req.peer_id,
                     message: mcp_result_json(false, reason.to_string(), None),
@@ -733,6 +773,7 @@ impl Service {
             let win = match self.resolve_foot_window(&req.window_id) {
                 Ok(win) => win,
                 Err(msg) => {
+                    self.turns.heard_from(&req.thread_id);
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: req.peer_id,
                         message: mcp_result_json(false, msg, None),
@@ -756,6 +797,7 @@ impl Service {
                 Err(FulcrumError::NotShared) => {
                     if self.surface_peers.is_empty() {
                         let msg = format_input_refusal(&FulcrumError::NotShared, "use_window", false);
+                        self.turns.heard_from(&req.thread_id);
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: req.peer_id,
                             message: mcp_result_json(false, msg, None),
@@ -767,6 +809,7 @@ impl Service {
                 }
                 Err(err) => {
                     let msg = format_input_refusal(&err, "use_window", true);
+                    self.turns.heard_from(&req.thread_id);
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: req.peer_id,
                         message: mcp_result_json(false, msg, None),
@@ -808,5 +851,22 @@ mod tests {
         assert!(!is_foot_app_id("com.crowbaros.StudioSettings"));
         assert!(!is_foot_app_id("chromium"));
         assert!(!is_foot_app_id("foot-wrapper"));
+    }
+
+    #[test]
+    fn is_foot_pipe_chord_matches_both_pipe_chords_across_aliases() {
+        assert!(is_foot_pipe_chord("Control+Print"));
+        assert!(is_foot_pipe_chord("Ctrl+Print"));
+        assert!(is_foot_pipe_chord("Control+Shift+Print"));
+        assert!(is_foot_pipe_chord("Shift+Ctrl+Print"));
+        assert!(is_foot_pipe_chord("control_l + lshift + print"));
+        assert!(is_foot_pipe_chord("Ctrl+Sys_Req"));
+        assert!(!is_foot_pipe_chord("Print"));
+        assert!(!is_foot_pipe_chord("Shift+Print"));
+        assert!(!is_foot_pipe_chord("Alt+Print"));
+        assert!(!is_foot_pipe_chord("Control+Alt+Print"));
+        assert!(!is_foot_pipe_chord("Super+Control+Print"));
+        assert!(!is_foot_pipe_chord("Ctrl+c"));
+        assert!(!is_foot_pipe_chord(""));
     }
 }

@@ -327,6 +327,7 @@ class StubModelSession:
         self.clipboard_secret = 'CLIPSECRET_' + os.urandom(6).hex()
         self.foot = None
         self.studio = None
+        self.non_foot = None
         self.port = None
         self.settings_before = None
 
@@ -339,11 +340,12 @@ class StubModelSession:
             clients = s.snapshot()['clients']
             self.foot = next((c for c in clients if c['class'] == 'foot'), None)
             self.studio = next((c for c in clients if c['class'] == 'com.crowbaros.StudioSettings'), None)
+            self.non_foot = self.studio or next((c for c in clients if c['class'] != 'foot'), None)
             stub_script = _default_stub_script(
                 self.tmp,
                 self.home,
                 foot_id=self.foot['address'] if self.foot is not None else None,
-                non_foot_id=self.studio['address'] if self.studio is not None else None,
+                non_foot_id=self.non_foot['address'] if self.non_foot is not None else None,
             )
             if self.foot is not None:
                 s.click_v1(680, 935)
@@ -2157,11 +2159,18 @@ def _foot_use_step_in_and_stop(stub):
         timeout=45,
     )
     scr_answer = scr_view['state']['turns'][-1].get('answer', '')
+    # `foot-scrollback-seed` intentionally begins with `\033[3J` to clear the
+    # earlier setup `WINSECRET` out of scrollback before seeding numbered lines.
+    # Re-verify the stub log after reading scrollback so a missed clear fails loudly.
+    stub_raw_after = s.run(f'cat {stub.tmp}/stub.jsonl')
+    stub_entries_after = [json.loads(line) for line in stub_raw_after.splitlines() if line.strip()]
     s.check(
         'read_terminal scrollback returns fenced scrollback and visible text from real foot',
         '<shared-terminal>' in scr_answer
         and 'FOOT_SCROLL_LINE_1' in scr_answer
-        and 'FOOT_VISIBLE_TOKEN' in scr_answer,
+        and 'FOOT_VISIBLE_TOKEN' in scr_answer
+        and not any(e.get('forbidden_found') for e in stub_entries_after)
+        and stub.window_secret not in stub_raw_after,
         scr_answer[:400],
     )
 
@@ -2190,7 +2199,13 @@ def _foot_use_step_in_and_stop(stub):
         json.dumps(db_acts)[:400],
     )
 
-    if stub.studio is not None:
+    if stub.non_foot is None:
+        s.check(
+            'read_terminal refuses a non-foot window and directs the Agent to use capture',
+            False,
+            'no non-foot window was open when StubModelSession started',
+        )
+    else:
         s.type('please foot-read-non-foot')
         s.key('ret')
         turns_so_far += 1

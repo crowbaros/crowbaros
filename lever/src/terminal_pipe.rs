@@ -20,7 +20,9 @@ pub const SCOPE_VISIBLE: &str = "visible";
 pub const SCOPE_SCROLLBACK: &str = "scrollback";
 
 /// Upper bound on total bytes drained from `foot`'s pipe so a runaway producer
-/// cannot keep the helper running indefinitely.
+/// cannot keep the helper running indefinitely. If scrollback ever exceeds
+/// this ceiling, the helper keeps the most recent 64 KiB up to this limit and
+/// marks the output truncated.
 const MAX_DRAIN_BYTES: u64 = 64 * 1024 * 1024;
 /// Read/write timeout when delivering piped text to Lever's person socket.
 const PIPE_SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
@@ -85,9 +87,11 @@ pub fn read_bounded_terminal_input<R: Read>(
         let mut drained_cap_hit = false;
 
         loop {
-            let n = reader
-                .read(&mut chunk)
-                .map_err(|e| format!("failed reading terminal pipe stdin: {e}"))?;
+            let n = match reader.read(&mut chunk) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("failed reading terminal pipe stdin: {e}")),
+            };
             if n == 0 {
                 break;
             }
@@ -109,9 +113,11 @@ pub fn read_bounded_terminal_input<R: Read>(
         let truncated = drained_cap_hit || total_bytes > cap as u64;
         let slice = if window.len() > cap {
             let mut start = window.len() - cap;
-            // Advance past any leading UTF-8 continuation bytes so we start cleanly
-            // at a character boundary.
-            while start < window.len() && (window[start] & 0xC0) == 0x80 {
+            // Advance past at most 3 leading UTF-8 continuation bytes so we
+            // start cleanly at a valid sequence boundary without discarding
+            // an arbitrarily long run of malformed bytes.
+            let max_start = (start + 3).min(window.len());
+            while start < max_start && (window[start] & 0xC0) == 0x80 {
                 start += 1;
             }
             &window[start..]
@@ -131,9 +137,11 @@ pub fn read_bounded_terminal_input<R: Read>(
         let mut drained_cap_hit = false;
 
         loop {
-            let n = reader
-                .read(&mut chunk)
-                .map_err(|e| format!("failed reading terminal pipe stdin: {e}"))?;
+            let n = match reader.read(&mut chunk) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("failed reading terminal pipe stdin: {e}")),
+            };
             if n == 0 {
                 break;
             }
@@ -152,8 +160,11 @@ pub fn read_bounded_terminal_input<R: Read>(
         let truncated = drained_cap_hit || total_bytes > cap as u64;
         let mut end = buf.len().min(cap);
         if end < buf.len() {
-            // Back off any trailing partial multi-byte UTF-8 sequence.
-            while end > 0 && (buf[end] & 0xC0) == 0x80 {
+            // Back off at most 3 bytes for a trailing partial multi-byte UTF-8
+            // sequence so a long run of invalid continuation bytes cannot back
+            // `end` all the way to zero.
+            let min_end = end.saturating_sub(3);
+            while end > min_end && (buf[end] & 0xC0) == 0x80 {
                 end -= 1;
             }
         }
@@ -297,5 +308,59 @@ mod tests {
         assert_eq!(req["total_bytes"], 14);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retries_on_eintr_and_bounds_invalid_utf8_continuation_runs() {
+        struct InterruptingReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            interrupted_once: bool,
+        }
+        impl Read for InterruptingReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.interrupted_once {
+                    self.interrupted_once = true;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "eintr"));
+                }
+                if self.pos >= self.data.len() {
+                    return Ok(0);
+                }
+                let n = (self.data.len() - self.pos).min(buf.len());
+                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let mut invalid = vec![0x80u8; 32];
+        invalid.extend_from_slice(b"tail");
+        let vis = read_bounded_terminal_input(
+            InterruptingReader {
+                data: &invalid,
+                pos: 0,
+                interrupted_once: false,
+            },
+            SCOPE_VISIBLE,
+            16,
+        )
+        .unwrap();
+        assert!(vis.truncated);
+        assert!(vis.text.len() <= 16);
+        assert!(!vis.text.is_empty());
+
+        let sb = read_bounded_terminal_input(
+            InterruptingReader {
+                data: &invalid,
+                pos: 0,
+                interrupted_once: false,
+            },
+            SCOPE_SCROLLBACK,
+            16,
+        )
+        .unwrap();
+        assert!(sb.truncated);
+        assert!(sb.text.len() <= 16);
+        assert!(sb.text.ends_with("tail"));
     }
 }

@@ -855,8 +855,48 @@ class AgentThreadsReadTerminal(unittest.TestCase):
         self.assertIn('FOOT_SCROLL_LINE_', rules['foot-scrollback-seed']['tool_call']['arguments']['text'])
 
     def test_stub_temp_dir_is_writable_by_the_person(self):
-        source = Path(agent_threads.__file__).read_text()
-        self.assertIn('mkdir -p {self.tmp} && chmod 1777 {self.tmp}', source)
+        commands = []
+
+        class StubSession:
+            class Guest:
+                @staticmethod
+                def ssh(cmd, check=True):
+                    if 'clip.out' in cmd:
+                        return subprocess.CompletedProcess([], 0, 'copied\n', '')
+                    if 'port' in cmd:
+                        return subprocess.CompletedProcess([], 0, '42424\n', '')
+                    return subprocess.CompletedProcess([], 0, '', '')
+
+            guest = Guest()
+
+            def person(self):
+                return 'crowbar', '/home/crowbar'
+
+            def run(self, cmd):
+                commands.append(cmd)
+                return ''
+
+            def snapshot(self):
+                return {'clients': [{'class': 'com.crowbaros.StudioSettings', 'address': '0x45'}], 'active': {}}
+
+            def as_app(self, _cmd, _out):
+                pass
+
+            def wait(self, _name, predicate, timeout=10):
+                return predicate()
+
+            def log(self, _msg):
+                pass
+
+        stub = agent_threads.StubModelSession(StubSession(), tmp='/tmp/crowbar-test-perm')
+        with patch.object(stub, '_cleanup'):
+            with stub:
+                pass
+        self.assertTrue(
+            any('mkdir -p /tmp/crowbar-test-perm && chmod 1777 /tmp/crowbar-test-perm' in c for c in commands),
+            commands,
+        )
+        self.assertEqual(stub.non_foot['address'], '0x45')
 
 
 if __name__ == '__main__':

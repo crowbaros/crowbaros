@@ -1322,9 +1322,10 @@ pub fn format_shared_clipboard_image_path(path: &Path) -> String {
     format!("<shared-clipboard>\n[Shared clipboard image (image/png) saved at {escaped}]\n</shared-clipboard>")
 }
 
-/// Returns `"clipboard"`, `"selection"`, `"window"`, or `"display"` when an
-/// ACP tool call title names Lever's Share MCP tools (used to strip raw
-/// clipboard text or image data before persisting acts to SQLite).
+/// Returns `"clipboard"`, `"selection"`, `"window"`, `"display"`, or
+/// `"terminal"` when an ACP tool call title names Lever's Share MCP tools
+/// (used to strip raw clipboard, capture, or terminal text before persisting
+/// acts to SQLite).
 pub fn share_tool_kind(title: &str) -> Option<&'static str> {
     let lower = title.trim().to_ascii_lowercase();
     let matches_tool = |tool: &str| {

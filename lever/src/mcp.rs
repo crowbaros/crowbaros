@@ -903,6 +903,13 @@ mod tests {
         assert_eq!(lines[2]["result"]["tools"][4]["annotations"]["readOnlyHint"], true);
         assert_eq!(lines[2]["result"]["tools"][5]["name"], "capture_display");
         assert_eq!(lines[2]["result"]["tools"][5]["annotations"]["readOnlyHint"], true);
+        let read_terminal = lines[2]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "read_terminal")
+            .expect("read_terminal should be listed in tools/list");
+        assert_eq!(read_terminal["annotations"]["readOnlyHint"], true);
 
         assert_eq!(lines[3]["id"], 3);
         assert_eq!(lines[3]["result"]["isError"], false);

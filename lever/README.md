@@ -344,11 +344,13 @@ ACP today:
   brief metadata text block), or a shared `foot` terminal window as exact plain
   UTF-8 text (capped at 64 KiB — head for `visible`, most recent tail for
   `scrollback` — wrapped in escaped `<shared-terminal>` untrusted fences;
-  refuses non-`foot` windows and tells the Agent to take a capture instead;
-  serializes in-flight pipe reads with a bounded queue so incoming text from
-  `crowbar-foot-pipe` over the person socket pairs with the exact `foot` window
-  asked; times out cleanly after 2 s when a full-screen program ignores
-  `pipe-scrollback` or bindings changed); and Fulcrum-gated window-use input tools
+  refuses non-`foot` windows (identifying `foot` by its Wayland `app_id`,
+  `foot` or `footclient`) and tells the Agent to take a capture instead;
+  serializes in-flight pipe reads with a bounded queue and drain window so
+  incoming text from `crowbar-foot-pipe` over the person socket pairs with the
+  exact `foot` window asked (and blocks `key` from sending the two pipe chords
+  while a read is in flight); times out cleanly after 2 s when a full-screen
+  program ignores `pipe-scrollback` or bindings changed); and Fulcrum-gated window-use input tools
   `click(id, x, y, button?, wait_ms?, capture?)`,
   `double_click(id, x, y, button?, wait_ms?, capture?)`,
   `drag(id, from_x, from_y, to_x, to_y, button?, wait_ms?, capture?)`,

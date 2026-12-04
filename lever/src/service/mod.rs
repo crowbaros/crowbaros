@@ -446,7 +446,7 @@ impl Service {
             .turns
             .working_turns
             .iter()
-            .filter_map(|(tid, active)| self.turns.harness_turn_quiet_in(tid, active, self.wake_quiet))
+            .filter_map(|(tid, active)| self.harness_turn_quiet_in(tid, active))
             .min();
         let discovery = self.discovery.next_wait(Instant::now());
         let share_timeout = self.next_share_request_timeout();
@@ -473,6 +473,16 @@ impl Service {
             // spun through.
             Some(wait) => wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as libc::c_int,
         }
+    }
+
+    /// How long until a `HarnessStarted` turn may be taken as done once quiet,
+    /// returning `None` while any act, waiting request, subagent, or terminal
+    /// read still holds it.
+    fn harness_turn_quiet_in(&self, tid: &str, active: &turns::WorkingTurn) -> Option<Duration> {
+        if self.terminal_reads.has_work_for_turn(tid, active.turn) {
+            return None;
+        }
+        self.turns.harness_turn_quiet_in(tid, active, self.wake_quiet)
     }
 
     /// Detects any harness process that exited on its own (even when a
@@ -592,8 +602,7 @@ impl Service {
             .working_turns
             .iter()
             .filter(|(tid, active)| {
-                self.turns
-                    .harness_turn_quiet_in(tid, active, self.wake_quiet)
+                self.harness_turn_quiet_in(tid, active)
                     .is_some_and(|left| left.is_zero())
             })
             .map(|(tid, active)| (tid.clone(), active.turn))

@@ -1064,6 +1064,14 @@ impl Service {
         let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
         let coords = self.turns.last_window_capture(thread_id, op.window_id());
         let now = unix_now();
+        if let PendingInputOp::Key { key, .. } = op
+            && self.terminal_reads.active.is_some()
+            && super::terminal::is_foot_pipe_chord(key)
+        {
+            return Err(FulcrumError::InvalidRequest(
+                "A terminal read is in progress; cannot send foot's terminal-pipe chord right now. Use read_terminal or retry in a moment.".to_string(),
+            ));
+        }
         let Some(client) = self.fulcrum.as_mut() else {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         };
