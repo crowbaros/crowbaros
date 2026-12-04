@@ -3222,6 +3222,10 @@ impl FakeShareFulcrum {
         self.state.lock().unwrap().locked = locked;
     }
 
+    fn set_snapshot(&self, snapshot: serde_json::Value) {
+        self.state.lock().unwrap().snapshot = snapshot;
+    }
+
     fn set_clipboard(&self, reply: serde_json::Value) {
         self.state.lock().unwrap().clipboard = reply;
     }
@@ -6062,7 +6066,7 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     // 4. Refusal codes become clear, actionable tool errors.
     for (peer_id, code, expected_substr) in [
         (89, "in_use", "Another thread"),
-        (90, "not_visible", "not on the visible workspace"),
+        (90, "not_visible", "cannot be targeted right now"),
         (91, "not_found", "no longer open"),
         (94, "invalid_request", "invalid input"),
     ] {
@@ -7306,4 +7310,170 @@ fn spawning_another_thread_harness_after_crowbar_change_marks_existing_harness_s
         "refresh during another thread's harness spawn must mark existing harnesses stale"
     );
     svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn shared_window_capture_and_input_continue_after_workspace_switch_until_lock() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "foot",
+            "title": "shell",
+            "width": 1200,
+            "height": 900,
+            "logical_width": 800,
+            "logical_height": 600,
+            "scale": 180,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+        }),
+    );
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "keep working in foot while I switch workspace" }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-ws-532", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_use(&tid, "0x1", "allowance");
+
+    // Capture on workspace 1 first so coordinate mapping learns the window's scale.
+    let cap1 = svc
+        .handle_request(
+            10,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": "capture_window",
+                "arguments": { "id": "0x1" }
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(cap1["ok"], true, "{cap1}");
+
+    // Person switches to workspace 2 while window 0x1 stays on workspace 1.
+    fulcrum.set_snapshot(json!({
+        "reply": "snapshot",
+        "workspace": 2,
+        "active": "0x2",
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            {
+                "id": "0x1",
+                "app_id": "foot",
+                "title": "shell",
+                "workspace": 1,
+                "display": "DP-1",
+                "mode": "floating",
+                "rect": { "x": 48, "y": 48, "width": 800, "height": 600 },
+                "attention": false
+            },
+            {
+                "id": "0x2",
+                "app_id": "com.crowbaros.Editor",
+                "title": "notes.md",
+                "workspace": 2,
+                "display": "DP-1",
+                "mode": "floating",
+                "rect": { "x": 80, "y": 80, "width": 900, "height": 640 },
+                "attention": false
+            }
+        ],
+        "displays": [{ "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 180 }]
+    }));
+
+    // desktop_context sees workspace 2, while capture_window and input tools still succeed on 0x1.
+    let ctx = svc
+        .handle_request(
+            11,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": "desktop_context",
+                "arguments": {}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(ctx["ok"], true, "{ctx}");
+    assert!(ctx["text"].as_str().unwrap_or("").contains(r#""workspace":2"#), "{ctx}");
+
+    for (peer_id, tool, args) in [
+        (12, "capture_window", json!({ "id": "0x1" })),
+        (13, "click", json!({ "id": "0x1", "x": 300, "y": 150 })),
+        (14, "type", json!({ "id": "0x1", "text": "cargo test" })),
+        (15, "wait", json!({ "id": "0x1", "wait_ms": 50, "capture": true })),
+    ] {
+        let reply = svc
+            .handle_request(
+                peer_id,
+                false,
+                true,
+                &json!({
+                    "op": "mcp-call",
+                    "auth": auth,
+                    "session": session_tok,
+                    "tool": tool,
+                    "arguments": args
+                }),
+                &mut log,
+            )
+            .reply
+            .unwrap();
+        assert_eq!(
+            reply["ok"], true,
+            "tool {tool} must succeed across workspace switch: {reply}"
+        );
+    }
+
+    // Locking the desktop still refuses both capture and input on the hidden shared window.
+    fulcrum.set_locked(true);
+    for (peer_id, tool, args) in [
+        (16, "capture_window", json!({ "id": "0x1" })),
+        (17, "click", json!({ "id": "0x1", "x": 300, "y": 150 })),
+        (18, "type", json!({ "id": "0x1", "text": "blocked" })),
+    ] {
+        let reply = svc
+            .handle_request(
+                peer_id,
+                false,
+                true,
+                &json!({
+                    "op": "mcp-call",
+                    "auth": auth,
+                    "session": session_tok,
+                    "tool": tool,
+                    "arguments": args
+                }),
+                &mut log,
+            )
+            .reply
+            .unwrap();
+        assert_eq!(reply["ok"], false, "locked must refuse {tool}: {reply}");
+        assert!(
+            reply["text"].as_str().unwrap_or("").to_lowercase().contains("locked"),
+            "locked refusal for {tool} must mention locked: {reply}"
+        );
+    }
 }

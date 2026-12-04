@@ -347,7 +347,10 @@ ACP today:
   `scroll(id, x, y, dx?, dy?, wait_ms?, capture?)`,
   `type(id, text, wait_ms?, capture?)`,
   `key(id, key, wait_ms?, capture?)`, and
-  `wait(id, wait_ms?, capture?)` (ADR 0046). Every input tool requires a
+  `wait(id, wait_ms?, capture?)` (ADR 0046). Captures and input tools continue
+  working on a shared window after the person switches to another workspace
+  (Fulcrum progresses the hidden window off screen at full speed while still
+  refusing while locked). Every input tool requires a
   hexadecimal window ID (`0x...` from `desktop_context`, rejecting display names
   with a clear error) and supports optional `wait_ms` + inline `capture: true`
   to wait for paced input and the window's redraw before returning a fresh
