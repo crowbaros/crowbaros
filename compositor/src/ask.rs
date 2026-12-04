@@ -170,6 +170,18 @@ struct PendingAsk {
     caller: AskCaller,
 }
 
+struct AskChrome {
+    title: crate::text::ShapedText,
+    subtitle: crate::text::ShapedText,
+    hint_scroll: crate::text::ShapedText,
+    hint_wait: crate::text::ShapedText,
+    hint_ready: crate::text::ShapedText,
+    no_label: crate::text::ShapedText,
+    yes_scroll: crate::text::ShapedText,
+    yes_wait: crate::text::ShapedText,
+    yes_ready: crate::text::ShapedText,
+}
+
 struct ActiveAsk {
     conn_id: u64,
     id: String,
@@ -202,6 +214,8 @@ struct ActiveAsk {
     scrollbar_rect_desktop: Option<Rect>,
     /// Cached shaped canonical act (rebuilt only on act text or display layout change).
     shaped_act: Option<crate::text::ShapedText>,
+    /// Cached shaped static chrome labels (rebuilt only on layout/scale change).
+    chrome: Option<AskChrome>,
     cached_image: Option<Image>,
     serial: u64,
 }
@@ -572,6 +586,7 @@ impl State {
             act_box_desktop: Rect::default(),
             scrollbar_rect_desktop: None,
             shaped_act: None,
+            chrome: None,
             cached_image: None,
             serial,
         });
@@ -1154,6 +1169,89 @@ impl State {
         let yes_x = card_w - pad_x - yes_w;
         let no_x = yes_x - 12 - no_w;
 
+        let px = |logical: i32| -> i32 { ((i64::from(logical) * i64::from(scale_120) + 60) / 120) as i32 };
+        let card_w_px = px(card_w).max(1);
+        let pad_x_px = px(pad_x);
+        let no_w_px = px(no_w);
+        let yes_w_px = px(yes_w);
+        let subtitle_str = match active.caller {
+            AskCaller::Person => "Requested by your desktop",
+        };
+        let chrome = AskChrome {
+            title: fonts.shape(
+                "Confirm root action",
+                (18.0 * scale).max(12.0),
+                (24.0 * scale).max(16.0),
+                (card_w_px - pad_x_px * 2) as f32,
+                false,
+                Weight::BOLD,
+            ),
+            subtitle: fonts.shape(
+                subtitle_str,
+                (12.0 * scale).max(10.0),
+                (16.0 * scale).max(12.0),
+                (card_w_px - pad_x_px * 2) as f32,
+                false,
+                Weight::SEMIBOLD,
+            ),
+            hint_scroll: fonts.shape(
+                "Scroll to the bottom to review the entire act before confirming.",
+                (11.5 * scale).max(9.0),
+                (15.0 * scale).max(12.0),
+                (card_w_px - pad_x_px * 2) as f32,
+                false,
+                Weight::NORMAL,
+            ),
+            hint_wait: fonts.shape(
+                "Review the exact act above. Yes enables after half a second.",
+                (11.5 * scale).max(9.0),
+                (15.0 * scale).max(12.0),
+                (card_w_px - pad_x_px * 2) as f32,
+                false,
+                Weight::NORMAL,
+            ),
+            hint_ready: fonts.shape(
+                "Press Ctrl+Alt+Enter or click Yes to allow. Press Escape or click No to refuse.",
+                (11.5 * scale).max(9.0),
+                (15.0 * scale).max(12.0),
+                (card_w_px - pad_x_px * 2) as f32,
+                false,
+                Weight::NORMAL,
+            ),
+            no_label: fonts.shape(
+                "No (Esc)",
+                (13.0 * scale).max(10.0),
+                (18.0 * scale).max(14.0),
+                (no_w_px - px(8)).max(1) as f32,
+                false,
+                Weight::SEMIBOLD,
+            ),
+            yes_scroll: fonts.shape(
+                "Scroll to end",
+                (13.0 * scale).max(10.0),
+                (18.0 * scale).max(14.0),
+                (yes_w_px - px(8)).max(1) as f32,
+                false,
+                Weight::BOLD,
+            ),
+            yes_wait: fonts.shape(
+                "Wait…",
+                (13.0 * scale).max(10.0),
+                (18.0 * scale).max(14.0),
+                (yes_w_px - px(8)).max(1) as f32,
+                false,
+                Weight::BOLD,
+            ),
+            yes_ready: fonts.shape(
+                "Yes (Ctrl+Alt+Enter)",
+                (13.0 * scale).max(10.0),
+                (18.0 * scale).max(14.0),
+                (yes_w_px - px(8)).max(1) as f32,
+                false,
+                Weight::BOLD,
+            ),
+        };
+
         let active = self.asks.active.as_mut().expect("active ask exists");
         active.max_scroll = max_scroll;
         active.scroll_y = active.scroll_y.clamp(0, max_scroll);
@@ -1162,6 +1260,7 @@ impl State {
         active.act_box_desktop = act_box_desktop;
         active.scrollbar_rect_desktop = scrollbar_desktop;
         active.shaped_act = Some(shaped_act);
+        active.chrome = Some(chrome);
         active.yes_rect_desktop = Rect::new(card_desktop.x + yes_x, card_desktop.y + btn_y, yes_w, btn_h);
         active.no_rect_desktop = Rect::new(card_desktop.x + no_x, card_desktop.y + btn_y, no_w, btn_h);
 
@@ -1181,7 +1280,6 @@ impl State {
             return;
         }
         let scale_120 = active.scale_120;
-        let scale = f32::from(scale_120 as u16) / 120.0;
         let px = |logical: i32| -> i32 { ((i64::from(logical) * i64::from(scale_120) + 60) / 120) as i32 };
 
         let card_w_log = active.card_rect_local.width;
@@ -1228,44 +1326,25 @@ impl State {
 
         let fonts = self.asks.fonts.get_or_insert_with(TrustedFonts::load_system);
 
-        // Title & subtitle
-        let title_str = "Confirm root action";
-        let subtitle_str = match active.caller {
-            AskCaller::Person => "Requested by your desktop",
-        };
-        let title_shaped = fonts.shape(
-            title_str,
-            (18.0 * scale).max(12.0),
-            (24.0 * scale).max(16.0),
-            (card_w - pad_x * 2) as f32,
-            false,
-            Weight::BOLD,
-        );
-        fonts.draw(
-            &mut image,
-            &title_shaped,
-            (pad_x, border + stripe_h + px(12)),
-            Rect::new(pad_x, border + stripe_h, card_w - pad_x * 2, header_h),
-            0,
-            ASK_TITLE_TEXT,
-        );
-
-        let sub_shaped = fonts.shape(
-            subtitle_str,
-            (12.0 * scale).max(10.0),
-            (16.0 * scale).max(12.0),
-            (card_w - pad_x * 2) as f32,
-            false,
-            Weight::SEMIBOLD,
-        );
-        fonts.draw(
-            &mut image,
-            &sub_shaped,
-            (pad_x, border + stripe_h + px(38)),
-            Rect::new(pad_x, border + stripe_h, card_w - pad_x * 2, header_h),
-            0,
-            ASK_SUBTITLE_TEXT,
-        );
+        // Title & subtitle (from cached shaped chrome)
+        if let Some(chrome) = active.chrome.as_ref() {
+            fonts.draw(
+                &mut image,
+                &chrome.title,
+                (pad_x, border + stripe_h + px(12)),
+                Rect::new(pad_x, border + stripe_h, card_w - pad_x * 2, header_h),
+                0,
+                ASK_TITLE_TEXT,
+            );
+            fonts.draw(
+                &mut image,
+                &chrome.subtitle,
+                (pad_x, border + stripe_h + px(38)),
+                Rect::new(pad_x, border + stripe_h, card_w - pad_x * 2, header_h),
+                0,
+                ASK_SUBTITLE_TEXT,
+            );
+        }
 
         // Act viewport box
         let act_box_local_log = Rect::new(
@@ -1323,30 +1402,24 @@ impl State {
         }
 
         // Hint line
-        let hint_str = if !at_end {
-            "Scroll to the bottom to review the entire act before confirming."
-        } else if !ready {
-            "Review the exact act above. Yes enables after half a second."
-        } else {
-            "Press Ctrl+Alt+Enter or click Yes to allow. Press Escape or click No to refuse."
-        };
-        let hint_shaped = fonts.shape(
-            hint_str,
-            (11.5 * scale).max(9.0),
-            (15.0 * scale).max(12.0),
-            (card_w - pad_x * 2) as f32,
-            false,
-            Weight::NORMAL,
-        );
         let hint_y = act_box.y + act_box.height + px(10);
-        fonts.draw(
-            &mut image,
-            &hint_shaped,
-            (pad_x, hint_y),
-            Rect::new(pad_x, hint_y, card_w - pad_x * 2, px(24)),
-            0,
-            ASK_HINT_TEXT,
-        );
+        if let Some(chrome) = active.chrome.as_ref() {
+            let hint_shaped = if !at_end {
+                &chrome.hint_scroll
+            } else if !ready {
+                &chrome.hint_wait
+            } else {
+                &chrome.hint_ready
+            };
+            fonts.draw(
+                &mut image,
+                hint_shaped,
+                (pad_x, hint_y),
+                Rect::new(pad_x, hint_y, card_w - pad_x * 2, px(24)),
+                0,
+                ASK_HINT_TEXT,
+            );
+        }
 
         // No button
         let no_rect = Rect::new(
@@ -1362,17 +1435,11 @@ impl State {
         };
         image.fill(no_rect, no_bg);
         draw_rect_border(&mut image, no_rect, px(1).max(1), ASK_NO_BORDER);
-        let no_label = fonts.shape(
-            "No (Esc)",
-            (13.0 * scale).max(10.0),
-            (18.0 * scale).max(14.0),
-            (no_rect.width - px(8)).max(1) as f32,
-            false,
-            Weight::SEMIBOLD,
-        );
-        let no_tx = no_rect.x + ((no_rect.width - no_label.width) / 2).max(px(4));
-        let no_ty = no_rect.y + ((no_rect.height - no_label.height) / 2).max(px(2));
-        fonts.draw(&mut image, &no_label, (no_tx, no_ty), no_rect, 0, ASK_NO_TEXT);
+        if let Some(chrome) = active.chrome.as_ref() {
+            let no_tx = no_rect.x + ((no_rect.width - chrome.no_label.width) / 2).max(px(4));
+            let no_ty = no_rect.y + ((no_rect.height - chrome.no_label.height) / 2).max(px(2));
+            fonts.draw(&mut image, &chrome.no_label, (no_tx, no_ty), no_rect, 0, ASK_NO_TEXT);
+        }
 
         // Yes button
         let yes_rect = Rect::new(
@@ -1381,34 +1448,12 @@ impl State {
             px(active.yes_rect_desktop.width),
             px(active.yes_rect_desktop.height),
         );
-        let (yes_bg, yes_border, yes_text_colour, yes_caption) = if !at_end {
-            (
-                ASK_YES_DISABLED_BG,
-                ASK_YES_DISABLED_BORDER,
-                ASK_YES_DISABLED_TEXT,
-                "Scroll to end",
-            )
-        } else if !ready {
-            (
-                ASK_YES_DISABLED_BG,
-                ASK_YES_DISABLED_BORDER,
-                ASK_YES_DISABLED_TEXT,
-                "Wait…",
-            )
+        let (yes_bg, yes_border, yes_text_colour) = if !at_end || !ready {
+            (ASK_YES_DISABLED_BG, ASK_YES_DISABLED_BORDER, ASK_YES_DISABLED_TEXT)
         } else if active.hovered == Some(AskButton::Yes) {
-            (
-                ASK_YES_READY_HOVER_BG,
-                ASK_YES_READY_BORDER,
-                ASK_YES_READY_TEXT,
-                "Yes (Ctrl+Alt+Enter)",
-            )
+            (ASK_YES_READY_HOVER_BG, ASK_YES_READY_BORDER, ASK_YES_READY_TEXT)
         } else {
-            (
-                ASK_YES_READY_BG,
-                ASK_YES_READY_BORDER,
-                ASK_YES_READY_TEXT,
-                "Yes (Ctrl+Alt+Enter)",
-            )
+            (ASK_YES_READY_BG, ASK_YES_READY_BORDER, ASK_YES_READY_TEXT)
         };
         image.fill(yes_rect, yes_bg);
         if at_end && !ready && progress > 0.0 {
@@ -1421,17 +1466,18 @@ impl State {
             }
         }
         draw_rect_border(&mut image, yes_rect, px(1).max(1), yes_border);
-        let yes_label = fonts.shape(
-            yes_caption,
-            (13.0 * scale).max(10.0),
-            (18.0 * scale).max(14.0),
-            (yes_rect.width - px(8)).max(1) as f32,
-            false,
-            Weight::BOLD,
-        );
-        let yes_tx = yes_rect.x + ((yes_rect.width - yes_label.width) / 2).max(px(4));
-        let yes_ty = yes_rect.y + ((yes_rect.height - yes_label.height) / 2).max(px(2));
-        fonts.draw(&mut image, &yes_label, (yes_tx, yes_ty), yes_rect, 0, yes_text_colour);
+        if let Some(chrome) = active.chrome.as_ref() {
+            let yes_label = if !at_end {
+                &chrome.yes_scroll
+            } else if !ready {
+                &chrome.yes_wait
+            } else {
+                &chrome.yes_ready
+            };
+            let yes_tx = yes_rect.x + ((yes_rect.width - yes_label.width) / 2).max(px(4));
+            let yes_ty = yes_rect.y + ((yes_rect.height - yes_label.height) / 2).max(px(2));
+            fonts.draw(&mut image, yes_label, (yes_tx, yes_ty), yes_rect, 0, yes_text_colour);
+        }
 
         active.cached_image = Some(image);
         active.serial = serial;
@@ -1444,7 +1490,7 @@ impl State {
         Some(AskTestState {
             id: active.id.clone(),
             act: active.act.clone(),
-            ready: self.ask_is_ready(Instant::now()),
+            ready: active.ready && self.ask_is_ready(Instant::now()),
             scrollable: active.max_scroll > 0,
             scroll_y: active.scroll_y,
             max_scroll: active.max_scroll,
@@ -1511,4 +1557,27 @@ fn ok_reply() -> String {
 
 fn error_reply(message: &str) -> String {
     format!(r#"{{"reply":"error","message":{}}}"#, quote(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dwell_threshold_is_strictly_half_a_second() {
+        assert_eq!(ASK_DWELL, Duration::from_millis(500));
+        let start = Instant::now();
+        assert!((start + Duration::from_millis(499)).saturating_duration_since(start) < ASK_DWELL);
+        assert!((start + Duration::from_millis(500)).saturating_duration_since(start) >= ASK_DWELL);
+    }
+
+    #[test]
+    fn rect_contains_checks_half_open_bounds() {
+        let r = Rect::new(10, 20, 100, 40);
+        assert!(rect_contains(r, 10, 20));
+        assert!(rect_contains(r, 109, 59));
+        assert!(!rect_contains(r, 110, 59));
+        assert!(!rect_contains(r, 109, 60));
+        assert!(!rect_contains(r, 9, 20));
+    }
 }

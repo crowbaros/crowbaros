@@ -94,6 +94,19 @@ fn wait_for_ask(compositor: &Compositor) -> crowbar_compositor::AskTestState {
     panic!("timed out waiting for ask to become active");
 }
 
+fn wait_for_ask_ready(compositor: &Compositor) -> crowbar_compositor::AskTestState {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if let Some(state) = compositor.with(|s| s.ask_test_state())
+            && state.ready
+        {
+            return state;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("timed out waiting for ask to become ready");
+}
+
 fn wait_for_no_ask(compositor: &Compositor) {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
@@ -169,18 +182,25 @@ fn confirm_chord_answers_yes_only_after_half_second_never_sooner() {
     assert!(!shown.scrollable);
     assert!(!shown.ready);
 
-    // Confirm chord immediately and at ~150 ms must not count, and keys must
-    // not leak to the app underneath.
-    press_confirm_chord(&compositor, InputSource::Human);
-    compositor.key(KEY_A, true);
-    compositor.key(KEY_A, false);
+    // Confirm chord before 500 ms must not count, and keys must not leak to
+    // the app underneath.
+    compositor.with(|state| {
+        assert!(!state.ask_test_state().unwrap().ready);
+        state.handle_key_from(InputSource::Human, KEY_CTRL, true, 1);
+        state.handle_key_from(InputSource::Human, KEY_ALT, true, 2);
+        state.handle_key_from(InputSource::Human, KEY_ENTER, true, 3);
+        state.handle_key_from(InputSource::Human, KEY_ENTER, false, 4);
+        state.handle_key_from(InputSource::Human, KEY_ALT, false, 5);
+        state.handle_key_from(InputSource::Human, KEY_CTRL, false, 6);
+        state.handle_key_from(InputSource::Human, KEY_A, true, 7);
+        state.handle_key_from(InputSource::Human, KEY_A, false, 8);
+        assert!(
+            state.ask_test_state().is_some(),
+            "yes counted immediately before 500 ms elapsed"
+        );
+    });
     assert!(
-        rh.try_recv(Duration::from_millis(150)).is_none(),
-        "yes counted too soon"
-    );
-    press_confirm_chord(&compositor, InputSource::Human);
-    assert!(
-        rh.try_recv(Duration::from_millis(100)).is_none(),
+        rh.try_recv(Duration::from_millis(80)).is_none(),
         "yes counted before 500 ms elapsed"
     );
 
@@ -222,9 +242,17 @@ fn real_pointer_click_on_yes_answers_after_half_second_never_sooner() {
     let shown = wait_for_ask(&compositor);
 
     // Clicking Yes before 500 ms must do nothing.
-    click_rect(&compositor, shown.yes_rect, InputSource::Human);
+    compositor.with(move |state| {
+        assert!(!state.ask_test_state().unwrap().ready);
+        let cx = f64::from(shown.yes_rect.x + shown.yes_rect.width / 2);
+        let cy = f64::from(shown.yes_rect.y + shown.yes_rect.height / 2);
+        state.pointer_moved_at(cx, cy, 10);
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 11);
+        state.pointer_button_from(InputSource::Human, BTN_LEFT, false, 12);
+        assert!(state.ask_test_state().is_some(), "Yes click counted before 500 ms");
+    });
     assert!(
-        rh.try_recv(Duration::from_millis(120)).is_none(),
+        rh.try_recv(Duration::from_millis(80)).is_none(),
         "Yes click counted before 500 ms"
     );
 
@@ -249,8 +277,7 @@ fn agent_pointer_virtual_input_and_clients_never_count() {
     let shown = wait_for_ask(&compositor);
 
     // Wait past 500 ms so the ask is armed and ready.
-    thread::sleep(ASK_DWELL + Duration::from_millis(80));
-    assert!(compositor.with(|s| s.ask_test_state().unwrap().ready));
+    wait_for_ask_ready(&compositor);
 
     // Neither Agent nor Virtual input may confirm or refuse.
     for fake in [InputSource::Agent, InputSource::Virtual] {
@@ -292,47 +319,79 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
     ));
     wait_for_ask(&compositor);
 
-    // 1. Covering and uncovering after 300 ms restarts the 500 ms wait.
-    thread::sleep(Duration::from_millis(300));
-    compositor.with(|s| s.set_ask_covered_for_tests(true));
-    compositor.with(|s| s.set_ask_covered_for_tests(false));
-    thread::sleep(Duration::from_millis(280));
-    press_confirm_chord(&compositor, InputSource::Human);
+    // 1. Wait until the ask is armed (ready == true), then covering and
+    //    uncovering must disarm it and restart the 500 ms wait.
+    wait_for_ask_ready(&compositor);
+    compositor.with(|s| {
+        s.set_ask_covered_for_tests(true);
+        s.set_ask_covered_for_tests(false);
+        assert!(!s.ask_test_state().unwrap().ready, "covered/uncovered ask stayed ready");
+        s.handle_key_from(InputSource::Human, KEY_CTRL, true, 1);
+        s.handle_key_from(InputSource::Human, KEY_ALT, true, 2);
+        s.handle_key_from(InputSource::Human, KEY_ENTER, true, 3);
+        s.handle_key_from(InputSource::Human, KEY_ENTER, false, 4);
+        s.handle_key_from(InputSource::Human, KEY_ALT, false, 5);
+        s.handle_key_from(InputSource::Human, KEY_CTRL, false, 6);
+        assert!(
+            s.ask_test_state().is_some(),
+            "covered/uncovered ask did not restart dwell"
+        );
+    });
     assert!(
-        rh.try_recv(Duration::from_millis(60)).is_none(),
+        rh.try_recv(Duration::from_millis(50)).is_none(),
         "covered/uncovered ask did not restart dwell"
     );
 
-    // 2. Locking and unlocking restarts the 500 ms wait.
+    // 2. Wait until armed again, then locking and unlocking must disarm it
+    //    and restart the 500 ms wait.
+    wait_for_ask_ready(&compositor);
     control.send(r#"{"op":"lock"}"#);
     assert_eq!(control.message(), r#"{"event":"locked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
     control.send(r#"{"op":"unlock"}"#);
     assert_eq!(control.message(), r#"{"event":"unlocked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
-    thread::sleep(Duration::from_millis(280));
-    press_confirm_chord(&compositor, InputSource::Human);
+    compositor.with(|s| {
+        assert!(!s.ask_test_state().unwrap().ready, "lock/unlock stayed ready");
+        s.handle_key_from(InputSource::Human, KEY_CTRL, true, 10);
+        s.handle_key_from(InputSource::Human, KEY_ALT, true, 11);
+        s.handle_key_from(InputSource::Human, KEY_ENTER, true, 12);
+        s.handle_key_from(InputSource::Human, KEY_ENTER, false, 13);
+        s.handle_key_from(InputSource::Human, KEY_ALT, false, 14);
+        s.handle_key_from(InputSource::Human, KEY_CTRL, false, 15);
+        assert!(s.ask_test_state().is_some(), "lock/unlock did not restart dwell");
+    });
     assert!(
-        rh.try_recv(Duration::from_millis(60)).is_none(),
+        rh.try_recv(Duration::from_millis(50)).is_none(),
         "lock/unlock did not restart dwell"
     );
 
-    // 3. Updating the ask text restarts the 500 ms wait and echoes the new bytes.
+    // 3. Wait until armed again, then updating the ask text must disarm it,
+    //    restart the 500 ms wait, and echo the new bytes once confirmed.
+    wait_for_ask_ready(&compositor);
     let act2 = "action: software install\npackages: jq ripgrep";
     rh.send(&format!(
         r#"{{"op":"update","id":"ask-reset","act":{}}}"#,
         serde_escape(act2)
     ));
     assert_eq!(rh.recv(), r#"{"reply":"ok"}"#);
-    thread::sleep(Duration::from_millis(280));
-    press_confirm_chord(&compositor, InputSource::Human);
+    compositor.with(|s| {
+        assert!(!s.ask_test_state().unwrap().ready, "update stayed ready");
+        s.handle_key_from(InputSource::Human, KEY_CTRL, true, 20);
+        s.handle_key_from(InputSource::Human, KEY_ALT, true, 21);
+        s.handle_key_from(InputSource::Human, KEY_ENTER, true, 22);
+        s.handle_key_from(InputSource::Human, KEY_ENTER, false, 23);
+        s.handle_key_from(InputSource::Human, KEY_ALT, false, 24);
+        s.handle_key_from(InputSource::Human, KEY_CTRL, false, 25);
+        assert!(s.ask_test_state().is_some(), "update did not restart dwell");
+    });
     assert!(
-        rh.try_recv(Duration::from_millis(60)).is_none(),
+        rh.try_recv(Duration::from_millis(50)).is_none(),
         "changed ask did not restart dwell"
     );
 
-    // Wait the remaining time so a full 500 ms has elapsed since the change.
-    thread::sleep(Duration::from_millis(300));
+    // Wait until a full 500 ms has elapsed since the change, then confirm.
+    wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
@@ -372,16 +431,24 @@ fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
     assert_eq!(compositor.with(|s| s.ask_test_state().unwrap().scroll_y), 0);
 
     // Real human End key scrolls to the bottom, starting the 500 ms wait afresh.
-    compositor.with(|s| {
+    // Confirming immediately upon reaching the end must be refused.
+    let at_end = compositor.with(|s| {
         s.handle_key_from(InputSource::Human, KEY_END, true, 3);
         s.handle_key_from(InputSource::Human, KEY_END, false, 4);
+        let at_end = s.ask_test_state().unwrap();
+        assert_eq!(at_end.scroll_y, at_end.max_scroll);
+        assert!(!at_end.ready, "must still wait 500 ms after reaching end");
+        s.handle_key_from(InputSource::Human, KEY_CTRL, true, 10);
+        s.handle_key_from(InputSource::Human, KEY_ALT, true, 11);
+        s.handle_key_from(InputSource::Human, KEY_ENTER, true, 12);
+        s.handle_key_from(InputSource::Human, KEY_ENTER, false, 13);
+        s.handle_key_from(InputSource::Human, KEY_ALT, false, 14);
+        s.handle_key_from(InputSource::Human, KEY_CTRL, false, 15);
+        assert!(s.ask_test_state().is_some(), "confirmed immediately upon reaching end");
+        at_end
     });
-    let at_end = compositor.with(|s| s.ask_test_state().unwrap());
-    assert_eq!(at_end.scroll_y, at_end.max_scroll);
-    assert!(!at_end.ready, "must still wait 500 ms after reaching end");
-    press_confirm_chord(&compositor, InputSource::Human);
     assert!(
-        rh.try_recv(Duration::from_millis(120)).is_none(),
+        rh.try_recv(Duration::from_millis(80)).is_none(),
         "confirmed before 500 ms after reaching end"
     );
 
@@ -500,9 +567,10 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
         );
     }
 
-    // Wait for dwell to finish so the card is stationary, then compare pixels
-    // before and after changing the desktop theme via set_theme.
-    thread::sleep(ASK_DWELL + Duration::from_millis(80));
+    // Wait for dwell to finish and render the armed card so the card is
+    // stationary, then compare pixels before and after changing the desktop
+    // theme via set_theme.
+    wait_for_ask_ready(&compositor);
     let before = compositor.screen(0);
     let card = shown.card_rect;
     // Top border and authority stripe appear above the red OVERLAY layer.
