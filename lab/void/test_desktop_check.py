@@ -828,5 +828,36 @@ class PortalScenario(unittest.TestCase):
         self.assertEqual(portal.APP, '/usr/bin/adwaita-1-demo')
 
 
+class AgentThreadsReadTerminal(unittest.TestCase):
+    """The agent_threads scenario wires real-foot read_terminal rules and a
+    person-writable marker directory for commands run inside foot."""
+
+    def test_stub_script_includes_foot_read_terminal_rules(self):
+        script = agent_threads._default_stub_script(
+            '/tmp/crowbar-drawer-check',
+            '/home/crowbar',
+            foot_id='0x5b',
+            non_foot_id='0x45',
+        )
+        rules = {r['match']: r for r in script['rules']}
+        self.assertEqual(
+            rules['foot-read-visible']['tool_call'],
+            {'name': 'crowbar_read_terminal', 'arguments': {'id': '0x5b', 'scope': 'visible'}},
+        )
+        self.assertEqual(
+            rules['foot-read-scrollback']['tool_call'],
+            {'name': 'crowbar_read_terminal', 'arguments': {'id': '0x5b', 'scope': 'scrollback'}},
+        )
+        self.assertEqual(
+            rules['foot-read-non-foot']['tool_call'],
+            {'name': 'crowbar_read_terminal', 'arguments': {'id': '0x45', 'scope': 'visible'}},
+        )
+        self.assertIn('FOOT_SCROLL_LINE_', rules['foot-scrollback-seed']['tool_call']['arguments']['text'])
+
+    def test_stub_temp_dir_is_writable_by_the_person(self):
+        source = Path(agent_threads.__file__).read_text()
+        self.assertIn('mkdir -p {self.tmp} && chmod 1777 {self.tmp}', source)
+
+
 if __name__ == '__main__':
     unittest.main()

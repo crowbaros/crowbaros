@@ -333,7 +333,7 @@ class StubModelSession:
     def __enter__(self):
         s = self.session
         try:
-            s.run(f'rm -rf {self.tmp} && mkdir -p {self.tmp}')
+            s.run(f'rm -rf {self.tmp} && mkdir -p {self.tmp} && chmod 1777 {self.tmp}')
             # Put unique secrets in the terminal window and live clipboard to
             # prove neither crosses into desktop context or reaches the Model.
             clients = s.snapshot()['clients']
