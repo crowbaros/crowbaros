@@ -317,35 +317,55 @@ pub fn send_input_op_on_socket(
     }
 }
 
+enum DrawWaitState {
+    DiscoveringOps {
+        sync_id: u32,
+        window_id: String,
+        wait_ms: u32,
+    },
+    WaitingOp {
+        op_id: u32,
+    },
+}
+
 /// Non-blocking in-flight `crowbar_agent_ops_v1.wait` operation on a thread's
-/// Wayland socket so Lever's poll loop stays responsive to Stop while Fulcrum
-/// waits up to `wait_ms` for a window to draw.
+/// Wayland socket so Lever's poll loop stays responsive to Stop both during the
+/// Wayland registry handshake and while Fulcrum waits up to `wait_ms` for a
+/// window to draw.
 pub struct PendingDrawWait {
     raw: RawWayland,
-    op_id: u32,
+    state: DrawWaitState,
     deadline: Instant,
 }
 
 impl PendingDrawWait {
-    /// Connects to `socket_path`, binds `crowbar_agent_ops_v1`, and sends
-    /// `wait(window_id, wait_ms)` without blocking for the draw completion.
+    /// Connects to `socket_path` and initiates the `crowbar_agent_ops_v1`
+    /// registry handshake without blocking for either the Wayland roundtrip or
+    /// the draw completion.
     pub fn start(socket_path: &Path, window_id: &str, wait_ms: u32, timeout: Duration) -> Result<Self, FulcrumError> {
         let now = Instant::now();
         let deadline = now + timeout;
-        let connect_deadline = now + Duration::from_secs(2).min(timeout);
-        let (mut raw, ops_id) = connect_thread_ops(socket_path, connect_deadline)?;
-        let op_id = raw.alloc_id();
+        let flush_deadline = now + Duration::from_millis(50).min(timeout);
+        let mut raw =
+            RawWayland::connect(socket_path, flush_deadline).map_err(|e| FulcrumError::Unavailable(e.to_string()))?;
+        let sync_id = raw.alloc_id();
         raw.send(
-            ops_id,
-            crowbar_agent_ops_v1::Request::Wait {
-                id: NewId(op_id),
+            DISPLAY_ID,
+            wl_display::Request::Sync {
+                callback: NewId(sync_id),
+            },
+            flush_deadline,
+        )
+        .map_err(map_wire_send_error)?;
+        Ok(Self {
+            raw,
+            state: DrawWaitState::DiscoveringOps {
+                sync_id,
                 window_id: window_id.to_string(),
                 wait_ms,
             },
-            connect_deadline,
-        )
-        .map_err(map_wire_send_error)?;
-        Ok(Self { raw, op_id, deadline })
+            deadline,
+        })
     }
 
     pub fn raw_fd(&self) -> RawFd {
@@ -356,46 +376,100 @@ impl PendingDrawWait {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
-    /// Briefly waits up to `wait` for an immediate reply (e.g. instant refusal
-    /// or a fast mock) before parking on Lever's main poll loop.
+    /// Briefly waits up to `wait` total for an immediate reply (e.g. instant
+    /// refusal or a fast mock) across the registry handshake and wait op before
+    /// parking on Lever's main poll loop.
     pub fn poll_briefly(&mut self, wait: Duration) -> Option<Result<InputDonePayload, FulcrumError>> {
-        if let Some(res) = self.try_finish() {
-            return Some(res);
+        let brief_deadline = Instant::now() + wait;
+        loop {
+            if let Some(res) = self.try_finish() {
+                return Some(res);
+            }
+            let rem = brief_deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return None;
+            }
+            let mut pfd = [libc::pollfd {
+                fd: self.raw.raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            }];
+            let ms = rem.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+            match crate::sys::poll(&mut pfd, ms) {
+                Ok(n) if n > 0 => continue,
+                _ => return self.try_finish(),
+            }
         }
-        let mut pfd = [libc::pollfd {
-            fd: self.raw.raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        }];
-        let ms = wait.as_millis().min(i32::MAX as u128) as libc::c_int;
-        let _ = crate::sys::poll(&mut pfd, ms);
-        self.try_finish()
     }
 
-    /// Non-blockingly drains available events and returns the op result once
-    /// Fulcrum replies, closes the connection, or `deadline` elapses.
+    /// Non-blockingly drains available events, advances the registry handshake
+    /// into `crowbar_agent_ops_v1.wait`, and returns the op result once Fulcrum
+    /// replies, closes the connection, or `deadline` elapses.
     pub fn try_finish(&mut self) -> Option<Result<InputDonePayload, FulcrumError>> {
         match self.raw.drain_available() {
             Ok(messages) => {
                 for msg in messages {
-                    if msg.header.object != self.op_id {
-                        continue;
-                    }
-                    let mut reader = ArgReader::new(&msg.body, self.raw.fds());
-                    let decoded = crowbar_agent_op_v1::Event::decode(msg.header.opcode, &mut reader)
-                        .map_err(|e| FulcrumError::Unavailable(format!("Malformed input op reply from Fulcrum: {e}")));
-                    let _ = self.raw.send(
-                        self.op_id,
-                        crowbar_agent_op_v1::Request::Destroy,
-                        Instant::now() + Duration::from_millis(50),
-                    );
-                    return Some(match decoded {
-                        Ok(crowbar_agent_op_v1::Event::Done { drawn }) => Ok(InputDonePayload { drawn: drawn != 0 }),
-                        Ok(crowbar_agent_op_v1::Event::Refused { reason, message }) => {
-                            Err(map_op_refusal(reason, message))
+                    match &self.state {
+                        DrawWaitState::DiscoveringOps {
+                            sync_id,
+                            window_id,
+                            wait_ms,
+                        } => {
+                            if msg.header.object != *sync_id {
+                                continue;
+                            }
+                            let window_id = window_id.clone();
+                            let wait_ms = *wait_ms;
+                            let flush_deadline = Instant::now() + Duration::from_millis(50);
+                            let ops_id = match self.raw.bind_global(crowbar_agent_ops_v1::NAME, 1, flush_deadline) {
+                                Ok(id) => id,
+                                Err(WireError::MissingGlobal(_)) => {
+                                    return Some(Err(FulcrumError::Unavailable(
+                                        "Thread Wayland socket did not offer crowbar_agent_ops_v1.".to_string(),
+                                    )));
+                                }
+                                Err(err) => return Some(Err(FulcrumError::Unavailable(err.to_string()))),
+                            };
+                            let op_id = self.raw.alloc_id();
+                            if let Err(err) = self.raw.send(
+                                ops_id,
+                                crowbar_agent_ops_v1::Request::Wait {
+                                    id: NewId(op_id),
+                                    window_id,
+                                    wait_ms,
+                                },
+                                flush_deadline,
+                            ) {
+                                return Some(Err(map_wire_send_error(err)));
+                            }
+                            self.state = DrawWaitState::WaitingOp { op_id };
                         }
-                        Err(err) => Err(err),
-                    });
+                        DrawWaitState::WaitingOp { op_id } => {
+                            let op_id = *op_id;
+                            if msg.header.object != op_id {
+                                continue;
+                            }
+                            let mut reader = ArgReader::new(&msg.body, self.raw.fds());
+                            let decoded =
+                                crowbar_agent_op_v1::Event::decode(msg.header.opcode, &mut reader).map_err(|e| {
+                                    FulcrumError::Unavailable(format!("Malformed input op reply from Fulcrum: {e}"))
+                                });
+                            let _ = self.raw.send(
+                                op_id,
+                                crowbar_agent_op_v1::Request::Destroy,
+                                Instant::now() + Duration::from_millis(50),
+                            );
+                            return Some(match decoded {
+                                Ok(crowbar_agent_op_v1::Event::Done { drawn }) => {
+                                    Ok(InputDonePayload { drawn: drawn != 0 })
+                                }
+                                Ok(crowbar_agent_op_v1::Event::Refused { reason, message }) => {
+                                    Err(map_op_refusal(reason, message))
+                                }
+                                Err(err) => Err(err),
+                            });
+                        }
+                    }
                 }
             }
             Err(err) => return Some(Err(FulcrumError::Unavailable(err.to_string()))),
@@ -416,11 +490,13 @@ impl PendingDrawWait {
 
     /// Cancels the pending wait op in Fulcrum (`crowbar_agent_op_v1.destroy`).
     pub fn cancel(&mut self) {
-        let _ = self.raw.send(
-            self.op_id,
-            crowbar_agent_op_v1::Request::Destroy,
-            Instant::now() + Duration::from_millis(20),
-        );
+        if let DrawWaitState::WaitingOp { op_id } = self.state {
+            let _ = self.raw.send(
+                op_id,
+                crowbar_agent_op_v1::Request::Destroy,
+                Instant::now() + Duration::from_millis(20),
+            );
+        }
     }
 }
 

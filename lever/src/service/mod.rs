@@ -787,7 +787,7 @@ impl Service {
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
         self.pending_peer_broadcasts.extend(withdrawn);
         self.cancel_terminal_reads(|r| r.peer_id == peer_id, "The tool connection closed.", false);
-        let cancelled_waits = self.cancel_waits(|_, _, p| p == peer_id, "The tool connection closed.", false);
+        let cancelled_waits = self.cancel_waits_for_peer(peer_id, "The connection closed.");
         self.pending_peer_broadcasts.extend(cancelled_waits);
         self.captures.cancel_for_peer(peer_id, "The connection closed.");
         if was_surface && self.surface_peers.is_empty() && !self.turns.waiting_shares.is_empty() {

@@ -53,12 +53,12 @@ const MAX_FILTER_BYTES: usize = 256;
 /// Handshake timeout when opening a per-thread `crowbar_agent_context_v1`
 /// watcher on a thread's Fulcrum Wayland socket.
 const THREAD_CONTEXT_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
-/// Shorter best-effort handshake timeout when priming a thread's context
-/// watcher right before dispatching a turn.
-const THREAD_CONTEXT_PRIME_TIMEOUT: Duration = Duration::from_millis(100);
+/// Tight timeout when creating/ensuring a thread or ephemeral alias Wayland
+/// socket for a draw wait so a stalled compositor cannot delay Stop.
+const DRAW_SOCKET_SETUP_TIMEOUT: Duration = Duration::from_millis(150);
 /// Brief synchronous poll for `PendingDrawWait` before parking on Lever's main
 /// poll loop so instant refusals or fast mock replies complete without an extra
-/// poll cycle while real multi-frame waits never block Stop.
+/// poll cycle while real multi-frame waits or stalled handshakes never block Stop.
 const DRAW_WAIT_BRIEF_POLL: Duration = Duration::from_millis(15);
 /// Interval for discovering newly spawned processes while an unfiltered
 /// `process_exited` wait is parked.
@@ -412,12 +412,14 @@ struct SequencedWindowEvent {
 pub(super) struct SequencedProcessEvent {
     pub(super) seq: u64,
     pub(super) pid: u32,
+    pub(super) start_time: Option<u64>,
     pub(super) command: Option<String>,
     pub(super) status: ProcessExitStatus,
 }
 
 struct WatchedPid {
     pidfd: PidFd,
+    start_time: Option<u64>,
     command: Option<String>,
 }
 
@@ -458,8 +460,9 @@ struct ActiveDrawWait {
     op: PendingInputOp,
     effective_wait_ms: u64,
     pending: PendingDrawWait,
-    /// Ephemeral socket object ID on `fulcrum_wayland`, if running on an alias socket.
-    ephemeral_socket_id: Option<u32>,
+    /// `(reconnect_generation, object_id)` of the ephemeral alias socket on
+    /// `fulcrum_wayland`, so cleanup never destroys a reused ID after reconnect.
+    ephemeral_socket: Option<(u64, u32)>,
     /// Pending share alias to retry on if the primary thread socket returns `NotShared`.
     alias_fallback: Option<String>,
     /// Present when this draw wait was resumed from an inline Share card approval.
@@ -625,16 +628,30 @@ impl WaitCoordinator {
         }
     }
 
-    fn record_process_exit(&mut self, thread_id: &str, pid: u32, command: Option<String>, status: ProcessExitStatus) {
-        let consumed = self.consumed_process_seqs.get(thread_id);
+    fn record_process_exit(
+        &mut self,
+        thread_id: &str,
+        pid: u32,
+        start_time: Option<u64>,
+        command: Option<String>,
+        status: ProcessExitStatus,
+    ) {
         let buf = self.process_events.entry(thread_id.to_string()).or_default();
-        // Deduplicate if both subreaper `waitpid` and a `pidfd` observed the
-        // same unconsumed PID exit: keep whichever carries the richer status.
-        if let Some(existing) = buf
-            .iter_mut()
-            .rev()
-            .find(|e| e.pid == pid && !consumed.is_some_and(|s| s.contains(&e.seq)))
-        {
+        // Deduplicate by process instance `(pid, start_time)` across BOTH
+        // unconsumed and already-consumed entries: an unreaped zombie observed
+        // again never gets a new sequence number and cannot be delivered twice,
+        // while a genuinely recycled PID with a different `start_time` gets a
+        // fresh event.
+        if let Some(existing) = buf.iter_mut().rev().find(|e| {
+            e.pid == pid
+                && match (e.start_time, start_time) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                }
+        }) {
+            if existing.start_time.is_none() && start_time.is_some() {
+                existing.start_time = start_time;
+            }
             if existing.status.exit_code.is_none() && existing.status.signal.is_none() {
                 existing.status = status;
             }
@@ -656,6 +673,7 @@ impl WaitCoordinator {
         buf.push_back(SequencedProcessEvent {
             seq,
             pid,
+            start_time,
             command,
             status,
         });
@@ -823,7 +841,7 @@ impl Service {
     /// first `wait(on: "window_opened")` call are captured rather than absorbed
     /// into a late initial snapshot.
     pub(super) fn prime_turn_waits(&mut self, thread_id: &str) {
-        let _ = self.ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_PRIME_TIMEOUT);
+        let _ = self.ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_CONNECT_TIMEOUT);
         self.drain_thread_watchers();
         self.harvest_reaped_orphans();
         self.waits.on_turn_started(thread_id);
@@ -861,6 +879,16 @@ impl Service {
         }
     }
 
+    fn active_waits_for_thread(&self, thread_id: &str) -> usize {
+        self.waits.active.iter().filter(|w| w.thread_id == thread_id).count()
+            + self
+                .waits
+                .active_draws
+                .iter()
+                .filter(|w| w.thread_id == thread_id)
+                .count()
+    }
+
     /// Starts an asynchronous, cancellable `crowbar_agent_ops_v1.wait` on
     /// `thread_id`'s Wayland socket (falling back to a pending share alias if
     /// `NotShared`). Polls briefly for an immediate reply or refusal before
@@ -875,6 +903,19 @@ impl Service {
         answer_share: Option<AnswerShareCtx>,
     ) -> RequestOutcome {
         self.turns.fulcrum_turn_active.insert(thread_id.to_string());
+        if self.active_waits_for_thread(thread_id) >= MAX_ACTIVE_WAITS_PER_THREAD {
+            let msg =
+                format!("Too many waits are already active on this thread (limit {MAX_ACTIVE_WAITS_PER_THREAD}).");
+            return self.finish_draw_wait_outcome(
+                peer_id,
+                thread_id,
+                turn,
+                subagent_id,
+                op,
+                answer_share,
+                Err(FulcrumError::InvalidRequest(msg)),
+            );
+        }
         let PendingInputOp::Wait {
             ref id,
             wait_ms,
@@ -896,7 +937,7 @@ impl Service {
         let primary_path = match self
             .fulcrum_wayland
             .as_mut()
-            .map(|mgr| mgr.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT))
+            .map(|mgr| mgr.ensure_thread_socket(thread_id, DRAW_SOCKET_SETUP_TIMEOUT))
         {
             Some(Ok(path)) => {
                 self.sync_fulcrum_wayland_generation();
@@ -946,9 +987,9 @@ impl Service {
             Some(Err(FulcrumError::NotShared)) if alias.is_some() => {
                 let alias_key = alias.unwrap();
                 match self.start_draw_wait_on_alias(&alias_key, &window_id, wait_ms_u32, timeout) {
-                    Ok((eph_id, mut alias_pending)) => {
+                    Ok((eph, mut alias_pending)) => {
                         if let Some(res) = alias_pending.poll_briefly(DRAW_WAIT_BRIEF_POLL) {
-                            self.release_draw_ephemeral_socket(Some(eph_id));
+                            self.release_draw_ephemeral_socket(Some(eph));
                             return self.finish_draw_wait_outcome(
                                 peer_id,
                                 thread_id,
@@ -967,7 +1008,7 @@ impl Service {
                             op,
                             effective_wait_ms,
                             pending: alias_pending,
-                            ephemeral_socket_id: Some(eph_id),
+                            ephemeral_socket: Some(eph),
                             alias_fallback: None,
                             answer_share,
                         });
@@ -992,7 +1033,7 @@ impl Service {
                     op,
                     effective_wait_ms,
                     pending,
-                    ephemeral_socket_id: None,
+                    ephemeral_socket: None,
                     alias_fallback: alias,
                     answer_share,
                 });
@@ -1011,26 +1052,28 @@ impl Service {
         window_id: &str,
         wait_ms: u32,
         timeout: Duration,
-    ) -> Result<(u32, PendingDrawWait), FulcrumError> {
+    ) -> Result<((u64, u32), PendingDrawWait), FulcrumError> {
         let Some(mgr) = self.fulcrum_wayland.as_mut() else {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         };
         let (eph_id, path) = mgr
-            .create_ephemeral_socket(alias_key, fulcrum::SNAPSHOT_TIMEOUT)
+            .create_ephemeral_socket(alias_key, DRAW_SOCKET_SETUP_TIMEOUT)
             .map_err(FulcrumError::Unavailable)?;
+        let generation = mgr.reconnect_generation();
         self.sync_fulcrum_wayland_generation();
         match PendingDrawWait::start(&path, window_id, wait_ms, timeout) {
-            Ok(pending) => Ok((eph_id, pending)),
+            Ok(pending) => Ok(((generation, eph_id), pending)),
             Err(err) => {
-                self.release_draw_ephemeral_socket(Some(eph_id));
+                self.release_draw_ephemeral_socket(Some((generation, eph_id)));
                 Err(err)
             }
         }
     }
 
-    fn release_draw_ephemeral_socket(&mut self, ephemeral_socket_id: Option<u32>) {
-        if let Some(id) = ephemeral_socket_id
+    fn release_draw_ephemeral_socket(&mut self, ephemeral_socket: Option<(u64, u32)>) {
+        if let Some((generation, id)) = ephemeral_socket
             && let Some(mgr) = self.fulcrum_wayland.as_mut()
+            && mgr.reconnect_generation() == generation
         {
             mgr.destroy_ephemeral_socket(id);
         }
@@ -1163,13 +1206,7 @@ impl Service {
         subagent_id: Option<String>,
         spec: EventWaitSpec,
     ) -> RequestOutcome {
-        let active_for_thread = self.waits.active.iter().filter(|w| w.thread_id == thread_id).count()
-            + self
-                .waits
-                .active_draws
-                .iter()
-                .filter(|w| w.thread_id == thread_id)
-                .count();
+        let active_for_thread = self.active_waits_for_thread(thread_id);
         if active_for_thread >= MAX_ACTIVE_WAITS_PER_THREAD {
             let msg =
                 format!("Too many waits are already active on this thread (limit {MAX_ACTIVE_WAITS_PER_THREAD}).");
@@ -1267,6 +1304,7 @@ impl Service {
                     };
                 }
                 let cmd = sys::process_command(*target_pid);
+                let proc_start = sys::start_time(*target_pid);
                 match PidFd::open(*target_pid) {
                     Ok(pidfd) => {
                         if pidfd.has_exited() {
@@ -1275,7 +1313,8 @@ impl Service {
                                 exit_code: None,
                                 signal: None,
                             });
-                            self.waits.record_process_exit(thread_id, *target_pid, cmd, status);
+                            self.waits
+                                .record_process_exit(thread_id, *target_pid, proc_start, cmd, status);
                             if let Some(ev) = self.waits.find_buffered_process_match(thread_id, &spec.matcher) {
                                 let payload = format_process_event_json(&ev);
                                 let detail = format_event_act_detail(&payload);
@@ -1294,10 +1333,14 @@ impl Service {
                                 };
                             }
                             // The process exited, but the caller's filter (e.g.
-                            // `command`) excluded it: fall through to timeout
-                            // instead of fabricating a match.
+                            // `command`) excluded it or it was already delivered:
+                            // fall through to timeout instead of fabricating a match.
                         } else {
-                            watched_pids.push(WatchedPid { pidfd, command: cmd });
+                            watched_pids.push(WatchedPid {
+                                pidfd,
+                                start_time: proc_start,
+                                command: cmd,
+                            });
                         }
                     }
                     Err(err) if err.raw_os_error() == Some(libc::ESRCH) => {
@@ -1307,7 +1350,8 @@ impl Service {
                             exit_code: None,
                             signal: None,
                         };
-                        self.waits.record_process_exit(thread_id, *target_pid, cmd, status);
+                        self.waits
+                            .record_process_exit(thread_id, *target_pid, proc_start, cmd, status);
                         if let Some(ev) = self.waits.find_buffered_process_match(thread_id, &spec.matcher) {
                             let payload = format_process_event_json(&ev);
                             let detail = format_event_act_detail(&payload);
@@ -1406,8 +1450,13 @@ impl Service {
             if is_mcp_bridge_process(pid, cmd.as_deref()) {
                 continue;
             }
+            let proc_start = sys::start_time(pid);
             if let Ok(pidfd) = PidFd::open(pid) {
-                watched.push(WatchedPid { pidfd, command: cmd });
+                watched.push(WatchedPid {
+                    pidfd,
+                    start_time: proc_start,
+                    command: cmd,
+                });
             }
         }
     }
@@ -1428,7 +1477,7 @@ impl Service {
         }
         if let Some(tid) = self.cgroups.thread_id_for_orphan(&orphan) {
             self.waits
-                .record_process_exit(&tid, orphan.pid, orphan.command, orphan.status);
+                .record_process_exit(&tid, orphan.pid, orphan.start_time, orphan.command, orphan.status);
         }
     }
 
@@ -1468,7 +1517,7 @@ impl Service {
                     remaining_draws.push(draw);
                     continue;
                 };
-                self.release_draw_ephemeral_socket(draw.ephemeral_socket_id.take());
+                self.release_draw_ephemeral_socket(draw.ephemeral_socket.take());
                 if matches!(result, Err(FulcrumError::NotShared))
                     && let Some(alias_key) = draw.alias_fallback.take()
                 {
@@ -1476,13 +1525,13 @@ impl Service {
                     let timeout = Duration::from_millis(draw.effective_wait_ms.max(500) + 4000);
                     let window_id = draw.op.window_id().to_string();
                     match self.start_draw_wait_on_alias(&alias_key, &window_id, wait_ms_u32, timeout) {
-                        Ok((eph_id, mut alias_pending)) => {
+                        Ok((eph, mut alias_pending)) => {
                             if let Some(alias_res) = alias_pending.poll_briefly(DRAW_WAIT_BRIEF_POLL) {
-                                self.release_draw_ephemeral_socket(Some(eph_id));
+                                self.release_draw_ephemeral_socket(Some(eph));
                                 result = alias_res;
                             } else {
                                 draw.pending = alias_pending;
-                                draw.ephemeral_socket_id = Some(eph_id);
+                                draw.ephemeral_socket = Some(eph);
                                 remaining_draws.push(draw);
                                 continue;
                             }
@@ -1519,7 +1568,14 @@ impl Service {
 
         // Check `pidfd` readiness across active process waits and rescan for
         // newly spawned processes in unfiltered process waits.
-        let mut newly_exited: Vec<(String, u32, Option<String>, ProcessExitStatus)> = Vec::new();
+        struct ObservedProcessExit {
+            thread_id: String,
+            pid: u32,
+            start_time: Option<u64>,
+            command: Option<String>,
+            status: ProcessExitStatus,
+        }
+        let mut newly_exited: Vec<ObservedProcessExit> = Vec::new();
         let mut to_rescan: Vec<(usize, String)> = Vec::new();
         for (idx, wait) in self.waits.active.iter_mut().enumerate() {
             let mut still_running = Vec::with_capacity(wait.watched_pids.len());
@@ -1529,7 +1585,13 @@ impl Service {
                         exit_code: None,
                         signal: None,
                     });
-                    newly_exited.push((wait.thread_id.clone(), wp.pidfd.pid(), wp.command, status));
+                    newly_exited.push(ObservedProcessExit {
+                        thread_id: wait.thread_id.clone(),
+                        pid: wp.pidfd.pid(),
+                        start_time: wp.start_time,
+                        command: wp.command,
+                        status,
+                    });
                 } else {
                     still_running.push(wp);
                 }
@@ -1540,8 +1602,9 @@ impl Service {
                 to_rescan.push((idx, wait.thread_id.clone()));
             }
         }
-        for (tid, pid, cmd, status) in newly_exited {
-            self.waits.record_process_exit(&tid, pid, cmd, status);
+        for exit in newly_exited {
+            self.waits
+                .record_process_exit(&exit.thread_id, exit.pid, exit.start_time, exit.command, exit.status);
         }
         for (idx, tid) in to_rescan {
             let (hpid, others) = self.thread_harness_identity(&tid);
@@ -1564,8 +1627,13 @@ impl Service {
                 if is_mcp_bridge_process(pid, cmd.as_deref()) {
                     continue;
                 }
+                let proc_start = sys::start_time(pid);
                 if let Ok(pidfd) = PidFd::open(pid) {
-                    extra.push(WatchedPid { pidfd, command: cmd });
+                    extra.push(WatchedPid {
+                        pidfd,
+                        start_time: proc_start,
+                        command: cmd,
+                    });
                 }
             }
             self.waits.active[idx].watched_pids.extend(extra);
@@ -1641,12 +1709,33 @@ impl Service {
 
     /// Immediately cancels every active in-turn wait (event wait or draw wait)
     /// matching `pred`, replying to its waiting peer(s) with `reason` (e.g. on
-    /// Stop, turn end, archive, or peer disconnect).
+    /// Stop, turn end, or archive).
     pub(super) fn cancel_waits(
         &mut self,
         pred: impl Fn(&str, u64, u64) -> bool,
         reason: &str,
         send_reply: bool,
+    ) -> Vec<Broadcast> {
+        self.cancel_waits_with_reply_filter(pred, reason, |_| send_reply)
+    }
+
+    /// Immediately cancels every active wait held by `disconnected_peer_id`,
+    /// suppressing replies to the disconnected peer while still replying to any
+    /// surviving peer (for example, the shell peer or MCP bridge peer of an
+    /// approved draw wait).
+    pub(super) fn cancel_waits_for_peer(&mut self, disconnected_peer_id: u64, reason: &str) -> Vec<Broadcast> {
+        self.cancel_waits_with_reply_filter(
+            |_, _, p| p == disconnected_peer_id,
+            reason,
+            |p| p != disconnected_peer_id,
+        )
+    }
+
+    fn cancel_waits_with_reply_filter(
+        &mut self,
+        pred: impl Fn(&str, u64, u64) -> bool,
+        reason: &str,
+        reply_to_peer: impl Fn(u64) -> bool,
     ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         let active = std::mem::take(&mut self.waits.active);
@@ -1661,7 +1750,7 @@ impl Service {
                     false,
                     reason,
                 ));
-                if send_reply {
+                if reply_to_peer(wait.peer_id) {
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: wait.peer_id,
                         message: mcp_result_json(false, reason.to_string(), None),
@@ -1684,7 +1773,7 @@ impl Service {
                     .is_some_and(|ctx| pred(&draw.thread_id, draw.turn, ctx.shell_peer_id));
             if matches {
                 draw.pending.cancel();
-                self.release_draw_ephemeral_socket(draw.ephemeral_socket_id.take());
+                self.release_draw_ephemeral_socket(draw.ephemeral_socket.take());
                 if let Some(ctx) = draw.answer_share {
                     let had_waiting = if let Some(mut waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                         broadcasts.extend(self.record_input_act(
@@ -1704,7 +1793,7 @@ impl Service {
                     } else {
                         false
                     };
-                    if send_reply {
+                    if reply_to_peer(ctx.shell_peer_id) {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
                             message: error_outcome_for_request("cancelled", reason, &ctx.request_id)
@@ -1712,13 +1801,13 @@ impl Service {
                                 .unwrap(),
                             subscribe: None,
                         });
-                        if had_waiting {
-                            self.pending_peer_replies.push(PeerReply {
-                                peer_id: draw.peer_id,
-                                message: mcp_result_json(false, reason.to_string(), None),
-                                subscribe: None,
-                            });
-                        }
+                    }
+                    if had_waiting && reply_to_peer(draw.peer_id) {
+                        self.pending_peer_replies.push(PeerReply {
+                            peer_id: draw.peer_id,
+                            message: mcp_result_json(false, reason.to_string(), None),
+                            subscribe: None,
+                        });
                     }
                 } else {
                     broadcasts.extend(self.record_input_act(
@@ -1729,7 +1818,7 @@ impl Service {
                         false,
                         Some(reason),
                     ));
-                    if send_reply {
+                    if reply_to_peer(draw.peer_id) {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: draw.peer_id,
                             message: mcp_result_json(false, reason.to_string(), None),
@@ -1994,6 +2083,7 @@ mod tests {
         coord.record_process_exit(
             "t-1",
             101,
+            Some(1000),
             Some("alpha".to_string()),
             ProcessExitStatus {
                 exit_code: Some(0),
@@ -2003,6 +2093,7 @@ mod tests {
         coord.record_process_exit(
             "t-1",
             102,
+            Some(1005),
             Some("beta".to_string()),
             ProcessExitStatus {
                 exit_code: Some(1),
@@ -2020,5 +2111,42 @@ mod tests {
         assert_eq!(coord.find_buffered_process_match("t-1", &proc_beta).unwrap().pid, 102);
         assert_eq!(coord.find_buffered_process_match("t-1", &proc_alpha).unwrap().pid, 101);
         assert!(coord.find_buffered_process_match("t-1", &proc_alpha).is_none());
+
+        // Re-observing the same unreaped zombie `(pid=101, start_time=1000)`
+        // after delivery must NOT assign a new sequence or re-deliver it.
+        coord.record_process_exit(
+            "t-1",
+            101,
+            Some(1000),
+            Some("alpha".to_string()),
+            ProcessExitStatus {
+                exit_code: Some(0),
+                signal: None,
+            },
+        );
+        let match_pid_101 = EventMatcher::ProcessExited {
+            pid: Some(101),
+            command: None,
+        };
+        assert!(
+            coord.find_buffered_process_match("t-1", &match_pid_101).is_none(),
+            "already-delivered zombie exit must not be returned a second time"
+        );
+
+        // A genuinely recycled PID with a newer `start_time` gets a fresh event.
+        coord.record_process_exit(
+            "t-1",
+            101,
+            Some(2000),
+            Some("alpha".to_string()),
+            ProcessExitStatus {
+                exit_code: Some(7),
+                signal: None,
+            },
+        );
+        let recycled = coord
+            .find_buffered_process_match("t-1", &match_pid_101)
+            .expect("recycled PID with different start_time must deliver");
+        assert_eq!(recycled.status.exit_code, Some(7));
     }
 }

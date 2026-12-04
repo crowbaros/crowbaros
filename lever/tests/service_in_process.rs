@@ -3228,6 +3228,14 @@ struct ShareFulcrumState {
     lock_on_clipboard_read: bool,
     /// When true, drops the manager connection on the next `crowbar_agent_context_v1.refresh`.
     drop_on_next_refresh: bool,
+    /// When true, drops the manager connection on the next refresh WITHOUT removing the socket file so Lever can reconnect.
+    drop_keep_socket_on_next_refresh: bool,
+    /// When true, granted `crowbar_agent_ops_v1.wait` requests remain unanswered until cancelled.
+    stall_granted_wait: bool,
+    /// `(manager_conn_seq, obj_id, thread_id)` for every `CreateThreadSocket`.
+    created_thread_sockets: Vec<(usize, u32, String)>,
+    /// `(manager_conn_seq, obj_id)` for every explicit `crowbar_thread_socket_v1.destroy`.
+    destroyed_thread_sockets: Vec<(usize, u32)>,
 }
 
 struct FakeShareFulcrum {
@@ -3983,10 +3991,14 @@ fn serve_fake_share_thread_client(
                         } else if let Some((code, msg)) = g.forced_input_error.take() {
                             Err((map_err_reason(&code), msg))
                         } else if g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone())) {
-                            *g.damage_generation
-                                .entry(("window".to_string(), window_id))
-                                .or_insert(0) += 1;
-                            Ok(1u32)
+                            if g.stall_granted_wait {
+                                Ok(None)
+                            } else {
+                                *g.damage_generation
+                                    .entry(("window".to_string(), window_id))
+                                    .or_insert(0) += 1;
+                                Ok(Some(1u32))
+                            }
                         } else {
                             Err((
                                 crowbar_agent_op_v1::reason::NOT_SHARED,
@@ -3995,7 +4007,8 @@ fn serve_fake_share_thread_client(
                         }
                     };
                     match outcome {
-                        Ok(drawn) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
+                        Ok(Some(drawn)) => fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Done { drawn }),
+                        Ok(None) => {}
                         Err((reason, message)) => {
                             fake_wl_send(&mut conn, id.0, crowbar_agent_op_v1::Event::Refused { reason, message })
                         }
@@ -4216,6 +4229,10 @@ impl FakeShareFulcrum {
             agent_clipboard_thread: None,
             lock_on_clipboard_read: false,
             drop_on_next_refresh: false,
+            drop_keep_socket_on_next_refresh: false,
+            stall_granted_wait: false,
+            created_thread_sockets: Vec::new(),
+            destroyed_thread_sockets: Vec::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let st_wl = Arc::clone(&state);
@@ -4223,6 +4240,7 @@ impl FakeShareFulcrum {
         let wl_sock_path = wl_sock.clone();
         let wl_thread = std::thread::spawn(move || {
             let mut next_sock = 0u32;
+            let mut conn_seq = 0usize;
             let mut active_listeners: std::collections::HashMap<
                 u32,
                 (PathBuf, Arc<AtomicBool>, std::thread::JoinHandle<()>),
@@ -4233,6 +4251,7 @@ impl FakeShareFulcrum {
                         let Ok(mut conn) = Connection::new(stream) else {
                             continue;
                         };
+                        conn_seq += 1;
                         let mut registry_id = 0u32;
                         let mut manager_id = 0u32;
                         let mut context_id = 0u32;
@@ -4333,6 +4352,11 @@ impl FakeShareFulcrum {
                                                 }
                                             });
                                             let path_str = sp.to_string_lossy().into_owned();
+                                            st_wl
+                                                .lock()
+                                                .unwrap()
+                                                .created_thread_sockets
+                                                .push((conn_seq, id.0, thread_id));
                                             active_listeners.insert(id.0, (sp, sock_stop, jh));
                                             fake_wl_send(
                                                 &mut conn,
@@ -4360,14 +4384,18 @@ impl FakeShareFulcrum {
                                 if let Ok(crowbar_agent_context_v1::Request::Refresh) =
                                     crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut reader)
                                 {
-                                    let should_drop = {
+                                    let (should_drop, keep_sock) = {
                                         let mut g = st_wl.lock().unwrap();
-                                        let drop = g.drop_on_next_refresh;
+                                        let drop_rm = g.drop_on_next_refresh;
                                         g.drop_on_next_refresh = false;
-                                        drop
+                                        let drop_keep = g.drop_keep_socket_on_next_refresh;
+                                        g.drop_keep_socket_on_next_refresh = false;
+                                        (drop_rm || drop_keep, drop_keep && !drop_rm)
                                     };
                                     if should_drop {
-                                        let _ = std::fs::remove_file(&wl_sock_path);
+                                        if !keep_sock {
+                                            let _ = std::fs::remove_file(&wl_sock_path);
+                                        }
                                         break;
                                     }
                                     let snap = st_wl.lock().unwrap().snapshot.clone();
@@ -4380,6 +4408,7 @@ impl FakeShareFulcrum {
                                     );
                                 }
                             } else if let Some((sp, s_stop, jh)) = active_listeners.remove(&obj) {
+                                st_wl.lock().unwrap().destroyed_thread_sockets.push((conn_seq, obj));
                                 s_stop.store(true, Ordering::Relaxed);
                                 let _ = std::os::unix::net::UnixStream::connect(&sp);
                                 let _ = jh.join();
@@ -11372,6 +11401,471 @@ fn prompt_completion_cancels_parked_in_turn_wait() {
     assert!(
         !wake.replies.iter().any(|r| r.peer_id == wait_peer_id),
         "wait must already be removed after prompt completion"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders() {
+    let dir = TempDir::new();
+    let project = dir.0.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let surface_peer = 10;
+    let _ = svc.handle_request(
+        surface_peer,
+        false,
+        false,
+        &json!({ "op": "hello", "surface": true }),
+        &mut log,
+    );
+    let send_out = svc
+        .handle_request(
+            surface_peer,
+            false,
+            false,
+            &json!({ "op": "send", "text": "draw wait", "project": project.to_string_lossy() }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let tid = send_out["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-draw-disc", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // Order 1: MCP bridge peer disconnects while approved draw wait is parked ->
+    // surviving shell peer receives a `cancelled` reply, dead MCP peer gets none.
+    let mcp_peer_1 = 21;
+    let shell_peer_1 = 31;
+    let wait1 = svc.handle_request(
+        mcp_peer_1,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "wait",
+            "arguments": { "id": "0x1", "wait_ms": 5000 }
+        }),
+        &mut log,
+    );
+    assert!(wait1.reply.is_none());
+    let req_id_1 = wait1
+        .broadcasts
+        .iter()
+        .find_map(|b| {
+            (b.message["event"] == "share-request").then(|| b.message["request"].as_str().unwrap().to_string())
+        })
+        .expect("share-request card for wait 1");
+
+    fulcrum.grant_use(&tid, "0x1", "once");
+    fulcrum.state.lock().unwrap().stall_granted_wait = true;
+    let ans1 = svc.handle_request(
+        shell_peer_1,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": req_id_1, "answer": "once" }),
+        &mut log,
+    );
+    assert!(ans1.reply.is_none(), "approved stalled draw wait must park");
+
+    svc.on_peer_gone(mcp_peer_1);
+    let replies1 = svc.take_peer_replies();
+    assert!(
+        !replies1.iter().any(|r| r.peer_id == mcp_peer_1),
+        "disconnected MCP peer must not receive a reply"
+    );
+    let shell_reply = replies1
+        .iter()
+        .find(|r| r.peer_id == shell_peer_1)
+        .expect("surviving shell peer must receive cancellation reply");
+    assert_eq!(shell_reply.message["reply"], "error");
+    assert_eq!(shell_reply.message["code"], "cancelled");
+
+    // Revoke use grant so wait 2 pauses on a fresh share card.
+    fulcrum.state.lock().unwrap().use_grants.clear();
+    fulcrum.state.lock().unwrap().stall_granted_wait = false;
+
+    // Order 2: shell peer disconnects while approved draw wait is parked ->
+    // surviving MCP peer receives `ok: false` reply, dead shell peer gets none.
+    let mcp_peer_2 = 22;
+    let shell_peer_2 = 32;
+    let wait2 = svc.handle_request(
+        mcp_peer_2,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "wait",
+            "arguments": { "id": "0x1", "wait_ms": 5000 }
+        }),
+        &mut log,
+    );
+    assert!(wait2.reply.is_none());
+    let req_id_2 = wait2
+        .broadcasts
+        .iter()
+        .find_map(|b| {
+            (b.message["event"] == "share-request").then(|| b.message["request"].as_str().unwrap().to_string())
+        })
+        .expect("share-request card for wait 2");
+
+    fulcrum.grant_use(&tid, "0x1", "once");
+    fulcrum.state.lock().unwrap().stall_granted_wait = true;
+    let ans2 = svc.handle_request(
+        shell_peer_2,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": req_id_2, "answer": "once" }),
+        &mut log,
+    );
+    assert!(ans2.reply.is_none(), "second approved stalled draw wait must park");
+
+    svc.on_peer_gone(shell_peer_2);
+    let replies2 = svc.take_peer_replies();
+    assert!(
+        !replies2.iter().any(|r| r.peer_id == shell_peer_2),
+        "disconnected shell peer must not receive a reply"
+    );
+    let mcp_reply = replies2
+        .iter()
+        .find(|r| r.peer_id == mcp_peer_2)
+        .expect("surviving MCP peer must receive cancellation reply");
+    assert_eq!(mcp_reply.message["ok"], false);
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn draw_wait_enforces_eight_wait_limit_before_socket_allocation() {
+    let dir = TempDir::new();
+    let project = dir.0.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let surface_peer = 10;
+    let _ = svc.handle_request(
+        surface_peer,
+        false,
+        false,
+        &json!({ "op": "hello", "surface": true }),
+        &mut log,
+    );
+    let send_out = svc
+        .handle_request(
+            surface_peer,
+            false,
+            false,
+            &json!({ "op": "send", "text": "mixed waits", "project": project.to_string_lossy() }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let tid = send_out["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-wait-cap", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    // Pause one draw wait on an inline share card BEFORE filling the 8 active slots,
+    // so we can verify the `answer-share` entry point enforces the limit too.
+    let paused_draw_peer = 90;
+    let paused = svc.handle_request(
+        paused_draw_peer,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "wait",
+            "arguments": { "id": "0x1", "wait_ms": 5000 }
+        }),
+        &mut log,
+    );
+    assert!(paused.reply.is_none());
+    let req_id = paused
+        .broadcasts
+        .iter()
+        .find_map(|b| {
+            (b.message["event"] == "share-request").then(|| b.message["request"].as_str().unwrap().to_string())
+        })
+        .expect("share-request card");
+
+    // Fill 8 active mixed waits: 7 event waits + 1 parked draw wait.
+    fulcrum.grant_use(&tid, "0x1", "allowance");
+    fulcrum.state.lock().unwrap().stall_granted_wait = true;
+    for i in 0..7u64 {
+        let out = svc.handle_request(
+            100 + i,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session_tok,
+                "tool": "wait",
+                "arguments": { "on": "process_exited", "timeout_ms": 60_000 }
+            }),
+            &mut log,
+        );
+        assert!(out.reply.is_none());
+    }
+    let eighth = svc.handle_request(
+        107,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "wait",
+            "arguments": { "id": "0x1", "wait_ms": 5000 }
+        }),
+        &mut log,
+    );
+    assert!(eighth.reply.is_none(), "8th mixed wait (draw) must be allowed");
+
+    let sockets_before = fulcrum.state.lock().unwrap().created_thread_sockets.len();
+    let inputs_before = fulcrum.input_requests().len();
+
+    // 9th mixed wait via direct `wait(id)` must be refused before socket/op allocation.
+    let ninth = svc.handle_request(
+        108,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "wait",
+            "arguments": { "id": "0x1", "wait_ms": 5000 }
+        }),
+        &mut log,
+    );
+    let ninth_reply = ninth.reply.expect("9th wait must fail synchronously");
+    assert_eq!(ninth_reply["ok"], false);
+    assert!(
+        ninth_reply["text"].as_str().unwrap_or("").contains("Too many waits"),
+        "expected limit error, got: {ninth_reply}"
+    );
+    assert_eq!(
+        fulcrum.state.lock().unwrap().created_thread_sockets.len(),
+        sockets_before
+    );
+    assert_eq!(fulcrum.input_requests().len(), inputs_before);
+
+    // Answering the earlier share card while 8 waits are active must also enforce the limit
+    // before touching Fulcrum.
+    let ans = svc.handle_request(
+        surface_peer,
+        false,
+        false,
+        &json!({ "op": "answer-share", "thread": tid, "request": req_id, "answer": "allowance" }),
+        &mut log,
+    );
+    assert_eq!(ans.reply.unwrap()["reply"], "ok");
+    let mcp_replies = svc.take_peer_replies();
+    let paused_reply = mcp_replies
+        .iter()
+        .find(|r| r.peer_id == paused_draw_peer)
+        .expect("MCP peer must receive limit refusal");
+    assert_eq!(paused_reply.message["ok"], false);
+    assert!(
+        paused_reply.message["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Too many waits")
+    );
+    assert_eq!(
+        fulcrum.state.lock().unwrap().created_thread_sockets.len(),
+        sockets_before
+    );
+    assert_eq!(fulcrum.input_requests().len(), inputs_before);
+
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect() {
+    let dir = TempDir::new();
+    let project = dir.0.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "foot",
+            "title": "shell",
+            "width": 800,
+            "height": 600,
+            "logical_width": 800,
+            "logical_height": 600,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+        }),
+    );
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    // Bind a use share ONLY under the pending alias so `wait(id="0x1")` falls
+    // back to an ephemeral alias socket on connection #1 and parks.
+    fulcrum.grant_use("pending:alias-gen", "0x1", "allowance");
+    let (send_reply, _, _) = request_with_capture(
+        &mut svc,
+        1,
+        false,
+        false,
+        &json!({
+            "op": "send",
+            "text": "wait on alias",
+            "project": project.to_string_lossy(),
+            "shares": [{ "kind": "use_window", "scope": "allowance", "target": "0x1", "share_thread": "pending:alias-gen" }]
+        }),
+        &mut log,
+    );
+    let tid = send_reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-alias-gen", "ask-first");
+    let (auth, session_tok) = mcp_credentials(&handle, &tid);
+
+    fulcrum.state.lock().unwrap().stall_granted_wait = true;
+    let wait1 = svc.handle_request(
+        50,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "wait",
+            "arguments": { "id": "0x1", "wait_ms": 5000 }
+        }),
+        &mut log,
+    );
+    assert!(wait1.reply.is_none(), "alias draw wait must park on connection #1");
+
+    // Force manager reconnect (keeping socket path so Lever reconnects on conn #2
+    // with fresh Wayland object IDs).
+    fulcrum.state.lock().unwrap().drop_keep_socket_on_next_refresh = true;
+    let _ = svc.handle_request(
+        51,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    // Start a second parked alias draw wait on connection #2 so conn #2 allocates
+    // fresh thread & ephemeral socket IDs (reusing the low Wayland object IDs).
+    let wait2 = svc.handle_request(
+        52,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "wait",
+            "arguments": { "id": "0x1", "wait_ms": 5000 }
+        }),
+        &mut log,
+    );
+    assert!(
+        wait2.reply.is_none(),
+        "second alias draw wait must park on connection #2"
+    );
+
+    // Confirm connection #2 reused `conn1_alias_id` for a live thread socket on
+    // conn #2, AND allocated its own ephemeral alias socket `conn2_alias_id`.
+    let (conn1_alias_id, conn2_alias_id) = {
+        let g = fulcrum.state.lock().unwrap();
+        let c1 = g
+            .created_thread_sockets
+            .iter()
+            .find(|(seq, _, key)| *seq == 1 && key == "pending:alias-gen")
+            .map(|(_, id, _)| *id)
+            .expect("conn #1 ephemeral alias socket");
+        let c2 = g
+            .created_thread_sockets
+            .iter()
+            .find(|(seq, _, key)| *seq == 2 && key == "pending:alias-gen")
+            .map(|(_, id, _)| *id)
+            .expect("conn #2 ephemeral alias socket");
+        assert!(
+            g.created_thread_sockets
+                .iter()
+                .any(|(seq, id, _)| *seq == 2 && *id == c1),
+            "conn #2 must reuse conn #1's object ID {c1} for a live socket so generation gating is exercised: {:?}",
+            g.created_thread_sockets
+        );
+        (c1, c2)
+    };
+
+    // Disconnect peer 50 (the connection #1 wait ONLY). Its cleanup must NOT
+    // destroy connection #2's active socket that reused `conn1_alias_id`!
+    svc.on_peer_gone(50);
+    // Trigger one small manager roundtrip so any erroneously queued Destroy on
+    // conn #2 would be observed before asserting.
+    let _ = svc.handle_request(
+        53,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(
+        !fulcrum
+            .state
+            .lock()
+            .unwrap()
+            .destroyed_thread_sockets
+            .contains(&(2, conn1_alias_id)),
+        "cancelling conn #1's stale alias wait must NOT destroy conn #2's reused socket ID {conn1_alias_id}"
+    );
+
+    // Disconnecting peer 52 (the conn #2 wait itself) DOES destroy conn #2's socket.
+    svc.on_peer_gone(52);
+    let _ = svc.handle_request(
+        54,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert!(
+        fulcrum
+            .state
+            .lock()
+            .unwrap()
+            .destroyed_thread_sockets
+            .contains(&(2, conn2_alias_id)),
+        "cancelling conn #2's own alias wait must destroy conn #2's ephemeral socket"
     );
 
     svc.shutdown(&mut log).unwrap();

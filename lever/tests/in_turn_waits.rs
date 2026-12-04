@@ -46,6 +46,11 @@ struct FakeFulcrumState {
     draw_waits_started: usize,
     /// Count of `crowbar_agent_op_v1.destroy` requests received while a draw wait was parked.
     draw_waits_destroyed: usize,
+    /// When true, thread socket connections accept and stall before answering
+    /// `wl_display.sync` to simulate a stalled Wayland handshake.
+    stall_thread_handshake: bool,
+    /// Count of thread socket connections that received `wl_display.sync` while stalled.
+    stalled_handshakes: usize,
     stop: bool,
 }
 
@@ -97,6 +102,8 @@ impl FakeFulcrum {
             omit_thread_context: false,
             draw_waits_started: 0,
             draw_waits_destroyed: 0,
+            stall_thread_handshake: false,
+            stalled_handshakes: 0,
             stop: false,
         }));
         let state_bg = Arc::clone(&state);
@@ -173,6 +180,16 @@ impl FakeFulcrum {
 
     fn draw_waits_destroyed(&self) -> usize {
         self.state.lock().unwrap().draw_waits_destroyed
+    }
+
+    fn set_stall_thread_handshake(&self, stall: bool) {
+        self.state.lock().unwrap().stall_thread_handshake = stall;
+    }
+
+    fn wait_stalled_handshake(&self) {
+        wait_until("stalled thread handshake", || {
+            self.state.lock().unwrap().stalled_handshakes >= 1
+        });
     }
 }
 
@@ -408,7 +425,18 @@ fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Arc<Mutex<Fak
                 if let Ok(req) = wl_display::Request::decode(msg.header.opcode, &mut reader) {
                     match req {
                         wl_display::Request::Sync { callback } => {
-                            wl_send(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 1 });
+                            let stalled = {
+                                let mut st = state.lock().unwrap();
+                                if st.stall_thread_handshake {
+                                    st.stalled_handshakes += 1;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if !stalled {
+                                wl_send(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 1 });
+                            }
                         }
                         wl_display::Request::GetRegistry { registry } => {
                             registry_id = Some(registry.0);
@@ -1212,6 +1240,25 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
     wait_until("second draw wait destroyed in Fulcrum", || {
         fulcrum.draw_waits_destroyed() >= 2
     });
+
+    // 3. Even if the thread Wayland socket stalls BEFORE answering the
+    //    `wl_display.sync` handshake, `PendingDrawWait` parks off the request
+    //    loop so Stop still ends the wait immediately.
+    fulcrum.set_stall_thread_handshake(true);
+    let (_, turn3) = send(&mut peer, Some(&tid), "draw-explicit");
+    fulcrum.wait_stalled_handshake();
+    let stop3 = Instant::now();
+    assert_eq!(
+        ask_lever(&mut admin, json!({ "op": "stop", "thread": tid })),
+        json!({ "reply": "ok" })
+    );
+    let events3 = turn_events(&mut peer, &tid, turn3);
+    assert_eq!(events3.last().unwrap()["event"], "stopped");
+    assert!(
+        stop3.elapsed() < Duration::from_secs(2),
+        "Stop must preempt a draw wait stalled in Wayland handshake immediately, took {:?}",
+        stop3.elapsed()
+    );
 
     lever.kill_and_wait();
 }
