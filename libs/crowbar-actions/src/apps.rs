@@ -3,8 +3,8 @@
 //! ADR 0049, ADR 0050).
 //!
 //! Reads startable `.desktop` entries from the person's own applications
-//! directory (`$XDG_DATA_HOME/applications` or `~/.local/share/applications`)
-//! and the system's (`$XDG_DATA_DIRS`, defaulting to
+//! directory (`~/.local/share/applications`, where Base's launcher service
+//! reads them for the shell) and the system's (`$XDG_DATA_DIRS`, defaulting to
 //! `/usr/local/share:/usr/share`) using the same XDG precedence, masking,
 //! visibility, locale, and `TryExec` rules as the shell's launcher.
 //!
@@ -70,12 +70,6 @@ pub struct DesktopEntry {
     pub keywords: String,
     pub icon_name: String,
     pub mime_types: Vec<String>,
-    /// Whether `Exec=` (or `DBusActivatable=true`) accepts local file arguments (`%f`/`%F`/`%u`/`%U`).
-    #[serde(default)]
-    pub accepts_files: bool,
-    /// Whether `Exec=` (or `DBusActivatable=true`) accepts non-`file:` URIs (`%u`/`%U`).
-    #[serde(default)]
-    pub accepts_uris: bool,
 }
 
 /// One of the person's launcher entries delivered over IPC (used by the shell
@@ -169,19 +163,11 @@ pub fn current_locale() -> String {
     raw.split(['.', '@']).next().unwrap_or("en_US").to_string()
 }
 
-/// The person's XDG `applications` directory (`$XDG_DATA_HOME/applications` or
-/// `~/.local/share/applications`), if an absolute path can be resolved.
+/// The person's `applications` directory, `~/.local/share/applications`, if
+/// `HOME` is an absolute path. `XDG_DATA_HOME` is not read: Base's launcher
+/// service reads the person's entries for the shell from this folder alone.
 pub fn personal_application_dir() -> Option<PathBuf> {
-    env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|home| home.join(".local/share"))
-        })
-        .map(|data| data.join("applications"))
+    personal_home_dir().map(|home| home.join(".local/share/applications"))
 }
 
 /// System XDG `applications` directories (`$XDG_DATA_DIRS`, defaulting to
@@ -191,18 +177,6 @@ pub fn system_application_dirs() -> Vec<PathBuf> {
         .filter(|p| p.is_absolute())
         .map(|p| p.join("applications"))
         .collect()
-}
-
-/// All XDG `applications` directories in precedence order: personal first
-/// (`$XDG_DATA_HOME/applications` or `~/.local/share/applications`), then
-/// system directories (`$XDG_DATA_DIRS`).
-pub fn default_application_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(personal) = personal_application_dir() {
-        dirs.push(personal);
-    }
-    dirs.extend(system_application_dirs());
-    dirs
 }
 
 fn unescape(s: &str) -> String {
@@ -372,33 +346,9 @@ pub fn is_executable(value: &str) -> bool {
     try_exec_runs(value, &path, personal_home_dir().as_deref())
 }
 
-fn exec_capabilities(exec: &str, dbus_activatable: bool) -> (bool, bool) {
-    if dbus_activatable {
-        return (true, true);
-    }
-    let mut accepts_files = false;
-    let mut accepts_uris = false;
-    let mut chars = exec.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            continue;
-        }
-        match chars.next() {
-            Some('%') => {}
-            Some('f' | 'F') => accepts_files = true,
-            Some('u' | 'U') => {
-                accepts_files = true;
-                accepts_uris = true;
-            }
-            _ => {}
-        }
-    }
-    (accepts_files, accepts_uris)
-}
-
-/// Returns `(accepts_files, accepts_uris)` from a `.desktop` file's
-/// `[Desktop Entry]` group.
-pub fn exec_capabilities_from_text(text: &str) -> (bool, bool) {
+/// Whether a `.desktop` file's `[Desktop Entry]` group takes links: its
+/// `Exec=` has a `%u` or `%U` field code, or it is `DBusActivatable=true`.
+fn accepts_links(text: &str) -> bool {
     let mut main = false;
     let mut exec = "";
     let mut dbus_activatable = false;
@@ -418,7 +368,16 @@ pub fn exec_capabilities_from_text(text: &str) -> (bool, bool) {
             }
         }
     }
-    exec_capabilities(exec, dbus_activatable)
+    if dbus_activatable {
+        return true;
+    }
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' && matches!(chars.next(), Some('u' | 'U')) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_file_uri(value: &str) -> bool {
@@ -427,11 +386,11 @@ fn is_file_uri(value: &str) -> bool {
         .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
 }
 
-/// Validates that `desktop`'s `Exec=` (or `DBusActivatable=true`) can receive
-/// every argument in `args`, refusing URIs or files that `gio launch` would
-/// silently discard.
+/// Refuses a link that `gio launch` would silently discard: one that is not a
+/// `file:` URI, for a `desktop` entry that takes no links. Local files always
+/// pass, since `gio launch` hands them to an `Exec=` with no field code as `%f`.
 pub fn validate_args_for_desktop_file(desktop: &Path, args: &[String]) -> Result<(), String> {
-    if args.is_empty() {
+    if !args.iter().any(|arg| is_valid_uri(arg) && !is_file_uri(arg)) {
         return Ok(());
     }
     let file = File::open(desktop).map_err(|e| format!("Could not read desktop entry: {e}"))?;
@@ -443,20 +402,11 @@ pub fn validate_args_for_desktop_file(desktop: &Path, args: &[String]) -> Result
         return Err("Desktop entry exceeds the 64 KiB limit".into());
     }
     let text = String::from_utf8(data).map_err(|_| "Desktop entry is not valid UTF-8".to_string())?;
-    let (accepts_files, accepts_uris) = exec_capabilities_from_text(&text);
-    for arg in args {
-        let non_file_uri = is_valid_uri(arg) && !is_file_uri(arg);
-        if non_file_uri {
-            if !accepts_uris {
-                return Err(
-                    "The application does not accept links (its Exec command has no %u or %U field code)".into(),
-                );
-            }
-        } else if !accepts_files && !accepts_uris {
-            return Err("The application does not accept files to open".into());
-        }
+    if accepts_links(&text) {
+        Ok(())
+    } else {
+        Err("The application does not accept links (its Exec command has no %u or %U field code)".into())
     }
-    Ok(())
 }
 
 /// Parses a single `.desktop` entry using a caller-supplied `TryExec` check.
@@ -516,7 +466,6 @@ pub fn parse_desktop_entry_with(
         .filter(|m| !m.is_empty() && seen_mimes.insert(*m))
         .map(str::to_string)
         .collect();
-    let (accepts_files, accepts_uris) = exec_capabilities(get("Exec"), dbus_activatable);
     Some(DesktopEntry {
         id,
         path,
@@ -526,8 +475,6 @@ pub fn parse_desktop_entry_with(
         keywords: localized("Keywords"),
         icon_name: get("Icon").to_string(),
         mime_types,
-        accepts_files,
-        accepts_uris,
     })
 }
 
@@ -934,9 +881,9 @@ pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Resu
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or("Base's launcher service refused the launch.");
-    if message.contains("Only the person") || message.contains("Only the shell") {
+    if message.starts_with("Only the person") || message.starts_with("Only the shell") {
         Err(ActionError::permission_denied(message))
-    } else if message.contains("took longer than") {
+    } else if message.starts_with("The launch took longer than") {
         Err(ActionError::unavailable(message))
     } else {
         Err(ActionError::io(message))
@@ -1030,29 +977,7 @@ pub fn start_with(
         )));
     };
 
-    if !args.files.is_empty() && !entry.accepts_files {
-        return Err(ActionError::invalid_input(format!(
-            "App '{}' does not accept files to open.",
-            entry.id
-        )));
-    }
-    if let Some(link) = &args.link {
-        let is_file_uri = link
-            .split_once(':')
-            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"));
-        if is_file_uri && !entry.accepts_files && !entry.accepts_uris {
-            return Err(ActionError::invalid_input(format!(
-                "App '{}' does not accept files or links to open.",
-                entry.id
-            )));
-        }
-        if !is_file_uri && !entry.accepts_uris {
-            return Err(ActionError::invalid_input(format!(
-                "App '{}' does not accept links (its Exec command has no %u or %U field code).",
-                entry.id
-            )));
-        }
-    }
+    validate_args_for_desktop_file(&entry.path, &launch_args).map_err(ActionError::invalid_input)?;
 
     launch_desktop_at(socket, &entry.path, &launch_args)?;
     Ok(AppStartResult {
@@ -1239,7 +1164,8 @@ mod tests {
                 json!({"ok": true}),
                 json!({"ok": true}),
                 json!({"ok": true}),
-                json!({"ok": false, "error": "The application failed to launch: gio: Failed to execute child process"}),
+                json!({"ok": false, "error": "The application failed to launch: gio: Only the person took longer than"}),
+                json!({"ok": true}),
             ] {
                 let (stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
@@ -1343,10 +1269,25 @@ mod tests {
         .unwrap_err();
         assert_eq!(refused.kind, ErrorKind::IoError);
         assert!(
-            refused.message.contains("gio: Failed to execute child process"),
+            refused.message.contains("gio: Only the person took longer than"),
             "{}",
             refused.message
         );
+
+        // 5. A file reaches an entry whose Exec= has no field code, as `gio launch` passes it.
+        start_with(
+            &AppsStartArgs {
+                id: "foot.desktop".into(),
+                files: vec!["notes.md".into()],
+                link: None,
+            },
+            None,
+            std::slice::from_ref(&apps_dir),
+            "en_US",
+            &work_dir,
+            &sock,
+        )
+        .unwrap();
 
         let requests = server.join().unwrap();
         assert_eq!(
@@ -1388,8 +1329,16 @@ mod tests {
                 "desktop": editor_path.to_str().unwrap()
             })
         );
+        assert_eq!(
+            requests[5],
+            json!({
+                "op": "launch",
+                "desktop": foot_path.to_str().unwrap(),
+                "args": [work_dir.join("notes.md").to_str().unwrap()]
+            })
+        );
 
-        // 5. Links and files incompatible with the entry's Exec= field codes are refused.
+        // 6. Links an entry's Exec= field codes would drop are refused.
         let link_on_file_only = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor.desktop".into(),
@@ -1410,18 +1359,12 @@ mod tests {
             link_on_file_only.message
         );
 
-        for (id, files, link) in [
-            ("foot.desktop", vec!["notes.md".into()], None),
-            ("foot.desktop", Vec::new(), Some("https://example.org".into())),
-            ("foot.desktop", Vec::new(), Some("file:///tmp/notes.md".into())),
-            ("escaped.desktop", vec!["notes.md".into()], None),
-            ("escaped.desktop", Vec::new(), Some("https://example.org".into())),
-        ] {
+        for id in ["foot.desktop", "escaped.desktop"] {
             let err = start_with(
                 &AppsStartArgs {
                     id: id.into(),
-                    files,
-                    link,
+                    files: Vec::new(),
+                    link: Some("https://example.org".into()),
                 },
                 None,
                 std::slice::from_ref(&apps_dir),
@@ -1433,7 +1376,7 @@ mod tests {
             assert_eq!(err.kind, ErrorKind::InvalidInput, "{id}");
         }
 
-        // 6. Encoded request exceeding MAX_LAUNCH_REQUEST_BYTES is refused as InvalidInput
+        // 7. Encoded request exceeding MAX_LAUNCH_REQUEST_BYTES is refused as InvalidInput
         // before touching the socket, even when count and per-arg bounds pass.
         let big_files: Vec<String> = (0..24).map(|i| format!("/tmp/{i:02}-{}", "a".repeat(3000))).collect();
         let oversized_req = start_with(
@@ -1456,7 +1399,7 @@ mod tests {
             oversized_req.message
         );
 
-        // 7. Unknown ID (with helpful .desktop hint) -> InvalidInput.
+        // 8. Unknown ID (with helpful .desktop hint) -> InvalidInput.
         let unknown = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor".into(),
@@ -1477,7 +1420,7 @@ mod tests {
             unknown.message
         );
 
-        // 8. Bad link and mixing files + link -> InvalidInput.
+        // 9. Bad link and mixing files + link -> InvalidInput.
         let bad_link = start_with(
             &AppsStartArgs {
                 id: "browser.desktop".into(),
@@ -1508,7 +1451,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(both.kind, ErrorKind::InvalidInput);
 
-        // 9. Missing launcher socket -> Unavailable.
+        // 10. Missing launcher socket -> Unavailable.
         let missing = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor.desktop".into(),

@@ -29,12 +29,12 @@ a length and then JSON, with the version stated first, as
 
 Both sockets accept `{"op":"launch","desktop":"<abs .desktop path>","args":[...]}`
 (`args` optional, defaulting to `[]`, at most 64 non-empty NUL-free file paths
-or links up to 4096 bytes each). When `args` is non-empty, `crowbar-launcher`
-checks that the desktop entry's `Exec=` field codes (or `DBusActivatable=true`)
-accept those files or links — refusing links a `%f`/`%F` or no-placeholder
-entry would silently drop — and passes `--` before the desktop entry path and
-arguments to `gio launch` so a filename starting with `-` is never parsed as an
-option.
+or links up to 4096 bytes each). `crowbar-launcher` refuses a link that is not
+a `file:` URI unless the desktop entry's `Exec=` has a `%u` or `%U` field code
+(or the entry is `DBusActivatable=true`), since `gio launch` would silently
+drop it. Files always pass: `gio launch` hands them to an `Exec=` with no
+field code as `%f`. It passes `--` before the desktop entry path and arguments
+to `gio launch` so a filename starting with `-` is never parsed as an option.
 
 Why a second socket at `/run/user/<uid>/crowbar-launcher/socket`:
 `/run/crowbar-launch/socket` stays owned by `root:crowbar-shell` (`0750`
@@ -48,8 +48,8 @@ desktop environment and outside the thread's control group. The person socket
 lives in the person's private runtime directory (`0700` directory, `0600`
 socket), checks `SO_PEERCRED` against the person's UID alone, accepts up to
 64 KiB per line (`crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES`), and serves
-only `launch`. On failure, `crowbar-launcher` includes a bounded diagnostic
-line from the launch log so callers see what went wrong.
+only `launch`. When `gio launch` fails, the refusal carries the bounded line
+`gio` itself wrote to the apps' log, so callers see what went wrong.
 
 ## The root helper (`crowbar-root-helper`)
 

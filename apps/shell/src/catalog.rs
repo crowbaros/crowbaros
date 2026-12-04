@@ -106,8 +106,6 @@ pub fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str) -> Vec
             keywords: a.keywords,
             icon_name: a.icon_name,
             mime_types: Vec::new(),
-            accepts_files: false,
-            accepts_uris: false,
         })
         .collect();
     actions_apps::merge_entries(&person_entries, system_entries, locale)

@@ -1650,15 +1650,15 @@ mod tests {
         );
         assert!(runner.launched.is_empty());
 
-        // An entry with no field code refuses file and link arguments.
+        // An entry with no field code refuses a link and takes a file, which `gio launch` passes as `%f`.
         let no_args = home.path().join("no-args.desktop");
         std::fs::write(&no_args, "[Desktop Entry]\nType=Application\nName=No Args\nExec=foot\n").unwrap();
-        for arg in ["/home/alex/file.txt", "https://example.org"] {
+        for (arg, launches) in [("/home/alex/file.txt", 1), ("https://example.org", 0)] {
             let mut runner = FakeRunner::new();
             let req = format!("{}\n", json!({"op": "launch", "desktop": no_args, "args": [arg]}));
             let reply = answer_person(alex.uid, &mut req.as_bytes(), &alex, &mut runner);
-            assert_eq!(reply["ok"], false, "{arg}: {reply}");
-            assert!(runner.launched.is_empty());
+            assert_eq!(reply["ok"], launches == 1, "{arg}: {reply}");
+            assert_eq!(runner.launched.len(), launches, "{arg}");
         }
 
         // Invalid args are refused before running anything.
@@ -1765,6 +1765,14 @@ mod tests {
         assert_eq!(
             err,
             "The application failed to launch: gio: Failed to execute child process (No such file or directory)"
+        );
+
+        // Another program's line in the shared log is not the launch's reason.
+        let mut quiet_cmd = Command::new("/bin/sh");
+        quiet_cmd.args(["-c", "echo 'an app said this' >&2; exit 1"]);
+        assert_eq!(
+            app::run_launch_with_log(&mut quiet_cmd, &log).unwrap_err(),
+            "The application failed to launch"
         );
 
         let long_msg = format!("gio: {}", "x".repeat(600));

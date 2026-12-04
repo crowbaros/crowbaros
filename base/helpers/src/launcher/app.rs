@@ -162,19 +162,15 @@ pub(super) fn person_tool(program: &str, person: &Account) -> Command {
     command
 }
 
-/// Reads a bounded single-line failure diagnostic written to `log_path` at or
-/// after `start_offset` (preferring lines emitted by `gio:`).
+/// Reads the bounded line `gio` itself wrote to `log_path` at or after
+/// `start_offset`. Running apps write to the same log, so no other line counts.
 fn read_launch_diagnostic(log_path: &Path, start_offset: u64) -> Option<String> {
     let mut file = std::fs::File::open(log_path).ok()?;
     file.seek(SeekFrom::Start(start_offset)).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_DIAGNOSTIC_SCAN_BYTES).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
-    let chosen = text
-        .lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("gio:"))
-        .or_else(|| text.lines().map(str::trim).find(|line| !line.is_empty()))?;
+    let chosen = text.lines().map(str::trim).find(|line| line.starts_with("gio:"))?;
     let cleaned: String = chosen.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {

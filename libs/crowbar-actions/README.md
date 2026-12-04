@@ -24,9 +24,9 @@ conventions:
      - `appearance set` (`mutates: true`, `needs_root: false`)
    - App actions:
      - `apps list` (`mutates: false`, `needs_root: false`) — lists startable
-       desktop applications from `$XDG_DATA_HOME/applications` (or
-       `~/.local/share/applications`) and `$XDG_DATA_DIRS` (defaulting to
-       `/usr/local/share:/usr/share`), with each app's ID, localized name,
+       desktop applications from `~/.local/share/applications` and
+       `$XDG_DATA_DIRS` (defaulting to `/usr/local/share:/usr/share`), with
+       each app's ID, localized name,
        description, and declared `MimeType` entries, using the same XDG
        precedence, masking, visibility, locale, and `TryExec` rules as the
        shell's launcher.
