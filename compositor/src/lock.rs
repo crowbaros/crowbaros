@@ -89,6 +89,7 @@ impl State {
         self.lock.locked = true;
         self.ask_on_lock();
         self.clear_clipboard_history();
+        self.screenshot_output = None;
         self.shares_on_lock();
         self.arm_idle_timer();
         // Every draw from the next on shows the session locked.

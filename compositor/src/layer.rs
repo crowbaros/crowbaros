@@ -118,6 +118,11 @@ impl State {
             // surface the one it was summoned on (see `agent.rs`). With no
             // output there is nowhere to show it. It is made and closed at
             // once.
+            None if namespace == "crowbaros-capture" => self
+                .screenshot_output
+                .take()
+                .filter(|number| self.outputs.iter().any(|output| output.number == *number))
+                .unwrap_or(0),
             None if namespace == crate::agent::AGENT_NAMESPACE => self.output_for_agent_surface().unwrap_or(0),
             None if namespace == crate::agent::MARK_NAMESPACE => self.output_for_mark_overlay().unwrap_or(0),
             None => self.outputs.first().map_or(0, |output| output.number),

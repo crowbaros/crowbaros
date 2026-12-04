@@ -176,6 +176,9 @@ pub struct ShareTake {
 /// What the shell asks of the compositor it runs under: the windows and
 /// workspaces, focus, lock, clipboard history, outputs, and settings.
 pub trait Adapter: Send + Sync {
+    fn prepare_screenshot(&self) -> Result<crate::screenshot::Target> {
+        bail!("Screenshot needs Fulcrum")
+    }
     fn clipboard_start(&self) -> Result<()> {
         Ok(())
     }
@@ -351,6 +354,7 @@ pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
         None
     };
     match message["event"].as_str()? {
+        "screenshot" => Some(Event::Screenshot),
         "clipboard_changed" => Some(Event::ClipboardChanged),
         "clipboard" => Some(Event::Picker(crate::clipboard_picker::Kind::History)),
         "characters" => Some(Event::Picker(crate::clipboard_picker::Kind::Characters)),
@@ -808,6 +812,11 @@ impl Adapter for Compositor {
             .map(drop)
     }
 
+    fn prepare_screenshot(&self) -> Result<crate::screenshot::Target> {
+        Ok(serde_json::from_value(
+            self.request(serde_json::json!({"op":"prepare_screenshot"}))?,
+        )?)
+    }
     fn launching(&self) -> Result<()> {
         self.request(serde_json::json!({"op": "launching"})).map(drop)
     }
