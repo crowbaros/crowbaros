@@ -670,11 +670,11 @@ def check_apps_start(ev):
         before_foot = ev.compositor_log().count("app_id=foot")
         ev.run(f"chpst -u {PERSON}:{PERSON} mkdir -p {thread_cg}")
         start_out = ev.run(
-            f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
-            f"CROWBAR_THREAD_ID=t-appscheck001 sh -c "
-            f"'printf \"%s\\n\" \"$$\" > {thread_cg}/cgroup.procs; "
-            "echo \"caller_cgroup=$(cat /proc/self/cgroup)\"; "
-            "exec /usr/local/bin/crowbar apps start foot.desktop --json'",
+            f"sh -c 'printf \"%s\\n\" \"$$\" > {thread_cg}/cgroup.procs && "
+            f"exec chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
+            "CROWBAR_THREAD_ID=t-appscheck001 sh -c "
+            "\"echo caller_cgroup=\\$(cat /proc/self/cgroup); "
+            "exec /usr/local/bin/crowbar apps start foot.desktop --json\"'",
             check=False,
         )
         caller_cg = ""
