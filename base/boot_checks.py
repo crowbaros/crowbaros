@@ -1272,6 +1272,7 @@ CHECKS = [
     ("the root helper runs as root, answers only the person, lists snapshots with no sudo rule, and refuses system changes",
      ROOT_HELPER_PROBE + PERSON_IN_GUEST
      + f"g=$(getent passwd {image.PERSON_UID} | cut -d: -f4); "
+     "gn=$(getent group \"$g\" | cut -d: -f1); "
      + wait_in_guest(f"s=$(rh_probe {ROOT_HELPER_SOCKET} \"$u\" '{{\"op\":\"status\"}}'); "
                      f"case \"$s\" in 'ok {VERSION_FRAME} '*) true;; *) false;; esac")
      + "p=$(sv status /var/service/crowbar-root-helper | sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'); "
@@ -1282,8 +1283,8 @@ CHECKS = [
      "echo \"person $s\"; "
      f"echo \"root $(rh_probe {ROOT_HELPER_SOCKET} root '{{\"op\":\"status\"}}')\"; "
      f"echo \"shell $(rh_probe {ROOT_HELPER_SOCKET} crowbar-shell '{{\"op\":\"status\"}}')\"; "
-     f"echo \"shell-group $(rh_probe {ROOT_HELPER_SOCKET} \"crowbar-shell:$g\" '{{\"op\":\"status\"}}')\"; "
-     f"echo \"other-group $(rh_probe {ROOT_HELPER_SOCKET} \"crowbar-compositor:$g\" '{{\"op\":\"status\"}}')\"; "
+     f"echo \"shell-group $(rh_probe {ROOT_HELPER_SOCKET} \"crowbar-shell:$gn\" '{{\"op\":\"status\"}}')\"; "
+     f"echo \"other-group $(rh_probe {ROOT_HELPER_SOCKET} \"crowbar-compositor:$gn\" '{{\"op\":\"status\"}}')\"; "
      f"echo \"mutating $(rh_probe {ROOT_HELPER_SOCKET} \"$u\" {shlex.quote(ROOT_HELPER_MUTATING_REQ)})\"; "
      "out=$(chpst -u \"$u\" /usr/local/bin/crowbar snapshots list --json 2>&1); rc=$?; "
      "echo \"list-rc $rc\"; "
